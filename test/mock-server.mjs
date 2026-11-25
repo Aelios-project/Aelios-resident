@@ -7,7 +7,7 @@ const log = [];
 // GitHub repositories the hands set up, by owner/name.
 const ghRepos = new Map();
 let nextMessageId = 1000;
-let faults = { ingestFailures: 0, letterModel: "ok", preciousLost: 0 };
+let faults = { ingestFailures: 0, letterModel: "ok", preciousLost: 0, preciousHidden: 0 };
 const ORIGIN = "http://127.0.0.1:9999";
 // The WeCom relay's key, and the app the fake WeCom knows.
 const WECOM_RELAY_KEY = "relay-key-for-tests-0123456789abcdef";
@@ -130,7 +130,7 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname === "/__log") return reply(log);
   if (url.pathname === "/__reset") {
     log.length = 0;
-    faults = { ingestFailures: 0, letterModel: "ok", preciousLost: 0 };
+    faults = { ingestFailures: 0, letterModel: "ok", preciousLost: 0, preciousHidden: 0 };
     wecomTokens = 0;
     webhooks.clear();
     ghRepos.clear();
@@ -428,13 +428,22 @@ const server = http.createServer(async (req, res) => {
     const kept = () => log.filter((e) => e.kind === "aelios.precious");
     if (req.method === "GET") {
       log.push({ kind: "aelios.precious.list", query: url.search, auth });
-      return reply({ data: kept().map((e, i) => ({ id: `p${i + 1}`, content: e.body.content })).reverse() });
+      return reply({ data: kept().map((e, i) => ({ id: `p${i + 1}`, content: e.body.content, hidden: e.hidden })).filter((e) => !e.hidden).reverse() });
     }
-    log.push({ kind: "aelios.precious", body: json, auth });
+    // As Aelios with migration 0036: a client_key already written gives back what it wrote (200), nothing new.
+    const same = json.client_key ? kept().findIndex((e) => e.body.client_key === json.client_key) : -1;
+    if (same >= 0) {
+      log.push({ kind: "aelios.precious.same", body: json, auth });
+      return reply({ data: { id: `p${same + 1}`, content: kept()[same].body.content } });
+    }
+    // Saved, its answer lost and not in the list yet (written late, or older than the latest 200): faults.preciousHidden.
+    const hidden = faults.preciousHidden > 0;
+    if (hidden) faults.preciousHidden -= 1;
+    log.push({ kind: "aelios.precious", body: json, auth, ...(hidden ? { hidden } : {}) });
     const id = `p${kept().length}`;
     // Saved, but the answer never comes back (faults.preciousLost times).
-    if (faults.preciousLost > 0) {
-      faults.preciousLost -= 1;
+    if (faults.preciousLost > 0 || hidden) {
+      if (!hidden) faults.preciousLost -= 1;
       return req.socket.destroy();
     }
     return reply({ data: { id, content: json.content } }, 201);

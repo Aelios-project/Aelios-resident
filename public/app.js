@@ -308,6 +308,10 @@ function resident() {
   var seenRev = '';
   // Each ask for the kept voices (openKept), so only the latest one's answer is shown.
   var keptAsk = 0;
+  // Which resident's page this is, counted up at each switch: a keep or let-go answered for an earlier one is dropped.
+  var keptTurn = 0;
+  // The keep or let-go under way (keptWrite): the list waits for it, so it never shows what was just let go.
+  var keptWriting = null;
   var picLoading = {};
   // The Android app's notifications (Capacitor): one sign-up per installation, whichever resident is open.
   var nativeListening = false;
@@ -722,6 +726,8 @@ function resident() {
       this.usage = { loaded: false, busy: false, totals: null, rows: [], more: false, keepDays: 90 };
       this.keptVoices = { loaded: false, busy: false, items: [] };
       keptAsk += 1;
+      keptTurn += 1;
+      keptWriting = null;
       this.keeping = '';
       this.config = { fields: [], voice: { hears: null, gap: 'off', keyFrom: null }, telegram: { from: null, bot: null, here: false, error: null, lastError: null },
         wecom: { gap: 'off', allowed: [], relay: null, error: null, refused: null } };
@@ -2239,12 +2245,30 @@ function resident() {
     keepable(line) {
       return Boolean(line && line.voice && line.voice.key && !line.voice.live && !line.pending);
     },
+    // Keeps or lets go of a voice. Its answer, or its error, only for the resident it was asked for: null when the
+    // page has switched since (even back again), so nothing of it reaches this one.
+    async keptWrite(id, on) {
+      var turn = keptTurn;
+      var write = this.api('/web/voice/keep', { method: 'POST', body: { id: id, on: on } });
+      var settled = write.then(function () {}, function () {});
+      keptWriting = settled;
+      settled.then(function () { if (keptWriting === settled) keptWriting = null; });
+      try {
+        var result = await write;
+        return turn === keptTurn ? result : null;
+      } catch (error) {
+        if (turn === keptTurn) throw error;
+        return null;
+      }
+    },
     async toggleKept(line) {
       if (!this.keepable(line) || this.keeping) return;
       var on = !line.kept;
+      var turn = keptTurn;
       this.keeping = line.id;
       try {
-        var result = await this.api('/web/voice/keep', { method: 'POST', body: { id: line.id, on: on } });
+        var result = await this.keptWrite(line.id, on);
+        if (!result) return;
         line.kept = on || undefined;
         this.keptVoices.loaded = false;
         this.notify(on ? (result.memory ? '收藏好了，说的话也记进了 Aelios' : '收藏好了') : '取消收藏了');
@@ -2252,7 +2276,7 @@ function resident() {
       } catch (error) {
         this.notify(error.message);
       } finally {
-        this.keeping = '';
+        if (turn === keptTurn) this.keeping = '';
       }
     },
     async openKept() {
@@ -2262,6 +2286,10 @@ function resident() {
       var ask = ++keptAsk;
       this.keptVoices = { loaded: false, busy: true, items: [] };
       try {
+        if (keptWriting) {
+          await keptWriting;
+          if (ask !== keptAsk) return;
+        }
         var data = await this.api('/web/voice/kept');
         if (ask === keptAsk) this.keptVoices = { loaded: true, busy: false, items: data.voices };
       } catch (error) {
@@ -2272,9 +2300,10 @@ function resident() {
     },
     async unkeepVoice(item) {
       if (this.keeping || !confirm('取消收藏这段语音？之后它会和别的语音一样，存满了会被清掉。')) return;
+      var turn = keptTurn;
       this.keeping = item.id;
       try {
-        await this.api('/web/voice/keep', { method: 'POST', body: { id: item.id, on: false } });
+        if (!(await this.keptWrite(item.id, false))) return;
         this.keptVoices.items = this.keptVoices.items.filter(function (other) { return other.id !== item.id; });
         var line = this.lines.find(function (line) { return line.id === item.id; });
         if (line) line.kept = undefined;
@@ -2282,7 +2311,7 @@ function resident() {
       } catch (error) {
         this.notify(error.message);
       } finally {
-        this.keeping = '';
+        if (turn === keptTurn) this.keeping = '';
       }
     },
     async downloadVoice(item) {

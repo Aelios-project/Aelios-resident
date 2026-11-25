@@ -1863,3 +1863,52 @@ asks[2].reject(new Error('超时了'));
 await staleFail;
 assert.deepEqual([keptPage.keptVoices.items.length, keptPage.keptVoices.loaded], [1, true], 'nor does an older failure empty it');
 console.log('PASS 语音收藏 lists only the open resident\'s voices: emptied when switching, on a failed load, and only the latest ask\'s answer counts (A→B→A too)');
+
+// 语音收藏 writes: a keep or let-go answered after switching resident (even back again) shows nothing here and
+// leaves this resident's lock alone; the list opened while one is under way waits for it.
+{
+  const page = vm.runInContext('testPage()', context);
+  page.authed = true;
+  page.resident = 'a';
+  page.check = async () => {};
+  page.clearVoicePlayback = () => {};
+  page.refresh = async () => {};
+  const toasts = [];
+  page.notify = (text) => { toasts.push(text); };
+  context.confirm = () => true;
+  const calls = [];
+  page.api = (path, options) => new Promise((resolve, reject) => { calls.push({ path, options, resolve, reject }); });
+  const lineA = { id: 'm1', role: 'user', voice: { key: 'k1' }, kept: true };
+  page.lines = [lineA];
+  const letGo = page.unkeepVoice({ id: 'm1' });
+  assert.equal(page.keeping, 'm1');
+  await page.switchResident('b');
+  page.keeping = 'm9';
+  calls[0].resolve({ ok: true });
+  await letGo;
+  assert.deepEqual([toasts.length, page.keeping, lineA.kept], [0, 'm9', true], 'an old resident\'s late let-go: no toast, the lock and lines left alone');
+  page.keeping = '';
+  const failing = page.toggleKept({ id: 'm2', role: 'user', voice: { key: 'k2' } });
+  await page.switchResident('a');
+  page.keeping = 'm5';
+  calls[1].reject(new Error('超时了'));
+  await failing;
+  assert.deepEqual([toasts.length, page.keeping], [0, 'm5'], 'nor its failure, even back on the same resident');
+  page.keeping = '';
+  // Let go from the chat, then open the list at once: it is asked for only once the let-go is answered.
+  const line = { id: 'm3', role: 'user', voice: { key: 'k3' }, kept: true };
+  page.lines = [line];
+  const toggling = page.toggleKept(line);
+  const listing = page.openKept();
+  await Promise.resolve();
+  assert.equal(calls.length, 3, 'the list waits for the let-go under way');
+  calls[2].resolve({ ok: true });
+  await toggling;
+  for (let i = 0; i < 5 && calls.length < 4; i++) await Promise.resolve();
+  assert.equal(calls[3].path, '/web/voice/kept');
+  calls[3].resolve({ voices: [] });
+  await listing;
+  assert.deepEqual([page.keptVoices.items.length, page.keptVoices.loaded, line.kept, toasts.at(-1)], [0, true, undefined, '取消收藏了'], 'the list shows the let-go');
+  delete context.confirm;
+}
+console.log('PASS 语音收藏 writes: an old resident\'s late keep or let-go is dropped (no toast, lock untouched), and the list waits for one under way');

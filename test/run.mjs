@@ -3049,9 +3049,16 @@ if (phase === "web") {
     await fetch(`${MOCK}/__faults`, { method: "POST", body: JSON.stringify({ preciousLost: 1 }), headers: { "content-type": "application/json" } });
     assert.deepEqual((await json("/web/voice/keep", { id: hers.id })).data, { kept: true, memory: false });
     assert.equal(await looked(), 0);
+    // Saved, its answer lost, and not in the list when looked for (written late): its key gives it back, not a copy.
+    await fetch(`${MOCK}/__faults`, { method: "POST", body: JSON.stringify({ preciousHidden: 1 }), headers: { "content-type": "application/json" } });
+    assert.deepEqual((await json("/web/voice/keep", { id: its.id })).data, { kept: true, memory: false });
     for (const line of [hers, its]) assert.deepEqual((await json("/web/voice/keep", { id: line.id })).data, { kept: true, memory: true });
-    assert.equal(await looked(), 1, "looked once, for the one whose answer was lost");
+    assert.equal(await looked(), 2, "looked once each, for the ones whose answer was lost");
+    const sameAgain = (await log()).filter((e) => e.kind === "aelios.precious.same");
+    assert.equal(sameAgain.length, 1, "the late one was asked again with its key, and given back");
     const [mine, reply] = (await precious()).slice(before);
+    assert.equal(sameAgain[0].body.client_key, reply.body.client_key);
+    assert.match(mine.body.client_key, new RegExp(`^aelios-resident/default/voice/${hers.id}$`));
     assert.match(mine.body.content, new RegExp(`^我的语音：「${hers.text}」（语音收藏，resident 音频 ${hers.voice.key}）$`));
     assert.ok(reply.body.content.includes(its.voice.key) && reply.body.content.includes(its.text), reply.body.content);
     assert.deepEqual((await json("/web/voice/keep", { id: hers.id })).data, { kept: true, memory: true }, "kept twice, it goes into Aelios once");

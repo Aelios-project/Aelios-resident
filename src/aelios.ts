@@ -225,11 +225,13 @@ export async function findMoment(config: AeliosConfig, marker: string, signal?: 
   }
 }
 
-export async function keepMoment(config: AeliosConfig, content: string, signal?: AbortSignal): Promise<string | null> {
+export async function keepMoment(config: AeliosConfig, content: string, signal?: AbortSignal, clientKey?: string): Promise<string | null> {
   try {
     const response = await aelios(config, "/v1/precious", {
       method: "POST",
-      body: JSON.stringify({ namespace: config.namespace, content, source: "human" }),
+      // client_key: an Aelios that knows it writes the moment once, however many times it is sent (one that does not
+      // ignores it).
+      body: JSON.stringify({ namespace: config.namespace, content, source: "human", ...(clientKey ? { client_key: clientKey } : {}) }),
       signal
     });
     if (!response.ok) return null;

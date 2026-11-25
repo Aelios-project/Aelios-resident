@@ -39,7 +39,7 @@ import { webSearchTool } from "agents/websearch/ai-sdk";
 import { asSchema, generateText, tool, type JSONSchema7, type ModelMessage, type ToolSet, type UIMessage } from "ai";
 import { z } from "zod";
 import { aeliosConfig, fetchBoot, findMoment, ingest, keepMoment, memoryTools, pin, recall, type AeliosConfig } from "./aelios";
-import { KeptVoices, MEMORY_UNSURE } from "./kept-voices";
+import { KeptVoices, keptPrefix, MEMORY_UNSURE } from "./kept-voices";
 import { quietAfterTools } from "./after-tools";
 import { claudeCodeModel, isClaudeCode, type Segment } from "./claude-code";
 import { isKiro, kiroModel } from "./kiro-box";
@@ -4278,7 +4278,9 @@ export class Resident extends Think<Env> {
       this.sqlShownOnWeb(),
       (key) => this.readingNotes().remove({ key }),
       // A file removed while in R2 (a reply taken back): its copy there goes too, once R2 is bound.
-      () => this.ctx.waitUntil(this.keptVoices().clear().catch(() => {}))
+      () => this.ctx.waitUntil(this.keptVoices().clear().catch(() => {})),
+      // The name a voice sent to R2 by the earlier draft went under.
+      (key) => `${keptPrefix(this.residentId)}${key}`
     );
     return this.#mediaStore;
   }
@@ -4484,7 +4486,8 @@ export class Resident extends Think<Env> {
       const said = voice.text || "（没听清）";
       const mark = `resident 音频 ${voice.keys.join(",")}`;
       writing = (async () => {
-        // A write before this one whose answer never came back may have gone in: look for it first.
+        // A write before this one whose answer never came back may have gone in. An Aelios that knows client_key
+        // gives that one back below; for one that does not, look for it first (among its latest 200).
         if (voice.memory === MEMORY_UNSURE) {
           const found = await findMoment(memory, mark, AbortSignal.timeout(10_000));
           if (found === undefined) return null;
@@ -4494,7 +4497,10 @@ export class Resident extends Think<Env> {
           }
         }
         media.keptInMemory(id, MEMORY_UNSURE);
-        const moment = await keepMoment(memory, `${who}的语音：「${said}」（语音收藏，${mark}）`, AbortSignal.timeout(10_000));
+        // The same key every time this message's voice is kept: an Aelios that knows client_key writes it once.
+        const once = `aelios-resident/${this.residentId}/voice/${id}`;
+        const moment = await keepMoment(memory, `${who}的语音：「${said}」（语音收藏，${mark}）`, AbortSignal.timeout(10_000),
+          once.length <= 200 ? once : undefined);
         // Let go meanwhile, its row stays (let_go), so keeping it again still finds this memory.
         if (moment !== null) media.keptInMemory(id, moment);
         return moment;

@@ -21,19 +21,19 @@ try {
 }
 
 const MB = 1024 * 1024;
-const store = (onAwayRemoved) => {
-  const db = new DatabaseSync(":memory:");
+// `db` to open the same SQLite again (a new isolate), `sentAwayAs` as the resident gives it (the earlier draft's name).
+const store = (onAwayRemoved, { db = new DatabaseSync(":memory:"), sentAwayAs } = {}) => {
   const sql = (strings, ...values) => {
     const statement = db.prepare(strings.join("?"));
     const bound = values.map((value) => (value instanceof ArrayBuffer ? new Uint8Array(value) : value)); // Node's SQLite takes views, Workers' takes buffers
     return statement.columns().length ? statement.all(...bound) : (statement.run(...bound), []);
   };
-  const m = new media.MediaStore(sql, undefined, onAwayRemoved);
+  const m = new media.MediaStore(sql, undefined, onAwayRemoved, sentAwayAs);
   m.db = db;
   return m;
 };
 /** An R2 bucket in memory, with what was done to it. */
-const bucket = ({ failPut = false } = {}) => {
+const bucket = ({ failPut = false, failDeletes = 0 } = {}) => {
   const objects = new Map();
   const deleted = [];
   // Requests held back until let go (holdDeletes, holdPuts, holdGets): R2 requests can land in any order.
@@ -59,8 +59,13 @@ const bucket = ({ failPut = false } = {}) => {
       const object = objects.get(key);
       return object ? { arrayBuffer: async () => object.bytes.buffer.slice(object.bytes.byteOffset, object.bytes.byteOffset + object.bytes.byteLength) } : null;
     },
+    failDeletes,
     async delete(keys) {
       if (this.holdDeletes) await wait();
+      if (this.failDeletes > 0) {
+        this.failDeletes -= 1;
+        throw new Error("R2 delete failed");
+      }
       for (const key of [keys].flat()) {
         deleted.push(key);
         objects.delete(key);
@@ -143,10 +148,10 @@ await test("with a bucket: a kept voice moves there, plays from there, and comes
   const where = m.awayTo(other);
   m.remove(other);
   assert.equal(told, 1);
-  assert.deepEqual(m.sentAwayAndGone(), [where]);
+  assert.deepEqual(m.toClear(), [where]);
   await voices.clear();
   assert.equal(r2.objects.has(where), false);
-  assert.deepEqual(m.sentAwayAndGone(), []);
+  assert.deepEqual(m.toClear(), []);
 });
 
 await test("with a bucket that fails, the voice stays kept in SQLite; without the bucket any more, letting go waits for it", async () => {
@@ -254,12 +259,96 @@ await test("a voice sent to R2 by the earlier draft (no name written down) is fo
   r2.objects.set(`voices/second/${key}`, r2.objects.get(now));
   r2.objects.delete(now);
   m.db.prepare("UPDATE res_media SET away_to = NULL").run();
-  const voices = new kept.KeptVoices(m, r2, "second");
-  assert.equal(m.awayTo(key), `voices/second/${key}`);
+  // Opened again by this version: the name is written down as the store opens, before anything can remove it.
+  const again = store(undefined, { db: m.db, sentAwayAs: (key) => `voices/second/${key}` });
+  const voices = new kept.KeptVoices(again, r2, "second");
+  assert.equal(again.awayTo(key), `voices/second/${key}`);
   assert.equal((await voices.file(key)).bytes[0], 5);
   assert.deepEqual(await voices.unkeep("msg-1"), { ok: true });
-  assert.equal(m.get(key).bytes[99], 5, "back in SQLite");
+  assert.equal(again.get(key).bytes[99], 5, "back in SQLite");
   assert.equal(r2.objects.size, 0);
+});
+
+await test("an earlier draft's voice, R2 unbound, its reply taken back first: its old name is still to clear, and the resident waits for it", async () => {
+  const m = store();
+  const r2 = bucket();
+  const key = putVoice(m, 100, 5);
+  await new kept.KeptVoices(m, r2, "second").keep(voiceOf("msg-1", [key]));
+  const [now] = r2.objects.keys();
+  r2.objects.set(`voices/second/${key}`, r2.objects.get(now));
+  r2.objects.delete(now);
+  m.db.prepare("UPDATE res_media SET away_to = NULL").run();
+  const again = store(undefined, { db: m.db, sentAwayAs: (key) => `voices/second/${key}` });
+  const unbound = new kept.KeptVoices(again, null, "second");
+  // The first thing done, before any letting go or clearing: the reply is taken back.
+  again.remove(key);
+  assert.deepEqual(again.toClear(), [`voices/second/${key}`]);
+  assert.match(unbound.forgetProblem(), /KEPT_VOICES/);
+  await assert.rejects(unbound.forgetAll(), /KEPT_VOICES/);
+  const bound = new kept.KeptVoices(again, r2, "second");
+  await bound.clear();
+  assert.deepEqual([r2.objects.size, again.toClear(), bound.forgetProblem()], [0, [], null]);
+});
+
+await test("a delete in R2 that fails is never taken as done: the copy stays to clear, tried again, and holds the resident's delete", async () => {
+  const m = store();
+  const r2 = bucket({ failDeletes: 1 });
+  const voices = new kept.KeptVoices(m, r2, "second");
+  const key = putVoice(m, 100, 3);
+  await voices.keep(voiceOf("msg-1", [key]));
+  const where = m.awayTo(key);
+  // Let go: the audio comes back, but clearing its copy fails.
+  assert.deepEqual(await voices.unkeep("msg-1"), { ok: true });
+  assert.equal(m.get(key).bytes[0], 3, "the audio is back in SQLite");
+  assert.ok(r2.objects.has(where));
+  assert.deepEqual(m.toClear(), [where], "still to clear");
+  // Deleting the resident clears it first; a failure there stops the delete.
+  r2.failDeletes = 1;
+  await assert.rejects(new kept.KeptVoices(m, r2, "second").forgetAll(), /could not be cleared/);
+  assert.deepEqual(m.toClear(), [where]);
+  await voices.clear();
+  assert.deepEqual([r2.objects.has(where), m.toClear()], [false, []], "cleared the next time");
+  // A copy the bucket no longer has counts as cleared.
+  m.copying("voices/second/never-made");
+  await voices.clear();
+  assert.deepEqual(m.toClear(), []);
+});
+
+await test("a copy made but never pointed to (let go while it was written) is cleared, not left in R2", async () => {
+  const m = store();
+  const r2 = bucket();
+  const voices = new kept.KeptVoices(m, r2, "default");
+  const key = putVoice(m, 100);
+  m.keep(voiceOf("msg-1", [key]));
+  r2.holdPuts = true;
+  const sending = voices.keepNow(voiceOf("msg-1", [key]));
+  while (!r2.held.length) await new Promise((resolve) => setTimeout(resolve, 1));
+  assert.equal(m.toClear().length, 1, "written down before the copy is made");
+  m.unkeep("msg-1");
+  m.db.prepare("UPDATE res_media SET kept = 0").run();
+  r2.holdPuts = false;
+  r2.release();
+  await sending;
+  assert.deepEqual([r2.objects.size, m.toClear(), m.isAway(key)], [0, [], false]);
+  // And one that failed to be written leaves nothing to clear either.
+  const failing = new kept.KeptVoices(m, bucket({ failPut: true }), "default");
+  assert.equal(await failing.keep(voiceOf("msg-2", [putVoice(m, 100)])), true);
+  assert.deepEqual(m.toClear(), []);
+});
+
+await test("played while being let go: a voice whose copy is just gone from R2 is read from SQLite", async () => {
+  const m = store();
+  const r2 = bucket();
+  const voices = new kept.KeptVoices(m, r2, "default");
+  const key = putVoice(m, 100, 8);
+  await voices.keep(voiceOf("msg-1", [key]));
+  r2.holdGets = true;
+  const playing = voices.file(key);
+  while (!r2.held.length) await new Promise((resolve) => setTimeout(resolve, 1));
+  r2.holdGets = false;
+  await voices.unkeep("msg-1");
+  r2.release();
+  assert.equal((await playing).bytes[99], 8);
 });
 
 await test("letting go and keeping again on one isolate take turns: the last asked wins and the audio stays", async () => {

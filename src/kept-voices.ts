@@ -37,10 +37,7 @@ export class KeptVoices {
     private readonly media: MediaStore,
     private readonly bucket: KeptBucket | null,
     private readonly resident: string
-  ) {
-    // Sent away by an earlier version, under the name the file always had there then.
-    media.nameSentAway((key) => `${keptPrefix(resident)}${key}`);
-  }
+  ) {}
 
   /** Runs `work` in its turn, after everything asked before it. Inside, use keepNow and unkeepNow. */
   run<T>(work: () => Promise<T>): Promise<T> {
@@ -71,15 +68,34 @@ export class KeptVoices {
     const file = this.media.get(key);
     if (!file) return;
     const object = keptObjectKey(this.resident, key);
+    // Written down first, so a copy made and then lost track of (an error, an eviction) is still cleared later.
+    this.media.copying(object);
     try {
       await bucket.put(object, file.bytes, { httpMetadata: { contentType: file.type } });
     } catch (error) {
       // It stays in SQLite, kept all the same.
       console.error("kept voices: could not move a voice to R2", { error: String(error) });
+      await this.flush();
       return;
     }
-    // Let go, removed or sent already while it was being written: it stays as it is, and this copy goes.
-    if (!this.media.sendAway(key, object)) await bucket.delete(object).catch(() => {});
+    // Let go, removed or sent already while it was being written: it stays as it is, and this copy is cleared.
+    if (!this.media.sendAway(key, object)) await this.flush();
+  }
+
+  /**
+   * Clears the copies in the bucket no file points to (MediaStore.toClear). One is crossed off only once deleting it
+   * worked; one that failed stays, to be tried again (the next keep, letting go, cleared file, or forgetAll).
+   */
+  private async flush(): Promise<void> {
+    if (!this.bucket) return;
+    for (const object of this.media.toClear()) {
+      try {
+        await this.bucket.delete(object);
+        this.media.cleared(object);
+      } catch (error) {
+        console.error("kept voices: could not clear a voice from R2, will try again", { error: String(error) });
+      }
+    }
   }
 
   /**
@@ -107,8 +123,8 @@ export class KeptVoices {
     }
     this.media.unkeep(message);
     for (const key of lost) this.media.remove(key);
-    // Only the copies read back here: their names are never used again.
-    for (const { key, object } of away) if (!lost.includes(key)) await this.bucket!.delete(object).catch(() => {});
+    // The copies read back are to clear now (bringBack wrote them down); their names are never used again.
+    await this.flush();
     this.media.prune();
     return { ok: true };
   }
@@ -120,18 +136,14 @@ export class KeptVoices {
     if (here || !this.bucket || !away) return here;
     const about = this.media.about(key);
     const object = about && (await this.bucket.get(away));
-    return about && object ? { type: about.type, seconds: about.seconds, bytes: new Uint8Array(await object.arrayBuffer()) } : null;
+    if (about && object) return { type: about.type, seconds: about.seconds, bytes: new Uint8Array(await object.arrayBuffer()) };
+    // Let go meanwhile: back in SQLite, and its copy there cleared.
+    return this.media.get(key);
   }
 
-  /** The copies of voices removed while in the bucket (a reply taken back) leave it too, once it is bound. */
+  /** The copies in the bucket no file points to (a reply taken back, a clearing that failed) go, once it is bound. */
   clear(): Promise<void> {
-    return this.run(async () => {
-      if (!this.bucket) return;
-      for (const object of this.media.sentAwayAndGone()) {
-        await this.bucket.delete(object);
-        this.media.forgetSentAway(object);
-      }
-    });
+    return this.run(() => this.flush());
   }
 
   /**
@@ -152,13 +164,14 @@ export class KeptVoices {
       const problem = this.forgetProblem();
       if (problem) throw new Error(problem);
       if (!this.bucket) return;
+      await this.flush();
+      if (this.media.toClear().length) throw new Error("kept voices: some could not be cleared from R2");
       let cursor: string | undefined;
       do {
         const page = await this.bucket.list({ prefix: keptPrefix(this.resident), ...(cursor ? { cursor } : {}) });
         if (page.objects.length) await this.bucket.delete(page.objects.map((object) => object.key));
         cursor = page.truncated ? page.cursor : undefined;
       } while (cursor);
-      this.media.forgetSentAway();
     });
   }
 }

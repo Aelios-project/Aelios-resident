@@ -63,12 +63,14 @@ function newKey(): string {
 export class MediaStore {
   /**
    * `onFileRemoved`: a handed-over file is gone. `onAwayRemoved`: a file whose bytes were sent away (sendAway, to the
-   * R2 bucket for kept voices) is gone, and where they went is listed (sentAwayAndGone) until it is cleared there.
+   * R2 bucket for kept voices) is gone, and its copy there is now to clear (toClear). `sentAwayAs`: the name a file
+   * sent away by an earlier version went under, which wrote no name down.
    */
   constructor(
     private readonly sql: Sql,
     private readonly onFileRemoved?: (key: string) => void,
-    private readonly onAwayRemoved?: () => void
+    private readonly onAwayRemoved?: () => void,
+    sentAwayAs?: (key: string) => string
   ) {
     sql`CREATE TABLE IF NOT EXISTS res_media (key TEXT PRIMARY KEY, kind TEXT NOT NULL, type TEXT NOT NULL, size INTEGER NOT NULL,
       seconds REAL, at INTEGER NOT NULL)`;
@@ -85,8 +87,16 @@ export class MediaStore {
     if (!sql<{ name: string }>`PRAGMA table_info(res_media_kept)`.some(column => column.name === "let_go")) {
       sql`ALTER TABLE res_media_kept ADD COLUMN let_go INTEGER`;
     }
-    // Where the bytes of files removed while away went, until they are cleared there too (forgetSentAway).
+    // The copies elsewhere that no file points to (any more, or yet), to clear there (toClear, cleared). Every copy
+    // there is either a file's away_to or in here: written before a copy is made, taken out once a file points to it,
+    // put back when nothing does, and only taken out for good once deleting it there has worked.
     sql`CREATE TABLE IF NOT EXISTS res_media_gone (object TEXT PRIMARY KEY)`;
+    // Before anything can remove one of them, so its copy is never lost track of.
+    if (sentAwayAs) {
+      for (const { key } of sql<{ key: string }>`SELECT key FROM res_media WHERE away = 1 AND away_to IS NULL`) {
+        sql`UPDATE res_media SET away_to = ${sentAwayAs(key)} WHERE key = ${key}`;
+      }
+    }
     sql`CREATE TABLE IF NOT EXISTS res_media_pieces (key TEXT NOT NULL, n INTEGER NOT NULL, bytes BLOB NOT NULL, PRIMARY KEY (key, n))`;
     // The text made from a kept file (a PDF or Office document), kept as a file of its own: original key -> text key.
     sql`CREATE TABLE IF NOT EXISTS res_media_text (key TEXT PRIMARY KEY, text_key TEXT NOT NULL)`;
@@ -233,14 +243,20 @@ export class MediaStore {
     return row?.away ? row.away_to : null;
   }
 
+  /** A copy is about to be made at `object`: until a file points to it (sendAway), it is to clear. */
+  copying(object: string): void {
+    this.sql`INSERT OR IGNORE INTO res_media_gone (object) VALUES (${object})`;
+  }
+
   /**
-   * The bytes of a kept file, now also at `object`, leave SQLite; its row stays, with its type and length. Only while
-   * it is still kept and here: false otherwise (let go or sent already), and that copy is not used.
+   * The bytes of a kept file, now also at `object` (copying), leave SQLite; its row stays, with its type and length.
+   * Only while it is still kept and here: false otherwise (let go or sent already), and that copy stays to clear.
    */
   sendAway(key: string, object: string): boolean {
     if (!this.sql<{ key: string }>`UPDATE res_media SET away = 1, away_to = ${object}
       WHERE key = ${key} AND kept = 1 AND away = 0 RETURNING key`.length) return false;
     this.sql`DELETE FROM res_media_pieces WHERE key = ${key}`;
+    this.sql`DELETE FROM res_media_gone WHERE object = ${object}`;
     return true;
   }
 
@@ -253,29 +269,22 @@ export class MediaStore {
       this.sql`INSERT INTO res_media_pieces (key, n, bytes) VALUES (${key}, ${n}, ${buffer(bytes.subarray(at, at + PIECE_BYTES))})`;
     }
     this.sql`UPDATE res_media SET away = 0, away_to = NULL WHERE key = ${key}`;
+    this.sql`INSERT OR IGNORE INTO res_media_gone (object) VALUES (${object})`;
   }
 
-  /** Whether any bytes are elsewhere: of a file sent away (sendAway), or of one removed since and not cleared there. */
+  /** Whether anything is elsewhere: a file sent away (sendAway), or a copy still to clear (toClear). */
   anyAway(): boolean {
-    return this.sql<{ key: string }>`SELECT key FROM res_media WHERE away = 1 LIMIT 1`.length > 0 || this.sentAwayAndGone().length > 0;
+    return this.sql<{ key: string }>`SELECT key FROM res_media WHERE away = 1 LIMIT 1`.length > 0 || this.toClear().length > 0;
   }
 
-  /** Where the bytes of files removed while away are, still to be cleared there. */
-  sentAwayAndGone(): string[] {
+  /** The copies elsewhere no file points to, still to clear there. */
+  toClear(): string[] {
     return this.sql<{ object: string }>`SELECT object FROM res_media_gone`.map(row => row.object);
   }
 
-  /** Those bytes are cleared there now (or all of them, with no object given). */
-  forgetSentAway(object?: string): void {
-    if (object === undefined) this.sql`DELETE FROM res_media_gone`;
-    else this.sql`DELETE FROM res_media_gone WHERE object = ${object}`;
-  }
-
-  /** Files sent away before where they went was written down get the name they were sent under. */
-  nameSentAway(name: (key: string) => string): void {
-    for (const { key } of this.sql<{ key: string }>`SELECT key FROM res_media WHERE away = 1 AND away_to IS NULL`) {
-      this.sql`UPDATE res_media SET away_to = ${name(key)} WHERE key = ${key}`;
-    }
+  /** That copy is cleared there now: deleting it worked, or it was not there. */
+  cleared(object: string): void {
+    this.sql`DELETE FROM res_media_gone WHERE object = ${object}`;
   }
 
   /** The voice a reply was said in, if it was. */
