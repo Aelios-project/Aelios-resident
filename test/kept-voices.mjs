@@ -34,9 +34,13 @@ const store = (onAwayRemoved) => {
 const bucket = ({ failPut = false } = {}) => {
   const objects = new Map();
   const deleted = [];
+  // Deletes held back until let go: R2 requests can land in any order.
+  const held = [];
   return {
     objects,
     deleted,
+    held,
+    holdDeletes: false,
     async put(key, bytes, options) {
       if (failPut) throw new Error("R2 is down");
       objects.set(key, { bytes: new Uint8Array(bytes), type: options?.httpMetadata?.contentType });
@@ -46,6 +50,7 @@ const bucket = ({ failPut = false } = {}) => {
       return object ? { arrayBuffer: async () => object.bytes.buffer.slice(object.bytes.byteOffset, object.bytes.byteOffset + object.bytes.byteLength) } : null;
     },
     async delete(keys) {
+      if (this.holdDeletes) await new Promise((resolve) => held.push(resolve));
       for (const key of [keys].flat()) {
         deleted.push(key);
         objects.delete(key);
@@ -103,14 +108,16 @@ await test("a voice whose audio is already gone cannot be kept; one said in part
 
 await test("with a bucket: a kept voice moves there, plays from there, and comes back into SQLite when let go", async () => {
   const removed = [];
-  const m = store((key) => removed.push(key));
+  const m = store((key, object) => removed.push([key, object]));
   const r2 = bucket();
   const voices = new kept.KeptVoices(m, r2, "second");
   const key = putVoice(m, 3 * MB, 7);
   await voices.keep(voiceOf("msg-1", [key]));
   assert.equal(m.isAway(key), true);
   assert.equal(m.get(key), null, "its bytes left SQLite");
-  assert.equal(r2.objects.get(`voices/second/${key}`).type, "audio/wav");
+  const [object] = r2.objects.keys();
+  assert.match(object, new RegExp(`^voices/second/${key}-[0-9a-f]{8}$`));
+  assert.equal(r2.objects.get(object).type, "audio/wav");
   const file = await voices.file(key);
   assert.deepEqual([file.type, file.seconds, file.bytes.length, file.bytes[0]], ["audio/wav", 3, 3 * MB, 7]);
 
@@ -124,7 +131,8 @@ await test("with a bucket: a kept voice moves there, plays from there, and comes
   const other = putVoice(m, 100);
   await voices.keep(voiceOf("msg-2", [other]));
   m.remove(other);
-  assert.deepEqual(removed, [other]);
+  assert.deepEqual(removed.map(([key]) => key), [other]);
+  assert.match(removed[0][1], new RegExp(`^voices/second/${other}-`), "told where it went");
 });
 
 await test("with a bucket that fails, the voice stays kept in SQLite; without the bucket any more, letting go waits for it", async () => {
@@ -135,9 +143,75 @@ await test("with a bucket that fails, the voice stays kept in SQLite; without th
 
   const moved = putVoice(m, 100);
   await new kept.KeptVoices(m, bucket(), "default").keep(voiceOf("msg-2", [moved]));
-  const unbound = await new kept.KeptVoices(m, null, "default").unkeep("msg-2");
-  assert.match(unbound.error, /KEPT_VOICES/);
+  const unbound = new kept.KeptVoices(m, null, "default");
+  assert.match((await unbound.unkeep("msg-2")).error, /KEPT_VOICES/);
   assert.ok(m.kept("msg-2"), "still kept");
+
+  // Nor can the resident be deleted: its voice would be left in the bucket with nothing to find it by.
+  assert.match(unbound.forgetProblem(), /KEPT_VOICES/);
+  await assert.rejects(unbound.forgetAll(), /KEPT_VOICES/);
+  assert.equal(new kept.KeptVoices(m, bucket(), "default").forgetProblem(), null, "bound again, it can");
+  assert.equal(new kept.KeptVoices(store(), null, "default").forgetProblem(), null, "nothing in R2, nothing to leave");
+});
+
+await test("let go on one device and kept again on another: a late delete of the old copy never takes the new one", async () => {
+  const m = store();
+  const r2 = bucket();
+  // Two at once, each on its own: the order the bucket finishes in decides, as when two requests race.
+  const [one, other] = [new kept.KeptVoices(m, r2, "default"), new kept.KeptVoices(m, r2, "default")];
+  const key = putVoice(m, 100, 9);
+  await one.keep(voiceOf("msg-1", [key]));
+  const first = m.awayTo(key);
+
+  r2.holdDeletes = true;
+  const letGo = one.unkeep("msg-1");
+  while (!r2.held.length) await new Promise((resolve) => setTimeout(resolve, 1));
+  // Let go here (back in SQLite, its old copy's delete still on its way), and kept again there meanwhile.
+  r2.holdDeletes = false;
+  assert.equal(await other.keep(voiceOf("msg-1", [key])), true);
+  const second = m.awayTo(key);
+  assert.notEqual(second, first);
+  for (const resolve of r2.held) resolve();
+  await letGo;
+
+  assert.deepEqual([...r2.objects.keys()], [second], "only the old copy went");
+  assert.ok(m.kept("msg-1"), "kept");
+  assert.equal((await other.file(key)).bytes[99], 9, "and it still plays");
+});
+
+await test("letting go and keeping again on one isolate take turns: the last asked wins and the audio stays", async () => {
+  const m = store();
+  const r2 = bucket();
+  const voices = new kept.KeptVoices(m, r2, "default");
+  const key = putVoice(m, 100, 4);
+  await voices.keep(voiceOf("msg-1", [key]));
+  const [gone, back] = await Promise.all([voices.unkeep("msg-1"), voices.keep(voiceOf("msg-1", [key]))]);
+  assert.deepEqual([gone, back], [{ ok: true }, true]);
+  assert.ok(m.kept("msg-1"));
+  assert.equal(r2.objects.size, 1);
+  assert.equal((await voices.file(key)).bytes[0], 4);
+});
+
+await test("let go and kept again, a voice keeps the precious memory it went into, and is kept anew", async () => {
+  const m = store();
+  const voices = new kept.KeptVoices(m, null, "default");
+  const key = putVoice(m, 100);
+  await voices.keep(voiceOf("msg-1", [key]));
+  m.keptInMemory("msg-1", "p1");
+  const keptAt = m.kept("msg-1").keptAt;
+  await voices.unkeep("msg-1");
+  assert.equal(m.kept("msg-1"), null);
+  assert.deepEqual(m.keptVoices(), []);
+  assert.deepEqual([...m.keptAmong(["msg-1"])], []);
+  await new Promise((resolve) => setTimeout(resolve, 2));
+  await voices.keep(voiceOf("msg-1", [key]));
+  assert.equal(m.kept("msg-1").memory, "p1", "so it is not written into Aelios again");
+  assert.ok(m.kept("msg-1").keptAt > keptAt);
+  // Pruned once let go, its row goes with its audio.
+  await voices.unkeep("msg-1");
+  m.remove(key);
+  await voices.keep(voiceOf("msg-1", [key]));
+  assert.equal(m.kept("msg-1"), null);
 });
 
 await test("a deleted resident's kept voices leave the bucket, and only its own", async () => {

@@ -3068,6 +3068,12 @@ if (phase === "web") {
     assert.equal((await lines()).find((line) => line.id === its.id).kept, undefined);
     assert.deepEqual((await json("/web/voice/kept")).data.voices.map((voice) => voice.id), [hers.id]);
     assert.equal((await web(`/web/media?key=${its.voice.key}`, KEY)).status, 200, "let go, it plays until it is pruned like any other");
+
+    // Kept again after being let go, its words are already in Aelios: not written a second time.
+    assert.deepEqual((await json("/web/voice/keep", { id: its.id })).data, { kept: true, memory: true });
+    assert.equal((await precious()).length, before + 2, "kept again, it does not go into Aelios again");
+    assert.deepEqual((await json("/web/voice/kept")).data.voices.map((voice) => voice.id).sort(), [hers.id, its.id].sort());
+    assert.deepEqual((await json("/web/voice/keep", { id: its.id, on: false })).data, { kept: false });
   });
 
   await step("live speech starts while the web reply is still being written, replays, and is cancelled with its turn", async () => {

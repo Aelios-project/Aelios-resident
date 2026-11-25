@@ -63,22 +63,28 @@ function newKey(): string {
 export class MediaStore {
   /**
    * `onFileRemoved`: a handed-over file is gone. `onAwayRemoved`: a file whose bytes were sent away (sendAway, to the
-   * R2 bucket for kept voices) is gone, so they can go there too.
+   * R2 bucket for kept voices) is gone, so where they went (`object`) can go too.
    */
   constructor(
     private readonly sql: Sql,
     private readonly onFileRemoved?: (key: string) => void,
-    private readonly onAwayRemoved?: (key: string) => void
+    private readonly onAwayRemoved?: (key: string, object: string) => void
   ) {
     sql`CREATE TABLE IF NOT EXISTS res_media (key TEXT PRIMARY KEY, kind TEXT NOT NULL, type TEXT NOT NULL, size INTEGER NOT NULL,
       seconds REAL, at INTEGER NOT NULL)`;
-    // kept: a voice she kept, never pruned. away: its bytes are not in res_media_pieces but elsewhere (sendAway).
+    // kept: a voice she kept, never pruned. away: its bytes are not in res_media_pieces but elsewhere (sendAway), in
+    // away_to: a name new each time it goes, so a late delete of an earlier copy never reaches the one there now.
     const columns = sql<{ name: string }>`PRAGMA table_info(res_media)`.map(column => column.name);
     if (!columns.includes("kept")) sql`ALTER TABLE res_media ADD COLUMN kept INTEGER NOT NULL DEFAULT 0`;
     if (!columns.includes("away")) sql`ALTER TABLE res_media ADD COLUMN away INTEGER NOT NULL DEFAULT 0`;
-    // The voices she kept, by message (keys: a JSON array of res_media keys).
+    if (!columns.includes("away_to")) sql`ALTER TABLE res_media ADD COLUMN away_to TEXT`;
+    // The voices she kept, by message (keys: a JSON array of res_media keys). One let go keeps its row, marked let_go,
+    // so keeping it again finds the precious memory it already went into instead of making another.
     sql`CREATE TABLE IF NOT EXISTS res_media_kept (message TEXT PRIMARY KEY, role TEXT NOT NULL, text TEXT NOT NULL, keys TEXT NOT NULL,
       seconds REAL, said_at INTEGER, kept_at INTEGER NOT NULL, memory TEXT)`;
+    if (!sql<{ name: string }>`PRAGMA table_info(res_media_kept)`.some(column => column.name === "let_go")) {
+      sql`ALTER TABLE res_media_kept ADD COLUMN let_go INTEGER`;
+    }
     sql`CREATE TABLE IF NOT EXISTS res_media_pieces (key TEXT NOT NULL, n INTEGER NOT NULL, bytes BLOB NOT NULL, PRIMARY KEY (key, n))`;
     // The text made from a kept file (a PDF or Office document), kept as a file of its own: original key -> text key.
     sql`CREATE TABLE IF NOT EXISTS res_media_text (key TEXT PRIMARY KEY, text_key TEXT NOT NULL)`;
@@ -145,13 +151,14 @@ export class MediaStore {
     this.sql`DELETE FROM res_media_text WHERE key = ${key}`;
     if (text) this.remove(text);
     this.sql`DELETE FROM res_media_pieces WHERE key = ${key}`;
-    const [removed] = this.sql<{ kind: MediaKind; away: number }>`DELETE FROM res_media WHERE key = ${key} RETURNING kind, away`;
+    const [removed] = this.sql<{ kind: MediaKind; away: number; away_to: string | null }>`DELETE FROM res_media WHERE key = ${key}
+      RETURNING kind, away, away_to`;
     this.sql`DELETE FROM res_media_spoken WHERE key = ${key} OR EXISTS (
       SELECT 1 FROM json_each(res_media_spoken.parts) WHERE json_extract(value, '$.key') = ${key}
     )`;
     this.sql`DELETE FROM res_media_kept WHERE EXISTS (SELECT 1 FROM json_each(res_media_kept.keys) WHERE value = ${key})`;
     if (removed?.kind === "file") this.onFileRemoved?.(key);
-    if (removed?.away) this.onAwayRemoved?.(key);
+    if (removed?.away && removed.away_to) this.onAwayRemoved?.(key, removed.away_to);
   }
 
   // ---- voices she keeps: never pruned, listed on the web page's 语音收藏 ----
@@ -160,10 +167,12 @@ export class MediaStore {
   keep(voice: Omit<KeptVoice, "keptAt" | "memory">): boolean {
     if (!voice.keys.length || voice.keys.some(key => !this.kindOf(key))) return false;
     for (const key of voice.keys) this.sql`UPDATE res_media SET kept = 1 WHERE key = ${key}`;
-    const had = this.kept(voice.message);
-    this.sql`INSERT OR REPLACE INTO res_media_kept (message, role, text, keys, seconds, said_at, kept_at, memory)
+    // Kept before: still kept, it keeps when; let go, it is kept anew. Its precious memory stays either way.
+    const [had] = this.sql<KeptRow & { let_go: number | null }>`SELECT * FROM res_media_kept WHERE message = ${voice.message}`;
+    const keptAt = had && had.let_go === null ? had.kept_at : Date.now();
+    this.sql`INSERT OR REPLACE INTO res_media_kept (message, role, text, keys, seconds, said_at, kept_at, memory, let_go)
       VALUES (${voice.message}, ${voice.role}, ${voice.text}, ${JSON.stringify(voice.keys)}, ${voice.seconds}, ${voice.at},
-        ${had?.keptAt ?? Date.now()}, ${had?.memory ?? null})`;
+        ${keptAt}, ${had?.memory ?? null}, NULL)`;
     return true;
   }
 
@@ -176,25 +185,26 @@ export class MediaStore {
   unkeep(message: string): KeptVoice | null {
     const voice = this.kept(message);
     if (!voice) return null;
-    this.sql`DELETE FROM res_media_kept WHERE message = ${message}`;
+    this.sql`UPDATE res_media_kept SET let_go = ${Date.now()} WHERE message = ${message}`;
     for (const key of voice.keys) this.sql`UPDATE res_media SET kept = 0 WHERE key = ${key}`;
     return voice;
   }
 
   kept(message: string): KeptVoice | null {
-    const [row] = this.sql<KeptRow>`SELECT * FROM res_media_kept WHERE message = ${message}`;
+    const [row] = this.sql<KeptRow>`SELECT * FROM res_media_kept WHERE message = ${message} AND let_go IS NULL`;
     return row ? keptOf(row) : null;
   }
 
   /** Every kept voice, the latest said first. */
   keptVoices(): KeptVoice[] {
-    return this.sql<KeptRow>`SELECT * FROM res_media_kept ORDER BY COALESCE(said_at, kept_at) DESC`.map(keptOf);
+    return this.sql<KeptRow>`SELECT * FROM res_media_kept WHERE let_go IS NULL
+      ORDER BY COALESCE(said_at, kept_at) DESC`.map(keptOf);
   }
 
   /** Which of these messages have a kept voice. */
   keptAmong(messages: readonly string[]): Set<string> {
     const wanted = new Set(messages);
-    return new Set(this.sql<{ message: string }>`SELECT message FROM res_media_kept`.map(row => row.message).filter(id => wanted.has(id)));
+    return new Set(this.sql<{ message: string }>`SELECT message FROM res_media_kept WHERE let_go IS NULL`.map(row => row.message).filter(id => wanted.has(id)));
   }
 
   /** Whether a file belongs to a kept voice. */
@@ -209,24 +219,40 @@ export class MediaStore {
 
   /** Whether a file's bytes were sent away (sendAway). */
   isAway(key: string): boolean {
-    return this.sql<{ away: number }>`SELECT away FROM res_media WHERE key = ${key}`[0]?.away === 1;
+    return this.awayTo(key) !== null;
   }
 
-  /** The bytes of a file now kept elsewhere leave SQLite; its row stays, with its type and length. */
-  sendAway(key: string): void {
-    if (!this.sql<{ key: string }>`UPDATE res_media SET away = 1 WHERE key = ${key} RETURNING key`.length) return;
+  /** Where a file's bytes were sent (sendAway), or null while they are here. */
+  awayTo(key: string): string | null {
+    const [row] = this.sql<{ away: number; away_to: string | null }>`SELECT away, away_to FROM res_media WHERE key = ${key}`;
+    return row?.away ? row.away_to : null;
+  }
+
+  /**
+   * The bytes of a kept file, now also at `object`, leave SQLite; its row stays, with its type and length. Only while
+   * it is still kept and here: false otherwise (let go or sent already), and that copy is not used.
+   */
+  sendAway(key: string, object: string): boolean {
+    if (!this.sql<{ key: string }>`UPDATE res_media SET away = 1, away_to = ${object}
+      WHERE key = ${key} AND kept = 1 AND away = 0 RETURNING key`.length) return false;
     this.sql`DELETE FROM res_media_pieces WHERE key = ${key}`;
+    return true;
   }
 
-  /** The bytes of a file sent away, back in SQLite. */
-  bringBack(key: string, bytes: Uint8Array): void {
-    const [row] = this.sql<{ size: number; away: number }>`SELECT size, away FROM res_media WHERE key = ${key}`;
-    if (!row?.away || bytes.length !== row.size) return;
+  /** The bytes of a file sent away to `object`, back in SQLite. Nothing changes when it is no longer there. */
+  bringBack(key: string, object: string, bytes: Uint8Array): void {
+    const [row] = this.sql<{ size: number; away: number; away_to: string | null }>`SELECT size, away, away_to FROM res_media WHERE key = ${key}`;
+    if (!row?.away || row.away_to !== object || bytes.length !== row.size) return;
     this.sql`DELETE FROM res_media_pieces WHERE key = ${key}`;
     for (let at = 0, n = 0; at < bytes.length; at += PIECE_BYTES, n += 1) {
       this.sql`INSERT INTO res_media_pieces (key, n, bytes) VALUES (${key}, ${n}, ${buffer(bytes.subarray(at, at + PIECE_BYTES))})`;
     }
-    this.sql`UPDATE res_media SET away = 0 WHERE key = ${key}`;
+    this.sql`UPDATE res_media SET away = 0, away_to = NULL WHERE key = ${key}`;
+  }
+
+  /** Whether any file's bytes are sent away (sendAway). */
+  anyAway(): boolean {
+    return this.sql<{ key: string }>`SELECT key FROM res_media WHERE away = 1 LIMIT 1`.length > 0;
   }
 
   /** The voice a reply was said in, if it was. */

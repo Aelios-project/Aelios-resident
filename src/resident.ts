@@ -39,7 +39,7 @@ import { webSearchTool } from "agents/websearch/ai-sdk";
 import { asSchema, generateText, tool, type JSONSchema7, type ModelMessage, type ToolSet, type UIMessage } from "ai";
 import { z } from "zod";
 import { aeliosConfig, fetchBoot, ingest, keepMoment, memoryTools, pin, recall, type AeliosConfig } from "./aelios";
-import { KeptVoices, keptObjectKey } from "./kept-voices";
+import { KeptVoices } from "./kept-voices";
 import { quietAfterTools } from "./after-tools";
 import { claudeCodeModel, isClaudeCode, type Segment } from "./claude-code";
 import { isKiro, kiroModel } from "./kiro-box";
@@ -4277,16 +4277,22 @@ export class Resident extends Think<Env> {
     this.#mediaStore ??= new MediaStore(
       this.sqlShownOnWeb(),
       (key) => this.readingNotes().remove({ key }),
-      (key) => {
+      (_key, object) => {
         const bucket = this.env.KEPT_VOICES;
-        if (bucket) this.ctx.waitUntil(bucket.delete(keptObjectKey(this.residentId, key)).catch(() => {}));
+        if (bucket) this.ctx.waitUntil(bucket.delete(object).catch(() => {}));
       }
     );
     return this.#mediaStore;
   }
 
+  // One for the isolate: keeping and letting go take turns in it.
+  #keptVoices?: KeptVoices;
+  /** The precious memory a kept voice is going into now, by message, so two keeps at once write it once. */
+  #keepingMoments = new Map<string, Promise<string | null>>();
+
   private keptVoices(): KeptVoices {
-    return new KeptVoices(this.media(), this.env.KEPT_VOICES ?? null, this.residentId);
+    this.#keptVoices ??= new KeptVoices(this.media(), this.env.KEPT_VOICES ?? null, this.residentId);
+    return this.#keptVoices;
   }
 
   private madeFiles(): MadeFiles {
@@ -4464,12 +4470,20 @@ export class Resident extends Think<Env> {
     if (voice.memory !== null) return { kept: true, memory: true };
     const memory = aeliosConfig(this.cfg);
     if (!memory) return { kept: true, memory: false };
-    const who = voice.role === "assistant" ? this.cfg.RESIDENT_NAME?.trim() || DEFAULT_NAME : "我";
-    const said = voice.text || "（没听清）";
-    const moment = await keepMoment(memory, `${who}的语音：「${said}」（语音收藏，resident 音频 ${voice.keys.join(",")}）`, AbortSignal.timeout(10_000));
-    if (moment === null) return { kept: true, memory: false };
-    media.keptInMemory(id, moment);
-    return { kept: true, memory: true };
+    let writing = this.#keepingMoments.get(id);
+    if (!writing) {
+      const who = voice.role === "assistant" ? this.cfg.RESIDENT_NAME?.trim() || DEFAULT_NAME : "我";
+      const said = voice.text || "（没听清）";
+      writing = keepMoment(memory, `${who}的语音：「${said}」（语音收藏，resident 音频 ${voice.keys.join(",")}）`, AbortSignal.timeout(10_000))
+        .then((moment) => {
+          // Let go meanwhile, its row stays (let_go), so keeping it again still finds this memory.
+          if (moment !== null) media.keptInMemory(id, moment);
+          return moment;
+        })
+        .finally(() => this.#keepingMoments.delete(id));
+      this.#keepingMoments.set(id, writing);
+    }
+    return { kept: true, memory: (await writing) !== null };
   }
 
   /** The kept voices, the latest said first, for the web page's 语音收藏. */
@@ -5229,6 +5243,9 @@ export class Resident extends Think<Env> {
     const row = this.residentRows().find((row) => row.id === id);
     if (!row) return { error: "没有这个住户", status: 404 };
     if (!row.gone) {
+      // Kept voices of it in an R2 bucket no longer bound would be left there, out of reach: not until it is bound.
+      const problem = await (await getAgentByName(this.env.RESIDENT, id)).residentForgetProblem();
+      if (problem) return { error: problem, status: 409 };
       // The next try is set before anything else, so a wipe cut off at any point (a deploy, an eviction) still ends.
       await this.schedule(RESIDENT_WIPE_RETRY_SECONDS, "residentWipeAgain", { id, wait: RESIDENT_WIPE_RETRY_SECONDS });
       this.sql`UPDATE res_residents SET gone = ${Date.now()} WHERE id = ${id}`;
@@ -5288,6 +5305,11 @@ export class Resident extends Think<Env> {
     // Best effort: off the list, its webhook address answers 404 anyway.
     if (config.token) await deleteWebhook(config);
     await this.ctx.storage.put(FORGETTING, true);
+  }
+
+  /** Why this resident cannot be deleted yet, if it cannot (kept-voices.ts forgetProblem). */
+  async residentForgetProblem(): Promise<string | null> {
+    return this.keptVoices().forgetProblem();
   }
 
   /** Everything it keeps goes (conversation, settings, stickers, alarms, kept voices in R2). Ends this resident's isolate. */

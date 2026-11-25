@@ -1799,3 +1799,28 @@ wide.showChat();
 assert.equal(profiled, true, 'and from the chat it shows who it is');
 delete context.matchMedia;
 console.log('PASS the computer layout: a line under each name, the sidebar folds away and back (a drawer on a phone), the resident\'s card goes to its chat');
+
+// 语音收藏: the list is the open resident's own, never one left from another resident.
+const keptPage = vm.runInContext('testPage()', context);
+keptPage.authed = true;
+keptPage.resident = 'default';
+keptPage.notify = () => {};
+keptPage.check = async () => {};
+keptPage.clearVoicePlayback = () => {};
+keptPage.api = async () => ({ voices: [{ id: 'm1', role: 'user', text: '默认住户的话', at: 1, keptAt: 1, voice: { key: 'k1', seconds: 2 } }] });
+await keptPage.openKept();
+assert.deepEqual(keptPage.keptVoices.items.map((item) => item.text), ['默认住户的话']);
+await keptPage.switchResident('b');
+assert.deepEqual([keptPage.keptVoices.items.length, keptPage.keptVoices.loaded], [0, false], 'switching resident empties the list');
+keptPage.keptVoices.items = [{ id: 'm1', text: '默认住户的话' }];
+keptPage.api = async () => { throw new Error('网络断了'); };
+await keptPage.openKept();
+assert.equal(keptPage.keptVoices.items.length, 0, 'a list that fails to load shows nothing, not what was there before');
+let keptAnswer;
+keptPage.api = () => new Promise((resolve) => { keptAnswer = resolve; });
+const opening = keptPage.openKept();
+await keptPage.switchResident('c');
+keptAnswer({ voices: [{ id: 'm2', role: 'user', text: 'b 的话' }] });
+await opening;
+assert.equal(keptPage.keptVoices.items.length, 0, 'a late answer for the last resident is not shown under this one');
+console.log('PASS 语音收藏 lists only the open resident\'s voices: emptied when switching, on a failed load, and for a late answer');

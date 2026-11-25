@@ -718,6 +718,8 @@ function resident() {
       this.model = { model: '', removed: '', at: null, fallback: '', recent: [], lastUsage: null, memoryOff: false };
       this.aeliosModels = { loaded: false, items: [], curated: false, error: '' };
       this.usage = { loaded: false, busy: false, totals: null, rows: [], more: false, keepDays: 90 };
+      this.keptVoices = { loaded: false, busy: false, items: [] };
+      this.keeping = '';
       this.config = { fields: [], voice: { hears: null, gap: 'off', keyFrom: null }, telegram: { from: null, bot: null, here: false, error: null, lastError: null },
         wecom: { gap: 'off', allowed: [], relay: null, error: null, refused: null } };
       this.configSection = '';
@@ -2252,12 +2254,15 @@ function resident() {
     },
     async openKept() {
       this.view = 'kept';
-      this.keptVoices.busy = true;
+      // Only this resident's: what was listed before (maybe another resident's) goes first.
+      var resident = this.resident;
+      this.keptVoices = { loaded: false, busy: true, items: [] };
       try {
         var data = await this.api('/web/voice/kept');
-        this.keptVoices = { loaded: true, busy: false, items: data.voices };
+        if (this.resident === resident) this.keptVoices = { loaded: true, busy: false, items: data.voices };
       } catch (error) {
-        this.keptVoices.busy = false;
+        if (this.resident !== resident) return;
+        this.keptVoices = { loaded: false, busy: false, items: [] };
         this.notify(error.message);
       }
     },
