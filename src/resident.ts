@@ -38,7 +38,8 @@ import { getAgentByName } from "agents";
 import { webSearchTool } from "agents/websearch/ai-sdk";
 import { asSchema, generateText, tool, type JSONSchema7, type ModelMessage, type ToolSet, type UIMessage } from "ai";
 import { z } from "zod";
-import { aeliosConfig, fetchBoot, ingest, memoryTools, pin, recall, type AeliosConfig } from "./aelios";
+import { aeliosConfig, fetchBoot, ingest, keepMoment, memoryTools, pin, recall, type AeliosConfig } from "./aelios";
+import { KeptVoices, keptObjectKey } from "./kept-voices";
 import { quietAfterTools } from "./after-tools";
 import { claudeCodeModel, isClaudeCode, type Segment } from "./claude-code";
 import { isKiro, kiroModel } from "./kiro-box";
@@ -335,6 +336,8 @@ export type WebLine = {
   tasks?: TaskCard[];
   /** Files this reply handed over (make_file), each read from /web/file by its key. */
   files?: MadeFile[];
+  /** Its voice is kept (语音收藏, kept-voices.ts). */
+  kept?: true;
   pending?: boolean;
 };
 
@@ -3930,6 +3933,7 @@ export class Resident extends Think<Env> {
     const replies = lines.filter((line) => line.role === "assistant" && line.kind === "chat").map((line) => line.id);
     const media = this.media();
     const spoken = media.spokenOf(replies);
+    const kept = media.keptAmong(lines.filter((line) => line.voice?.key).map((line) => line.id).concat([...spoken.keys()]));
     const files = this.madeFiles().ofReplies(replies);
     const cards = new Map(this.taskCards([...new Set([...taskIds.values()].flat())])?.map((card) => [card.id, card]));
     const decorated = lines.map((line) => {
@@ -3937,8 +3941,10 @@ export class Resident extends Think<Env> {
       const liveVoice = voice ? undefined : this.#finishingVoices.get(line.id)?.live();
       const made = files.get(line.id);
       const tasks = taskIds.get(line.id)?.map((id) => cards.get(id)).filter((card) => card !== undefined);
-      if (!voice && !liveVoice && !made && !tasks?.length) return line;
-      return { ...line, ...(voice ? { voice } : {}), ...(liveVoice ? { liveVoice } : {}), ...(made ? { files: made } : {}), ...(tasks?.length ? { tasks } : {}) };
+      const isKept = kept.has(line.id);
+      if (!voice && !liveVoice && !made && !tasks?.length && !isKept) return line;
+      return { ...line, ...(voice ? { voice } : {}), ...(liveVoice ? { liveVoice } : {}), ...(made ? { files: made } : {}), ...(tasks?.length ? { tasks } : {}),
+        ...(isKept ? { kept: true as const } : {}) };
     });
     return { lines: decorated, notices: this.notices() };
   }
@@ -4268,8 +4274,19 @@ export class Resident extends Think<Env> {
   #finishingVoices = new Map<string, ReplyVoice>();
 
   private media(): MediaStore {
-    this.#mediaStore ??= new MediaStore(this.sqlShownOnWeb(), (key) => this.readingNotes().remove({ key }));
+    this.#mediaStore ??= new MediaStore(
+      this.sqlShownOnWeb(),
+      (key) => this.readingNotes().remove({ key }),
+      (key) => {
+        const bucket = this.env.KEPT_VOICES;
+        if (bucket) this.ctx.waitUntil(bucket.delete(keptObjectKey(this.residentId, key)).catch(() => {}));
+      }
+    );
     return this.#mediaStore;
+  }
+
+  private keptVoices(): KeptVoices {
+    return new KeptVoices(this.media(), this.env.KEPT_VOICES ?? null, this.residentId);
   }
 
   private madeFiles(): MadeFiles {
@@ -4360,18 +4377,20 @@ export class Resident extends Think<Env> {
   }
 
   /** A voice recording or read-out kept for the web page. The avatar is public and goes by /avatar/ instead. */
-  webMedia(key: string, part = false): MediaFile | null {
+  async webMedia(key: string, part = false): Promise<MediaFile | null> {
     const media = this.media();
     const kind = media.kindOf(key);
     if (kind !== "voice" && kind !== "spoken") return null;
     const clips = kind === "spoken" && !part ? media.spokenParts(key) : null;
-    if (!clips) return media.get(key);
+    // A kept voice may be in the R2 bucket rather than here.
+    const kept = this.keptVoices();
+    if (!clips) return kept.file(key);
 
     // Desktop and older web pages expect this key to fetch the complete message as one MP3.
     const bytes: Uint8Array[] = [];
     let seconds = 0;
     for (const clip of clips) {
-      const file = media.get(clip.key);
+      const file = await kept.file(clip.key);
       if (!file) return null;
       bytes.push(file.bytes);
       seconds += clip.seconds ?? 0;
@@ -4406,6 +4425,65 @@ export class Resident extends Think<Env> {
       console.error("voice: could not read a message out", { error: reason });
       return { error: `没念出来：${reason}` };
     }
+  }
+
+  // ---- 语音收藏: voice messages she keeps (kept-voices.ts) ----
+
+  /**
+   * Keeps the voice of a message, hers or its reply (a call's too), or with `on` false lets it go. Kept, it is
+   * never pruned, and what was said goes into Aelios as a precious memory, with the audio's key to find it by.
+   * The voice is kept even when Aelios cannot be reached: `memory` says whether it went in.
+   */
+  async webKeepVoice(id: string, on: boolean): Promise<{ kept: boolean; memory?: boolean } | { error: string }> {
+    const kept = this.keptVoices();
+    if (!on) {
+      const done = await kept.unkeep(id);
+      return "error" in done ? done : { kept: false };
+    }
+    const media = this.media();
+    const had = media.kept(id);
+    if (!had) {
+      const message = await this.session.getMessage(id).catch(() => null);
+      if (!message || (message.role !== "user" && message.role !== "assistant")) return { error: "找不到这条消息了" };
+      let voice: { keys: string[]; seconds: number | null; text: string } | null = null;
+      if (message.role === "assistant") {
+        const spoken = media.spokenFor(id);
+        if (!spoken && this.#finishingVoices.has(id)) return { error: "语音还在生成，等它说完再收藏" };
+        if (spoken) voice = { keys: spoken.parts ?? [spoken.key], seconds: spoken.seconds, text: withoutStickerMarks(textOf(message)).trim() };
+      } else {
+        const own = message.metadata as WebSaidMeta | undefined;
+        const text = withoutFiles(message).replace(STAMP_PREFIX, "").replace(QUOTE_MARK, "").replace(VOICE_MARK, "").trim();
+        if (own?.voice?.key && media.kindOf(own.voice.key) === "voice") voice = { keys: [own.voice.key], seconds: own.voice.seconds, text };
+      }
+      if (!voice) return { error: "这条没有能收藏的语音" };
+      const at = (message.metadata as { at?: number } | undefined)?.at ?? null;
+      if (!(await kept.keep({ message: id, role: message.role, at, ...voice }))) return { error: "这段语音已经被清掉了，收藏不了" };
+    }
+    const voice = media.kept(id);
+    if (!voice) return { error: "这段语音已经被清掉了，收藏不了" };
+    if (voice.memory !== null) return { kept: true, memory: true };
+    const memory = aeliosConfig(this.cfg);
+    if (!memory) return { kept: true, memory: false };
+    const who = voice.role === "assistant" ? this.cfg.RESIDENT_NAME?.trim() || DEFAULT_NAME : "我";
+    const said = voice.text || "（没听清）";
+    const moment = await keepMoment(memory, `${who}的语音：「${said}」（语音收藏，resident 音频 ${voice.keys.join(",")}）`, AbortSignal.timeout(10_000));
+    if (moment === null) return { kept: true, memory: false };
+    media.keptInMemory(id, moment);
+    return { kept: true, memory: true };
+  }
+
+  /** The kept voices, the latest said first, for the web page's 语音收藏. */
+  webKeptVoices(): { voices: { id: string; role: "user" | "assistant"; text: string; at: number | null; keptAt: number; voice: VoicePlayback }[] } {
+    return {
+      voices: this.media().keptVoices().map((voice) => ({
+        id: voice.message,
+        role: voice.role,
+        text: voice.text,
+        at: voice.at,
+        keptAt: voice.keptAt,
+        voice: { key: voice.keys[0], seconds: voice.seconds, ...(voice.keys.length > 1 ? { parts: voice.keys } : {}) }
+      }))
+    };
   }
 
   /** A voice it made, kept for the web page to play: its key, or null when it could not be kept. */
@@ -5212,9 +5290,11 @@ export class Resident extends Think<Env> {
     await this.ctx.storage.put(FORGETTING, true);
   }
 
-  /** Everything it keeps goes (conversation, settings, stickers, alarms). Ends this resident's isolate. */
+  /** Everything it keeps goes (conversation, settings, stickers, alarms, kept voices in R2). Ends this resident's isolate. */
   async residentForget(): Promise<void> {
     if (this.residentId === DEFAULT_RESIDENT) throw new Error("the default resident is never deleted");
+    // Before the SQLite that lists them goes; if this fails, the wipe is tried again.
+    await this.keptVoices().forgetAll();
     await this.destroy();
   }
 

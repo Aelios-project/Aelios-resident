@@ -395,6 +395,9 @@ function resident() {
     avatarBusy: false,
 
     usage: { loaded: false, busy: false, totals: null, rows: [], more: false, keepDays: 90 },
+    // 语音收藏: the voice messages she kept; `keeping` is the message whose star was just pressed.
+    keptVoices: { loaded: false, busy: false, items: [] },
+    keeping: '',
     config: { fields: [], voice: { hears: null, gap: 'off', keyFrom: null }, telegram: { from: null, bot: null, here: false, error: null, lastError: null },
       wecom: { gap: 'off', allowed: [], relay: null, error: null, refused: null } },
     configSection: '',
@@ -2002,7 +2005,7 @@ function resident() {
       if (this.view === 'config') return this.configBack();
       if (this.view === 'thread') return this.openThreads();
       if (this.view === 'persona') return this.closeSettings();
-      if (this.view === 'usage') { this.view = 'profile'; return; }
+      if (this.view === 'usage' || this.view === 'kept') { this.view = 'profile'; return; }
       if (this.view === 'file') this.closeFile();
       this.view = 'chat';
       this.scrollSoon(true);
@@ -2010,7 +2013,7 @@ function resident() {
     backText() {
       if (this.view === 'config' && this.configSection) return '回到设置';
       if (this.view === 'thread') return '回到线程';
-      if (this.view === 'persona' || this.view === 'usage') return '回去';
+      if (this.view === 'persona' || this.view === 'usage' || this.view === 'kept') return '回去';
       return '回到聊天';
     },
     async openProfile() {
@@ -2223,6 +2226,73 @@ function resident() {
         this.notify(error.message);
       } finally {
         this.threadBusy = false;
+      }
+    },
+
+    // ---- 语音收藏: voice messages she keeps, hers or its (a call's too); never cleared out to make room ----
+    // A voice that is all there: not one still being said.
+    keepable(line) {
+      return Boolean(line && line.voice && line.voice.key && !line.voice.live && !line.pending);
+    },
+    async toggleKept(line) {
+      if (!this.keepable(line) || this.keeping) return;
+      var on = !line.kept;
+      this.keeping = line.id;
+      try {
+        var result = await this.api('/web/voice/keep', { method: 'POST', body: { id: line.id, on: on } });
+        line.kept = on || undefined;
+        this.keptVoices.loaded = false;
+        this.notify(on ? (result.memory ? '收藏好了，说的话也记进了 Aelios' : '收藏好了') : '取消收藏了');
+        this.refresh().catch(function () {});
+      } catch (error) {
+        this.notify(error.message);
+      } finally {
+        this.keeping = '';
+      }
+    },
+    async openKept() {
+      this.view = 'kept';
+      this.keptVoices.busy = true;
+      try {
+        var data = await this.api('/web/voice/kept');
+        this.keptVoices = { loaded: true, busy: false, items: data.voices };
+      } catch (error) {
+        this.keptVoices.busy = false;
+        this.notify(error.message);
+      }
+    },
+    async unkeepVoice(item) {
+      if (this.keeping || !confirm('取消收藏这段语音？之后它会和别的语音一样，存满了会被清掉。')) return;
+      this.keeping = item.id;
+      try {
+        await this.api('/web/voice/keep', { method: 'POST', body: { id: item.id, on: false } });
+        this.keptVoices.items = this.keptVoices.items.filter(function (other) { return other.id !== item.id; });
+        var line = this.lines.find(function (line) { return line.id === item.id; });
+        if (line) line.kept = undefined;
+        this.refresh().catch(function () {});
+      } catch (error) {
+        this.notify(error.message);
+      } finally {
+        this.keeping = '';
+      }
+    },
+    async downloadVoice(item) {
+      try {
+        var blob = await this.api('/web/media?key=' + encodeURIComponent(item.voice.key) + '&download=1', { blob: true });
+        var ext = { 'audio/mpeg': 'mp3', 'audio/wav': 'wav', 'audio/ogg': 'ogg', 'audio/webm': 'webm', 'audio/mp4': 'm4a', 'audio/amr': 'amr' }[blob.type] || 'bin';
+        var url = URL.createObjectURL(blob);
+        var link = document.createElement('a');
+        link.href = url;
+        var d = new Date(item.at || item.keptAt);
+        var pad = function (n) { return String(n).padStart(2, '0'); };
+        var when = d.getFullYear() + pad(d.getMonth() + 1) + pad(d.getDate()) + '-' + pad(d.getHours()) + pad(d.getMinutes());
+        link.download = ((item.role === 'assistant' ? this.identity.name : '我') + '-' + when).replace(/[\\/:*?"<>|\s]+/g, '-') + '.' + ext;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(function () { URL.revokeObjectURL(url); }, 10000);
+      } catch (error) {
+        this.notify(error.message);
       }
     },
 

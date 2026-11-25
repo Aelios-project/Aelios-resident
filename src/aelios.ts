@@ -202,3 +202,22 @@ export async function pin(config: AeliosConfig, content: string): Promise<boolea
   });
   return response.ok;
 }
+
+/**
+ * Keep a moment as a precious memory, where keep_moment keeps one: never faded or merged. Its id in Aelios, or null
+ * when Aelios could not be reached or said no.
+ */
+export async function keepMoment(config: AeliosConfig, content: string, signal?: AbortSignal): Promise<string | null> {
+  try {
+    const response = await aelios(config, "/v1/precious", {
+      method: "POST",
+      body: JSON.stringify({ namespace: config.namespace, content, source: "human" }),
+      signal
+    });
+    if (!response.ok) return null;
+    const body = (await response.json().catch(() => null)) as { data?: { id?: unknown } } | null;
+    return typeof body?.data?.id === "string" && body.data.id ? body.data.id : "";
+  } catch {
+    return null;
+  }
+}
