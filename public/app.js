@@ -306,6 +306,8 @@ function resident() {
   var playback = null;
   // The version of the conversation the page has (GET /web/messages?since=).
   var seenRev = '';
+  // Each ask for the kept voices (openKept), so only the latest one's answer is shown.
+  var keptAsk = 0;
   var picLoading = {};
   // The Android app's notifications (Capacitor): one sign-up per installation, whichever resident is open.
   var nativeListening = false;
@@ -719,6 +721,7 @@ function resident() {
       this.aeliosModels = { loaded: false, items: [], curated: false, error: '' };
       this.usage = { loaded: false, busy: false, totals: null, rows: [], more: false, keepDays: 90 };
       this.keptVoices = { loaded: false, busy: false, items: [] };
+      keptAsk += 1;
       this.keeping = '';
       this.config = { fields: [], voice: { hears: null, gap: 'off', keyFrom: null }, telegram: { from: null, bot: null, here: false, error: null, lastError: null },
         wecom: { gap: 'off', allowed: [], relay: null, error: null, refused: null } };
@@ -2254,14 +2257,15 @@ function resident() {
     },
     async openKept() {
       this.view = 'kept';
-      // Only this resident's: what was listed before (maybe another resident's) goes first.
-      var resident = this.resident;
+      // Only the answer to the latest ask counts: a switch of resident (even back to this one) or a newer ask
+      // makes an older answer, or its failure, nothing. What was listed before goes first.
+      var ask = ++keptAsk;
       this.keptVoices = { loaded: false, busy: true, items: [] };
       try {
         var data = await this.api('/web/voice/kept');
-        if (this.resident === resident) this.keptVoices = { loaded: true, busy: false, items: data.voices };
+        if (ask === keptAsk) this.keptVoices = { loaded: true, busy: false, items: data.voices };
       } catch (error) {
-        if (this.resident !== resident) return;
+        if (ask !== keptAsk) return;
         this.keptVoices = { loaded: false, busy: false, items: [] };
         this.notify(error.message);
       }

@@ -3044,7 +3044,13 @@ if (phase === "web") {
     const its = all.findLast((line) => line.role === "assistant" && line.voice?.key);
     const precious = async () => (await log()).filter((e) => e.kind === "aelios.precious");
     const before = (await precious()).length;
+    const looked = async () => (await log()).filter((e) => e.kind === "aelios.precious.list").length;
+    // Saved in Aelios but its answer lost: kept, and the next keep finds it there instead of saving it again.
+    await fetch(`${MOCK}/__faults`, { method: "POST", body: JSON.stringify({ preciousLost: 1 }), headers: { "content-type": "application/json" } });
+    assert.deepEqual((await json("/web/voice/keep", { id: hers.id })).data, { kept: true, memory: false });
+    assert.equal(await looked(), 0);
     for (const line of [hers, its]) assert.deepEqual((await json("/web/voice/keep", { id: line.id })).data, { kept: true, memory: true });
+    assert.equal(await looked(), 1, "looked once, for the one whose answer was lost");
     const [mine, reply] = (await precious()).slice(before);
     assert.match(mine.body.content, new RegExp(`^我的语音：「${hers.text}」（语音收藏，resident 音频 ${hers.voice.key}）$`));
     assert.ok(reply.body.content.includes(its.voice.key) && reply.body.content.includes(its.text), reply.body.content);

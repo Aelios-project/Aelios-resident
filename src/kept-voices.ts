@@ -5,6 +5,9 @@
 
 import type { KeptVoice, MediaFile, MediaStore } from "./media-store";
 
+/** A kept voice's memory while a write of it to Aelios has had no answer: it may have gone in (look before writing). */
+export const MEMORY_UNSURE = "?";
+
 /** The part of an R2 bucket used here. */
 export type KeptBucket = Pick<R2Bucket, "put" | "get" | "delete" | "list">;
 
@@ -22,28 +25,45 @@ export function keptPrefix(resident: string): string {
 }
 
 export class KeptVoices {
-  /** Keeping and letting go wait for each other, so two devices at once end the way the last one asked. */
+  /**
+   * Keeping, letting go, clearing and forgetting take turns (run), so two devices at once end the way the last one
+   * asked, and nothing is still being written to the bucket while the resident's files there are deleted.
+   */
   #turn: Promise<unknown> = Promise.resolve();
+  /** The resident is being deleted: nothing more is kept. */
+  #closed = false;
 
   constructor(
     private readonly media: MediaStore,
     private readonly bucket: KeptBucket | null,
     private readonly resident: string
-  ) {}
+  ) {
+    // Sent away by an earlier version, under the name the file always had there then.
+    media.nameSentAway((key) => `${keptPrefix(resident)}${key}`);
+  }
 
-  private inTurn<T>(work: () => Promise<T>): Promise<T> {
+  /** Runs `work` in its turn, after everything asked before it. Inside, use keepNow and unkeepNow. */
+  run<T>(work: () => Promise<T>): Promise<T> {
     const done = this.#turn.then(work, work);
     this.#turn = done.catch(() => {});
     return done;
   }
 
+  /** The resident is being deleted, so nothing can be kept. */
+  get closing(): boolean {
+    return this.#closed;
+  }
+
   /** Keeps a voice; with a bucket, its files move there. False when its audio is no longer all here. */
   keep(voice: Omit<KeptVoice, "keptAt" | "memory">): Promise<boolean> {
-    return this.inTurn(async () => {
-      if (!this.media.keep(voice)) return false;
-      if (this.bucket) for (const key of voice.keys) await this.moveAway(this.bucket, key);
-      return true;
-    });
+    return this.run(() => this.keepNow(voice));
+  }
+
+  /** keep, in a turn already (run). */
+  async keepNow(voice: Omit<KeptVoice, "keptAt" | "memory">): Promise<boolean> {
+    if (this.#closed || !this.media.keep(voice)) return false;
+    if (this.bucket) for (const key of voice.keys) await this.moveAway(this.bucket, key);
+    return true;
   }
 
   private async moveAway(bucket: KeptBucket, key: string): Promise<void> {
@@ -67,27 +87,30 @@ export class KeptVoices {
    * longer has is removed. Then the store is pruned as usual, which may take the oldest of them at once.
    */
   unkeep(message: string): Promise<{ ok: true } | { error: string }> {
-    return this.inTurn(async () => {
-      const voice = this.media.kept(message);
-      if (!voice) return { ok: true as const };
-      const away = voice.keys.flatMap((key) => {
-        const object = this.media.awayTo(key);
-        return object ? [{ key, object }] : [];
-      });
-      if (away.length && !this.bucket) return { error: "这段语音存在 R2 里，可现在没有绑 KEPT_VOICES：绑回去再取消收藏" };
-      const lost: string[] = [];
-      for (const { key, object } of away) {
-        const found = await this.bucket!.get(object);
-        if (found) this.media.bringBack(key, object, new Uint8Array(await found.arrayBuffer()));
-        if (this.media.awayTo(key) === object) lost.push(key);
-      }
-      this.media.unkeep(message);
-      for (const key of lost) this.media.remove(key);
-      // Only the copies read back here: their names are never used again.
-      for (const { key, object } of away) if (!lost.includes(key)) await this.bucket!.delete(object).catch(() => {});
-      this.media.prune();
-      return { ok: true as const };
+    return this.run(() => this.unkeepNow(message));
+  }
+
+  /** unkeep, in a turn already (run). */
+  async unkeepNow(message: string): Promise<{ ok: true } | { error: string }> {
+    const voice = this.media.kept(message);
+    if (!voice) return { ok: true };
+    const away = voice.keys.flatMap((key) => {
+      const object = this.media.awayTo(key);
+      return object ? [{ key, object }] : [];
     });
+    if (away.length && !this.bucket) return { error: "这段语音存在 R2 里，可现在没有绑 KEPT_VOICES：绑回去再取消收藏" };
+    const lost: string[] = [];
+    for (const { key, object } of away) {
+      const found = await this.bucket!.get(object);
+      if (found) this.media.bringBack(key, object, new Uint8Array(await found.arrayBuffer()));
+      if (this.media.awayTo(key) === object) lost.push(key);
+    }
+    this.media.unkeep(message);
+    for (const key of lost) this.media.remove(key);
+    // Only the copies read back here: their names are never used again.
+    for (const { key, object } of away) if (!lost.includes(key)) await this.bucket!.delete(object).catch(() => {});
+    this.media.prune();
+    return { ok: true };
   }
 
   /** A voice file, from SQLite or, kept in the bucket, from there. */
@@ -100,6 +123,17 @@ export class KeptVoices {
     return about && object ? { type: about.type, seconds: about.seconds, bytes: new Uint8Array(await object.arrayBuffer()) } : null;
   }
 
+  /** The copies of voices removed while in the bucket (a reply taken back) leave it too, once it is bound. */
+  clear(): Promise<void> {
+    return this.run(async () => {
+      if (!this.bucket) return;
+      for (const object of this.media.sentAwayAndGone()) {
+        await this.bucket.delete(object);
+        this.media.forgetSentAway(object);
+      }
+    });
+  }
+
   /**
    * Why this resident cannot be deleted yet, if it cannot: voices of it are in the bucket, and the bucket is not bound
    * now, so deleting it would leave them there with nothing to find them by.
@@ -108,16 +142,23 @@ export class KeptVoices {
     return !this.bucket && this.media.anyAway() ? "它的语音收藏存在 R2 里，可现在没有绑 KEPT_VOICES：绑回去再删，不然那些语音会留在 R2 里" : null;
   }
 
-  /** Everything this resident has in the bucket goes, when the resident itself does. Throws when it cannot (forgetProblem). */
-  async forgetAll(): Promise<void> {
-    const problem = this.forgetProblem();
-    if (problem) throw new Error(problem);
-    if (!this.bucket) return;
-    let cursor: string | undefined;
-    do {
-      const page = await this.bucket.list({ prefix: keptPrefix(this.resident), ...(cursor ? { cursor } : {}) });
-      if (page.objects.length) await this.bucket.delete(page.objects.map((object) => object.key));
-      cursor = page.truncated ? page.cursor : undefined;
-    } while (cursor);
+  /**
+   * Everything this resident has in the bucket goes, when the resident itself does, after any keep under way, and
+   * nothing is kept after it. Throws when it cannot (forgetProblem).
+   */
+  forgetAll(): Promise<void> {
+    return this.run(async () => {
+      this.#closed = true;
+      const problem = this.forgetProblem();
+      if (problem) throw new Error(problem);
+      if (!this.bucket) return;
+      let cursor: string | undefined;
+      do {
+        const page = await this.bucket.list({ prefix: keptPrefix(this.resident), ...(cursor ? { cursor } : {}) });
+        if (page.objects.length) await this.bucket.delete(page.objects.map((object) => object.key));
+        cursor = page.truncated ? page.cursor : undefined;
+      } while (cursor);
+      this.media.forgetSentAway();
+    });
   }
 }

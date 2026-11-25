@@ -63,12 +63,12 @@ function newKey(): string {
 export class MediaStore {
   /**
    * `onFileRemoved`: a handed-over file is gone. `onAwayRemoved`: a file whose bytes were sent away (sendAway, to the
-   * R2 bucket for kept voices) is gone, so where they went (`object`) can go too.
+   * R2 bucket for kept voices) is gone, and where they went is listed (sentAwayAndGone) until it is cleared there.
    */
   constructor(
     private readonly sql: Sql,
     private readonly onFileRemoved?: (key: string) => void,
-    private readonly onAwayRemoved?: (key: string, object: string) => void
+    private readonly onAwayRemoved?: () => void
   ) {
     sql`CREATE TABLE IF NOT EXISTS res_media (key TEXT PRIMARY KEY, kind TEXT NOT NULL, type TEXT NOT NULL, size INTEGER NOT NULL,
       seconds REAL, at INTEGER NOT NULL)`;
@@ -85,6 +85,8 @@ export class MediaStore {
     if (!sql<{ name: string }>`PRAGMA table_info(res_media_kept)`.some(column => column.name === "let_go")) {
       sql`ALTER TABLE res_media_kept ADD COLUMN let_go INTEGER`;
     }
+    // Where the bytes of files removed while away went, until they are cleared there too (forgetSentAway).
+    sql`CREATE TABLE IF NOT EXISTS res_media_gone (object TEXT PRIMARY KEY)`;
     sql`CREATE TABLE IF NOT EXISTS res_media_pieces (key TEXT NOT NULL, n INTEGER NOT NULL, bytes BLOB NOT NULL, PRIMARY KEY (key, n))`;
     // The text made from a kept file (a PDF or Office document), kept as a file of its own: original key -> text key.
     sql`CREATE TABLE IF NOT EXISTS res_media_text (key TEXT PRIMARY KEY, text_key TEXT NOT NULL)`;
@@ -158,7 +160,10 @@ export class MediaStore {
     )`;
     this.sql`DELETE FROM res_media_kept WHERE EXISTS (SELECT 1 FROM json_each(res_media_kept.keys) WHERE value = ${key})`;
     if (removed?.kind === "file") this.onFileRemoved?.(key);
-    if (removed?.away && removed.away_to) this.onAwayRemoved?.(key, removed.away_to);
+    if (removed?.away && removed.away_to) {
+      this.sql`INSERT OR IGNORE INTO res_media_gone (object) VALUES (${removed.away_to})`;
+      this.onAwayRemoved?.();
+    }
   }
 
   // ---- voices she keeps: never pruned, listed on the web page's 语音收藏 ----
@@ -250,9 +255,27 @@ export class MediaStore {
     this.sql`UPDATE res_media SET away = 0, away_to = NULL WHERE key = ${key}`;
   }
 
-  /** Whether any file's bytes are sent away (sendAway). */
+  /** Whether any bytes are elsewhere: of a file sent away (sendAway), or of one removed since and not cleared there. */
   anyAway(): boolean {
-    return this.sql<{ key: string }>`SELECT key FROM res_media WHERE away = 1 LIMIT 1`.length > 0;
+    return this.sql<{ key: string }>`SELECT key FROM res_media WHERE away = 1 LIMIT 1`.length > 0 || this.sentAwayAndGone().length > 0;
+  }
+
+  /** Where the bytes of files removed while away are, still to be cleared there. */
+  sentAwayAndGone(): string[] {
+    return this.sql<{ object: string }>`SELECT object FROM res_media_gone`.map(row => row.object);
+  }
+
+  /** Those bytes are cleared there now (or all of them, with no object given). */
+  forgetSentAway(object?: string): void {
+    if (object === undefined) this.sql`DELETE FROM res_media_gone`;
+    else this.sql`DELETE FROM res_media_gone WHERE object = ${object}`;
+  }
+
+  /** Files sent away before where they went was written down get the name they were sent under. */
+  nameSentAway(name: (key: string) => string): void {
+    for (const { key } of this.sql<{ key: string }>`SELECT key FROM res_media WHERE away = 1 AND away_to IS NULL`) {
+      this.sql`UPDATE res_media SET away_to = ${name(key)} WHERE key = ${key}`;
+    }
   }
 
   /** The voice a reply was said in, if it was. */

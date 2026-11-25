@@ -38,8 +38,8 @@ import { getAgentByName } from "agents";
 import { webSearchTool } from "agents/websearch/ai-sdk";
 import { asSchema, generateText, tool, type JSONSchema7, type ModelMessage, type ToolSet, type UIMessage } from "ai";
 import { z } from "zod";
-import { aeliosConfig, fetchBoot, ingest, keepMoment, memoryTools, pin, recall, type AeliosConfig } from "./aelios";
-import { KeptVoices } from "./kept-voices";
+import { aeliosConfig, fetchBoot, findMoment, ingest, keepMoment, memoryTools, pin, recall, type AeliosConfig } from "./aelios";
+import { KeptVoices, MEMORY_UNSURE } from "./kept-voices";
 import { quietAfterTools } from "./after-tools";
 import { claudeCodeModel, isClaudeCode, type Segment } from "./claude-code";
 import { isKiro, kiroModel } from "./kiro-box";
@@ -80,7 +80,7 @@ import { LetterStateStore, type WriteState } from "./letter-state";
 import { deliverLetter } from "./letter-delivery";
 import { letterDeliveryStatus, letterWriteStatus } from "./letter-status";
 import { PICTURE_SEND_BYTES, base64, shrinkWith, withPictures, type Download } from "./pictures";
-import { MEDIA_MAX_BYTES, MediaStore, type MediaFile } from "./media-store";
+import { MEDIA_MAX_BYTES, MediaStore, type KeptVoice, type MediaFile } from "./media-store";
 import { makePushKeys, pushTargetOf, sendPush, type PushKeys, type PushTarget } from "./web-push";
 import { FcmClient, fcmTokenOf } from "./fcm";
 import { REFUSED_PICTURE, refusalOf, refusedNotice, withoutRefused } from "./refused-pictures";
@@ -4277,10 +4277,8 @@ export class Resident extends Think<Env> {
     this.#mediaStore ??= new MediaStore(
       this.sqlShownOnWeb(),
       (key) => this.readingNotes().remove({ key }),
-      (_key, object) => {
-        const bucket = this.env.KEPT_VOICES;
-        if (bucket) this.ctx.waitUntil(bucket.delete(object).catch(() => {}));
-      }
+      // A file removed while in R2 (a reply taken back): its copy there goes too, once R2 is bound.
+      () => this.ctx.waitUntil(this.keptVoices().clear().catch(() => {}))
     );
     return this.#mediaStore;
   }
@@ -4442,45 +4440,65 @@ export class Resident extends Think<Env> {
    */
   async webKeepVoice(id: string, on: boolean): Promise<{ kept: boolean; memory?: boolean } | { error: string }> {
     const kept = this.keptVoices();
-    if (!on) {
-      const done = await kept.unkeep(id);
-      return "error" in done ? done : { kept: false };
-    }
     const media = this.media();
-    const had = media.kept(id);
-    if (!had) {
-      const message = await this.session.getMessage(id).catch(() => null);
-      if (!message || (message.role !== "user" && message.role !== "assistant")) return { error: "找不到这条消息了" };
-      let voice: { keys: string[]; seconds: number | null; text: string } | null = null;
-      if (message.role === "assistant") {
-        const spoken = media.spokenFor(id);
-        if (!spoken && this.#finishingVoices.has(id)) return { error: "语音还在生成，等它说完再收藏" };
-        if (spoken) voice = { keys: spoken.parts ?? [spoken.key], seconds: spoken.seconds, text: withoutStickerMarks(textOf(message)).trim() };
-      } else {
-        const own = message.metadata as WebSaidMeta | undefined;
-        const text = withoutFiles(message).replace(STAMP_PREFIX, "").replace(QUOTE_MARK, "").replace(VOICE_MARK, "").trim();
-        if (own?.voice?.key && media.kindOf(own.voice.key) === "voice") voice = { keys: [own.voice.key], seconds: own.voice.seconds, text };
+    // All of it in its turn, the message read included, so the last asked is how it ends.
+    const done = await kept.run(async (): Promise<KeptVoice | { kept: false } | { error: string }> => {
+      if (kept.closing) return { error: "这个住户正在删，收藏不了" };
+      if (!on) {
+        const gone = await kept.unkeepNow(id);
+        return "error" in gone ? gone : { kept: false };
       }
-      if (!voice) return { error: "这条没有能收藏的语音" };
-      const at = (message.metadata as { at?: number } | undefined)?.at ?? null;
-      if (!(await kept.keep({ message: id, role: message.role, at, ...voice }))) return { error: "这段语音已经被清掉了，收藏不了" };
-    }
-    const voice = media.kept(id);
-    if (!voice) return { error: "这段语音已经被清掉了，收藏不了" };
-    if (voice.memory !== null) return { kept: true, memory: true };
+      let voice: Omit<KeptVoice, "keptAt" | "memory"> | null = media.kept(id);
+      if (!voice) {
+        const message = await this.session.getMessage(id).catch(() => null);
+        if (!message || (message.role !== "user" && message.role !== "assistant")) return { error: "找不到这条消息了" };
+        const at = (message.metadata as { at?: number } | undefined)?.at ?? null;
+        if (message.role === "assistant") {
+          const spoken = media.spokenFor(id);
+          if (!spoken && this.#finishingVoices.has(id)) return { error: "语音还在生成，等它说完再收藏" };
+          if (spoken) {
+            const text = withoutStickerMarks(textOf(message)).trim();
+            voice = { message: id, role: "assistant", at, keys: spoken.parts ?? [spoken.key], seconds: spoken.seconds, text };
+          }
+        } else {
+          const own = message.metadata as WebSaidMeta | undefined;
+          const text = withoutFiles(message).replace(STAMP_PREFIX, "").replace(QUOTE_MARK, "").replace(VOICE_MARK, "").trim();
+          if (own?.voice?.key && media.kindOf(own.voice.key) === "voice") {
+            voice = { message: id, role: "user", at, keys: [own.voice.key], seconds: own.voice.seconds, text };
+          }
+        }
+        if (!voice) return { error: "这条没有能收藏的语音" };
+      }
+      // Kept already, it is kept again all the same: a letting go asked before this one may have just ended.
+      if (!(await kept.keepNow(voice))) return { error: "这段语音已经被清掉了，收藏不了" };
+      return media.kept(id) ?? { error: "这段语音已经被清掉了，收藏不了" };
+    });
+    if (!("message" in done)) return done;
+    const voice = done;
+    if (voice.memory !== null && voice.memory !== MEMORY_UNSURE) return { kept: true, memory: true };
     const memory = aeliosConfig(this.cfg);
     if (!memory) return { kept: true, memory: false };
     let writing = this.#keepingMoments.get(id);
     if (!writing) {
       const who = voice.role === "assistant" ? this.cfg.RESIDENT_NAME?.trim() || DEFAULT_NAME : "我";
       const said = voice.text || "（没听清）";
-      writing = keepMoment(memory, `${who}的语音：「${said}」（语音收藏，resident 音频 ${voice.keys.join(",")}）`, AbortSignal.timeout(10_000))
-        .then((moment) => {
-          // Let go meanwhile, its row stays (let_go), so keeping it again still finds this memory.
-          if (moment !== null) media.keptInMemory(id, moment);
-          return moment;
-        })
-        .finally(() => this.#keepingMoments.delete(id));
+      const mark = `resident 音频 ${voice.keys.join(",")}`;
+      writing = (async () => {
+        // A write before this one whose answer never came back may have gone in: look for it first.
+        if (voice.memory === MEMORY_UNSURE) {
+          const found = await findMoment(memory, mark, AbortSignal.timeout(10_000));
+          if (found === undefined) return null;
+          if (found !== null) {
+            media.keptInMemory(id, found);
+            return found;
+          }
+        }
+        media.keptInMemory(id, MEMORY_UNSURE);
+        const moment = await keepMoment(memory, `${who}的语音：「${said}」（语音收藏，${mark}）`, AbortSignal.timeout(10_000));
+        // Let go meanwhile, its row stays (let_go), so keeping it again still finds this memory.
+        if (moment !== null) media.keptInMemory(id, moment);
+        return moment;
+      })().finally(() => this.#keepingMoments.delete(id));
       this.#keepingMoments.set(id, writing);
     }
     return { kept: true, memory: (await writing) !== null };
