@@ -2166,3 +2166,29 @@ console.log('PASS 语音收藏: a let-go under way on a resident is waited for a
   delete context.confirm;
 }
 console.log('PASS 语音收藏: every write under way on a resident is waited for, a failed later one included');
+
+{
+  const page = vm.runInContext('testPage()', context);
+  page.resident = 'constructor';
+  page.refresh = async () => {};
+  const line = { id: 'm1', role: 'user', voice: { key: 'k1' } };
+  const write = Promise.withResolvers();
+  const calls = [];
+  page.api = async (path) => {
+    calls.push(path);
+    if (path === '/web/voice/keep') return write.promise;
+    assert.equal(path, '/web/voice/kept');
+    return { voices: [line] };
+  };
+  page.notify = () => {};
+  const keeping = page.toggleKept(line);
+  const listing = page.openKept();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(calls, ['/web/voice/keep']);
+  assert.equal(page.keptVoices.busy, true);
+  write.resolve({ kept: true, memory: false });
+  await Promise.all([keeping, listing]);
+  assert.deepEqual(calls, ['/web/voice/keep', '/web/voice/kept']);
+  assert.equal(line.kept, true);
+  assert.equal(page.keptVoices.items[0].id, line.id);
+}

@@ -314,7 +314,7 @@ function resident() {
   var keptTurn = 0;
   // The keeps and let-gos under way for each resident, every one of them (keptWrite): its list waits for them all, so
   // it never shows what was just let go, even after switching away and back, or when a later one failed.
-  var keptWriting = {};
+  var keptWriting = Object.create(null);
   var refreshSequence = 0;
   var lastCallPoll = 0;
   var doorEpoch = 0;
