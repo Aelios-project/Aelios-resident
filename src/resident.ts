@@ -4738,6 +4738,8 @@ export class Resident extends Think<Env> {
 
   /** The kept voices, the latest said first, for the web page's 语音收藏. */
   webKeptVoices(): { voices: { id: string; role: "user" | "assistant"; text: string; at: number | null; keptAt: number; voice: VoicePlayback }[] } {
+    // Copies in R2 still to clear (a delete that failed) are tried again whenever the list is looked at.
+    if (this.media().toClear().length) this.ctx.waitUntil(this.keptVoices().clear().catch(() => {}));
     return {
       voices: this.media().keptVoices().map((voice) => ({
         id: voice.message,

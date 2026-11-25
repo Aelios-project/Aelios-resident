@@ -1912,3 +1912,44 @@ console.log('PASS 语音收藏 lists only the open resident\'s voices: emptied w
   delete context.confirm;
 }
 console.log('PASS 语音收藏 writes: an old resident\'s late keep or let-go is dropped (no toast, lock untouched), and the list waits for one under way');
+
+// 语音收藏: let go on A, switched to B and back to A before it was answered, then the list opened: it waits for that
+// let-go, so the voice let go is not listed.
+{
+  const page = vm.runInContext('testPage()', context);
+  page.authed = true;
+  page.resident = 'a';
+  page.check = async () => {};
+  page.clearVoicePlayback = () => {};
+  page.refresh = async () => {};
+  const toasts = [];
+  page.notify = (text) => { toasts.push(text); };
+  context.confirm = () => true;
+  const calls = [];
+  page.api = (path, options) => new Promise((resolve, reject) => { calls.push({ path, options, resolve, reject }); });
+  page.keptVoices = { loaded: true, busy: false, items: [{ id: 'm1', text: '要取消的' }] };
+  const letGo = page.unkeepVoice({ id: 'm1' });
+  await page.switchResident('b');
+  await page.switchResident('a');
+  const listing = page.openKept();
+  for (let i = 0; i < 5; i++) await Promise.resolve();
+  assert.equal(calls.length, 1, 'back on A, the list waits for A\'s let-go under way');
+  calls[0].resolve({ ok: true });
+  await letGo;
+  for (let i = 0; i < 5 && calls.length < 2; i++) await Promise.resolve();
+  assert.equal(calls[1].path, '/web/voice/kept');
+  calls[1].resolve({ voices: [] });
+  await listing;
+  assert.deepEqual([page.keptVoices.items.length, toasts.length], [0, 0], 'not listed, and no word of the earlier turn');
+  // A list already open on A when the let-go is answered drops it too.
+  page.keptVoices = { loaded: true, busy: false, items: [{ id: 'm2', text: '又一条' }] };
+  const second = page.keptWrite('m2', false);
+  await page.switchResident('b');
+  await page.switchResident('a');
+  page.keptVoices = { loaded: true, busy: false, items: [{ id: 'm2', text: '又一条' }] };
+  calls[2].resolve({ ok: true });
+  assert.equal(await second, null);
+  assert.equal(page.keptVoices.items.length, 0);
+  delete context.confirm;
+}
+console.log('PASS 语音收藏: a let-go under way on a resident is waited for after switching away and back');

@@ -60,6 +60,8 @@ export class KeptVoices {
   async keepNow(voice: Omit<KeptVoice, "keptAt" | "memory">): Promise<boolean> {
     if (this.#closed || !this.media.keep(voice)) return false;
     if (this.bucket) for (const key of voice.keys) await this.moveAway(this.bucket, key);
+    // Any copy still to clear from before (a delete that failed) is tried again, whatever it was; this keep stands either way.
+    await this.flush();
     return true;
   }
 
@@ -109,7 +111,11 @@ export class KeptVoices {
   /** unkeep, in a turn already (run). */
   async unkeepNow(message: string): Promise<{ ok: true } | { error: string }> {
     const voice = this.media.kept(message);
-    if (!voice) return { ok: true };
+    if (!voice) {
+      // Let go already (asked again, say, after it failed to clear): still, what is left to clear is tried again.
+      await this.flush();
+      return { ok: true };
+    }
     const away = voice.keys.flatMap((key) => {
       const object = this.media.awayTo(key);
       return object ? [{ key, object }] : [];
@@ -129,15 +135,23 @@ export class KeptVoices {
     return { ok: true };
   }
 
-  /** A voice file, from SQLite or, kept in the bucket, from there. */
+  /**
+   * A voice file, from SQLite or, kept in the bucket, from there. Where it is can change while it is read (let go and
+   * kept again meanwhile: back in SQLite, then a new copy under a new name), so a copy no longer there is looked
+   * for again where the file is now, a few times.
+   */
   async file(key: string): Promise<MediaFile | null> {
-    const here = this.media.get(key);
-    const away = this.media.awayTo(key);
-    if (here || !this.bucket || !away) return here;
-    const about = this.media.about(key);
-    const object = about && (await this.bucket.get(away));
-    if (about && object) return { type: about.type, seconds: about.seconds, bytes: new Uint8Array(await object.arrayBuffer()) };
-    // Let go meanwhile: back in SQLite, and its copy there cleared.
+    for (let tries = 0; tries < 3; tries++) {
+      const here = this.media.get(key);
+      const away = this.media.awayTo(key);
+      if (here || !this.bucket || !away) return here;
+      const about = this.media.about(key);
+      if (!about) return null;
+      const object = await this.bucket.get(away);
+      if (object) return { type: about.type, seconds: about.seconds, bytes: new Uint8Array(await object.arrayBuffer()) };
+      // Still where it was looked for, and not there: lost, unless it came back into SQLite.
+      if (this.media.awayTo(key) === away) return this.media.get(key);
+    }
     return this.media.get(key);
   }
 

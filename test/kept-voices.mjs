@@ -395,3 +395,49 @@ await test("a deleted resident's kept voices leave the bucket, and only its own"
   await new kept.KeptVoices(store(), r2, "second").forgetAll();
   assert.deepEqual([...r2.objects.keys()].map((key) => key.split("/")[1]), ["third"]);
 });
+
+await test("played while let go and kept again at once: the copy read moved meanwhile, so it is read where it is now", async () => {
+  const m = store();
+  const r2 = bucket();
+  const voices = new kept.KeptVoices(m, r2, "default");
+  const key = putVoice(m, 100, 2);
+  await voices.keep(voiceOf("msg-1", [key]));
+  const first = m.awayTo(key);
+  r2.holdGets = true;
+  const playing = voices.file(key);
+  while (!r2.held.length) await new Promise((resolve) => setTimeout(resolve, 1));
+  r2.holdGets = false;
+  await voices.unkeep("msg-1");
+  await voices.keep(voiceOf("msg-1", [key]));
+  assert.notEqual(m.awayTo(key), first, "under a new name now, and not in SQLite");
+  assert.equal(m.get(key), null);
+  r2.release();
+  assert.equal((await playing).bytes[99], 2);
+});
+
+await test("a delete in R2 that failed is tried again on the usual ways too: another keep, a let-go asked again, the list looked at", async () => {
+  const m = store();
+  const r2 = bucket({ failDeletes: 1 });
+  const voices = new kept.KeptVoices(m, r2, "default");
+  const key = putVoice(m, 100);
+  await voices.keep(voiceOf("msg-1", [key]));
+  await voices.unkeep("msg-1");
+  assert.equal(m.toClear().length, 1, "failed once");
+  // Kept again (or any other voice kept): the old copy goes.
+  assert.equal(await voices.keep(voiceOf("msg-2", [putVoice(m, 100)])), true);
+  assert.deepEqual(m.toClear(), []);
+  assert.equal(r2.objects.size, 1, "only the copy kept now is left");
+  // Let go again when it already is: what failed to clear before goes then.
+  r2.failDeletes = 1;
+  await voices.unkeep("msg-2");
+  assert.equal(m.toClear().length, 1);
+  assert.deepEqual(await voices.unkeep("msg-2"), { ok: true });
+  assert.deepEqual([m.toClear(), r2.objects.size], [[], 0]);
+  // And a keep stands even when that clearing fails again.
+  r2.failDeletes = 2;
+  m.copying("voices/default/stuck");
+  r2.objects.set("voices/default/stuck", { bytes: new Uint8Array(1) });
+  assert.equal(await voices.keep(voiceOf("msg-3", [putVoice(m, 100)])), true);
+  assert.ok(m.kept("msg-3"));
+  assert.deepEqual(m.toClear(), ["voices/default/stuck"]);
+});

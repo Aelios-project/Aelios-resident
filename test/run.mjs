@@ -3268,8 +3268,9 @@ if (phase === "web") {
     await fetch(`${MOCK}/__faults`, { method: "POST", body: JSON.stringify({ preciousLost: 1 }), headers: { "content-type": "application/json" } });
     assert.deepEqual((await json("/web/voice/keep", { id: hers.id })).data, { kept: true, memory: false });
     assert.equal(await looked(), 0);
-    // Saved, its answer lost, and not in the list when looked for (written late): its key gives it back, not a copy.
-    await fetch(`${MOCK}/__faults`, { method: "POST", body: JSON.stringify({ preciousHidden: 1 }), headers: { "content-type": "application/json" } });
+    // Saved, its answer lost, and not in the list when looked for (written late, or older than the latest 200), by an
+    // Aelios that did not know client_key then: written again with its key, Aelios gives that one back, not a copy.
+    await fetch(`${MOCK}/__faults`, { method: "POST", body: JSON.stringify({ preciousHidden: 1, preciousKeyless: 1 }), headers: { "content-type": "application/json" } });
     assert.deepEqual((await json("/web/voice/keep", { id: its.id })).data, { kept: true, memory: false });
     for (const line of [hers, its]) assert.deepEqual((await json("/web/voice/keep", { id: line.id })).data, { kept: true, memory: true });
     assert.equal(await looked(), 2, "looked once each, for the ones whose answer was lost");

@@ -310,8 +310,9 @@ function resident() {
   var keptAsk = 0;
   // Which resident's page this is, counted up at each switch: a keep or let-go answered for an earlier one is dropped.
   var keptTurn = 0;
-  // The keep or let-go under way (keptWrite): the list waits for it, so it never shows what was just let go.
-  var keptWriting = null;
+  // The keep or let-go under way for each resident (keptWrite): its list waits for it, so it never shows what was just
+  // let go, even after switching away and back while it was under way.
+  var keptWriting = {};
   var doorEpoch = 0;
   var picLoading = {};
   // The Android app's notifications (Capacitor): one sign-up per installation, whichever resident is open.
@@ -748,7 +749,6 @@ function resident() {
       this.keptVoices = { loaded: false, busy: false, items: [] };
       keptAsk += 1;
       keptTurn += 1;
-      keptWriting = null;
       this.keeping = '';
       this.config = { fields: [], voice: { hears: null, gap: 'off', keyFrom: null }, telegram: { from: null, bot: null, here: false, error: null, lastError: null },
         wecom: { gap: 'off', allowed: [], relay: null, error: null, refused: null } };
@@ -2277,17 +2277,26 @@ function resident() {
     // page has switched since (even back again), so nothing of it reaches this one.
     async keptWrite(id, on) {
       var turn = keptTurn;
+      var resident = this.resident;
       var write = this.api('/web/voice/keep', { method: 'POST', body: { id: id, on: on } });
       var settled = write.then(function () {}, function () {});
-      keptWriting = settled;
-      settled.then(function () { if (keptWriting === settled) keptWriting = null; });
+      keptWriting[resident] = settled;
+      settled.then(function () { if (keptWriting[resident] === settled) delete keptWriting[resident]; });
       try {
         var result = await write;
-        return turn === keptTurn ? result : null;
+        if (turn === keptTurn) return result;
+        // Switched away and back meanwhile: no word of it, but what is shown of this resident follows it.
+        if (resident === this.resident) this.keptSettled(id, on);
+        return null;
       } catch (error) {
         if (turn === keptTurn) throw error;
         return null;
       }
+    },
+    keptSettled(id, on) {
+      if (!on) this.keptVoices.items = this.keptVoices.items.filter(function (item) { return item.id !== id; });
+      else this.keptVoices.loaded = false;
+      this.refresh().catch(function () {});
     },
     async toggleKept(line) {
       if (!this.keepable(line) || this.keeping) return;
@@ -2314,8 +2323,9 @@ function resident() {
       var ask = ++keptAsk;
       this.keptVoices = { loaded: false, busy: true, items: [] };
       try {
-        if (keptWriting) {
-          await keptWriting;
+        var writing = keptWriting[this.resident];
+        if (writing) {
+          await writing;
           if (ask !== keptAsk) return;
         }
         var data = await this.api('/web/voice/kept');
