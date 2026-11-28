@@ -37,7 +37,7 @@ Aelios-resident 是一个家，你的每一个 AI 都是住在里面的住户。
 
 ### 它记得你
 
-- 它建在 [Aelios](https://github.com/Aelios-project/Aelios)（你自己部署的记忆服务）上：你每说一句，它都会想起相关的旧事，再把这一轮记下来。几个月前你提过的猫叫什么，你在为什么努力，你不爱吃什么，它都知道。
+- 它建在 [Aelios](https://git.dan9.si/Aelios-project/Aelios)（你自己部署的记忆服务）上：你每说一句，它都会想起相关的旧事，再把这一轮记下来。几个月前你提过的猫叫什么，你在为什么努力，你不爱吃什么，它都知道。
 - 聊久了，它给之后的自己写交接信，把旧聊天收好，只留最近一段原文。第二天接着聊，话头不断。
 - 每个住户的记忆是它自己的：在 Aelios 里一个住户一个身份，各记各的。
 
@@ -84,15 +84,15 @@ Aelios-resident 是一个家，你的每一个 AI 都是住在里面的住户。
 用 Claude Code、Codex 这类能跑命令的 AI 的话，把下面这段话发给它。部署、接 Aelios（要 Telegram 的话也接上）、选模型都交给它，你只要在浏览器里点几下；要 Telegram 的再建个 bot：
 
 ```text
-帮我装好、配好 Aelios-resident（住在我 Cloudflare 账号里的 AI 伴侣）。先读 https://raw.githubusercontent.com/wusaki0723/Aelios-resident/main/docs/setup-with-ai.md ，照着做。需要我在浏览器里点、或者需要我自己填 key 的时候，停下来告诉我去哪儿填。
+帮我装好、配好 Aelios-resident（住在我 Cloudflare 账号里的 AI 伴侣）。先读 https://git.dan9.si/Aelios-project/Aelios-resident/raw/branch/main/docs/setup-with-ai.md ，照着做。需要我在浏览器里点、或者需要我自己填 key 的时候，停下来告诉我去哪儿填。
 ```
 
 ### 自己在后台点着装
 
-要准备：一个 Cloudflare 账号（免费档就行），和一个已经部署好的 [Aelios](https://github.com/Aelios-project/Aelios)。住户一定要接 Aelios 才能用，还没有的话先照 Aelios 的说明装一个。Telegram 和企业微信都是选装的，都在设置页里接：不要 Telegram 就跳过第 1 步；企业微信装好以后再接，见「企业微信」。
+要准备：一个 Cloudflare 账号（免费档就行），和一个已经部署好的 [Aelios](https://git.dan9.si/Aelios-project/Aelios)。住户一定要接 Aelios 才能用，还没有的话先照 Aelios 的说明装一个。Telegram 和企业微信都是选装的，都在设置页里接：不要 Telegram 就跳过第 1 步；企业微信装好以后再接，见「企业微信」。
 
 1. **建 bot**（只有 Telegram 要）：在 Telegram 里找 @BotFather，发 `/newbot`，起好名字，记下 token。
-2. **部署**：Cloudflare 后台 → Workers & Pages → Create → Import a repository，选这个仓库（或者你 fork 的）。项目名填 `aelios-resident`，要跟 `wrangler.jsonc` 里的 `name` 一样，其余用默认。以后推到 main 就自动更新。
+2. **部署**：先把住户搬到你自己的 GitHub 仓库：打开 <https://github.com/new/import>，源地址填 `https://git.dan9.si/Aelios-project/Aelios-resident.git`，起个名字（设成私有也行）。再到 Cloudflare 后台 → Workers & Pages → Create → Import a repository，选这个仓库。项目名填 `aelios-resident`，要跟 `wrangler.jsonc` 里的 `name` 一样，其余用默认。以后推到 main 就自动更新，以后在设置页点「更新」就行（见下面「一键更新」）。
 3. **填 Secret**：Worker → Settings → Variables and Secrets。只有 `WEB_KEY` 在这里填，别的（连 bot token 在内）都在网页上填。
    - `WEB_KEY`：网页门的钥匙，自己编一串长的。拿到它的人能看全部对话、改所有设置，别截图、别外发；怀疑漏了就在这里换一个。不填的话，普通浏览器进不去，只能从 Telegram 的 Mini App 进。
 4. **在网页上填设置**：打开 `https://aelios-resident.<你的子域>.workers.dev/`，填 `WEB_KEY` 进门，点右上角的「···」（设置）：
@@ -106,6 +106,21 @@ Aelios-resident 是一个家，你的每一个 AI 都是住在里面的住户。
 ### 一键更新
 
 设置页最下面的「更新」：有新版本时点一下就换上，聊天记录和设置都不动。第一次会让你去 Cloudflare 拿一把钥匙（按钮点过去，点「创建」，复制粘回来）。只装 Aelios 签过名的版本。这个按钮从带它的那一版开始才有，更早装的先按老办法更新一次。
+
+### 用 GitHub 仓库部署的怎么更新
+
+住户的代码放在 [git.dan9.si/Aelios-project/Aelios-resident](https://git.dan9.si/Aelios-project/Aelios-resident)。你的仓库会一直停在搬过来时的版本，下面两种办法都是把上游的 `main` 合进你的 `main`，推上去以后 Cloudflare 自动重新部署。聊天记录、设置和 Secret 都存在你的 Cloudflare 里，更新不会动它们。
+
+- **在 GitHub 上点一下**：仓库的 **Actions** 页 → **Sync from dan9** → **Run workflow**。能快进就快进，不能就合并；有冲突时什么都不推，运行摘要里会写清冲突的文件和怎么处理。Actions 被关着的（新 fork 默认关）先点启用。想每周自动同步，在 **Settings → Secrets and variables → Actions → Variables** 加 `AELIOS_AUTO_SYNC`，值填 `true`。上游改了 `.github/workflows/` 里的文件时，GitHub 不让默认令牌推，运行会停下并告诉你加一个 `AELIOS_SYNC_TOKEN`（带 workflow 权限的令牌）。
+- **手动**：在你仓库的本地克隆里运行
+
+  ```bash
+  git remote add dan9 https://git.dan9.si/Aelios-project/Aelios-resident.git   # 只要第一次
+  git pull --no-rebase dan9 main
+  git push
+  ```
+
+以前从 GitHub 上的 `wusaki0723/Aelios-resident` fork 的：那个仓库已经没了，**Sync fork** 用不了。照「手动」跑一次，同步工作流就一起进来了，以后用 Actions 点一下就行。
 
 ## 怎么运作
 
@@ -374,7 +389,7 @@ Aelios-resident 是为 Aelios 做的，一定要接 Aelios 才能用。不打算
 ### 搜网和读网页
 
 - **搜网**（`web_search`）：设置页填了自己的搜索 key（Tavily、Brave、Perplexity，有几个填几个），就按这个顺序用，一家报错或额度用完就换下一家；一个都没填时，用 Cloudflare 的 Web Search，按次扣一点 AI Gateway 额度。
-- **读网页**（`web_fetch`）：把网页读成 Markdown，搜到的结果和你发的链接都能打开。照 [web-fetch](https://github.com/sakisakisa-design/web-fetch) 的做法做进了住户里，不用另外部署。
+- **读网页**（`web_fetch`）：把网页读成 Markdown，搜到的结果和你发的链接都能打开。照 [web-fetch](https://git.dan9.si/saki/web-fetch) 的做法做进了住户里，不用另外部署。
   - 本机和内网地址一律不读；每一次跳转都先检查再跟。
   - 靠 JavaScript 才显示的页面，交给 Cloudflare 的浏览器读。
   - 填了 `XAI_API_KEY` 后，遇到 X / Twitter 链接直接走 Grok API（`x_search`，开启图和视频理解），跳过无头浏览器，并核对返回引用中的帖子 ID，避免读错帖。
@@ -482,7 +497,7 @@ Aelios-resident 是为 Aelios 做的，一定要接 Aelios 才能用。不打算
 
 - **住户自己这里**（不用别的设置，没有 Claude 订阅也能用）：每条线程有自己的对话和文件，能搜网、读网页、查记忆、写小本本、用接好的 MCP 工具、读写自己的文件。它没有命令行，装不了软件、跑不了代码。
 - **GitHub Actions**（要跑命令、跑测试、开 PR 时）：有完整的 Linux，在住户替你在 GitHub 上建的一个私有仓库里跑。只要填一个 token。
-- **你自己的机器**（电脑或服务器）：用 [`aelios-runner`](https://github.com/Aelios-project/Aelios-desktop/tree/main/packages/runner)（在 Aelios-desktop 仓库里） 配对（后台帮忙 → 机器 → 生成配对码）。每条线程是那台机器上一个 ACP 帮手（Kiro、DeepSeek Harness 或别的）的会话，在固定的目录里干活，用哪个帮手、什么权限都由那台机器自己定。你在这种线程里说的话直接进它的会话（正在跑的一轮停下，用你的话重来）；线程的回话原样显示，住户只留一份记录，不再转述。需要你拍板时线程最后一行写 `ASK:`，线程就标成等你。机器不在线时派活当场被拒，不排队。
+- **你自己的机器**（电脑或服务器）：用 [`aelios-runner`](https://git.dan9.si/Aelios-project/Aelios-desktop/src/branch/main/packages/runner)（在 Aelios-desktop 仓库里） 配对（后台帮忙 → 机器 → 生成配对码）。每条线程是那台机器上一个 ACP 帮手（Kiro、DeepSeek Harness 或别的）的会话，在固定的目录里干活，用哪个帮手、什么权限都由那台机器自己定。你在这种线程里说的话直接进它的会话（正在跑的一轮停下，用你的话重来）；线程的回话原样显示，住户只留一份记录，不再转述。需要你拍板时线程最后一行写 `ASK:`，线程就标成等你。机器不在线时派活当场被拒，不排队。
 住户自己这里和 GitHub Actions 上的线程用**线程的模型**：默认是 Workers AI 的 `@cf/zai-org/glm-4.7-flash`（每天有免费额度），想换就在「线程用哪个模型」里填（`CLOUD_TASK_MODEL`）。线程不会自己去用聊天的模型，贵的聊天模型不会花在跑腿上。
 
 **调 API**（「线程能调 API」，`CLOUD_TASK_HTTP`，默认关）：打开后住户这里的线程多一个 `http_request`，能发 GET 或带内容的 POST，调生图、语音、视频这类 API。每家的钥匙填在「带钥匙的网站」里（比如 `generativelanguage.googleapis.com` 填一行 `x-goog-api-key: …`，`api.openai.com` 直接粘一串 token）：只发给那个网站，回来的内容里有钥匙会抹掉。回来的图片、声音、视频，以及 JSON 里很长的 base64，都存成线程的文件（每个最多 10 MB），线程页上能直接看、直接播；Gemini 的裸 PCM 语音存成 WAV。要等几分钟的活（比如生视频），线程带着 `wait_until`（如 `done=true`、`status=completed|failed`）去 GET 它的状态地址：这一轮就此结束，住户每 20 秒替它问一次，不调模型，最多等 15 分钟，好了开新一轮把结果交给线程（一单最多等 4 次）。聊天本身没有这个工具。
@@ -668,10 +683,10 @@ GitHub 那边接着做时，每次都是新开的，上一单的结果只是参�
 **用到的现成东西**（放在 `public/vendor/` 和 `src/web/`，各自保留 MIT 许可）：
 
 - [Alpine.js](https://github.com/alpinejs/alpine) 3.14.9：整个网页（`alpine-LICENSE.txt`）
-- [web-fetch](https://github.com/sakisakisa-design/web-fetch)：读网页时的 HTML 转 Markdown、网址检查和长页压缩（`web-fetch-LICENSE.txt`）
+- [web-fetch](https://git.dan9.si/saki/web-fetch)：读网页时的 HTML 转 Markdown、网址检查和长页压缩（`web-fetch-LICENSE.txt`）
 
 普通网页门不连外面的 CDN；只有从 Telegram Mini App 打开时，才加载官方的 `telegram-web-app.js`。
 
 ## 许可证
 
-AGPL-3.0，和 [Aelios](https://github.com/wusaki0723/Aelios) 一样（`LICENSE`）：随便用、随便改；改过的版本拿去当网络服务给别人用，改动也要用同样的许可证公开。上面列的现成文件各自保留 MIT 许可。
+AGPL-3.0，和 [Aelios](https://git.dan9.si/Aelios-project/Aelios) 一样（`LICENSE`）：随便用、随便改；改过的版本拿去当网络服务给别人用，改动也要用同样的许可证公开。上面列的现成文件各自保留 MIT 许可。
