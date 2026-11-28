@@ -2827,9 +2827,13 @@ export class Resident extends Think<Env> {
   private webReader(): Reader {
     const keys = this.siteKeys().all();
     const ai = this.env.AI;
-    return readerFor(this.cfg, this.compressor(), this.pageCache(), keys, {
+    const compressor = this.compressor();
+    const name = compressor?.name;
+    // A box model's web reader uses the box, which has no video input route.
+    const memory = name && !isClaudeCode(name) && !isKiro(name) ? aeliosConfig(this.cfg) : null;
+    return readerFor(this.cfg, compressor, this.pageCache(), keys, {
       picture: ai ? (picture, signal) => capturePicture(this.media(), ai, picture, signal, true) : undefined,
-      video: videoDescriber(keys)
+      video: videoDescriber(compressor, { memory, ai, gateway: (model) => this.getGateway(model) })
     });
   }
 

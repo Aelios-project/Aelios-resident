@@ -190,7 +190,7 @@ function resident() {
       { key: 'TAVILY_API_KEY', label: 'Tavily key', help: '自己的搜索 key，有几个填几个，按 Tavily、Brave、Perplexity 的顺序用。', more: true },
       { key: 'BRAVE_API_KEY', label: 'Brave key', more: true },
       { key: 'PERPLEXITY_API_KEY', label: 'Perplexity key', more: true },
-      { key: 'WEB_FETCH_MODEL', label: '压长网页用的模型', help: '主模型能填的 id 这里都能填。off 不压，只截断。', def: '@cf/zai-org/glm-4.7-flash', more: true },
+      { key: 'WEB_FETCH_MODEL', label: '读网页用的模型', help: '用于压长网页。模型 ID 含 gemini、qwen、muse 或 dots 时，也用同一个模型尝试读小红书视频。填 off 时，长网页只截断，视频跳过。', def: '@cf/zai-org/glm-4.7-flash', more: true },
       { key: 'XAI_API_KEY', label: 'xAI key（读 X）', help: '填了以后，遇到 X / Twitter 链接直接用 Grok API（x_search，支持看图和视频）来读，不走无头浏览器。不填就走普通读网页。', more: true },
       { key: 'XAI_MODEL', label: '读 X 用的 Grok 模型', help: '填了上面的 xAI key 才会用。留空默认 grok-4.3。', def: 'grok-4.3', more: true }
     ] },

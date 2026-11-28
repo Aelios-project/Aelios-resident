@@ -150,7 +150,8 @@ export async function readCachedPage(reader: Reader, url: string, signal: AbortS
 
 function pageCacheKey(reader: Reader, url: string): string {
   const note = reader.xhs && xhsUrl(url);
-  return note ? `xhs:${note.href}` : url;
+  // A text-only result does not stand in for a read with newly enabled video input.
+  return note ? `xhs:${JSON.stringify([reader.xhs?.video?.model ?? null, note.href])}` : url;
 }
 
 function render(page: Page, content: string, note?: string): string {

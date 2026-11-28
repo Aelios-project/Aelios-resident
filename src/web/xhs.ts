@@ -1,5 +1,5 @@
 import { sniff } from "../stickers";
-import type { DescribeMedia, MediaInput } from "../media-describe";
+import type { DescribeMedia, MediaInput, VideoReader } from "../media-describe";
 import { boundedBody } from "./bounded-body";
 import { renderInBrowser, WEB_USER_AGENT, type BrowserCookies } from "./browser";
 import { headersFor, type SiteKey } from "./site-keys";
@@ -14,7 +14,7 @@ const MAX_REDIRECTS = 5;
 const REDIRECTS = new Set([301, 302, 303, 307, 308]);
 const UNREADABLE = "小红书没有返回这篇笔记的内容，可能需要登录、更新 Cookie，或当前访问受限。";
 
-export type XhsMedia = { picture?: DescribeMedia; video?: DescribeMedia };
+export type XhsMedia = { picture?: DescribeMedia; video?: VideoReader };
 
 class Unavailable extends Error {}
 
@@ -150,7 +150,7 @@ export async function readXhs(
 ): Promise<{ url: string; title?: string; content: string; cacheable: boolean }> {
   const { note, url: source } = await notePage(url, browser, keys, signal);
   const mediaSignal = AbortSignal.any([signal, AbortSignal.timeout(48_000)]);
-  const [pictures, video] = await Promise.all([picturesOf(note, media.picture, mediaSignal), videoOf(note, media.video, mediaSignal)]);
+  const [pictures, video] = await Promise.all([picturesOf(note, media.picture, mediaSignal), videoOf(note, media.video?.read, mediaSignal)]);
   const lines = [note.text ? `笔记正文\n${note.text}` : "这条笔记未提供可读取的正文。", ...pictures];
   if (pictures.length < note.images.length) lines.push(`附图共 ${note.images.length} 张，已取得 ${pictures.length} 张的内容摘要。`);
   if (note.hasVideo) lines.push(video ? `视频画面和声音\n${video}` : "本次未读到视频画面和音轨。");

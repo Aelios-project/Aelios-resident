@@ -174,7 +174,7 @@ function sender(messages: boolean, auxiliary: boolean, report?: MemoryReport, th
 export function aeliosModel(
   memory: AeliosConfig,
   id: string,
-  { auxiliary = false, report, thinking, redo, session }: { auxiliary?: boolean; report?: MemoryReport; thinking?: Thinking; redo?: Redo; session?: () => string | null } = {}
+  { auxiliary = false, report, thinking, redo, session, videoInput = false }: { auxiliary?: boolean; report?: MemoryReport; thinking?: Thinking; redo?: Redo; session?: () => string | null; videoInput?: boolean } = {}
 ): LanguageModel {
   const name = aeliosName(id);
   const baseURL = aeliosBase(memory);
@@ -187,7 +187,8 @@ export function aeliosModel(
   }
   // Aelios translates plan reasoning summaries to reasoning_content, a Chat extension
   // the strict OpenAI adapter discards even while retaining reasoning token usage.
-  if (/^chatgpt\//i.test(name)) {
+  // The compatible adapter also emits video_url parts for video input.
+  if (videoInput || /^chatgpt\//i.test(name)) {
     return createOpenAICompatible({ baseURL, apiKey: memory.key, name: "aelios", fetch, includeUsage: true }).chatModel(name);
   }
   return createOpenAI({ baseURL, apiKey: memory.key, name: "aelios", fetch }).chat(name);
