@@ -378,7 +378,7 @@ Aelios-resident 是为 Aelios 做的，一定要接 Aelios 才能用。不打算
   - 长页面先用一个便宜的模型压一遍（`WEB_FETCH_MODEL`，默认 Workers AI 的 GLM-4.7-Flash）；带了问题的，只摘相关段落。这个模型出错时，只给页面正文开头几千字和一行说明。
   - GBK 之类的老编码也认。
 - **读小红书分享**（`XHS_READ`，默认关）。保持「读网页」开启，再打开「发链接时读小红书」。发笔记链接或复制的分享文案，正文和读到的媒体摘要会跟着这条消息进入住户的上下文。需要登录的笔记，在「带钥匙的网站」为 `www.xiaohongshu.com` 添加 `Cookie` 请求头。Cookie 只用于该笔记地址和该域名的浏览器页面。每篇最多读四张图。`WEB_FETCH_MODEL` 的模型 ID 含 `gemini`、`qwen`、`muse` 或 `dots` 时，通过该模型已有的连接尝试读取不超过 12 MiB 的 MP4 或 WebM。上游拒绝视频时，正文和配图照常交给住户，并标明视频未读到。
-- **发的图片只给住户留摘要**（`PICTURE_SUMMARIES`，默认关）。开启后，Workers AI 会为新发的图片写一份摘要，住户的对话里留描述和引用，想看细节时可以用 `read_attached_picture` 重读。原图还在住户的媒体存储里时，聊天里也能点开。
+- **发的图片只给住户留摘要**（`PICTURE_SUMMARIES`，默认关）。开启后，Workers AI 会为新发的图片写一份摘要，住户的对话里留描述和引用，想看细节时可以用 `read_attached_picture` 重读。没生成摘要的图片原样留在消息里，住户照样能看见；失败原因记在 Worker 日志里，以 `picture-summary:` 开头。原图还在住户的媒体存储里时，聊天里也能点开。
 - **带钥匙的网站**：在设置页「搜网和读网页」里给某个网站存一把钥匙，思路跟云端环境的网络密钥一样：读那个网站（以及打开「线程能调 API」后线程调它的 API）时每个请求自动带上；模型看不到钥匙；别的网站（包括跳转去的）和 http 都拿不到。最多 10 个网站。
   - 钥匙一行一格：左边名字、右边值，不够点 ＋ 加一行。「Cloudflare 门禁」「一串 token」两个按钮一点就填好名字，只要粘值。
   - **Cloudflare Access 挡着的网站**：在 Zero Trust → Access controls → Service credentials → Service Tokens 里建一个服务令牌（Client Secret 只显示一次，当场抄下）；给那个应用加一条动作为「Service Auth」、包含这个令牌的策略；设置页点「Cloudflare 门禁」，Client ID 和 Client Secret 各粘一格（连着前面的名字一起粘也行）。详见 [Cloudflare 的说明](https://developers.cloudflare.com/cloudflare-one/access-controls/service-credentials/service-tokens/)。没钥匙或钥匙不对时，它会说是门禁拦的，不会把登录页当正文。

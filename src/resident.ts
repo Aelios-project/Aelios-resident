@@ -2832,7 +2832,7 @@ export class Resident extends Think<Env> {
     // A box model's web reader uses the box, which has no video input route.
     const memory = name && !isClaudeCode(name) && !isKiro(name) ? aeliosConfig(this.cfg) : null;
     return readerFor(this.cfg, compressor, this.pageCache(), keys, {
-      picture: ai ? (picture, signal) => capturePicture(this.media(), ai, picture, signal, true) : undefined,
+      picture: ai ? (picture, signal) => capturePicture(this.media(), ai, picture, signal) : undefined,
       video: videoDescriber(compressor, { memory, ai, gateway: (model) => this.getGateway(model) })
     });
   }

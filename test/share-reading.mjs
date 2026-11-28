@@ -227,9 +227,14 @@ await test("a sent picture leaves a model-visible caption and can be read again 
   assert.equal(seen[1].image, url);
   assert.match(seen[1].question, /路牌写着什么/);
 
-  const missing = await pictures.summarizePictures(sent, media, { run: async () => { throw new Error("not available"); } }, signal());
-  assert.match(missing.parts[1].text, /没生成内容摘要/);
-  assert.ok(pictures.keptPicture(media, pictures.pictureKey(missing.parts[1])));
+  // Without a summary the picture stays as it came, so the chat model still sees it.
+  const broken = { run: async () => { throw new Error("not available"); } };
+  const missing = await pictures.summarizePictures(sent, media, broken, signal());
+  assert.deepEqual(missing.parts[1], sent.parts[1]);
+  let tries = 0;
+  const flaky = { run: async () => { if (tries++ === 0) throw new Error("busy"); return { answer: "第二次读到了路牌。" }; } };
+  assert.match(await pictures.pictureTools(() => media, flaky).read_attached_picture.execute({ key }, { abortSignal: signal() }), /第二次读到了路牌/);
+  assert.match(await pictures.pictureTools(() => media, broken).read_attached_picture.execute({ key }, { abortSignal: signal() }), /send it again/);
 });
 
 globalThis.fetch = originalFetch;
