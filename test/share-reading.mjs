@@ -190,6 +190,29 @@ await test("Browser Run uses host-scoped cookies for a signed-in read, and a res
   const seen = network({ [SHORT]: () => redirect("https://unrelated.example/note") });
   assert.match(await read(reader, SHORT), /小红书没有返回/);
   assert.deepEqual(seen.map((call) => call.url), [SHORT]);
+  assert.equal(calls.length, 1, "a share link sent elsewhere is not opened in the browser");
+});
+
+await test("a share link the plain fetch cannot resolve opens in the browser, with a cookie saved for either note host", async () => {
+  const calls = [];
+  const browser = { quickAction: async (_action, options) => {
+    calls.push(options);
+    return Response.json({ success: true, result: fixture({ desc: "短链在浏览器里跳到了笔记。" }), meta: { finalUrl: LINK } });
+  } };
+  const bare = [{ host: "xiaohongshu.com", headers: { Cookie: COOKIE } }, { host: "xhslink.com", headers: { Cookie: "wrong=short" } }];
+  const shell = network({ [SHORT]: () => html("<html><script>location.href='/next'</script></html>") });
+  const rendered = await read({ compressor: null, browser, keys: bare, xhs: {} }, SHORT);
+  assert.match(rendered, /短链在浏览器里跳到了笔记/);
+  assert.equal(shell[0].headers.get("cookie"), null, "the share host never gets a cookie");
+  assert.equal(calls[0].url, SHORT);
+  assert.deepEqual(calls[0].cookies.map(({ name, url }) => [name, url]), [
+    ["session", "https://www.xiaohongshu.com/"], ["preference", "https://www.xiaohongshu.com/"]
+  ]);
+  // A share host that turns the Worker away gets a second try from the browser, here without any cookie.
+  network({ [SHORT]: () => new Response(null, { status: 403 }) });
+  assert.match(await read({ compressor: null, browser, keys: [], xhs: {} }, SHORT), /短链在浏览器里跳到了笔记/);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].cookies, undefined);
 });
 
 await test("unread media is reported accurately, and an incomplete read is retried", async () => {

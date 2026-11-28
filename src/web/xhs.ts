@@ -12,23 +12,61 @@ const VIDEO_BYTES = 12 * 1024 * 1024;
 const MAX_IMAGES = 4;
 const MAX_REDIRECTS = 5;
 const REDIRECTS = new Set([301, 302, 303, 307, 308]);
+const NOTE_HOST = "www.xiaohongshu.com";
 const UNREADABLE = "小红书没有返回这篇笔记的内容，可能需要登录、更新 Cookie，或当前访问受限。";
 
 export type XhsMedia = { picture?: DescribeMedia; video?: VideoReader };
 
 class Unavailable extends Error {}
+/** A redirect to somewhere that is not a note: the browser would be sent there too. */
+class Elsewhere extends Unavailable {}
 
-function cookieFor(keys: readonly SiteKey[], url: URL): string | undefined {
-  if (!noteId(url)) return undefined;
-  const headers = headersFor(keys, url.href);
-  return headers ? new Headers(headers).get("cookie") ?? undefined : undefined;
+// A note's cookie, saved for www.xiaohongshu.com or xiaohongshu.com: the two are one site to the person who saves it.
+function noteCookie(keys: readonly SiteKey[], host: string): string | undefined {
+  const bare = host.replace(/^www\./, "");
+  for (const candidate of [host, `www.${bare}`, bare]) {
+    const headers = headersFor(keys, `https://${candidate}/`);
+    const cookie = headers ? new Headers(headers).get("cookie") : null;
+    if (cookie) return cookie;
+  }
 }
 
-function browserCookies(cookie: string | undefined, url: URL): BrowserCookies {
+function cookieFor(keys: readonly SiteKey[], url: URL): string | undefined {
+  return noteId(url) ? noteCookie(keys, url.hostname) : undefined;
+}
+
+function browserCookies(cookie: string | undefined, origin: string): BrowserCookies {
   return (cookie ?? "").split(";").flatMap((part) => {
     const entry = /^([!#$%&'*+.^_`|~\w-]+)=(.*)$/.exec(part.trim());
-    return entry ? [{ name: entry[1], value: entry[2], url: `${url.origin}/`, secure: true, httpOnly: true }] : [];
+    return entry ? [{ name: entry[1], value: entry[2], url: `${origin}/`, secure: true, httpOnly: true }] : [];
   });
+}
+
+// What the Worker's logs show of a read: hosts, paths and statuses, never a cookie, a query or a signed link.
+function parsed(value: string | URL): URL | null {
+  try {
+    return new URL(value);
+  } catch {
+    return null;
+  }
+}
+
+function where(value: string | URL | null | undefined): string | undefined {
+  const url = value ? parsed(value) : null;
+  return url ? `${url.hostname}${url.pathname}` : value ? "(unparsable)" : undefined;
+}
+
+function trace(step: string, details: Record<string, unknown>): void {
+  console.log("xhs:", step, JSON.stringify(details));
+}
+
+/** Why a page that came back is not the note, for the logs. */
+function wallOf(html: string, url: URL): string {
+  if (/website-login|\/login/i.test(url.pathname) || /<title>[^<]*登录/i.test(html)) return "login";
+  if (/<title>[^<]*(?:安全验证|captcha)/i.test(html) || /captcha|verify/i.test(url.pathname)) return "captcha";
+  if (/^\/404/.test(url.pathname) || /<title>[^<]*(?:访问受限|无法浏览|页面不见)/i.test(html)) return "limited";
+  if (!html.trim()) return "empty";
+  return html.includes("__INITIAL_STATE__") ? "no-note-in-state" : "no-state";
 }
 
 async function get(
@@ -36,7 +74,8 @@ async function get(
   acceptUrl: (url: string) => URL | null,
   headers: (url: URL) => HeadersInit,
   signal: AbortSignal,
-  openInBrowser?: (url: URL) => boolean
+  openInBrowser?: (url: URL) => boolean,
+  log?: (hop: Record<string, unknown>) => void
 ): Promise<{ url: URL; response?: Response }> {
   const dns = new Map<string, Promise<string[]>>();
   let url = start;
@@ -44,13 +83,17 @@ async function get(
     signal.throwIfAborted();
     if (!(await validateUrlWithDns(url.href, dns)).valid) throw new Unavailable(UNREADABLE);
     // Stop at the validated note URL so the browser can open it with its own scoped cookies.
-    if (openInBrowser?.(url)) return { url };
+    if (openInBrowser?.(url)) {
+      log?.({ hop, at: where(url), browser: true });
+      return { url };
+    }
     const response = await fetch(url.href, { redirect: "manual", headers: headers(url), signal });
+    const location = REDIRECTS.has(response.status) ? response.headers.get("location") : null;
+    log?.({ hop, at: where(url), status: response.status, to: location ? where(new URL(location, url)) : undefined });
     if (!REDIRECTS.has(response.status)) return { url, response };
-    const location = response.headers.get("location");
     await response.body?.cancel().catch(() => {});
     const next = location && acceptUrl(new URL(location, url).href);
-    if (!next) throw new Unavailable(UNREADABLE);
+    if (!next) throw new Elsewhere(UNREADABLE);
     url = next;
   }
   throw new Unavailable(UNREADABLE);
@@ -59,47 +102,69 @@ async function get(
 async function notePage(start: URL, browser: BrowserRun | undefined, keys: readonly SiteKey[], signal: AbortSignal): Promise<{ url: URL; note: XhsNote }> {
   const requested = noteId(start);
   let url = start;
+  trace("start", { at: where(start), share: !requested, browser: Boolean(browser), cookie: Boolean(noteCookie(keys, requested ? start.hostname : NOTE_HOST)) });
   try {
     const page = await get(start, xhsUrl, (target) => {
       const cookie = cookieFor(keys, target);
       return { accept: "text/html,application/xhtml+xml", "user-agent": WEB_USER_AGENT, ...(cookie ? { cookie } : {}) };
-    }, AbortSignal.any([signal, AbortSignal.timeout(10_000)]), (target) => Boolean(browser && cookieFor(keys, target)));
+    }, AbortSignal.any([signal, AbortSignal.timeout(10_000)]), (target) => Boolean(browser && cookieFor(keys, target)), (hop) => trace("hop", hop));
     url = page.url;
     const id = noteId(url);
     const response = page.response;
     if (!id || (requested && requested !== id)) {
       await response?.body?.cancel().catch(() => {});
+      trace("not-a-note", { at: where(url), status: response?.status });
       throw new Unavailable(UNREADABLE);
     }
     if (response) {
       const type = response.headers.get("content-type");
       if (!response.ok || (type && !/html/i.test(type))) {
         await response.body?.cancel().catch(() => {});
+        trace("bad-response", { at: where(url), status: response.status, type });
         throw new Unavailable(UNREADABLE);
       }
       const bytes = await boundedBody(response, HTML_BYTES);
       const html = bytes ? new TextDecoder().decode(bytes) : "";
       const note = parseXhsNote(html, id);
-      if (note) return { url, note };
-      if (/<title>[^<]*(?:安全验证|访问受限|登录小红书|captcha)/i.test(html)) throw new Unavailable(UNREADABLE);
+      if (note) {
+        trace("read", { at: where(url), via: "fetch", images: note.images.length, video: note.hasVideo });
+        return { url, note };
+      }
+      const wall = wallOf(html, url);
+      trace("no-note", { at: where(url), via: "fetch", bytes: bytes?.length ?? 0, wall });
+      if (wall === "login" || wall === "captcha" || wall === "limited") throw new Unavailable(UNREADABLE);
     }
   } catch (error) {
-    if (error instanceof Unavailable) throw error;
+    if (!(error instanceof Unavailable)) trace("fetch-failed", { at: where(url), error: error instanceof Error ? error.name : "unknown" });
+    // A share link that never reached its note may still open in the browser, which follows the page's own redirect.
+    else if (noteId(url) || requested || error instanceof Elsewhere) throw error;
   }
-  if (browser && noteId(url) && !signal.aborted && (await validateUrlWithDns(url.href)).valid) {
+  // The browser opens the note, or the share link when a plain fetch could not resolve it.
+  const target = noteId(url) ? url : requested ? null : start;
+  if (browser && target && !signal.aborted && (await validateUrlWithDns(target.href)).valid) {
+    const cookieOrigin = noteId(target) ? target.origin : `https://${NOTE_HOST}`;
+    const cookie = noteCookie(keys, new URL(cookieOrigin).hostname);
     try {
-      const expected = noteId(url);
-      const rendered = await renderInBrowser(browser, url.href, WEB_USER_AGENT, 12_000, browserCookies(cookieFor(keys, url), url));
+      const rendered = await renderInBrowser(browser, target.href, WEB_USER_AGENT, 12_000, browserCookies(cookie, cookieOrigin));
       signal.throwIfAborted();
       const finalUrl = xhsUrl(rendered.url);
-      if (finalUrl && expected && noteId(finalUrl) === expected && rendered.html.length <= HTML_BYTES) {
+      const expected = finalUrl && noteId(finalUrl);
+      const matches = Boolean(expected && (!noteId(target) || noteId(target) === expected));
+      if (finalUrl && expected && matches && rendered.html.length <= HTML_BYTES) {
         const note = parseXhsNote(rendered.html, expected);
-        if (note) return { url: finalUrl, note };
+        if (note) {
+          trace("read", { at: where(finalUrl), via: "browser", cookie: Boolean(cookie), images: note.images.length, video: note.hasVideo });
+          return { url: finalUrl, note };
+        }
       }
-    } catch {
+      const landed = parsed(rendered.url);
+      trace("no-note", { at: where(target), landed: where(landed), via: "browser", cookie: Boolean(cookie), bytes: rendered.html.length,
+        wall: landed ? wallOf(rendered.html, landed) : "no-url" });
+    } catch (error) {
       // The browser's errors can mention credentials or signed URLs. Report the note's status only.
+      trace("browser-failed", { at: where(target), status: error instanceof Error ? /HTTP (\d{3})/.exec(error.message)?.[1] : undefined });
     }
-  }
+  } else trace("no-browser", { at: where(url), browser: Boolean(browser), target: where(target) });
   throw new Unavailable(UNREADABLE);
 }
 
