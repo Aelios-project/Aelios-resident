@@ -22,6 +22,9 @@ import { headersFor, isAccessSignIn, type SiteKey } from "./site-keys";
 import { validateUrlWithDns } from "./validate-url";
 import { isXUnreadable, isXUrl, readXWithGrok, xaiFromEnv, type XaiReader } from "./x";
 
+const MEDIA_UNREAD =
+  "the post's pictures or video were not read: Grok only returned their links. Asking again reads the post again";
+
 // What the model gets back at most.
 const MAX_CHARS = 12_000;
 // What the cache keeps of a page: more than compression ever reads (8 sections of about 6000 tokens).
@@ -38,7 +41,8 @@ const REDIRECTS = new Set([301, 302, 303, 307, 308]);
 const USER_AGENT =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
 
-export type Page = { url: string; title?: string; content: string; browser?: boolean; grok?: boolean; note?: string };
+// fresh: not kept in the cache, so asking again reads the page again (an X post whose pictures were not read).
+export type Page = { url: string; title?: string; content: string; browser?: boolean; grok?: boolean; fresh?: boolean; note?: string };
 
 /** Pages read in the last hour, by the URL that was asked for. */
 export type PageCache = { get(url: string): Page | null; put(url: string, page: Page): void };
@@ -85,15 +89,15 @@ export function webFetchTool(reader: Reader) {
         let page = cached(reader, url);
         if (!page) {
           page = await readPage(reader, url, signal);
-          remember(reader, url, page);
+          if (!page.fresh) remember(reader, url, page);
         }
         // What the model made of this page for this question is kept too, so asking it again costs nothing.
         const asked = `${url}\n${query?.trim() ?? ""}`;
         const done = cached(reader, asked);
         if (done) return render(page, done.content, done.note);
         const shrunk = await compressPage(reader.compressor, page.content, query, signal);
-        if (shrunk.content !== page.content && !shrunk.failed && !signal.aborted) remember(reader, asked, { url, content: shrunk.content, note: shrunk.note });
-        return render(page, shrunk.content, shrunk.note);
+        if (shrunk.content !== page.content && !shrunk.failed && !signal.aborted && !page.fresh) remember(reader, asked, { url, content: shrunk.content, note: shrunk.note });
+        return render(page, shrunk.content, [page.note, shrunk.note].filter(Boolean).join("; ") || undefined);
       } catch (error) {
         return `Could not read this page: ${error instanceof Error ? error.message : String(error)}`;
       }
@@ -136,41 +140,47 @@ function render(page: Page, content: string, note?: string): string {
 export async function readPage(reader: Pick<Reader, "browser" | "keys" | "xai">, url: string, signal: AbortSignal): Promise<Page> {
   const keys = reader.keys ?? [];
   const hasKey = Boolean(headersFor(keys, url));
-  if (isXUrl(url) && reader.xai && !hasKey && !signal.aborted) {
-    const content = await readXWithGrok(reader.xai, url, signal);
-    return { url, content, grok: true };
-  }
+  const grok = Boolean(reader.xai && !hasKey);
+  if (grok && isXUrl(url) && !signal.aborted) return readX(reader.xai as XaiReader, url, url, signal);
   let plain: (Page & { thin: boolean }) | null = null;
   let failure = "";
   try {
-    plain = await plainFetch(url, signal, keys, Boolean(reader.xai && !hasKey));
-    if (isXUrl(plain.url) && reader.xai && !hasKey && !signal.aborted) {
-      const content = await readXWithGrok(reader.xai, plain.url, signal);
-      return { url: plain.url, content, grok: true };
-    }
+    plain = await plainFetch(url, signal, keys, grok);
     if (!plain.thin && (!isXUrl(plain.url) || !isXUnreadable(plain.url, plain.content))) return stripThin(plain);
   } catch (error) {
     if (error instanceof Final || signal.aborted) throw error;
     failure = error instanceof Error ? error.message : String(error);
   }
+  // A short link that led to X: Grok reads it, and its error is the answer (the browser would only ask Grok again).
+  if (grok && plain && isXUrl(plain.url) && !signal.aborted) return readX(reader.xai as XaiReader, url, plain.url, signal);
   // The browser would open a keyed page without its key, and might be sent its sign-in page instead.
   if (!reader.browser || hasKey) {
     if (plain) return stripThin(plain);
     throw new Error(failure);
   }
+  let rendered: Awaited<ReturnType<typeof renderInBrowser>>;
   try {
-    const rendered = await renderInBrowser(reader.browser, url, USER_AGENT, BROWSER_TIMEOUT_MS);
-    if (isXUrl(rendered.url) && reader.xai && !signal.aborted) {
-      const content = await readXWithGrok(reader.xai, rendered.url, signal);
-      return { url: rendered.url, content, grok: true };
-    }
-    const { markdown, title } = htmlToMarkdown(rendered.html, rendered.url);
-    const name = title || rendered.title;
-    return { url: rendered.url, ...(name ? { title: name } : {}), content: markdown, browser: true };
+    rendered = await renderInBrowser(reader.browser, url, USER_AGENT, BROWSER_TIMEOUT_MS);
   } catch (error) {
     console.error("web_fetch: the browser could not open the page", { error: String(error) });
     if (plain) return stripThin(plain);
     throw new Error(`${failure}, and the browser could not open it either`);
+  }
+  if (grok && isXUrl(rendered.url) && !signal.aborted) return readX(reader.xai as XaiReader, url, rendered.url, signal);
+  const { markdown, title } = htmlToMarkdown(rendered.html, rendered.url);
+  const name = title || rendered.title;
+  return { url: rendered.url, ...(name ? { title: name } : {}), content: markdown, browser: true };
+}
+
+/** An X post through Grok. Its failure is not turned into an empty page, so nothing is cached and asking again retries. */
+async function readX(xai: XaiReader, asked: string, post: string, signal: AbortSignal): Promise<Page> {
+  try {
+    const { content, mediaUnread } = await readXWithGrok(xai, post, signal);
+    return { url: post, content, grok: true, ...(mediaUnread ? { fresh: true, note: MEDIA_UNREAD } : {}) };
+  } catch (error) {
+    if (signal.aborted) throw error;
+    const reason = error instanceof Error ? error.message : String(error);
+    throw new Final(asked === post ? reason : `it led to the X post ${post}, and ${reason}`);
   }
 }
 

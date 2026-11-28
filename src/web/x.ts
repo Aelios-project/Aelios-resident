@@ -144,8 +144,41 @@ function extractCitedUrls(body: ResponsesBody | null): string[] {
   return urls;
 }
 
+// Where X keeps a post's pictures and videos. A link to one of these, alone on its line, means Grok handed the
+// media back instead of looking at it.
+const X_MEDIA_HOST = /^(?:pbs|video|ton)\.twimg\.com$/i;
+const MEDIA_EXT = /\.(?:jpe?g|png|gif|webp|mp4|m3u8|mov)$/i;
+const MEDIA_LABEL = /\b(?:images?|photos?|pictures?|videos?|media|gif|thumbnails?|attachments?|links?|url)\b|图片?|照片|视频|附件|链接/gi;
+const URL_IN_TEXT = /https?:\/\/[^\s<>()\]]+/gi;
+
+function isMediaUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw);
+    return X_MEDIA_HOST.test(parsed.hostname) || MEDIA_EXT.test(parsed.pathname);
+  } catch {
+    return false;
+  }
+}
+
+/** Whether Grok's answer gives some of the post's pictures or video only as a bare link, with no words about it. */
+export function hasBareMediaLink(text: string): boolean {
+  for (const line of text.split("\n")) {
+    const urls = line.match(URL_IN_TEXT) ?? [];
+    if (!urls.some(isMediaUrl)) continue;
+    const words = line
+      .replace(URL_IN_TEXT, "")
+      .replace(MEDIA_LABEL, "")
+      .replace(/[\s\d#*_>\-–—:：.,，。;；!！?？()[\]（）【】{}|`'"“”‘’]+/g, "");
+    if (!words) return true;
+  }
+  return false;
+}
+
+/** What Grok read: the text, and whether the post's pictures or video came back only as links. */
+export type XRead = { content: string; mediaUnread: boolean };
+
 /** Reads an X post (text, images, video, and relevant thread context) via xAI Responses API `x_search`. */
-export async function readXWithGrok(xai: XaiReader, url: string, signal: AbortSignal): Promise<string> {
+export async function readXWithGrok(xai: XaiReader, url: string, signal: AbortSignal): Promise<XRead> {
   const targetUrl = canonicalXUrl(url);
   const expectedStatusId = extractXStatusId(targetUrl);
   const fetchSignal = AbortSignal.any([signal, AbortSignal.timeout(XAI_TIMEOUT_MS)]);
@@ -207,5 +240,5 @@ export async function readXWithGrok(xai: XaiReader, url: string, signal: AbortSi
   }
   const text = extractResponsesText(body);
   if (!text) throw new Error("Grok X Search returned no readable content");
-  return text;
+  return { content: text, mediaUnread: hasBareMediaLink(text) };
 }
