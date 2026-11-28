@@ -11,6 +11,7 @@ const IMAGE_BYTES = 3 * 1024 * 1024;
 const VIDEO_BYTES = 12 * 1024 * 1024;
 const MAX_IMAGES = 4;
 const MAX_REDIRECTS = 5;
+const NOTE_FETCH_TIMEOUT_MS = 30_000;
 const REDIRECTS = new Set([301, 302, 303, 307, 308]);
 const NOTE_HOST = "www.xiaohongshu.com";
 const UNREADABLE = "小红书没有返回这篇笔记的内容，可能需要登录、更新 Cookie，或当前访问受限。";
@@ -105,7 +106,7 @@ async function notePage(start: URL, browser: BrowserRun | undefined, keys: reado
     const page = await get(start, xhsUrl, (target) => {
       const cookie = cookieFor(keys, target);
       return { accept: "text/html,application/xhtml+xml", "user-agent": WEB_USER_AGENT, ...(cookie ? { cookie } : {}) };
-    }, AbortSignal.any([signal, AbortSignal.timeout(10_000)]), (hop) => trace("hop", hop));
+    }, AbortSignal.any([signal, AbortSignal.timeout(NOTE_FETCH_TIMEOUT_MS)]), (hop) => trace("hop", hop));
     url = page.url;
     const id = noteId(url);
     const response = page.response;
