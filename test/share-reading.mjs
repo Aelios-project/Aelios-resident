@@ -106,8 +106,9 @@ await test("a short share supplies the actual note and ordered media to the mode
   });
   const saved = new Map();
   const media = mediaStore();
+  const browser = { quickAction: async () => { throw new Error("the rendered page has no note data"); } };
   const ai = { run: async (_model, input) => ({ answer: `图里有第 ${Buffer.from(input.image.split(",")[1], "base64").at(-1)} 扇蓝门。` }) };
-  const reader = { compressor: selected, keys, xhs: {
+  const reader = { compressor: selected, browser, keys, xhs: {
     picture: (image, stop) => pictures.capturePicture(media, ai, image, stop, true), video: describe.videoDescriber(selected, { memory })
   }, cache: { get: (key) => saved.get(key), put: (key, page) => saved.set(key, page) } };
   const text = "这条好可爱 http://xhslink.com/o/sample！";
@@ -175,12 +176,15 @@ await test("Browser Run uses host-scoped cookies for a signed-in read, and a res
     return Response.json({ success: true, result: fixture({ desc: "渲染后有正文。" }), meta: { finalUrl: LINK } });
   } };
   const reader = { compressor: null, browser, keys, xhs: {} };
-  const shell = network({ [SHORT]: () => redirect(LINK) });
+  const preview = `<meta property="og:url" content="${NOTE}"><meta property="og:description" content="分享预览片段">`;
+  const shell = network({ [SHORT]: () => redirect(LINK), [LINK]: () => html(preview) });
   const rendered = await read(reader, SHORT);
-  assert.deepEqual(shell.map((call) => call.url), [SHORT]);
+  assert.deepEqual(shell.map((call) => call.url), [SHORT, LINK]);
   assert.equal(shell[0].headers.get("cookie"), null);
+  assert.equal(shell[1].headers.get("cookie"), COOKIE);
   assert.equal(calls.length, 1);
   assert.match(rendered, /渲染后有正文/);
+  assert.doesNotMatch(rendered, /分享预览片段/);
   assert.deepEqual(calls[0].cookies.map(({ name, value, url }) => [name, value, url]), [
     ["session", "sample==", "https://www.xiaohongshu.com/"], ["preference", "example", "https://www.xiaohongshu.com/"]
   ]);
@@ -208,19 +212,22 @@ await test("a share link the plain fetch cannot resolve opens in the browser, wi
   assert.deepEqual(calls[0].cookies.map(({ name, url }) => [name, url]), [
     ["session", "https://www.xiaohongshu.com/"], ["preference", "https://www.xiaohongshu.com/"]
   ]);
-  // A share host that turns the Worker away gets a second try from the browser, here without any cookie.
+  // An explicitly blocked request ends here.
   network({ [SHORT]: () => new Response(null, { status: 403 }) });
-  assert.match(await read({ compressor: null, browser, keys: [], xhs: {} }, SHORT), /短链在浏览器里跳到了笔记/);
-  assert.equal(calls.length, 2);
-  assert.equal(calls[1].cookies, undefined);
+  assert.match(await read({ compressor: null, browser, keys: [], xhs: {} }, SHORT), /小红书没有返回/);
+  assert.equal(calls.length, 1);
 });
 
-await test("a note page's state is read through refs, NaN, JS escapes and undefined, with its meta tags as a fallback", async () => {
+await test("a note page's state can contain JavaScript values outside the note, with meta tags as a fallback", async () => {
   // A synthetic page shaped like a signed-in note page after the share link's redirect; no real note's content.
   const ref = (value) => `{"__v_isRef":true,"__v_isShallow":false,"_rawValue":${value},"_value":${value},"dep":undefined}`;
-  const page = `<html><head><meta name="og:title" content="样例标题 - 小红书"></head><body><script>window.__INITIAL_STATE__={"global":{"serverTime":NaN,"offset":-Infinity},`
-    + `"note":{"currentNoteId":${ref(`"${ID}"`)},"noteDetailMap":${ref(`{"${ID}":{"comments":{"list":[]},"note":{"noteId":"${ID}","title":"样例\\x20标题","desc":"第一行\\n它\\'s 第二行","type":"normal",`
-    + `"imageList":[{"urlDefault":"https:\\u002F\\u002Fsns-webpic.example.xhscdn.com\\u002Fone.png"}],"user":undefined}}}`)}}</script></body></html>`;
+  const note = `{"noteId":"${ID}","title":"样例\\x20标题","desc":"第一行\\n它\\'s 第二行","type":"normal",`
+    + `"imageList":[{"urlDefault":"https:\\u002F\\u002Fsns-webpic.example.xhscdn.com\\u002Fone.png"}],"user":undefined}`;
+  const detailMap = `{"${ID}":{"comments":{"list":[]},"note":${note}}}`;
+  // This constructor would throw if the reader ran the page's script.
+  const state = `{"global":{"serverTime":NaN,"offset":-Infinity,"metadata":new ExecutingPageCodeIsForbidden()},`
+    + `"note":{"currentNoteId":${ref(`"${ID}"`)},"noteDetailMap":${ref(detailMap)}}}`;
+  const page = `<html><head><meta name="og:title" content="样例标题 - 小红书"></head><body><script>window.__INITIAL_STATE__=${state}</script></body></html>`;
   network({ [LINK]: () => html(page) });
   const rendered = await read({ compressor: null, keys, xhs: {} }, LINK);
   assert.match(rendered, /样例 标题/);
@@ -229,7 +236,11 @@ await test("a note page's state is read through refs, NaN, JS escapes and undefi
   const metaOnly = `<meta property="og:url" content="${NOTE}"><meta name="og:title" content="只有 meta - 小红书">`
     + `<meta name="description" content="meta 里的正文 &amp; 符号"><script>window.__INITIAL_STATE__={"note":{"broken":function(){}}}</script>`;
   network({ [LINK]: () => html(metaOnly) });
-  assert.match(await read({ compressor: null, keys, xhs: {} }, LINK), /meta 里的正文 & 符号/);
+  const cached = new Map();
+  const preview = await read({ compressor: null, keys, xhs: {}, cache: { get: (key) => cached.get(key), put: (key, page) => cached.set(key, page) } }, LINK);
+  assert.match(preview, /只读到分享预览/);
+  assert.match(preview, /meta 里的正文 & 符号/);
+  assert.equal(cached.size, 0, "a later read should still try to get the full note");
 
   const signIn = `<meta name="og:title" content="小红书 - 你的生活兴趣社区"><meta name="description" content="站点介绍"><script>window.__INITIAL_STATE__={"note":{"noteDetailMap":{}}}</script>`;
   network({ [LINK]: () => html(signIn) });

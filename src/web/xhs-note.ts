@@ -1,8 +1,11 @@
+import { parseExpressionAt, type Expression, type SpreadElement } from "acorn";
+
 // A single note embedded in a Xiaohongshu HTML document. No page code is executed here.
 const NOTE_HOSTS = new Set(["xiaohongshu.com", "www.xiaohongshu.com", "rednote.com", "www.rednote.com"]);
 const SHARE_HOSTS = new Set(["xhslink.com", "xhslink.cn"]);
+const MAX_STATE_LENGTH = 512 * 1024;
 
-export type XhsNote = { title: string; text: string; images: (string | undefined)[]; videos: string[]; hasVideo: boolean };
+export type XhsNote = { title: string; text: string; images: (string | undefined)[]; videos: string[]; hasVideo: boolean; preview?: true };
 
 function secureUrl(value: unknown): URL | null {
   if (typeof value !== "string" || value.length > 4096) return null;
@@ -46,43 +49,68 @@ const record = (value: unknown): RecordValue | undefined => value && typeof valu
 const list = (value: unknown): unknown[] => Array.isArray(value) ? value : [];
 const string = (value: unknown): string => typeof value === "string" ? value.trim() : "";
 
-// Tokens a page script may hold that JSON does not: bare undefined, NaN and Infinity, and JS-only string escapes.
-const LITERAL_OR_TOKEN = /("(?:[^"\\]|\\.)*")|-?\bInfinity\b|\bNaN\b|\bundefined\b/g;
-const JS_ESCAPE = /\\(?:x([0-9a-fA-F]{2})|(['v0])|([\s\S]))/g;
-
-function asJson(script: string): string {
-  return script.replace(LITERAL_OR_TOKEN, (_value, literal: string | undefined) => literal === undefined ? "null" : literal.replace(/[\u0000-\u001f]/g, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`).replace(JS_ESCAPE,
-    (_escape, hex: string | undefined, jsOnly: string | undefined, other: string) =>
-      hex ? `\\u00${hex}` : jsOnly === "'" ? "'" : jsOnly === "v" ? "\\u000b" : jsOnly === "0" ? "\\u0000" : `\\${other}`));
-}
-
-/** Find the end of the object, including braces and escaped quotes inside strings. */
-function initialState(script: string): RecordValue | undefined {
+/** Try the JSON-shaped state first, preserving support for larger pages with simple data. */
+function jsonState(source: string): RecordValue | undefined {
   let depth = 0;
   let quoted = false;
-  for (let at = 0; at < script.length; at++) {
-    const char = script[at];
+  for (let at = 0; at < source.length; at++) {
+    const char = source[at];
     if (quoted && char === "\\") { at++; continue; }
     if (char === '"') { quoted = !quoted; continue; }
     if (quoted) continue;
     if (char === "{") depth++;
-    if (char === "}" && --depth === 0) {
-      try {
-        return record(JSON.parse(asJson(script.slice(0, at + 1))));
-      } catch {
-        return undefined;
-      }
+    if (char !== "}" || --depth !== 0) continue;
+    try {
+      return record(JSON.parse(source.slice(0, at + 1).replace(/("(?:[^"\\]|\\.)*")|\bundefined\b/g,
+        (_match, literal: string | undefined) => literal ?? "null")));
+    } catch {
+      return undefined;
     }
   }
 }
 
-/** Every __INITIAL_STATE__ object on the page, parsed or not, in order. */
-function statesIn(html: string): (RecordValue | undefined)[] {
-  return [...html.matchAll(/window\.__INITIAL_STATE__\s*=\s*(?=\{)/g)].map((assignment) => {
-    const start = assignment.index + assignment[0].length;
-    const stop = html.indexOf("</script", start);
-    return initialState(html.slice(start, stop < 0 ? undefined : stop));
-  });
+/** Read literal data only. Constructors and other expressions in unrelated page state can be skipped. */
+function staticValue(node: Expression | SpreadElement | null): unknown {
+  switch (node?.type) {
+    case "Literal":
+      return node.value === null || typeof node.value === "string" || typeof node.value === "number" || typeof node.value === "boolean"
+        ? node.value : undefined;
+    case "UnaryExpression":
+      if (node.argument.type === "Literal" && typeof node.argument.value === "number") {
+        if (node.operator === "-") return -node.argument.value;
+        if (node.operator === "+") return node.argument.value;
+      }
+      return undefined;
+    case "ArrayExpression":
+      return node.elements.map(staticValue);
+    case "ObjectExpression": {
+      const fields: [string, unknown][] = [];
+      for (const property of node.properties) {
+        if (property.type !== "Property" || property.computed || property.method || property.kind !== "init") continue;
+        const key = property.key.type === "Identifier" ? property.key.name : staticValue(property.key);
+        if (typeof key === "string" || typeof key === "number") fields.push([String(key), staticValue(property.value)]);
+      }
+      return Object.fromEntries(fields);
+    }
+    default:
+      return undefined;
+  }
+}
+
+/** Parse the assigned object as JavaScript syntax and recover its static data. */
+function* statesIn(html: string): Generator<RecordValue | undefined> {
+  for (const [, state] of html.matchAll(/<script\b[^>]*>\s*window\.__INITIAL_STATE__\s*=\s*(\{[\s\S]*?)<\/script\s*>/gi)) {
+    const json = jsonState(state);
+    if (json) { yield json; continue; }
+    // Bound AST parsing separately from the size of the HTML document.
+    if (state.length > MAX_STATE_LENGTH) { yield undefined; continue; }
+    try {
+      const expression = parseExpressionAt(state, 0, { ecmaVersion: "latest" });
+      yield expression.type === "ObjectExpression" ? record(staticValue(expression)) : undefined;
+    } catch {
+      yield undefined;
+    }
+  }
 }
 
 // A page may keep a value inside a serialized Vue ref.
@@ -103,8 +131,8 @@ function noteIn(state: RecordValue, id: string): RecordValue | undefined {
     .find((note) => note && (!note.noteId || note.noteId === id));
   if (known) return known;
   const queue: unknown[] = [state];
-  for (let seen = 0; queue.length && seen < 20_000; seen++) {
-    const value = unref(queue.shift());
+  for (let index = 0; index < queue.length && index < 20_000; index++) {
+    const value = unref(queue[index]);
     if (Array.isArray(value)) {
       queue.push(...value.slice(0, 200));
       continue;
@@ -121,7 +149,7 @@ function noteIn(state: RecordValue, id: string): RecordValue | undefined {
 
 /** Why a page with a state did not give the note, for the logs: never any of the page's text. */
 export function xhsStateIssue(html: string, id: string): string | undefined {
-  const states = statesIn(html);
+  const states = [...statesIn(html)];
   if (!states.length) return undefined;
   const parsed = states.filter((state): state is RecordValue => Boolean(state));
   if (!parsed.length) return "state-unparsable";
@@ -148,11 +176,14 @@ function metaNote(html: string, id: string): XhsNote | null {
   const images = [...new Set(meta.filter(([name]) => name === "og:image").map(([, value]) => xhsMediaUrl(value)?.href).filter(Boolean))] as string[];
   const videos = meta.filter(([name]) => name === "og:video" || name === "og:video:url").flatMap(([, value]) => xhsMediaUrl(value)?.href ?? []);
   // The sign-in and error pages carry the site's own title and description, so the page must name this note.
-  const named = meta.some(([name, value]) => (name === "og:url" || name === "canonical") && value.includes(id));
-  const generic = !title || /^小红书$|你的生活|生活指南|登录/.test(title);
-  if (!named && (generic || !images.length)) return null;
+  const named = meta.some(([name, value]) => {
+    if (name !== "og:url" && name !== "canonical") return false;
+    const url = xhsUrl(value);
+    return url && noteId(url) === id;
+  });
+  if (!named) return null;
   if (!title && !text && !images.length && !videos.length) return null;
-  return { title, text, images, videos, hasVideo: Boolean(videos.length) || first("og:type") === "video" };
+  return { title, text, images, videos, hasVideo: Boolean(videos.length) || first("og:type") === "video", preview: true };
 }
 
 function imageUrl(value: unknown): string | undefined {
