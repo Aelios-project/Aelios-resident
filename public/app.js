@@ -262,6 +262,11 @@ function resident() {
   function writeKey(value) { try { value ? localStorage.setItem('resident.key', value) : localStorage.removeItem('resident.key'); } catch (e) {} }
   function remember(name, value) { try { localStorage.setItem(name, value); } catch (e) {} }
   function recall(name) { try { return localStorage.getItem(name) || ''; } catch (e) { return ''; } }
+  // Fall back to memory when the browser blocks storage.
+  var textDrafts = Object.create(null);
+  function textDraftKey(kind, owner, id) {
+    return 'resident.text-draft.' + kind + '.' + encodeURIComponent(owner) + '.' + encodeURIComponent(id);
+  }
   // Which resident the page is on (src/residents.ts): ?r=<id> (a notification, another bot's Mini App), else the one
   // last opened on this device. "default" is the first one.
   var RESIDENT_ID = /^[a-z][a-z0-9-]{0,23}$/;
@@ -610,8 +615,10 @@ function resident() {
         var messages = await this.api('/web/messages');
         if (epoch !== doorEpoch) return;
         this.lines = this.took(messages) || [];
+        this.draft = this.loadTextDraft('chat', this.resident, '');
         this.authed = true;
         this.loaded = true;
+        this.fit();
         if (!this.miniApp) writeKey(key);
         this.loadPersona().catch(function () {});
         this.loadModel().catch(function () {});
@@ -639,6 +646,21 @@ function resident() {
       if (this.keyInput.trim()) this.check(this.keyInput.trim());
     },
     // ---- the residents (src/residents.ts): one avatar each in the sidebar ----
+    loadTextDraft(kind, owner, id) {
+      var key = textDraftKey(kind, owner, id);
+      if (Object.prototype.hasOwnProperty.call(textDrafts, key)) return textDrafts[key];
+      try { return localStorage.getItem(key) || ''; } catch (e) { return ''; }
+    },
+    saveTextDraft(kind, owner, id, text) {
+      var key = textDraftKey(kind, owner, id);
+      try {
+        if (text) localStorage.setItem(key, text); else localStorage.removeItem(key);
+        delete textDrafts[key];
+      } catch (e) { textDrafts[key] = text; }
+    },
+    clearSentTextDraft(kind, owner, id, sent) {
+      if (this.loadTextDraft(kind, owner, id) === sent) this.saveTextDraft(kind, owner, id, '');
+    },
     residentPrefix() {
       return this.resident === 'default' ? '' : '/r/' + this.resident;
     },
@@ -738,7 +760,8 @@ function resident() {
       this.unseen = 0;
       this.view = 'chat';
       this.closeFile();
-      this.draft = '';
+      this.draft = this.loadTextDraft('chat', id, '');
+      this.fit();
       this.pics = [];
       this.quote = null;
       this.panel = '';
@@ -1163,6 +1186,7 @@ function resident() {
       if (this.quote) payload.quote = this.quote.id;
       var shown = { text: this.draft.trim(), pics: this.pics.map(function (pic) { return pic.url; }), files: this.docs.map(function (doc) { return { name: doc.name, size: doc.size }; }), quote: this.quote };
       this.draft = '';
+      this.saveTextDraft('chat', this.resident, '', '');
       this.pics = [];
       this.docs = [];
       this.quote = null;
@@ -1270,6 +1294,7 @@ function resident() {
     prefill(text) {
       this.panel = '';
       this.draft = text;
+      this.saveTextDraft('chat', this.resident, '', text);
       var el = this.$refs && this.$refs.input;
       this.$nextTick(function () { if (el) { el.focus(); el.setSelectionRange(text.length, text.length); } });
       this.fit();
@@ -2209,7 +2234,8 @@ function resident() {
       if (!id) return;
       if (this.thread.id !== id) {
         this.thread = emptyThread();
-        this.threadDraft = '';
+        this.thread.id = id;
+        this.threadDraft = this.loadTextDraft('thread', this.resident, id);
         this.closeFile();
       }
       this.view = 'thread';
@@ -2326,19 +2352,25 @@ function resident() {
       }
     },
     async sayToThread() {
+      var owner = this.resident;
+      var id = this.thread.id;
+      var sent = this.threadDraft;
       var text = this.threadDraft.trim();
       if (!this.threadCanSay() || this.threadBusy) return;
       this.threadBusy = true;
       try {
-        var body = { id: this.thread.id, text: text };
+        var body = { id: id, text: text };
         if (this.threadPics.length) body.pictures = this.threadPics.map(function (pic) { return { data: pic.data }; });
         if (this.threadDocs.length) body.files = this.threadDocs.map(function (doc) { return { name: doc.name, data: doc.data }; });
         var data = await this.api('/web/thread/say', { method: 'POST', body: body });
-        this.threadDraft = '';
-        this.threadPics = [];
-        this.threadDocs = [];
-        this.thread = Object.assign({ loaded: true }, data);
-        this.loadThread(this.thread.id).catch(function () {});
+        this.clearSentTextDraft('thread', owner, id, sent);
+        if (this.resident === owner && this.thread.id === id) {
+          if (this.threadDraft === sent) this.threadDraft = '';
+          this.threadPics = [];
+          this.threadDocs = [];
+          this.thread = Object.assign({ loaded: true }, data);
+          this.loadThread(id).catch(function () {});
+        }
       } catch (error) {
         this.notify(error.message);
       } finally {

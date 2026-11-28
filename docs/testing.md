@@ -242,6 +242,10 @@ UI 按以下合同读取状态，写信结果与送达结果互不替代。
 
 `node test/web-ui.mjs` 检查「后台帮忙」名称、独立模型输入（可填任意接口模型 ID）、示例按钮和留空语义。`webTasks` 的 `mode: local` 配合 `linuxAvailable: true` 显示「自己后台干 · Linux 已接好」，并保留未接好的状态；设置页说明日常默认 Think 原生子 agent，需要 shell、构建或文档工具链时每单明确选 `execution: linux`。检查持久 SQLite 工作区没有 shell / JavaScript 执行后端、没有住户文件下载入口的说明，以及 Actions artifact 交付、Pages 显式发布的设置要求。保留上游时间流 UI 的检查。连接测试在接了 GitHub token 时测试 Actions，没有时测试本地。原生子 agent 后续任务沿用工作区和历史；对应运行与持久化由后台测试验证。真实跨仓库权限、Actions artifact 上传、Pages 建站与 Cloudflare 构建需在对应 GitHub/Cloudflare 配置下另验；本地替身不证明在线发布成功。
 
+## 网页文字草稿
+
+网页文字草稿：`node test/text-drafts.mjs` 检查住户、群聊和线程之间的草稿隔离、重新进门后的恢复、发送成功和失败、请求迟到时保留新输入，以及浏览器存储不可用时在当前页面内切换。测试运行真实页面脚本并检查输入绑定，不代替浏览器和 Telegram Mini App 的实机检查。
+
 ## Android 原生推送
 
 新增 `node test/fcm.mjs`（HTTP v1、内存 RSA 签名、OAuth 缓存和失效 token）、`node test/native-push.mjs`（实际 Resident 方法与 SQLite、两通道发送及策略）、`node test/native-push-ui.mjs`（模拟 Capacitor 的实际页面函数）。已有 `web-push.mjs`、`web-ui.mjs` 继续覆盖普通浏览器。真实本地 Worker 路由由 `TEST_BASE_URL=http://127.0.0.1:8787 node test/native-push-worker.mjs` 验证（Worker 启动时加 `--var FCM_SERVICE_ACCOUNT:not-json`），使用全新隔离状态和无个人环境变量文件的测试目录。详细配置与测试边界见 [native-push.md](native-push.md)。
