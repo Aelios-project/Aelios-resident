@@ -12,7 +12,7 @@ import { build } from "esbuild";
 mkdirSync("node_modules/.cache", { recursive: true });
 const dir = mkdtempSync(join("node_modules/.cache", "resident-web-"));
 await build({ entryPoints: ["src/web/fetch.ts", "src/web/validate-url.ts", "src/web/compress.ts"], bundle: true, packages: "external", platform: "node", format: "esm", outdir: dir, logLevel: "error" });
-const { webFetchTool } = await import(pathToFileURL(join(process.cwd(), dir, "fetch.js")).href);
+const { webFetchTool, webFetchVia } = await import(pathToFileURL(join(process.cwd(), dir, "fetch.js")).href);
 const { validateUrlWithDns } = await import(pathToFileURL(join(process.cwd(), dir, "validate-url.js")).href);
 const compress = await import(pathToFileURL(join(process.cwd(), dir, "compress.js")).href);
 rmSync(dir, { recursive: true, force: true });
@@ -44,7 +44,15 @@ const pages = {
   "https://gated.example/a/out": () => new Response(null, { status: 302, headers: { location: "https://example.com/b" } }),
   "https://gated.example/a/shell": (headers) => (hasKey(headers) ? html('<html><head><title>壳</title></head><body><div id="app"></div></body></html>') : toSignIn()),
   "https://gated.example/a/forbidden": () => new Response("no", { status: 403 }),
-  "http://gated.example/a/page": () => html(article("明文", "不该带钥匙。".repeat(80)))
+  "http://gated.example/a/page": () => html(article("明文", "不该带钥匙。".repeat(80))),
+  // X (Twitter) cases: readable post, JS shell, login wall, HTTP 403, and short-link redirect.
+  "https://x.com/alice/status/1": () => html(article("Alice on X", "这是一条普通网页抓取就能完整读出来的长帖子正文。".repeat(30))),
+  "https://x.com/alice/status/2": () => html('<html><head><title>X</title></head><body><p>JavaScript is not available. Please enable JavaScript.</p></body></html>'),
+  "https://x.com/alice/status/3": () => new Response("blocked", { status: 403 }),
+  "https://x.com/alice/status/4": () => new Response(null, { status: 302, headers: { location: "https://x.com/i/flow/login?redirect_after_login=%2Falice%2Fstatus%2F4" } }),
+  "https://x.com/i/flow/login?redirect_after_login=%2Falice%2Fstatus%2F4": () => html(article("Log in to X", "Sign in to X. Don't miss what's happening.")),
+  "https://t.co/shortx": () => new Response(null, { status: 302, headers: { location: "https://x.com/alice/status/2" } }),
+  "https://api.x.ai/v1/responses": (headers, body) => xaiReply(headers, body)
 };
 
 const KEY = { "CF-Access-Client-Id": "id-1.access", "CF-Access-Client-Secret": "secret-1" };
@@ -62,6 +70,11 @@ let dnsReply = (name, type) => {
   return type === "A" ? [{ type: 1, data }] : [];
 };
 
+let xaiReply = () =>
+  Response.json({
+    output_text: "## @alice\n\n帖子正文与视频画面：一只橘猫在夕阳下追泡泡。"
+  });
+
 globalThis.fetch = async (input, init = {}) => {
   const url = String(input instanceof Request ? input.url : input);
   if (url.startsWith("https://cloudflare-dns.com/dns-query")) {
@@ -71,10 +84,11 @@ globalThis.fetch = async (input, init = {}) => {
   }
   // As the site sees them: one value per name, names in lower case.
   const headers = Object.fromEntries(new Headers(init.headers ?? {}));
-  requests.push({ url, redirect: init.redirect, headers });
+  const body = typeof init.body === "string" ? init.body : undefined;
+  requests.push({ url, redirect: init.redirect, headers, body });
   const page = pages[url];
   if (!page) return new Response("not found", { status: 404 });
-  return page(headers);
+  return page(headers, body);
 };
 
 function browser() {
@@ -407,6 +421,82 @@ await step("DNS results are not shared across requests, while the caller map ded
   } finally {
     dnsReply = previous;
   }
+});
+
+await step("readable X post uses normal web_fetch without calling Grok", async () => {
+  const xai = { apiKey: "xai-test-key", model: "grok-4.3" };
+  const out = await read({ compressor: null, xai }, { url: "https://x.com/alice/status/1" });
+  assert.match(out, /普通网页抓取就能完整读出来/);
+  assert.doesNotMatch(out, /read via Grok X Search/);
+  assert.equal(requests.some((r) => r.url === "https://api.x.ai/v1/responses"), false);
+});
+
+await step("unreadable X post falls back to Grok X Search with image and video understanding", async () => {
+  const xai = { apiKey: "xai-test-key", model: "grok-4.3" };
+  const shellBrowser = {
+    calls: [],
+    async quickAction(action, options) {
+      this.calls.push({ action, options });
+      return Response.json({
+        success: true,
+        result: "<html><body><p>Don't miss what's happening. Sign in to X.</p></body></html>",
+        meta: { status: 200, title: "X", finalUrl: options.url }
+      });
+    }
+  };
+  const out = await read({ compressor: null, browser: shellBrowser, xai }, { url: "https://x.com/alice/status/2" });
+  assert.equal(shellBrowser.calls.length, 1, "browser is tried before Grok");
+  assert.match(out, /\(read via Grok X Search\)/);
+  assert.match(out, /一只橘猫在夕阳下追泡泡/);
+  const grokReq = requests.find((r) => r.url === "https://api.x.ai/v1/responses");
+  assert.ok(grokReq, "Grok Responses API was called");
+  assert.equal(grokReq.headers.authorization, "Bearer xai-test-key");
+  const payload = JSON.parse(grokReq.body);
+  assert.equal(payload.model, "grok-4.3");
+  assert.equal(payload.max_turns, 2);
+  assert.deepEqual(payload.tools, [{ type: "x_search", enable_image_understanding: true, enable_video_understanding: true }]);
+  assert.ok(payload.input[1].content.includes("https://x.com/alice/status/2"));
+});
+
+await step("blocked X post, login redirect, and t.co redirect to X all fall back to Grok", async () => {
+  const xai = { apiKey: "xai-test-key", model: "grok-4.3" };
+  for (const [url, expectedTarget] of [
+    ["https://x.com/alice/status/3", "https://x.com/alice/status/3"],
+    ["https://x.com/alice/status/4", "https://x.com/alice/status/4"],
+    ["https://t.co/shortx", "https://x.com/alice/status/2"]
+  ]) {
+    requests = [];
+    const out = await read({ compressor: null, xai }, { url });
+    assert.match(out, /\(read via Grok X Search\)/);
+    const grokReq = requests.find((r) => r.url === "https://api.x.ai/v1/responses");
+    assert.ok(grokReq, `${url} fell back to Grok`);
+    assert.ok(JSON.parse(grokReq.body).input[1].content.includes(expectedTarget), `${url} passed ${expectedTarget}`);
+  }
+});
+
+await step("non-X failures and X without XAI_API_KEY do not call Grok; Grok errors surface cleanly", async () => {
+  const xai = { apiKey: "xai-test-key", model: "grok-4.3" };
+  const nonX = await read({ compressor: null, xai }, { url: "https://example.com/missing" });
+  assert.match(nonX, /HTTP 404/);
+  assert.equal(requests.some((r) => r.url === "https://api.x.ai/v1/responses"), false);
+
+  requests = [];
+  const withoutKey = await read({ compressor: null }, { url: "https://x.com/alice/status/3" });
+  assert.match(withoutKey, /HTTP 403/);
+  assert.equal(requests.some((r) => r.url === "https://api.x.ai/v1/responses"), false);
+
+  const previous = xaiReply;
+  try {
+    xaiReply = () => Response.json({ error: { message: "invalid api key" } }, { status: 401 });
+    const failed = await read({ compressor: null, xai }, { url: "https://x.com/alice/status/3" });
+    assert.match(failed, /HTTP 403/);
+    assert.match(failed, /Grok X Search answered HTTP 401: invalid api key/);
+  } finally {
+    xaiReply = previous;
+  }
+
+  assert.match(webFetchVia({ compressor: null, xai }), /X 兜底用 Grok/);
+  assert.doesNotMatch(webFetchVia({ compressor: null }), /Grok/);
 });
 
 console.log(failures ? `\n${failures} failed` : "\nall passed");
