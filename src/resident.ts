@@ -105,7 +105,7 @@ import { LetterStateStore, type WriteState } from "./letter-state";
 import { deliverLetter } from "./letter-delivery";
 import { letterDeliveryStatus, letterWriteStatus } from "./letter-status";
 import { PICTURE_SEND_BYTES, base64, shrinkWith, withPictures, type Download } from "./pictures";
-import { capturePicture, isPicturePart, keptPicture, pictureKey, pictureTools, summarizePictures } from "./picture-summary";
+import { capturePicture, isKeptPictureNote, isPicturePart, keptPicture, pictureKey, pictureTools, summarizePictures } from "./picture-summary";
 import { videoDescriber } from "./media-describe";
 import { MEDIA_MAX_BYTES, MediaStore, type KeptVoice, type MediaFile } from "./media-store";
 import { makePushKeys, pushTargetOf, sendPush, type PushKeys, type PushTarget } from "./web-push";
@@ -589,7 +589,7 @@ function letterText(answer: readonly { parts?: readonly { type: string; text?: s
 /** The user's own words for the web view, separate from attachments and material read from a share. */
 function withoutFiles(message: { parts: readonly { type: string; text?: string }[] }): string {
   return textOf({ parts: message.parts.filter((part) =>
-    !pictureKey(part) && !isShareContext(part) && !(part.type === "text" && part.text?.startsWith(ATTACH_MARK))
+    !pictureKey(part) && !isKeptPictureNote(part) && !isShareContext(part) && !(part.type === "text" && part.text?.startsWith(ATTACH_MARK))
   ) }).trim();
 }
 

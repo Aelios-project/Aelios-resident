@@ -231,6 +231,10 @@ await test("a sent picture leaves a model-visible caption and can be read again 
   const broken = { run: async () => { throw new Error("not available"); } };
   const missing = await pictures.summarizePictures(sent, media, broken, signal());
   assert.deepEqual(missing.parts[1], sent.parts[1]);
+  // Its key stays beside it, so it can be read again once the picture leaves recent context.
+  const kept = missing.parts[2].text.match(/^\[picture kept key=([a-f0-9]{32})\]/)?.[1];
+  assert.ok(kept && pictures.isKeptPictureNote(missing.parts[2]) && !pictures.isPicturePart(missing.parts[2]));
+  assert.deepEqual(pictures.keptPicture(media, kept).bytes, bytes);
   let tries = 0;
   const flaky = { run: async () => { if (tries++ === 0) throw new Error("busy"); return { answer: "第二次读到了路牌。" }; } };
   assert.match(await pictures.pictureTools(() => media, flaky).read_attached_picture.execute({ key }, { abortSignal: signal() }), /第二次读到了路牌/);
