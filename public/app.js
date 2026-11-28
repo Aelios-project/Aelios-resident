@@ -181,7 +181,7 @@ function resident() {
         labels: { on: '开', off: '关', ceramic: 'Ceramic', exa: 'Exa', linkup: 'Linkup' } },
       { key: 'WEB_FETCH', label: '读网页', def: 'on', labels: ON_OFF },
       { key: 'XHS_READ', label: '发链接时读小红书', def: 'off', labels: ON_OFF,
-        help: '发小红书笔记链接时先读内容再回复。需要登录的笔记，在带钥匙的网站给 www.xiaohongshu.com 添加 Cookie。' },
+        help: '发小红书笔记链接时先读内容再回复。需要登录的笔记，在带钥匙的网站给 www.xiaohongshu.com 添加 Cookie（xiaohongshu.com 也认）。xhslink 短链上的钥匙用不到。' },
       { key: 'READING_NOTES', label: '文件选段批注', def: 'on', labels: ON_OFF,
         help: '选中文本或 Markdown 文件中的一段，点写批注才会调用当前聊天模型。' },
       { key: 'WEB_LEARN', label: '搜到的知识存进 Aelios', help: '挑几条长期都对的存起来，下次聊到不用再搜。要接着 Aelios。', def: 'on', labels: ON_OFF },

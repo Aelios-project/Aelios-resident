@@ -7,7 +7,7 @@ const CLOSE = "</pic-summary>";
 export const PIC_SUMMARY = /<pic-summary\b[^>]*>[\s\S]*?<\/pic-summary>/g;
 const WELL_FORMED = /<pic-summary n="(\d{1,2})">([\s\S]*?)<\/pic-summary>/g;
 // A block that was opened and not closed, to the end of the text.
-const UNCLOSED = /<pic-summary\b[\s\S]*$/;
+export const UNCLOSED_PIC_SUMMARY = /<pic-summary\b[\s\S]*$/;
 
 /** The length of the end of `text` that could be the start of a block still being written ("<", "<pic-", …). */
 function openingTail(text: string): number {
@@ -27,7 +27,7 @@ function tidy(text: string): string {
  */
 export function withoutPicSummaries(text: string, live = false): string {
   if (!text.includes("<")) return text;
-  let words = text.includes(OPEN) ? text.replace(PIC_SUMMARY, "").replace(UNCLOSED, "") : text;
+  let words = text.includes(OPEN) ? text.replace(PIC_SUMMARY, "").replace(UNCLOSED_PIC_SUMMARY, "") : text;
   if (live) words = words.slice(0, words.length - openingTail(words));
   return words === text ? text : tidy(words);
 }

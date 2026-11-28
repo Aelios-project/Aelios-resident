@@ -8,11 +8,11 @@ import { build } from "esbuild";
 
 mkdirSync("node_modules/.cache", { recursive: true });
 const dir = mkdtempSync(join("node_modules/.cache", "resident-pic-summaries-"));
-const names = ["pic-summaries", "sticker-marks", "telegram"];
+const names = ["pic-summaries", "sticker-marks", "telegram", "chat-search"];
 await build({ entryPoints: names.map((name) => `src/${name}.ts`), outdir: dir, bundle: true, platform: "node", format: "esm", outExtension: { ".js": ".mjs" }, logLevel: "error" });
-const [marks, stickers, telegram] = await Promise.all(names.map((name) => import(pathToFileURL(join(process.cwd(), dir, `${name}.mjs`)).href)));
+const [marks, stickers, telegram, chatSearch] = await Promise.all(names.map((name) => import(pathToFileURL(join(process.cwd(), dir, `${name}.mjs`)).href)));
 rmSync(dir, { recursive: true, force: true });
-const { PIC_SUMMARY, hidePicSummaries, picSummaries, withoutPicSummaries } = marks;
+const { PIC_SUMMARY, UNCLOSED_PIC_SUMMARY, hidePicSummaries, picSummaries, withoutPicSummaries } = marks;
 
 const REPLY = "看到啦，这个价格不错。\n\n要不要今晚下单？\n\n<pic-summary n=\"1\">她发的购物车截图：咖啡机 1299 元，满 1000 减 100。</pic-summary>\n<pic-summary n=\"2\">第二张是收货地址页，选的是公司。</pic-summary>";
 const WORDS = "看到啦，这个价格不错。\n\n要不要今晚下单？";
@@ -25,6 +25,7 @@ assert.equal(withoutPicSummaries("我 <3 你 <"), "我 <3 你 <", "a finished re
 const plain = "  不动的话 \n\n\n\n```\nif (a < b) {}  \n```  ";
 assert.equal(withoutPicSummaries(plain), plain, "words without a block are left exactly as they are");
 assert.equal(REPLY.replace(PIC_SUMMARY, "").trim(), WORDS);
+assert.equal(chatSearch.searchable(["好的\n<pic-summary n=\"1\">没写完"], [PIC_SUMMARY, UNCLOSED_PIC_SUMMARY]).trim(), "好的");
 console.log("PASS blocks: found by number, taken out wherever they are, half-written ones too, other words untouched");
 
 assert.deepEqual([...picSummaries("<pic-summary n=\"1\">一</pic-summary><pic-summary n=\"1\">又一</pic-summary>")], [[1, "一"]], "the first wins");

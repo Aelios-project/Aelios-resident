@@ -81,9 +81,31 @@ export function swapSummarizedPictures(theirs: readonly UIMessage[], reply: stri
   return result;
 }
 
+/** Why a description failed, as a category only: an upstream error's text may quote the picture or a key. */
+function failureOf(error: unknown, signal: AbortSignal): string {
+  if (signal.aborted) return "turn-budget";
+  const name = error instanceof Error ? error.name : "";
+  return name === "TimeoutError" || name === "AbortError" ? "timeout" : "error";
+}
+
+/** Describe a picture, and say in the Worker's logs why it failed, with its size and how long it took. */
+async function described(ai: Ai, picture: MediaInput, signal: AbortSignal, question?: string): Promise<string | null> {
+  const started = Date.now();
+  const log = (failure: string) =>
+    console.log("picture-summary:", JSON.stringify({ failure, ms: Date.now() - started, type: picture.type, bytes: picture.bytes.length }));
+  try {
+    const summary = await describePicture(ai, picture, signal, question);
+    if (!summary) log("empty");
+    return summary;
+  } catch (error) {
+    log(failureOf(error, signal));
+    return null;
+  }
+}
+
 /** A picture read from a shared page (web/xhs.ts): its summary and a key to the original, or null without one. */
 export async function capturePicture(media: MediaStore, ai: Ai, picture: MediaInput, signal: AbortSignal): Promise<string | null> {
-  const summary = await describePicture(ai, picture, signal).catch(() => null);
+  const summary = await described(ai, picture, signal);
   if (!summary) return null;
   const saved = media.put("picture", picture.type, picture.bytes);
   if ("error" in saved) return null;
@@ -98,8 +120,10 @@ export function pictureTools(media: () => MediaStore, ai: Ai): ToolSet {
       execute: async ({ key, question }, { abortSignal }) => {
         const picture = keptPicture(media(), key);
         if (!picture) return "The original picture is no longer available.";
-        const summary = await describePicture(ai, picture, abortSignal ?? AbortSignal.timeout(12_000), question).catch(() => null);
-        return summary ?? "The original picture could not be read this time.";
+        const signal = abortSignal ?? AbortSignal.timeout(30_000);
+        // One more try: the picture reader sometimes times out or is briefly busy.
+        const summary = await described(ai, picture, signal, question) ?? (signal.aborted ? null : await described(ai, picture, signal, question));
+        return summary ?? "The original picture could not be read this time. Ask her to send it again if you need the detail.";
       }
     })
   };

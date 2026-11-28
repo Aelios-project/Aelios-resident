@@ -106,7 +106,7 @@ import { deliverLetter } from "./letter-delivery";
 import { letterDeliveryStatus, letterWriteStatus } from "./letter-status";
 import { PICTURE_SEND_BYTES, base64, shrinkWith, withPictures, type Download } from "./pictures";
 import { capturePicture, isPicturePart, keptPicture, pictureKey, pictureTools, swapSummarizedPictures } from "./picture-summary";
-import { PIC_SUMMARY } from "./pic-summaries";
+import { PIC_SUMMARY, UNCLOSED_PIC_SUMMARY } from "./pic-summaries";
 import { videoDescriber } from "./media-describe";
 import { MEDIA_MAX_BYTES, MediaStore, type KeptVoice, type MediaFile } from "./media-store";
 import { makePushKeys, pushTargetOf, sendPush, type PushKeys, type PushTarget } from "./web-push";
@@ -4335,10 +4335,16 @@ export class Resident extends Think<Env> {
     const at = meta?.at ?? (sentAt ? new Date(sentAt).getTime() : createdAt);
     if (message.role === "assistant") {
       const said = withoutStickerMarks(text);
-      return said && said !== SKIP ? { id: message.id, role: "assistant", text: said, at, search: searchable(parts, [SENT_STICKER, PIC_SUMMARY]) } : null;
+      return said && said !== SKIP
+        ? { id: message.id, role: "assistant", text: said, at, search: searchable(parts, [SENT_STICKER, PIC_SUMMARY, UNCLOSED_PIC_SUMMARY]) }
+        : null;
     }
     if (isNote(text) || isCheckin(text) || taskOfNote(text)) return null;
-    const said = text
+    const userParts = message.parts.flatMap((part) =>
+      part.type === "text" && !pictureKey(part) && !isShareContext(part) && !part.text?.startsWith(ATTACH_MARK) ? [part.text ?? ""] : []
+    );
+    const said = userParts
+      .join("")
       .replace(EVICTED_PICTURE, "[图片]")
       .replace(REFUSED_PICTURE, "[图片被退回]")
       .trim()
@@ -4349,7 +4355,7 @@ export class Resident extends Think<Env> {
       .replace(VOICE_MARK, "")
       .trim();
     if (!said) return null;
-    const search = searchable(parts, [EVICTED_PICTURE, REFUSED_PICTURE, STAMP_PREFIX, GROUP_HEAD, QUOTE_MARK, STICKER_MARK, VOICE_MARK]);
+    const search = searchable(userParts, [EVICTED_PICTURE, REFUSED_PICTURE, STAMP_PREFIX, GROUP_HEAD, QUOTE_MARK, STICKER_MARK, VOICE_MARK]);
     return { id: message.id, role: "user", text: said, at, search };
   }
 
@@ -4410,7 +4416,8 @@ export class Resident extends Think<Env> {
     if (input.quote) {
       const quoted = await this.session.getMessage(String(input.quote)).catch(() => null);
       if (quoted && (quoted.role === "user" || quoted.role === "assistant")) {
-        const words = textOf(quoted).trim().replace(STAMP_PREFIX, "").replace(QUOTE_MARK, "").replace(VOICE_MARK, "").replace(SENT_STICKER, "").replace(PIC_SUMMARY, "").replace(/\s+/g, " ").trim();
+        const raw = quoted.role === "user" ? withoutFiles(quoted) : withoutStickerMarks(textOf(quoted));
+        const words = raw.trim().replace(STAMP_PREFIX, "").replace(QUOTE_MARK, "").replace(VOICE_MARK, "").replace(/\s+/g, " ").trim();
         const excerpt = words.length > QUOTE_MAX ? `${words.slice(0, QUOTE_MAX)}…` : words;
         if (excerpt) {
           metadata.quote = { who: quoted.role, text: excerpt };
