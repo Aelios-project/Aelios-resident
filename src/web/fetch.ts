@@ -69,7 +69,8 @@ export function webFetchTool(reader: Reader) {
       "Read one web page (a news article, a post, a link she sent) and get its text as Markdown. " +
       "Use it to open a web_search result or a URL she gives you. " +
       "Pass `query` when you only need part of a long page." +
-      (reader.xai ? " Works for X (Twitter) posts, images, and videos too." : "") +
+      (reader.xai ? " X (Twitter) posts open too, with their pictures and video described in words." : "") +
+      " It reads text pages only: an image, video or other file link (a .jpg, a pbs.twimg.com picture) cannot be opened." +
       (keyed.length ? ` They gave you a key for ${keyed.join(", ")}, so the private pages there open too.` : ""),
     inputSchema: z.object({
       url: z.string().describe("The page's full http(s) URL."),
@@ -241,7 +242,7 @@ async function plainFetch(url: string, signal: AbortSignal, keys: readonly SiteK
   }
   if (type && !type.includes("html") && !type.includes("xml")) {
     await response.body?.cancel();
-    throw new Final(`it is ${type.split(";")[0]}, not a text page`);
+    throw new Final(`it is ${type.split(";")[0]}, not a text page; web_fetch reads text pages only (an X post's pictures come described when the post itself is read)`);
   }
   const { markdown, title, textLength } = htmlToMarkdown(await readText(response, type), current);
   return { url: current, ...(title ? { title } : {}), content: markdown, thin: textLength < THIN_CHARS };

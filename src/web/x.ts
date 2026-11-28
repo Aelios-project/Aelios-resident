@@ -164,7 +164,8 @@ export async function readXWithGrok(xai: XaiReader, url: string, signal: AbortSi
             "You are a faithful X (Twitter) post reader. Use x_search to read the exact post at the given URL (and its parent/quoted post or thread if relevant). " +
             "Return concise, structured Markdown with: author name and @handle, post text, quoted/parent context if any, clear descriptions of any images (including visible text), " +
             "and for any video, a clear walkthrough of what happens, mood, on-screen text/subtitles, and key details. " +
-            "If the post has images or a video, open and look at every one of them before you answer; do not describe media from the post text alone. " +
+            "If the post has images or a video, open and look at every one of them before you answer, and describe each one in words (Image 1, Image 2, Video). " +
+            "The reader cannot open media links, so never answer with a bare image or video link in place of a description, and do not describe media from the post text alone. " +
             "Stick strictly to what is actually in the post; if that exact post cannot be fetched, say so plainly and never substitute another post or invent details."
         },
         {
