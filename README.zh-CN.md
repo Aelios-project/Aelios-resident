@@ -377,11 +377,13 @@ Aelios-resident 是为 Aelios 做的，一定要接 Aelios 才能用。不打算
   - 读过的页面留 1 小时，再问不用重抓。
   - 长页面先用一个便宜的模型压一遍（`WEB_FETCH_MODEL`，默认 Workers AI 的 GLM-4.7-Flash）；带了问题的，只摘相关段落。这个模型出错时，只给页面正文开头几千字和一行说明。
   - GBK 之类的老编码也认。
+- **读小红书分享**（`XHS_READ`，默认关）。保持「读网页」开启，再打开「发链接时读小红书」。发笔记链接或复制的分享文案，正文和读到的媒体摘要会跟着这条消息进入住户的上下文。需要登录的笔记，在「带钥匙的网站」为 `www.xiaohongshu.com` 添加 `Cookie` 请求头。Cookie 只用于该笔记地址和该域名的浏览器页面。每篇最多读四张图。想读视频，在同一处给 `generativelanguage.googleapis.com` 添加 `x-goog-api-key` 请求头，Gemini 会读不超过 12 MiB 的 MP4 或 WebM。消息上下文会标明哪些内容没读到。
+- **发的图片只给住户留摘要**（`PICTURE_SUMMARIES`，默认关）。开启后，Workers AI 会为新发的图片写一份摘要，住户的对话里留描述和引用，想看细节时可以用 `read_attached_picture` 重读。原图还在住户的媒体存储里时，聊天里也能点开。
 - **带钥匙的网站**：在设置页「搜网和读网页」里给某个网站存一把钥匙，思路跟云端环境的网络密钥一样：读那个网站（以及打开「线程能调 API」后线程调它的 API）时每个请求自动带上；模型看不到钥匙；别的网站（包括跳转去的）和 http 都拿不到。最多 10 个网站。
   - 钥匙一行一格：左边名字、右边值，不够点 ＋ 加一行。「Cloudflare 门禁」「一串 token」两个按钮一点就填好名字，只要粘值。
   - **Cloudflare Access 挡着的网站**：在 Zero Trust → Access controls → Service credentials → Service Tokens 里建一个服务令牌（Client Secret 只显示一次，当场抄下）；给那个应用加一条动作为「Service Auth」、包含这个令牌的策略；设置页点「Cloudflare 门禁」，Client ID 和 Client Secret 各粘一格（连着前面的名字一起粘也行）。详见 [Cloudflare 的说明](https://developers.cloudflare.com/cloudflare-one/access-controls/service-credentials/service-tokens/)。没钥匙或钥匙不对时，它会说是门禁拦的，不会把登录页当正文。
   - **GitHub 私库的文件**：建一个 fine-grained token，只选要读的仓库，Contents 只读；网站填 `raw.githubusercontent.com`，点「一串 token」粘进去（会以 `Authorization: Bearer` 发出去）。之后叫它读 `https://raw.githubusercontent.com/<owner>/<repo>/<分支>/<路径>`。token 没勾上的私库，GitHub 回 404 而不是 403，它会提醒你可能是钥匙看不到。
-  - 带钥匙的页面不交给浏览器读（浏览器带不上钥匙）。存、换、拿掉钥匙时，读过的页面全部清掉（跳转过去的也算）；下一句生效，那一句会重写一次缓存（因为工具说明里写着哪些网站有钥匙）。
+  - 带钥匙的页面通常直接请求。小红书读取也可以把仅限笔记域名的 Cookie 交给浏览器。存、换、拿掉钥匙时，会清空网页读取缓存，包含曾经经由跳转读到的页面。设置从下一句生效，工具说明更新后会重写一次缓存。
 
 ### 语音条
 
@@ -585,6 +587,8 @@ GitHub 那边接着做时，每次都是新开的，上一单的结果只是参�
 | `TAVILY_API_KEY` / `BRAVE_API_KEY` / `PERPLEXITY_API_KEY` | 空 | 自己的搜索 key，按这个顺序用 |
 | `READING_NOTES` | `on` | 在文本和 Markdown 阅读器里选段写批注 |
 | `WEB_FETCH` | `on` | `off` 关掉读网页 |
+| `XHS_READ` | `off` | 读网页开启时，发小红书链接先读笔记再回答 |
+| `PICTURE_SUMMARIES` | `off` | 新发的图片在模型对话里留下内容摘要和引用 |
 | `WEB_FETCH_MODEL` | `@cf/zai-org/glm-4.7-flash` | 压长网页用的模型，主模型能填的 id 这里都能填；`off` 不压，只截断 |
 | `XAI_API_KEY` | 空 | 可选的 xAI key：填了后，读 X / Twitter 帖子、图片和视频直接走 Grok API（`x_search`） |
 | `XAI_MODEL` | `grok-4.3` | 读 X 用的 Grok 模型，填了 `XAI_API_KEY` 才会用 |
