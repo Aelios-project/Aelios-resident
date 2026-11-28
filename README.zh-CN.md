@@ -373,6 +373,7 @@ Aelios-resident 是为 Aelios 做的，一定要接 Aelios 才能用。不打算
 - **读网页**（`web_fetch`）：把网页读成 Markdown，搜到的结果和你发的链接都能打开。照 [web-fetch](https://github.com/sakisakisa-design/web-fetch) 的做法做进了住户里，不用另外部署。
   - 本机和内网地址一律不读；每一次跳转都先检查再跟。
   - 靠 JavaScript 才显示的页面，交给 Cloudflare 的浏览器读。
+  - 填了 `XAI_API_KEY` 后，遇到 X / Twitter 链接直接走 Grok API（`x_search`，开启图和视频理解），跳过无头浏览器，并核对返回引用中的帖子 ID，避免读错帖。
   - 读过的页面留 1 小时，再问不用重抓。
   - 长页面先用一个便宜的模型压一遍（`WEB_FETCH_MODEL`，默认 Workers AI 的 GLM-4.7-Flash）；带了问题的，只摘相关段落。这个模型出错时，只给页面正文开头几千字和一行说明。
   - GBK 之类的老编码也认。
@@ -585,6 +586,8 @@ GitHub 那边接着做时，每次都是新开的，上一单的结果只是参�
 | `READING_NOTES` | `on` | 在文本和 Markdown 阅读器里选段写批注 |
 | `WEB_FETCH` | `on` | `off` 关掉读网页 |
 | `WEB_FETCH_MODEL` | `@cf/zai-org/glm-4.7-flash` | 压长网页用的模型，主模型能填的 id 这里都能填；`off` 不压，只截断 |
+| `XAI_API_KEY` | 空 | 可选的 xAI key：填了后，读 X / Twitter 帖子、图片和视频直接走 Grok API（`x_search`） |
+| `XAI_MODEL` | `grok-4.3` | 读 X 用的 Grok 模型，填了 `XAI_API_KEY` 才会用 |
 | `WEB_LEARN` | `on` | 把搜到的长期知识存进 Aelios；要接着 Aelios |
 | `STICKERS` | `on` | `off` 不发表情也不画；包还留着 |
 | `VOICE_PROVIDER` | `off` | 用哪家发语音：`elevenlabs`、`cartesia`、`openrouter` |

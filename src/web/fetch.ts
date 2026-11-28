@@ -20,6 +20,7 @@ import { compressPage, type Compressor } from "./compress";
 import { htmlToMarkdown } from "./html-to-markdown";
 import { headersFor, isAccessSignIn, type SiteKey } from "./site-keys";
 import { validateUrlWithDns } from "./validate-url";
+import { isXUnreadable, isXUrl, readXWithGrok, xaiFromEnv, type XaiReader } from "./x";
 
 // What the model gets back at most.
 const MAX_CHARS = 12_000;
@@ -37,27 +38,28 @@ const REDIRECTS = new Set([301, 302, 303, 307, 308]);
 const USER_AGENT =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
 
-export type Page = { url: string; title?: string; content: string; browser?: boolean; note?: string };
+export type Page = { url: string; title?: string; content: string; browser?: boolean; grok?: boolean; note?: string };
 
 /** Pages read in the last hour, by the URL that was asked for. */
 export type PageCache = { get(url: string): Page | null; put(url: string, page: Page): void };
 
 /** What web_fetch reads with. Missing parts are skipped: no browser, no compression, no cache, no keys. */
-export type Reader = { browser?: BrowserRun; compressor: Compressor | null; cache?: PageCache; keys?: readonly SiteKey[] };
+export type Reader = { browser?: BrowserRun; compressor: Compressor | null; cache?: PageCache; keys?: readonly SiteKey[]; xai?: XaiReader };
 
 /** A refusal the browser must not retry: the address is not allowed, or the page is not there or not text. */
 class Final extends Error {}
 
 export function readerFor(env: Env, compressor: Compressor | null, cache?: PageCache, keys?: readonly SiteKey[]): Reader {
   // Undefined when the binding is not configured (the local test config has none).
-  return { browser: (env as { BROWSER?: BrowserRun }).BROWSER, compressor, cache, keys };
+  return { browser: (env as { BROWSER?: BrowserRun }).BROWSER, compressor, cache, keys, xai: xaiFromEnv(env) };
 }
 
 /** How pages are read, for /status. */
 export function webFetchVia(reader: Reader): string {
   const browser = reader.browser ? "JS 页面用浏览器" : "没有浏览器绑定";
   const compress = reader.compressor ? `长页用 ${reader.compressor.name} 压` : "长页不压";
-  return `自己读（${browser}，${compress}）`;
+  const xai = reader.xai ? "，X 链接用 Grok" : "";
+  return `自己读（${browser}，${compress}${xai}）`;
 }
 
 export function webFetchTool(reader: Reader) {
@@ -67,6 +69,7 @@ export function webFetchTool(reader: Reader) {
       "Read one web page (a news article, a post, a link she sent) and get its text as Markdown. " +
       "Use it to open a web_search result or a URL she gives you. " +
       "Pass `query` when you only need part of a long page." +
+      (reader.xai ? " Works for X (Twitter) posts, images, and videos too." : "") +
       (keyed.length ? ` They gave you a key for ${keyed.join(", ")}, so the private pages there open too.` : ""),
     inputSchema: z.object({
       url: z.string().describe("The page's full http(s) URL."),
@@ -114,7 +117,13 @@ function remember(reader: Reader, url: string, page: Page): void {
 }
 
 function render(page: Page, content: string, note?: string): string {
-  const head = [page.title ? `# ${page.title}` : "", page.url, page.browser ? "(opened in a browser)" : "", note ? `(${note})` : ""]
+  const head = [
+    page.title ? `# ${page.title}` : "",
+    page.url,
+    page.browser ? "(opened in a browser)" : "",
+    page.grok ? "(read via Grok X Search)" : "",
+    note ? `(${note})` : ""
+  ]
     .filter(Boolean)
     .join("\n");
   const body = content.trim();
@@ -122,25 +131,38 @@ function render(page: Page, content: string, note?: string): string {
   return `${head}\n\n${clipped || "(no readable text on this page)"}`;
 }
 
-/** Read a page: plainly first, in the browser when that comes back empty or refused. */
-export async function readPage(reader: Pick<Reader, "browser" | "keys">, url: string, signal: AbortSignal): Promise<Page> {
+/** Read a page: X links go straight to Grok when configured; other pages try plain fetch, then the browser (or Grok if a short link lands on X). */
+export async function readPage(reader: Pick<Reader, "browser" | "keys" | "xai">, url: string, signal: AbortSignal): Promise<Page> {
   const keys = reader.keys ?? [];
+  const hasKey = Boolean(headersFor(keys, url));
+  if (isXUrl(url) && reader.xai && !hasKey && !signal.aborted) {
+    const content = await readXWithGrok(reader.xai, url, signal);
+    return { url, content, grok: true };
+  }
   let plain: (Page & { thin: boolean }) | null = null;
   let failure = "";
   try {
-    plain = await plainFetch(url, signal, keys);
-    if (!plain.thin) return stripThin(plain);
+    plain = await plainFetch(url, signal, keys, Boolean(reader.xai && !hasKey));
+    if (isXUrl(plain.url) && reader.xai && !hasKey && !signal.aborted) {
+      const content = await readXWithGrok(reader.xai, plain.url, signal);
+      return { url: plain.url, content, grok: true };
+    }
+    if (!plain.thin && (!isXUrl(plain.url) || !isXUnreadable(plain.url, plain.content))) return stripThin(plain);
   } catch (error) {
     if (error instanceof Final || signal.aborted) throw error;
     failure = error instanceof Error ? error.message : String(error);
   }
   // The browser would open a keyed page without its key, and might be sent its sign-in page instead.
-  if (!reader.browser || headersFor(keys, url)) {
+  if (!reader.browser || hasKey) {
     if (plain) return stripThin(plain);
     throw new Error(failure);
   }
   try {
     const rendered = await renderInBrowser(reader.browser, url, USER_AGENT, BROWSER_TIMEOUT_MS);
+    if (isXUrl(rendered.url) && reader.xai && !signal.aborted) {
+      const content = await readXWithGrok(reader.xai, rendered.url, signal);
+      return { url: rendered.url, content, grok: true };
+    }
     const { markdown, title } = htmlToMarkdown(rendered.html, rendered.url);
     const name = title || rendered.title;
     return { url: rendered.url, ...(name ? { title: name } : {}), content: markdown, browser: true };
@@ -162,7 +184,7 @@ function withKey(base: Record<string, string>, key: Record<string, string> | nul
   return headers;
 }
 
-async function plainFetch(url: string, signal: AbortSignal, keys: readonly SiteKey[] = []): Promise<Page & { thin: boolean }> {
+async function plainFetch(url: string, signal: AbortSignal, keys: readonly SiteKey[] = [], stopAtX = false): Promise<Page & { thin: boolean }> {
   const fetchSignal = AbortSignal.any([signal, AbortSignal.timeout(FETCH_TIMEOUT_MS)]);
   const dns = new Map<string, Promise<string[]>>();
   let current = url;
@@ -198,6 +220,7 @@ async function plainFetch(url: string, signal: AbortSignal, keys: readonly SiteK
     const check = await validateUrlWithDns(next, dns);
     if (!check.valid) throw new Final(`it redirected somewhere it may not go: ${check.error}`);
     current = next;
+    if (stopAtX && isXUrl(current)) return { url: current, content: "", thin: true };
     key = headersFor(keys, current);
   }
   if (!response.ok) {

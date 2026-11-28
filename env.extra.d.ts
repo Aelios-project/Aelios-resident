@@ -36,6 +36,9 @@ interface Env {
   // Stickers (stickers.ts): on (default) or off, which takes send_sticker and make_sticker away.
   STICKERS?: string;
   WEB_FETCH_MODEL?: string;
+  // Optional xAI fallback for X (Twitter) links when normal web_fetch cannot read them (web/x.ts).
+  XAI_API_KEY?: string;
+  XAI_MODEL?: string;
   // A provider of your own (custom.ts): its address up to /v1, and openai (default) or anthropic.
   CUSTOM_BASE_URL?: string;
   CUSTOM_FORMAT?: string;
