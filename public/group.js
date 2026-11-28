@@ -39,6 +39,7 @@ function groupPage() {
       this.residents.open = false;
       this.view = 'group';
       this.group = freshGroup(id);
+      this.group.draft = this.loadTextDraft('group', '', id);
       // The box below is the chat's: pictures and the sticker panel start empty here.
       this.pics = [];
       this.panel = '';
@@ -108,6 +109,7 @@ function groupPage() {
     // Words and the pictures picked below the box (the chat's own), or one sticker on its own.
     async sayInGroup(sticker) {
       var group = this.group;
+      var sent = group.draft;
       var body = sticker ? { sticker: { from: this.resident, key: sticker.key } } : { text: group.draft.trim() };
       if (!sticker && this.pics.length) body.pictures = this.pics.map(function (pic) { return { data: pic.data }; });
       if (group.busy || !(sticker || body.text || body.pictures)) return;
@@ -116,7 +118,11 @@ function groupPage() {
       this.panel = '';
       try {
         var data = await this.api(this.groupPath('group/say'), { method: 'POST', body: body });
-        if (!sticker) { group.draft = ''; this.pics = []; }
+        if (!sticker) {
+          this.clearSentTextDraft('group', '', group.id, sent);
+          if (this.group.id === group.id && this.group.draft === sent) this.group.draft = '';
+          if (this.view === 'group' && this.group.id === group.id) this.pics = [];
+        }
         group.lines = merged(group.lines, [data.line]);
         group.running = true;
         this.groupToEnd();
@@ -174,6 +180,7 @@ function groupPage() {
       var who = this.groupMember(id);
       var draft = this.group.draft;
       this.group.draft = (draft && !/\s$/.test(draft) ? draft + ' ' : draft) + '@' + who.name + ' ';
+      this.saveTextDraft('group', '', this.group.id, this.group.draft);
       if (this.$refs && this.$refs.groupInput) this.$refs.groupInput.focus();
     },
     groupMember(id) {

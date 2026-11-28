@@ -482,7 +482,7 @@ document.addEventListener('alpine:init', function () {
       </button>
       <template x-if="!recording && !calling">
         <div class="field">
-          <textarea x-ref="input" rows="1" x-model="draft" @input="fit()" @keydown="keydown($event)" @focus="panel = ''" placeholder="说点什么…" aria-label="消息" maxlength="4000"></textarea>
+          <textarea x-ref="input" rows="1" x-model="draft" @input="saveTextDraft('chat', resident, '', $event.target.value); fit()" @keydown="keydown($event)" @focus="panel = ''" placeholder="说点什么…" aria-label="消息" maxlength="4000"></textarea>
           <button class="icon-btn" :class="panel && panelTab === 'stickers' && 'on'" type="button" @click="togglePanel('stickers')" :aria-expanded="Boolean(panel && panelTab === 'stickers')" aria-label="表情包" title="表情包">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8.5 14.5c1.8 2 5.2 2 7 0"/><path d="M9 9.5h.01M15 9.5h.01"/></svg>
           </button>
@@ -783,7 +783,7 @@ document.addEventListener('alpine:init', function () {
         <input type="file" accept="image/*" multiple @change="addPhotos($event)" hidden>
       </label>
       <div class="field">
-        <textarea x-ref="groupInput" rows="1" x-model="group.draft" @keydown="groupKeydown($event)" @focus="panel = ''" placeholder="跟大家说…" aria-label="群聊消息" maxlength="4000"></textarea>
+        <textarea x-ref="groupInput" rows="1" x-model="group.draft" @input="saveTextDraft('group', '', group.id, $event.target.value)" @keydown="groupKeydown($event)" @focus="panel = ''" placeholder="跟大家说…" aria-label="群聊消息" maxlength="4000"></textarea>
         <button class="icon-btn" :class="panel && panelTab === 'stickers' && 'on'" type="button" @click="togglePanel('stickers')" :aria-expanded="Boolean(panel && panelTab === 'stickers')" aria-label="表情包" title="表情包">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8.5 14.5c1.8 2 5.2 2 7 0"/><path d="M9 9.5h.01M15 9.5h.01"/></svg>
         </button>
@@ -954,7 +954,7 @@ document.addEventListener('alpine:init', function () {
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12l-8.5 8.5a5 5 0 0 1-7-7L14 5a3.5 3.5 0 0 1 5 5l-8.5 8.5a2 2 0 0 1-3-3L15 7.5"/></svg>
         <input type="file" :accept="attachAccept" multiple @change="addThreadFiles($event)" hidden>
       </label>
-      <textarea x-model="threadDraft" rows="2" placeholder="直接跟它说，不经过住户" aria-label="跟线程说"></textarea>
+      <textarea x-model="threadDraft" @input="saveTextDraft('thread', resident, thread.id, $event.target.value)" rows="2" placeholder="直接跟它说，不经过住户" aria-label="跟线程说"></textarea>
       <button class="round go" type="button" :disabled="threadBusy || !threadCanSay()" @click="sayToThread()" aria-label="发给它">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5"/><path d="M5.5 11.5L12 5l6.5 6.5"/></svg>
       </button>
