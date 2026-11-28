@@ -33,6 +33,9 @@ const compiled = await build({
         // to Telegram, which these recovery tests have none of. A stub keeps what they do check unchanged.
         repairMenuButton() { return Promise.resolve(); }
         recoverVoiceDesign() { return Promise.resolve(); }
+        // Ringing calls that were cut off by a restart (src/resident.ts recoverProactiveCalls) are tested in
+        // proactive-call.mjs; here they are a boundary like the two above.
+        recoverProactiveCalls() { return Promise.resolve(); }
         ${["onStart", "letterJob", "saveLetterJob", "letterState", "armLetterDelivery", "alarms", "armAlarm"].map(method).join("\n")}
       }
     `,

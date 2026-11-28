@@ -31,6 +31,7 @@ const built = await build({
       import { inQuietHours, quietHoursInWords, quietHoursOf } from "./src/quiet-hours.ts";
       import { ChatStop } from "./src/chat-stop.ts";
       import { stickerMarks } from "./src/sticker-marks.ts";
+      import { placedProactiveCall, proactiveCallPromptHint } from "./src/proactive-call.ts";
       export { ALARM_PREFIX, SKIP };
       export { checkinPrompt, heartbeatPrompt, letterPrompt } from "./src/prompts.ts";
       export { alarmNote } from "./src/alarms.ts";
@@ -48,6 +49,7 @@ const built = await build({
       const splitIntoBubbles = (text) => [text];
       const chatIdOf = (thread) => thread;
       const resumeLetterCompaction = async () => { throw new Error("unexpected recovery boundary"); };
+      const VOICE_DESIGN_PREFIX = "voice_design_"; // as in src/resident.ts
       ${["idleMinutes", "promptCache", "textOf"].map(fn).join("\n")}
       export class ActivityHarness {
         #drafts = new Map();
@@ -66,6 +68,11 @@ const built = await build({
         #webSeenAt = 0;
         #outbox = new Map();
         #short = false;
+        // Resident fields the copied methods read; the same defaults as src/resident.ts.
+        #voiceDesignTurn = null;
+        #proactiveTurns = new Set();
+        #turnCall = new Set();
+        #finishingVoices = new Map();
         #letterPromise = null;
         #letterReason = "handoff";
         #letterAttempted = false;
@@ -94,6 +101,11 @@ const built = await build({
         pushed = [];
         async pushOut(...args) { this.pushed.push(args); }
         async speakOnWeb() {}
+        // Pictures swapped for their summaries are tested in pic-summaries.mjs; these replies carry none.
+        async swapPictures() {}
+        // Calls she can be rung on are tested in proactive-call.mjs; this harness never offers one.
+        canOfferProactiveCall() { return false; }
+        async noteOpenedPictures() {} // pic-summaries.mjs
         learn(...args) { this.learned.push(args); }
         letterState() { return { write: (value) => this.writes.push(value) }; }
         failLetter(error) { this.writes.push({ state: "failed", error }); }
@@ -101,7 +113,8 @@ const built = await build({
         letterThreshold() { return letterTokenThreshold(this.cfg.LETTER_TOKEN_THRESHOLD); }
         seedSearch(requestId) { this.#searches.set(requestId, [{ synthetic: "search result" }]); }
         ${["onChatResponse", "userMessageBefore", "planIdleLetter", "stopHeartbeats", "idleLetter",
-          "heartbeatTimes", "heartbeatOn", "heartbeat", "heartbeatAgain", "writeLetter", "letterExclusive", "performWriteLetter"].map(method).join("\n")}
+          "heartbeatTimes", "heartbeatOn", "heartbeat", "heartbeatAgain", "writeLetter", "letterExclusive", "performWriteLetter",
+          "postProactiveReply"].map(method).join("\n")}
       }
     `,
   },
