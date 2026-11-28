@@ -13,6 +13,8 @@ const VIDEO_BYTES = 12 * 1024 * 1024;
 const MAX_IMAGES = 4;
 const MAX_REDIRECTS = 5;
 const NOTE_FETCH_TIMEOUT_MS = 30_000;
+/** One request of the plain fetch: a short link that hangs is asked once more, well inside the read's time. */
+const HOP_TIMEOUT_MS = 10_000;
 const REDIRECTS = new Set([301, 302, 303, 307, 308]);
 const NOTE_HOST = "www.xiaohongshu.com";
 const UNREADABLE = "小红书没有返回这篇笔记的内容，可能需要登录、更新 Cookie，或当前访问受限。";
@@ -91,6 +93,18 @@ function wallOf(html: string, url: URL, id?: string): string {
   return (id && xhsStateIssue(html, id)) || (html.includes("__INITIAL_STATE__") ? "no-note-in-state" : "no-state");
 }
 
+async function hopOnce(url: URL, headers: (url: URL) => HeadersInit, dns: Map<string, Promise<string[]>>, signal: AbortSignal): Promise<Response> {
+  const hop = AbortSignal.any([signal, AbortSignal.timeout(HOP_TIMEOUT_MS)]);
+  // The address check asks DNS over HTTPS, which takes no signal: it gives up with this request all the same.
+  const stopped = new Promise<never>((_, reject) => {
+    if (hop.aborted) reject(hop.reason);
+    else hop.addEventListener("abort", () => reject(hop.reason), { once: true });
+  });
+  stopped.catch(() => {});
+  if (!(await Promise.race([validateUrlWithDns(url.href, dns), stopped])).valid) throw new Unavailable(UNREADABLE);
+  return fetch(url.href, { redirect: "manual", headers: headers(url), signal: hop });
+}
+
 async function get(
   start: URL,
   acceptUrl: (url: string) => URL | null,
@@ -102,8 +116,13 @@ async function get(
   let url = start;
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
     signal.throwIfAborted();
-    if (!(await validateUrlWithDns(url.href, dns)).valid) throw new Unavailable(UNREADABLE);
-    const response = await fetch(url.href, { redirect: "manual", headers: headers(url), signal });
+    const response = await hopOnce(url, headers, dns, signal).catch(async (error) => {
+      // This request hung, not the read: xhslink can leave the first request open and answer the next one at once.
+      if (signal.aborted || !(error instanceof Error && error.name === "TimeoutError")) throw error;
+      log?.({ hop, at: where(url), retry: "timeout" });
+      dns.clear();
+      return hopOnce(url, headers, dns, signal);
+    });
     const location = REDIRECTS.has(response.status) ? response.headers.get("location") : null;
     const target = location ? parsed(location, url) : null;
     log?.({ hop, at: where(url), status: response.status, to: location ? where(target) ?? "(unparsable)" : undefined });

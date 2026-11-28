@@ -429,6 +429,31 @@ await test("the note's address keeps what reopens it and nothing else; the logs 
   assert.ok(logged.every((line) => !line.includes("sample") && !line.includes("app_share")), "no query in the logs");
 });
 
+await test("a short link that leaves its first request hanging is asked once more, and the note is read", async () => {
+  let asked = 0;
+  network({
+    [SHORT]: ({ options }) => {
+      if (asked++ > 0) return redirect(LINK);
+      return new Promise((_, reject) => options.signal.addEventListener("abort", () => reject(options.signal.reason), { once: true }));
+    },
+    [LINK]: () => html(fixture({ desc: "第二次就读到了" }))
+  });
+  const logged = [];
+  const log = console.log;
+  console.log = (...args) => logged.push(args.map(String).join(" "));
+  const started = Date.now();
+  const awake = setInterval(() => {}, 1000); // Node's timeout signals do not keep the test running by themselves.
+  try {
+    assert.match(await read({ compressor: null, xhs: {} }, SHORT), /第二次就读到了/);
+  } finally {
+    clearInterval(awake);
+    console.log = log;
+  }
+  assert.equal(asked, 2);
+  assert.ok(Date.now() - started < 20_000, "well inside the read's time");
+  assert.ok(logged.some((line) => line.startsWith("xhs: hop") && line.includes('"retry":"timeout"')));
+});
+
 await test("pictures are numbered across her messages; one without a well-formed summary stays as it was", async () => {
   const media = mediaStore();
   const picture = (last) => ({ type: "file", mediaType: "image/png", url: `data:image/png;base64,${Buffer.from(png(last)).toString("base64")}` });
