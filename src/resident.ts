@@ -105,9 +105,9 @@ import { LetterStateStore, type WriteState } from "./letter-state";
 import { deliverLetter } from "./letter-delivery";
 import { letterDeliveryStatus, letterWriteStatus } from "./letter-status";
 import { PICTURE_SEND_BYTES, base64, shrinkWith, withPictures, type Download } from "./pictures";
-import { capturePicture, isPicturePart, keptPicture, pictureKey, pictureTools, swapSummarizedPictures } from "./picture-summary";
+import { capturePicture, isPicturePart, keptPicture, pictureKey, pictureTools, swapSummarizedPictures, withoutOpenedPictures } from "./picture-summary";
 import { PIC_SUMMARY, UNCLOSED_PIC_SUMMARY } from "./pic-summaries";
-import { videoDescriber } from "./media-describe";
+import { pictureReader, videoDescriber } from "./media-describe";
 import { MEDIA_MAX_BYTES, MediaStore, type KeptVoice, type MediaFile } from "./media-store";
 import { makePushKeys, pushTargetOf, sendPush, type PushKeys, type PushTarget } from "./web-push";
 import { FcmClient, fcmTokenOf } from "./fcm";
@@ -322,6 +322,8 @@ const FORGETTING = "resident_forgetting";
 const PAGE_KEEP_MS = 60 * 60 * 1000;
 /** The keys of the pictures the last turn swapped for its summaries, until the next request has been marked for them. */
 const SWAPPED_PICTURES = "pic_swapped";
+/** Tool calls of the last reply that showed the model a kept picture, whose results the next request rewrites. */
+const OPENED_PICTURES = "pic_opened";
 // Claude models ("anthropic/…") go out on Anthropic's Messages API, where this asks for prompt caching:
 // persona, rules, boot packet and the earlier turns are read from cache on the next turn, for an hour by
 // default (CACHE_TTL=5m for five minutes; an hour costs 2x the input price to write, five minutes 1.25x).
@@ -1273,7 +1275,7 @@ export class Resident extends Think<Env> {
       });
     }
     if (this.webFetchOn()) tools.web_fetch = webFetchTool(this.webReader());
-    if (this.env.AI) Object.assign(tools, pictureTools(() => this.media(), this.env.AI));
+    Object.assign(tools, this.pictureTools(true));
     Object.assign(
       tools,
       openFileTools(() => this.media()),
@@ -2046,7 +2048,7 @@ export class Resident extends Think<Env> {
       });
     }
     if (this.webFetchOn()) tools.web_fetch = webFetchTool(this.webReader());
-    if (this.env.AI) Object.assign(tools, pictureTools(() => this.media(), this.env.AI));
+    Object.assign(tools, this.pictureTools(false));
     if (this.threadHttpOn()) {
       tools.http_request = httpRequestTool(this.siteKeys().all(), (path, bytes) => this.keepTaskFile(task, path, bytes), (request) => startWait(this.waitHost(), task, request));
     }
@@ -2827,6 +2829,16 @@ export class Resident extends Think<Env> {
     return this.cfg.WEB_FETCH?.trim().toLowerCase() !== "off";
   }
 
+  /**
+   * read_attached_picture (picture-summary.ts). In the chat, Claude on the Messages API sees the picture itself; a
+   * task's thread and any other model get the web reader's description of it.
+   */
+  private pictureTools(inChat: boolean): ToolSet {
+    const model = this.savedModel() || this.defaultModel;
+    const sees = inChat && (model === "fake" || (onMessages(model) && !isClaudeCode(model) && !isKiro(model)));
+    return pictureTools(() => this.media(), { sees: () => sees, reader: () => pictureReader(this.compressor()) });
+  }
+
   private webReader(): Reader {
     const keys = this.siteKeys().all();
     const ai = this.env.AI;
@@ -2834,8 +2846,10 @@ export class Resident extends Think<Env> {
     const name = compressor?.name;
     // A box model's web reader uses the box, which has no video input route.
     const memory = name && !isClaudeCode(name) && !isKiro(name) ? aeliosConfig(this.cfg) : null;
+    const pictures = pictureReader(compressor);
     return readerFor(this.cfg, compressor, this.pageCache(), keys, {
-      picture: ai ? (picture, signal) => capturePicture(this.media(), ai, picture, signal) : undefined,
+      picture: (picture, signal) => capturePicture(this.media(), pictures, picture, signal),
+      pictureModel: pictures?.model,
       video: videoDescriber(compressor, { memory, ai, gateway: (model) => this.getGateway(model) })
     });
   }
@@ -3016,7 +3030,7 @@ export class Resident extends Think<Env> {
       if (admission === "budget") throw new Error("Letter history exceeds the safe hydration budget; original chat was not folded.");
     }
     const chatCache = promptCache(this.cfg).anthropic.cacheControl;
-    const messages = await this.markBeforeSwapped(this.windowHistory(ctx.messages), this.#letterPromptId ? null : chatCache);
+    const messages = await this.markBeforeSwapped(withoutOpenedPictures(this.windowHistory(ctx.messages)).messages, this.#letterPromptId ? null : chatCache);
     const boot = await this.boot();
     const stickers = this.stickerList();
     // Only our own tools: Think's workspace file tools would cost tokens every turn and do nothing here.
@@ -3801,6 +3815,7 @@ export class Resident extends Think<Env> {
         return;
       }
       await this.swapPictures(result.message);
+    await this.noteOpenedPictures(result.message);
       // A sticker it sent with a mark is not part of what it said (sticker-marks.ts).
       const marked = stickerMarks(textOf(result.message).trim());
       const reply = marked.text;
@@ -3878,20 +3893,32 @@ export class Resident extends Think<Env> {
     }
   }
 
+  /** The pictures this reply opened with read_attached_picture and was shown (picture-summary.ts). */
+  private async noteOpenedPictures(reply: UIMessage): Promise<void> {
+    const ids = reply.parts.flatMap((part) => {
+      const call = part as { type: string; toolCallId?: string; state?: string; output?: { shown?: boolean } };
+      return call.type === "tool-read_attached_picture" && call.state === "output-available" && call.output?.shown && call.toolCallId ? [call.toolCallId] : [];
+    });
+    if (ids.length) await this.ctx.storage.put(OPENED_PICTURES, ids);
+  }
+
   /**
-   * The request right after pictures were swapped for their summaries: its messages changed from the swapped one on,
-   * so the message before that one is marked for the cache, which still holds the conversation up to there.
+   * The request right after pictures were swapped for their summaries, or after an opened picture's result became its
+   * placeholder: its messages changed from that one on, so the message before it is marked for the cache, which still
+   * holds the conversation up to there.
    */
   private async markBeforeSwapped(messages: ModelMessage[], cache: CacheControl | null): Promise<ModelMessage[]> {
     const keys = (await this.ctx.storage.get<string[]>(SWAPPED_PICTURES)) ?? [];
-    if (!keys.length) return messages;
-    await this.ctx.storage.delete(SWAPPED_PICTURES);
+    const opened = (await this.ctx.storage.get<string[]>(OPENED_PICTURES)) ?? [];
+    if (!keys.length && !opened.length) return messages;
+    await this.ctx.storage.delete([SWAPPED_PICTURES, OPENED_PICTURES]);
     if (!cache) return messages;
     const marks = keys.map((key) => `[attached picture key=${key}]`);
-    const swapped = messages.findIndex((message) => message.role === "user" && Array.isArray(message.content) &&
-      message.content.some((part) => part.type === "text" && marks.some((mark) => part.text.startsWith(mark))));
-    if (swapped < 1) return messages;
-    return messages.map((message, i) => i === swapped - 1
+    const changed = messages.findIndex((message) => Array.isArray(message.content) && (message.role === "user"
+      ? message.content.some((part) => part.type === "text" && marks.some((mark) => part.text.startsWith(mark)))
+      : message.role === "tool" && message.content.some((part) => part.type === "tool-result" && opened.includes(part.toolCallId))));
+    if (changed < 1) return messages;
+    return messages.map((message, i) => i === changed - 1
       ? ({ ...message, providerOptions: { ...message.providerOptions, anthropic: { ...message.providerOptions?.anthropic, cacheControl: cache } } } as ModelMessage)
       : message);
   }
