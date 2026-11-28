@@ -15,12 +15,14 @@
 
 import { tool } from "ai";
 import { z } from "zod";
-import { renderInBrowser } from "./browser";
+import { renderInBrowser, WEB_USER_AGENT } from "./browser";
 import { compressPage, type Compressor } from "./compress";
 import { htmlToMarkdown } from "./html-to-markdown";
 import { headersFor, isAccessSignIn, type SiteKey } from "./site-keys";
 import { validateUrlWithDns } from "./validate-url";
 import { isXUnreadable, isXUrl, readXWithGrok, xaiFromEnv, type XaiReader } from "./x";
+import { readXhs, type XhsMedia } from "./xhs";
+import { xhsUrl } from "./xhs-note";
 
 const MEDIA_UNREAD =
   "Some of the post's pictures or video were not read. Grok returned their links without a description. Asking again reads the post again";
@@ -38,9 +40,6 @@ const FETCH_TIMEOUT_MS = 15_000;
 const BROWSER_TIMEOUT_MS = 20_000;
 const TOOL_TIMEOUT_MS = 90_000;
 const REDIRECTS = new Set([301, 302, 303, 307, 308]);
-const USER_AGENT =
-  "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
-
 export type Page = {
   url: string;
   title?: string;
@@ -51,20 +50,24 @@ export type Page = {
   // A Grok summary is reusable only with the X post read that produced it.
   readId?: string;
   note?: string;
+  cacheable?: boolean;
 };
 
 /** Pages read in the last hour, by the URL that was asked for. */
 export type PageCache = { get(url: string): Page | null; put(url: string, page: Page): void };
 
 /** What web_fetch reads with. Missing parts are skipped: no browser, no compression, no cache, no keys. */
-export type Reader = { browser?: BrowserRun; compressor: Compressor | null; cache?: PageCache; keys?: readonly SiteKey[]; xai?: XaiReader };
+export type Reader = { browser?: BrowserRun; compressor: Compressor | null; cache?: PageCache; keys?: readonly SiteKey[]; xai?: XaiReader; xhs?: XhsMedia };
 
 /** A refusal the browser must not retry: the address is not allowed, or the page is not there or not text. */
 class Final extends Error {}
 
-export function readerFor(env: Env, compressor: Compressor | null, cache?: PageCache, keys?: readonly SiteKey[]): Reader {
+export function readerFor(env: Env, compressor: Compressor | null, cache?: PageCache, keys?: readonly SiteKey[], xhsMedia: XhsMedia = {}): Reader {
   // Undefined when the binding is not configured (the local test config has none).
-  return { browser: (env as { BROWSER?: BrowserRun }).BROWSER, compressor, cache, keys, xai: xaiFromEnv(env) };
+  return {
+    browser: (env as { BROWSER?: BrowserRun }).BROWSER, compressor, cache, keys, xai: xaiFromEnv(env),
+    xhs: env.XHS_READ?.trim().toLowerCase() === "on" ? xhsMedia : undefined
+  };
 }
 
 /** How pages are read, for /status. */
@@ -72,7 +75,7 @@ export function webFetchVia(reader: Reader): string {
   const browser = reader.browser ? "JS 页面用浏览器" : "没有浏览器绑定";
   const compress = reader.compressor ? `长页用 ${reader.compressor.name} 压` : "长页不压";
   const xai = reader.xai ? "，X 链接用 Grok" : "";
-  return `自己读（${browser}，${compress}${xai}）`;
+  return `自己读（${browser}，${compress}${xai}${reader.xhs ? "，读小红书" : ""}）`;
 }
 
 export function webFetchTool(reader: Reader) {
@@ -83,6 +86,7 @@ export function webFetchTool(reader: Reader) {
       "Use it to open a web_search result or a URL she gives you. " +
       "Pass `query` when you only need part of a long page." +
       (reader.xai ? " X (Twitter) posts open too, with their pictures and video described in words." : "") +
+      (reader.xhs ? " Can read Xiaohongshu (RedNote) share links and note content, including available media summaries." : "") +
       " It cannot read standalone image or video URLs." +
       (keyed.length ? ` They gave you a key for ${keyed.join(", ")}, so the private pages there open too.` : ""),
     inputSchema: z.object({
@@ -95,19 +99,13 @@ export function webFetchTool(reader: Reader) {
       const timeout = AbortSignal.timeout(TOOL_TIMEOUT_MS);
       const signal = abortSignal ? AbortSignal.any([abortSignal, timeout]) : timeout;
       try {
-        let page = cached(reader, url);
-        // Older Grok reads predate the media check. An X redirect could also have cached a blank page after a failure.
-        const oldXPage = page && reader.xai && ((page.grok && !page.readId) || (!page.content && isXUrl(page.url)));
-        if (!page || oldXPage) {
-          page = await readPage(reader, url, signal);
-          if (!page.mediaUnread) remember(reader, url, page);
-        }
+        const page = await readCachedPage(reader, url, signal);
         // What the model made of this page for this question is kept too, so asking it again costs nothing.
-        const asked = `${url}\n${query?.trim() ?? ""}`;
-        const done = page.mediaUnread ? null : cached(reader, asked);
+        const asked = `${pageCacheKey(reader, url)}\n${query?.trim() ?? ""}`;
+        const done = canCache(page) ? cached(reader, asked) : null;
         if (done && done.readId === page.readId) return render(page, done.content, done.note);
         const shrunk = await compressPage(reader.compressor, page.content, query, signal);
-        if (!page.mediaUnread && shrunk.content !== page.content && !shrunk.failed && !signal.aborted) {
+        if (canCache(page) && shrunk.content !== page.content && !shrunk.failed && !signal.aborted) {
           remember(reader, asked, { url, content: shrunk.content, note: shrunk.note, readId: page.readId });
         }
         return render(page, shrunk.content, [page.note, shrunk.note].filter(Boolean).join(". ") || undefined);
@@ -134,6 +132,28 @@ function remember(reader: Reader, url: string, page: Page): void {
   }
 }
 
+function canCache(page: Page): boolean {
+  return !page.mediaUnread && page.cacheable !== false;
+}
+
+/** The same read and cache for the tool and a note shared directly in chat. */
+export async function readCachedPage(reader: Reader, url: string, signal: AbortSignal): Promise<Page> {
+  const key = pageCacheKey(reader, url);
+  const saved = cached(reader, key);
+  // Older Grok reads predate the media check. An X redirect could also have cached a blank page after a failure.
+  const oldXPage = saved && reader.xai && ((saved.grok && !saved.readId) || (!saved.content && isXUrl(saved.url)));
+  if (saved && !oldXPage) return saved;
+  const page = await readPage(reader, url, signal);
+  if (canCache(page) && !signal.aborted) remember(reader, key, page);
+  return page;
+}
+
+function pageCacheKey(reader: Reader, url: string): string {
+  const note = reader.xhs && xhsUrl(url);
+  // A text-only result does not stand in for a read with newly enabled video input.
+  return note ? `xhs:${JSON.stringify([reader.xhs?.video?.model ?? null, note.href])}` : url;
+}
+
 function render(page: Page, content: string, note?: string): string {
   const head = [
     page.title ? `# ${page.title}` : "",
@@ -150,8 +170,10 @@ function render(page: Page, content: string, note?: string): string {
 }
 
 /** Read a page: X links go straight to Grok when configured; other pages try plain fetch, then the browser (or Grok if a short link lands on X). */
-export async function readPage(reader: Pick<Reader, "browser" | "keys" | "xai">, url: string, signal: AbortSignal): Promise<Page> {
+export async function readPage(reader: Pick<Reader, "browser" | "keys" | "xai" | "xhs">, url: string, signal: AbortSignal): Promise<Page> {
   const keys = reader.keys ?? [];
+  const note = reader.xhs && xhsUrl(url);
+  if (note && reader.xhs) return readXhs(note, reader.browser, keys, reader.xhs, signal);
   const hasKey = Boolean(headersFor(keys, url));
   const xai = hasKey ? undefined : reader.xai;
   if (xai && isXUrl(url) && !signal.aborted) return readX(xai, url, url, signal);
@@ -173,7 +195,7 @@ export async function readPage(reader: Pick<Reader, "browser" | "keys" | "xai">,
   }
   let rendered: Awaited<ReturnType<typeof renderInBrowser>>;
   try {
-    rendered = await renderInBrowser(reader.browser, url, USER_AGENT, BROWSER_TIMEOUT_MS);
+    rendered = await renderInBrowser(reader.browser, url, WEB_USER_AGENT, BROWSER_TIMEOUT_MS);
   } catch (error) {
     console.error("web_fetch: the browser could not open the page", { error: String(error) });
     if (plain) return stripThin(plain);
@@ -224,7 +246,7 @@ async function plainFetch(url: string, signal: AbortSignal, keys: readonly SiteK
     response = await fetch(current, {
       headers: withKey(
         {
-          "user-agent": USER_AGENT,
+          "user-agent": WEB_USER_AGENT,
           accept: "text/html,application/xhtml+xml,text/markdown;q=0.9,text/plain;q=0.8,application/json;q=0.7,*/*;q=0.5",
           "accept-language": "zh-CN,zh;q=0.9,en;q=0.8"
         },

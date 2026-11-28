@@ -1,8 +1,8 @@
 // Audio and pictures the web door keeps for itself, in the resident's own SQLite: voice messages she records on the
 // web page, the voice the resident answers in there or reads a message out in, the avatar and the group chats'
 // icons, the files it hands over in the chat (made-files.ts), and pictures she sends in a group chat (group.ts). A
-// Durable Object's SQLite takes at most 2 MB in one row, so a file goes in pieces. Pictures she sends in the chat
-// stay in the conversation itself (pictures.ts); they are not copied here.
+// Durable Object's SQLite takes at most 2 MB in one row, so a file goes in pieces. This also keeps the originals
+// whose picture summaries are in the chat (picture-summary.ts).
 
 import type { Sql } from "./sticker-store";
 import { playbackOf, type VoiceClip, type VoicePlayback } from "./web/reply-voice";

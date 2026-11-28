@@ -1,0 +1,235 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { DatabaseSync } from "node:sqlite";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { build } from "esbuild";
+import { convertToModelMessages } from "ai";
+
+const cacheDir = resolve("node_modules/.cache");
+mkdirSync(cacheDir, { recursive: true });
+const dir = mkdtempSync(join(cacheDir, "resident-share-"));
+const modules = ["web/fetch", "web/share-context", "picture-summary", "media-describe", "media-store"];
+let fetcher, share, pictures, describe, storage;
+try {
+  await build({ entryPoints: modules.map((name) => `src/${name}.ts`), outdir: dir, platform: "node", format: "esm", bundle: true, packages: "external", logLevel: "error" });
+  [fetcher, share, pictures, describe, storage] = await Promise.all(modules.map((name) => import(pathToFileURL(join(dir, `${name}.js`)).href)));
+} finally {
+  rmSync(dir, { recursive: true, force: true });
+}
+
+const ID = "60f000000000000000000001";
+const OTHER = "60f000000000000000000002";
+const SHORT = "https://xhslink.com/o/sample";
+const NOTE = `https://www.xiaohongshu.com/discovery/item/${ID}`;
+const LINK = `${NOTE}?xsec_token=sample%3D`;
+const IMG = "https://sns-webpic.example.xhscdn.com/one.png";
+const IMG2 = "https://sns-webpic.example.xhscdn.com/two.png";
+const VIDEO = "https://sns-video.example.xhscdn.com/clip.mp4";
+const memory = { url: "https://aelios.example", identity: "test-reviewer", key: "dummy-aelios-key", namespace: "test" };
+const CHAT = `${memory.url}/${memory.identity}/v1/chat/completions`;
+const COOKIE = "session=sample==; preference=example";
+const keys = [
+  { host: "www.xiaohongshu.com", headers: { Cookie: COOKIE, Authorization: "dummy-other-header" } },
+  { host: "xhslink.com", headers: { Cookie: "wrong=short" } }
+];
+const png = (last) => Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, last]);
+const mp4 = Uint8Array.from([0, 0, 0, 20, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d]);
+const html = (body) => new Response(body, { headers: { "content-type": "text/html" } });
+const fixture = (note, id = ID) => `<script nonce="example">window.__INITIAL_STATE__=${JSON.stringify({
+  note: { noteDetailMap: { [OTHER]: { note: { title: "其它笔记，不应读取" } }, [id]: { note } } }
+}).slice(0, -1)},"unused":undefined};window.after=1;</script>`;
+const redirect = (location) => new Response(null, { status: 302, headers: { location } });
+const signal = () => new AbortController().signal;
+const originalFetch = globalThis.fetch;
+const compressor = (name) => ({ name, model: {} }); // The fixture's short page does not invoke text compression.
+
+function videoCall({ headers, options }, name) {
+  assert.equal(headers.get("authorization"), `Bearer ${memory.key}`);
+  assert.equal(headers.get("x-aelios-purpose"), "auxiliary");
+  assert.equal(headers.get("cookie"), null);
+  assert.equal(options.redirect, "manual");
+  const input = JSON.parse(options.body);
+  assert.equal(input.model, name);
+  const file = input.messages.find((part) => part.role === "user").content.find((part) => part.type === "video_url");
+  assert.equal(file.video_url.url, `data:video/mp4;base64,${Buffer.from(mp4).toString("base64")}`);
+}
+
+function modelAnswer(model, content) {
+  return Response.json({ id: "sample", model, created: 1, choices: [
+    { index: 0, finish_reason: "stop", message: { role: "assistant", content } }
+  ] });
+}
+
+function network(routes) {
+  const seen = [];
+  globalThis.fetch = async (input, options = {}) => {
+    const url = String(input);
+    if (url.startsWith("https://cloudflare-dns.com/dns-query")) {
+      return Response.json({ Answer: [{ type: 1, data: "93.184.216.34" }] });
+    }
+    const call = { url, headers: new Headers(options.headers), options };
+    seen.push(call);
+    assert.ok(routes[url], `unexpected request to ${url}`);
+    return routes[url](call);
+  };
+  return seen;
+}
+
+function mediaStore() {
+  const db = new DatabaseSync(":memory:");
+  return new storage.MediaStore((strings, ...values) => {
+    const query = db.prepare(strings.join("?"));
+    const params = values.map((v) => v instanceof ArrayBuffer ? new Uint8Array(v) : v);
+    return /^\s*(?:SELECT|PRAGMA)\b/i.test(strings[0]) ? query.all(...params) : (query.run(...params), []);
+  });
+}
+
+const message = (text) => ({ id: "test-message", role: "user", parts: [{ type: "text", text }] });
+const read = (reader, url) => fetcher.webFetchTool(reader).execute({ url }, { toolCallId: "test", messages: [], abortSignal: signal() });
+
+await test("a short share supplies the actual note and ordered media to the model before it answers", async () => {
+  const selected = compressor("openrouter/google/gemini-3.8-flash");
+  const seen = network({
+    [SHORT]: () => redirect(LINK),
+    [LINK]: () => html(fixture({ title: "小院", desc: '正文里的 "undefined" 和一个 } 字符。', type: "video",
+      imageList: [{ urlDefault: IMG }, { infoList: [{ url: IMG2 }] }], video: { media: { stream: { h264: [{ masterUrl: VIDEO }] } } }
+    })),
+    [IMG]: () => new Response(png(1)),
+    [IMG2]: () => new Response(png(2)),
+    [VIDEO]: () => new Response(mp4),
+    [CHAT]: (call) => {
+      videoCall(call, selected.name);
+      return modelAnswer(selected.name, "00:04 推开小院门，听到「回来了」。");
+    }
+  });
+  const saved = new Map();
+  const media = mediaStore();
+  const ai = { run: async (_model, input) => ({ answer: `图里有第 ${Buffer.from(input.image.split(",")[1], "base64").at(-1)} 扇蓝门。` }) };
+  const reader = { compressor: selected, keys, xhs: {
+    picture: (image, stop) => pictures.capturePicture(media, ai, image, stop, true), video: describe.videoDescriber(selected, { memory })
+  }, cache: { get: (key) => saved.get(key), put: (key, page) => saved.set(key, page) } };
+  const text = "这条好可爱 http://xhslink.com/o/sample！";
+  const prepared = await share.withXhsShare(message(text), text, () => reader, signal());
+  const prompt = JSON.stringify(await convertToModelMessages([prepared]));
+  assert.match(prompt, /正文里的/);
+  assert.match(prompt, /undefined/);
+  assert.match(prompt, /第 1 扇蓝门.*第 2 扇蓝门/);
+  assert.match(prompt, /00:04 推开小院门/);
+  assert.doesNotMatch(prompt, /其它笔记|sample%3D|dummy-aelios-key|session=|base64/);
+  assert.equal(seen.find((call) => call.url === LINK).headers.get("cookie"), COOKIE);
+  for (const call of seen.filter((item) => item.url !== LINK)) assert.equal(call.headers.get("cookie"), null);
+  assert.ok(seen.filter((call) => call.url !== CHAT).every((call) => !call.headers.get("authorization")));
+  const count = seen.length;
+  assert.match(await read(reader, SHORT), /推开小院门/);
+  assert.equal(seen.length, count, "the tool reuses the share's cached read");
+});
+
+await test("only matching web model IDs receive video, and a different choice refreshes the cached read", async () => {
+  let chosen = "custom-test/Dots3-note";
+  let answer = () => modelAnswer(chosen, "视频里是一只追着纸船的大鹅。");
+  const seen = network({
+    [NOTE]: () => html(fixture({ desc: "河边散步", type: "video", video: { media: { stream: { h264: [{ masterUrl: VIDEO }] } } } })),
+    [VIDEO]: () => new Response(mp4),
+    [CHAT]: (call) => { videoCall(call, chosen); return answer(); }
+  });
+  const saved = new Map();
+  const cache = { get: (key) => saved.get(key), put: (key, page) => saved.set(key, page) };
+  const reader = (name) => {
+    const selected = name ? compressor(name) : null;
+    return { compressor: selected, xhs: { video: describe.videoDescriber(selected, { memory }) }, cache };
+  };
+  assert.match(await read(reader("@cf/zai-org/glm-4.7-flash"), NOTE), /河边散步.*未读到视频/s);
+  assert.match(await read(reader(null), NOTE), /未读到视频/);
+  assert.deepEqual(seen.map((call) => call.url), [NOTE]);
+
+  assert.match(await read(reader(chosen), NOTE), /追着纸船的大鹅/);
+  chosen = "custom-test/MuSe-vl";
+  answer = () => Response.json({ error: { message: "video input unsupported" } }, { status: 400 });
+  assert.match(await read(reader(chosen), NOTE), /河边散步.*未读到视频/s);
+  answer = () => modelAnswer(chosen, "VIDEO_UNAVAILABLE");
+  assert.match(await read(reader(chosen), NOTE), /河边散步.*未读到视频/s);
+  assert.equal(seen.filter((call) => call.url === CHAT).length, 3);
+  assert.equal(saved.size, 2, "unsupported video leaves the text readable without caching a complete read");
+});
+
+await test("a matching Workers AI model receives the same video part through its binding", async () => {
+  const selected = compressor("@cf/qwen/qwen3.8-27b");
+  const stop = signal();
+  const ai = { run: async (model, input, options) => {
+    assert.equal(model, selected.name);
+    assert.equal(options.signal, stop);
+    assert.deepEqual(options.gateway, { id: "configured-gateway" });
+    assert.equal(input.messages[1].content[1].video_url.url, `data:video/mp4;base64,${Buffer.from(mp4).toString("base64")}`);
+    return { response: "画面出现了一座木桥。" };
+  } };
+  const video = describe.videoDescriber(selected, { ai, gateway: () => ({ id: "configured-gateway" }) });
+  assert.equal(await video.read({ bytes: mp4, type: "video/mp4" }, stop), "画面出现了一座木桥。");
+});
+
+await test("Browser Run uses host-scoped cookies for a signed-in read, and a restriction stays a failure", async () => {
+  const calls = [];
+  const browser = { quickAction: async (_action, options) => {
+    calls.push(options);
+    return Response.json({ success: true, result: fixture({ desc: "渲染后有正文。" }), meta: { finalUrl: LINK } });
+  } };
+  const reader = { compressor: null, browser, keys, xhs: {} };
+  const shell = network({ [SHORT]: () => redirect(LINK) });
+  const rendered = await read(reader, SHORT);
+  assert.deepEqual(shell.map((call) => call.url), [SHORT]);
+  assert.equal(shell[0].headers.get("cookie"), null);
+  assert.equal(calls.length, 1);
+  assert.match(rendered, /渲染后有正文/);
+  assert.deepEqual(calls[0].cookies.map(({ name, value, url }) => [name, value, url]), [
+    ["session", "sample==", "https://www.xiaohongshu.com/"], ["preference", "example", "https://www.xiaohongshu.com/"]
+  ]);
+  network({ [LINK]: () => new Response(null, { status: 403 }) });
+  assert.match(await read({ ...reader, keys: [] }, LINK), /小红书没有返回/);
+  assert.equal(calls.length, 1, "blocked HTTP responses do not retry through the browser");
+  const seen = network({ [SHORT]: () => redirect("https://unrelated.example/note") });
+  assert.match(await read(reader, SHORT), /小红书没有返回/);
+  assert.deepEqual(seen.map((call) => call.url), [SHORT]);
+});
+
+await test("unread media is reported accurately, and an incomplete read is retried", async () => {
+  let imageReady = false;
+  network({
+    [NOTE]: () => html(fixture({ desc: "只读到文案", type: "video", imageList: [{ urlDefault: IMG }] })),
+    [IMG]: () => imageReady ? new Response(png(1)) : new Response(null, { status: 404 })
+  });
+  const saved = new Map();
+  const reader = { compressor: null, xhs: { picture: async () => "蓝门" }, cache: { get: (key) => saved.get(key), put: (key, page) => saved.set(key, page) } };
+  assert.match(await read(reader, NOTE), /已取得 0 张.*本次未读到视频画面/s);
+  assert.equal(saved.size, 0);
+  imageReady = true;
+  assert.match(await read(reader, NOTE), /第 1 张图\n蓝门/);
+  network({ [NOTE]: () => html(fixture({ desc: "来自另一条笔记" }, OTHER)) });
+  assert.doesNotMatch(await read({ ...reader, cache: undefined }, NOTE), /来自另一条笔记/);
+});
+
+await test("a sent picture leaves a model-visible caption and can be read again by key", async () => {
+  const media = mediaStore();
+  const bytes = png(4);
+  const url = `data:image/png;base64,${Buffer.from(bytes).toString("base64")}`;
+  const sent = message("看这张图");
+  sent.parts.push({ type: "file", mediaType: "image/png", url });
+  const seen = [];
+  const ai = { run: async (_model, input) => { seen.push(input); return { answer: "一张配着黄伞的路牌，上面写着「慢行」。" }; } };
+  const prepared = await pictures.summarizePictures(sent, media, ai, signal());
+  const prompt = JSON.stringify(await convertToModelMessages([prepared]));
+  assert.match(prompt, /黄伞.*慢行/);
+  assert.doesNotMatch(prompt, /base64|"type":"file"/);
+  const key = pictures.pictureKey(prepared.parts[1]);
+  assert.deepEqual(pictures.keptPicture(media, key).bytes, bytes);
+  const tool = pictures.pictureTools(() => media, ai).read_attached_picture;
+  assert.match(await tool.execute({ key, question: "路牌写着什么？" }, { abortSignal: signal() }), /慢行/);
+  assert.equal(seen[1].image, url);
+  assert.match(seen[1].question, /路牌写着什么/);
+
+  const missing = await pictures.summarizePictures(sent, media, { run: async () => { throw new Error("not available"); } }, signal());
+  assert.match(missing.parts[1].text, /没生成内容摘要/);
+  assert.ok(pictures.keptPicture(media, pictures.pictureKey(missing.parts[1])));
+});
+
+globalThis.fetch = originalFetch;

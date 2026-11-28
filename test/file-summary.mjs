@@ -34,7 +34,7 @@ const store = () => {
   const sql = (strings, ...values) => {
     const statement = db.prepare(strings.join("?"));
     const bound = values.map((value) => (value instanceof ArrayBuffer ? new Uint8Array(value) : value)); // Node's SQLite takes views, Workers' takes buffers
-    return /^\s*SELECT/i.test(strings[0]) ? statement.all(...bound) : (statement.run(...bound), []);
+    return /^\s*(?:SELECT|PRAGMA)\b/i.test(strings[0]) ? statement.all(...bound) : (statement.run(...bound), []);
   };
   return new media.MediaStore(sql);
 };

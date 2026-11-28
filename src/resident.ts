@@ -105,6 +105,8 @@ import { LetterStateStore, type WriteState } from "./letter-state";
 import { deliverLetter } from "./letter-delivery";
 import { letterDeliveryStatus, letterWriteStatus } from "./letter-status";
 import { PICTURE_SEND_BYTES, base64, shrinkWith, withPictures, type Download } from "./pictures";
+import { capturePicture, isPicturePart, keptPicture, pictureKey, pictureTools, summarizePictures } from "./picture-summary";
+import { videoDescriber } from "./media-describe";
 import { MEDIA_MAX_BYTES, MediaStore, type KeptVoice, type MediaFile } from "./media-store";
 import { makePushKeys, pushTargetOf, sendPush, type PushKeys, type PushTarget } from "./web-push";
 import { FcmClient, fcmTokenOf } from "./fcm";
@@ -235,7 +237,8 @@ import {
 } from "./voice";
 import { ReplyVoice, type VoicePlayback } from "./web/reply-voice";
 import { DEFAULT_COMPRESS_MODEL, type Compressor } from "./web/compress";
-import { readerFor, webFetchTool, webFetchVia, type Page, type PageCache } from "./web/fetch";
+import { readerFor, webFetchTool, webFetchVia, type Page, type PageCache, type Reader } from "./web/fetch";
+import { isShareContext, withXhsShare } from "./web/share-context";
 import { SiteKeyStore } from "./web/site-keys";
 import { httpRequestTool } from "./web/http-request";
 import { checkWait, startWait, submissionOf, type Wait, type WaitHost } from "./thread-wait";
@@ -583,11 +586,11 @@ function letterText(answer: readonly { parts?: readonly { type: string; text?: s
     .trim();
 }
 
-const isPictureOf = (part: { type: string; mediaType?: string }) => part.type === "file" && Boolean(part.mediaType?.startsWith("image/"));
-
-/** A user message's words without the parts that carry attached files (those show as chips, not text). */
+/** The user's own words for the web view, separate from attachments and material read from a share. */
 function withoutFiles(message: { parts: readonly { type: string; text?: string }[] }): string {
-  return textOf({ parts: message.parts.filter((part) => !(part.type === "text" && (part.text ?? "").startsWith(ATTACH_MARK))) }).trim();
+  return textOf({ parts: message.parts.filter((part) =>
+    !pictureKey(part) && !isShareContext(part) && !(part.type === "text" && part.text?.startsWith(ATTACH_MARK))
+  ) }).trim();
 }
 
 function textOf(message: { parts?: readonly { type: string; text?: string }[] } | undefined): string {
@@ -1147,6 +1150,7 @@ export class Resident extends Think<Env> {
       }
       message = await withPictures(message, listened ?? context, download, shrinkWith(this.env.IMAGES));
     }
+    if (typeof message !== "string") message = await this.prepareIncoming(message);
     return super.chatWithMessengerContext(message, callback, context, options);
   }
 
@@ -1265,7 +1269,8 @@ export class Resident extends Think<Env> {
         maxDescriptionChars: 400
       });
     }
-    if (this.webFetchOn()) tools.web_fetch = webFetchTool(readerFor(this.cfg, this.compressor(), this.pageCache(), this.siteKeys().all()));
+    if (this.webFetchOn()) tools.web_fetch = webFetchTool(this.webReader());
+    if (this.env.AI) Object.assign(tools, pictureTools(() => this.media(), this.env.AI));
     Object.assign(
       tools,
       openFileTools(() => this.media()),
@@ -2037,7 +2042,8 @@ export class Resident extends Think<Env> {
         maxDescriptionChars: 400
       });
     }
-    if (this.webFetchOn()) tools.web_fetch = webFetchTool(readerFor(this.cfg, this.compressor(), this.pageCache(), this.siteKeys().all()));
+    if (this.webFetchOn()) tools.web_fetch = webFetchTool(this.webReader());
+    if (this.env.AI) Object.assign(tools, pictureTools(() => this.media(), this.env.AI));
     if (this.threadHttpOn()) {
       tools.http_request = httpRequestTool(this.siteKeys().all(), (path, bytes) => this.keepTaskFile(task, path, bytes), (request) => startWait(this.waitHost(), task, request));
     }
@@ -2816,6 +2822,31 @@ export class Resident extends Think<Env> {
 
   private webFetchOn(): boolean {
     return this.cfg.WEB_FETCH?.trim().toLowerCase() !== "off";
+  }
+
+  private webReader(): Reader {
+    const keys = this.siteKeys().all();
+    const ai = this.env.AI;
+    const compressor = this.compressor();
+    const name = compressor?.name;
+    // A box model's web reader uses the box, which has no video input route.
+    const memory = name && !isClaudeCode(name) && !isKiro(name) ? aeliosConfig(this.cfg) : null;
+    return readerFor(this.cfg, compressor, this.pageCache(), keys, {
+      picture: ai ? (picture, signal) => capturePicture(this.media(), ai, picture, signal, true) : undefined,
+      video: videoDescriber(compressor, { memory, ai, gateway: (model) => this.getGateway(model) })
+    });
+  }
+
+  private async prepareIncoming(message: UIMessage, signal = AbortSignal.timeout(75_000)): Promise<UIMessage> {
+    const ai = this.env.AI;
+    const pictureWork = ai && this.cfg.PICTURE_SUMMARIES?.trim().toLowerCase() === "on" && message.parts.some(isPicturePart)
+      ? summarizePictures(message, this.media(), ai, signal).catch(() => message) : Promise.resolve(message);
+    const said = withoutFiles(message).replace(STAMP_PREFIX, "").replace(QUOTE_MARK, "");
+    const shareWork = this.webFetchOn() && this.cfg.XHS_READ?.trim().toLowerCase() === "on"
+      ? withXhsShare(message, said, () => this.webReader(), signal) : Promise.resolve(message);
+    const [pictures, share] = await Promise.all([pictureWork, shareWork]);
+    // Each reader works on the same original; keep the picture replacements and append only the share material.
+    return share === message ? pictures : { ...pictures, parts: [...pictures.parts, ...share.parts.slice(message.parts.length)] };
   }
 
   #siteKeys: SiteKeyStore | null = null;
@@ -4026,7 +4057,7 @@ export class Resident extends Think<Env> {
         via = own?.group ? "group" : meta?.messenger ? (meta.messenger.messengerId === "wecom" ? "wecom" : "telegram") : "web";
         // What a group chat handed it, and its answer, are on the group's page, not in this chat.
         if (via === "group") continue;
-        const pictures = message.parts.filter(isPictureOf).length;
+        const pictures = message.parts.filter(isPicturePart).length;
         // Pictures that aged out of the conversation before media were kept: only their mark is left.
         const gone = text.match(EVICTED_PICTURE)?.length ?? 0;
         let voice: WebLine["voice"];
@@ -4481,7 +4512,15 @@ export class Resident extends Think<Env> {
   }
 
   #webBurst = new WebBurst(
-    async (take) => ({ status: (await this.saveMessages(async () => take())).status }),
+    async (take) => {
+      const saved = await this.saveMessages(async () => {
+        const signal = AbortSignal.timeout(75_000);
+        const prepared: UIMessage[] = [];
+        for (const message of take()) prepared.push(signal.aborted ? message : await this.prepareIncoming(message, signal));
+        return prepared;
+      });
+      return { status: saved.status };
+    },
     () => num(this.env.DEBOUNCE_SECONDS, 3) * 1000
   );
 
@@ -4926,8 +4965,10 @@ export class Resident extends Think<Env> {
   /** A picture of a message, by its place among the message's pictures. Null when there is none (any more). */
   async webPicture(id: string, n: number): Promise<{ type: string; bytes: Uint8Array } | null> {
     const message = await this.session.getMessage(id).catch(() => null);
-    const part = message?.parts.filter(isPictureOf)[n] as { mediaType?: string; url?: string } | undefined;
-    const found = part?.url?.match(/^data:([^;,]+);base64,(.*)$/s);
+    const part = message?.parts.filter(isPicturePart)[n];
+    const key = part && pictureKey(part);
+    if (key) return keptPicture(this.media(), key);
+    const found = part?.type === "file" ? part.url?.match(/^data:([^;,]+);base64,(.*)$/s) : null;
     if (!found || !found[1].startsWith("image/") || found[1] === "image/svg+xml") return null;
     try {
       return { type: found[1], bytes: Uint8Array.from(atob(found[2]), (c) => c.charCodeAt(0)) };
@@ -6116,7 +6157,7 @@ export class Resident extends Think<Env> {
       { type: "text", text: `[${stamp(new Date(at), this.tz)}] ${heard.text}` },
       ...(heard.pictures ?? []).map((picture) => ({ type: "file", mediaType: picture.type, url: `data:${picture.type};base64,${base64(picture.bytes)}` }))
     ];
-    const { status } = await this.saveMessages([{ id, role: "user", parts, metadata: { at, group: heard.group } } as UIMessage]);
+    const { status } = await this.saveMessages(async () => [await this.prepareIncoming({ id, role: "user", parts, metadata: { at, group: heard.group } } as UIMessage)]);
     if (status !== "completed") return { error: `这一轮没走完（${status}）` };
     const messages = this.messages;
     const asked = messages.findIndex((message) => message.id === id);

@@ -11,6 +11,9 @@
 import { validateUrlWithDns } from "./validate-url";
 
 type Rendered = { html: string; url: string; title?: string };
+export type BrowserCookies = NonNullable<BrowserRunBaseOptions["cookies"]>;
+export const WEB_USER_AGENT =
+  "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
 
 // Local and private addresses as they appear in a URL: localhost, 127/8, 10/8, 0/8, 169.254/16, 192.168/16,
 // 172.16/12, 100.64/10 and IPv6 loopback, unique-local and link-local.
@@ -24,20 +27,21 @@ const PRIVATE_URLS = [
 ];
 
 /** The page's HTML after its scripts have run, its title, and where the browser ended up. */
-export async function renderInBrowser(binding: BrowserRun, url: string, userAgent: string, timeoutMs: number): Promise<Rendered> {
+export async function renderInBrowser(binding: BrowserRun, url: string, userAgent: string, timeoutMs: number, cookies?: BrowserCookies): Promise<Rendered> {
   const response = await binding.quickAction("content", {
     url,
     userAgent,
     gotoOptions: { waitUntil: "networkidle2", timeout: timeoutMs },
     rejectResourceTypes: ["image", "media", "font"],
-    rejectRequestPattern: PRIVATE_URLS
+    rejectRequestPattern: PRIVATE_URLS,
+    ...(cookies?.length ? { cookies } : {})
   });
   const body = (await response.json().catch(() => null)) as
     | { success: true; result: string; meta?: { status?: number; title?: string; finalUrl?: string } }
     | { success: false; errors?: { message?: string }[] }
     | null;
   if (!body?.success) {
-    const reason = body && !body.success ? body.errors?.[0]?.message : undefined;
+    const reason = !cookies?.length && body && !body.success ? body.errors?.[0]?.message : undefined;
     throw new Error(`the browser answered HTTP ${response.status}${reason ? `: ${reason}` : ""}`);
   }
   const status = body.meta?.status ?? 200;
