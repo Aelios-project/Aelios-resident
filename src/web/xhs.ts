@@ -4,7 +4,7 @@ import { boundedBody } from "./bounded-body";
 import { renderInBrowser, WEB_USER_AGENT, type BrowserCookies } from "./browser";
 import { headersFor, type SiteKey } from "./site-keys";
 import { validateUrlWithDns } from "./validate-url";
-import { noteId, parseXhsNote, xhsMediaUrl, xhsUrl, type XhsNote } from "./xhs-note";
+import { noteId, parseXhsNote, xhsMediaUrl, xhsStateIssue, xhsUrl, type XhsNote } from "./xhs-note";
 
 const HTML_BYTES = 4 * 1024 * 1024;
 const IMAGE_BYTES = 3 * 1024 * 1024;
@@ -53,7 +53,10 @@ function parsed(value: string | URL): URL | null {
 
 function where(value: string | URL | null | undefined): string | undefined {
   const url = value ? parsed(value) : null;
-  return url ? `${url.hostname}${url.pathname}` : value ? "(unparsable)" : undefined;
+  if (!url) return value ? "(unparsable)" : undefined;
+  // A share code opens the note for anyone, so only its first two characters go in the logs.
+  const path = !/^xhslink\.(?:com|cn)$/.test(url.hostname) ? url.pathname : url.pathname.replace(/[^/]{3,}(?=\/?$)/, (code) => `${code.slice(0, 2)}…`);
+  return `${url.hostname}${path}`;
 }
 
 function trace(step: string, details: Record<string, unknown>): void {
@@ -61,12 +64,12 @@ function trace(step: string, details: Record<string, unknown>): void {
 }
 
 /** Why a page that came back is not the note, for the logs. */
-function wallOf(html: string, url: URL): string {
+function wallOf(html: string, url: URL, id?: string): string {
   if (/website-login|\/login/i.test(url.pathname) || /<title>[^<]*登录/i.test(html)) return "login";
   if (/<title>[^<]*(?:安全验证|captcha)/i.test(html) || /captcha|verify/i.test(url.pathname)) return "captcha";
   if (/^\/404/.test(url.pathname) || /<title>[^<]*(?:访问受限|无法浏览|页面不见)/i.test(html)) return "limited";
   if (!html.trim()) return "empty";
-  return html.includes("__INITIAL_STATE__") ? "no-note-in-state" : "no-state";
+  return (id && xhsStateIssue(html, id)) || (html.includes("__INITIAL_STATE__") ? "no-note-in-state" : "no-state");
 }
 
 async function get(
@@ -130,7 +133,7 @@ async function notePage(start: URL, browser: BrowserRun | undefined, keys: reado
         trace("read", { at: where(url), via: "fetch", images: note.images.length, video: note.hasVideo });
         return { url, note };
       }
-      const wall = wallOf(html, url);
+      const wall = wallOf(html, url, id);
       trace("no-note", { at: where(url), via: "fetch", bytes: bytes?.length ?? 0, wall });
       if (wall === "login" || wall === "captcha" || wall === "limited") throw new Unavailable(UNREADABLE);
     }
@@ -159,7 +162,7 @@ async function notePage(start: URL, browser: BrowserRun | undefined, keys: reado
       }
       const landed = parsed(rendered.url);
       trace("no-note", { at: where(target), landed: where(landed), via: "browser", cookie: Boolean(cookie), bytes: rendered.html.length,
-        wall: landed ? wallOf(rendered.html, landed) : "no-url" });
+        wall: landed ? wallOf(rendered.html, landed, expected || noteId(target)) : "no-url" });
     } catch (error) {
       // The browser's errors can mention credentials or signed URLs. Report the note's status only.
       trace("browser-failed", { at: where(target), status: error instanceof Error ? /HTTP (\d{3})/.exec(error.message)?.[1] : undefined });

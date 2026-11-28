@@ -215,6 +215,27 @@ await test("a share link the plain fetch cannot resolve opens in the browser, wi
   assert.equal(calls[1].cookies, undefined);
 });
 
+await test("a note page's state is read through refs, NaN, JS escapes and undefined, with its meta tags as a fallback", async () => {
+  // A synthetic page shaped like a signed-in note page after the share link's redirect; no real note's content.
+  const ref = (value) => `{"__v_isRef":true,"__v_isShallow":false,"_rawValue":${value},"_value":${value},"dep":undefined}`;
+  const page = `<html><head><meta name="og:title" content="样例标题 - 小红书"></head><body><script>window.__INITIAL_STATE__={"global":{"serverTime":NaN,"offset":-Infinity},`
+    + `"note":{"currentNoteId":${ref(`"${ID}"`)},"noteDetailMap":${ref(`{"${ID}":{"comments":{"list":[]},"note":{"noteId":"${ID}","title":"样例\\x20标题","desc":"第一行\\n它\\'s 第二行","type":"normal",`
+    + `"imageList":[{"urlDefault":"https:\\u002F\\u002Fsns-webpic.example.xhscdn.com\\u002Fone.png"}],"user":undefined}}}`)}}</script></body></html>`;
+  network({ [LINK]: () => html(page) });
+  const rendered = await read({ compressor: null, keys, xhs: {} }, LINK);
+  assert.match(rendered, /样例 标题/);
+  assert.match(rendered, /第一行\n它's 第二行/);
+
+  const metaOnly = `<meta property="og:url" content="${NOTE}"><meta name="og:title" content="只有 meta - 小红书">`
+    + `<meta name="description" content="meta 里的正文 &amp; 符号"><script>window.__INITIAL_STATE__={"note":{"broken":function(){}}}</script>`;
+  network({ [LINK]: () => html(metaOnly) });
+  assert.match(await read({ compressor: null, keys, xhs: {} }, LINK), /meta 里的正文 & 符号/);
+
+  const signIn = `<meta name="og:title" content="小红书 - 你的生活兴趣社区"><meta name="description" content="站点介绍"><script>window.__INITIAL_STATE__={"note":{"noteDetailMap":{}}}</script>`;
+  network({ [LINK]: () => html(signIn) });
+  assert.match(await read({ compressor: null, keys: [], xhs: {} }, LINK), /小红书没有返回/);
+});
+
 await test("unread media is reported accurately, and an incomplete read is retried", async () => {
   let imageReady = false;
   network({
