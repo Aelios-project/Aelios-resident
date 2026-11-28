@@ -20,7 +20,14 @@ export type XhsMedia = { picture?: DescribeMedia; video?: VideoReader };
 
 class Unavailable extends Error {}
 /** A request that should stop, such as an access denial or a redirect away from the note. */
-class FinalUnavailable extends Unavailable {}
+class FinalUnavailable extends Unavailable {
+  /** Where the redirect came from, and whether it stayed on Xiaohongshu (a sign-in, captcha or 404 page). */
+  constructor(message: string, readonly from?: URL, readonly onSite = false) {
+    super(message);
+  }
+}
+
+const onSite = (host: string) => /(?:^|\.)(?:xiaohongshu|rednote)\.com$|^xhslink\.(?:com|cn)$|\.xhscdn\.com$/.test(host);
 
 // A note's cookie, saved for www.xiaohongshu.com or xiaohongshu.com: the two are one site to the person who saves it.
 function noteCookie(keys: readonly SiteKey[], host: string): string | undefined {
@@ -44,9 +51,9 @@ function browserCookies(cookie: string | undefined, origin: string): BrowserCook
 }
 
 // What the Worker's logs show of a read: hosts, paths and statuses, never a cookie, a query or a signed link.
-function parsed(value: string | URL): URL | null {
+function parsed(value: string | URL, base?: URL): URL | null {
   try {
-    return new URL(value);
+    return new URL(value, base);
   } catch {
     return null;
   }
@@ -55,6 +62,8 @@ function parsed(value: string | URL): URL | null {
 function where(value: string | URL | null | undefined): string | undefined {
   const url = value ? parsed(value) : null;
   if (!url) return value ? "(unparsable)" : undefined;
+  // Another site's path may carry its own tokens, so only its name goes in the logs.
+  if (!onSite(url.hostname)) return url.hostname;
   // A share code opens the note for anyone, so only its first two characters go in the logs.
   const path = !/^xhslink\.(?:com|cn)$/.test(url.hostname) ? url.pathname : url.pathname.replace(/[^/]{3,}(?=\/?$)/, (code) => `${code.slice(0, 2)}…`);
   return `${url.hostname}${path}`;
@@ -87,11 +96,12 @@ async function get(
     if (!(await validateUrlWithDns(url.href, dns)).valid) throw new Unavailable(UNREADABLE);
     const response = await fetch(url.href, { redirect: "manual", headers: headers(url), signal });
     const location = REDIRECTS.has(response.status) ? response.headers.get("location") : null;
-    log?.({ hop, at: where(url), status: response.status, to: location ? where(new URL(location, url)) : undefined });
+    const target = location ? parsed(location, url) : null;
+    log?.({ hop, at: where(url), status: response.status, to: location ? where(target) ?? "(unparsable)" : undefined });
     if (!REDIRECTS.has(response.status)) return { url, response };
     await response.body?.cancel().catch(() => {});
-    const next = location && acceptUrl(new URL(location, url).href);
-    if (!next) throw new FinalUnavailable(UNREADABLE);
+    const next = target && acceptUrl(target.href);
+    if (!next) throw new FinalUnavailable(UNREADABLE, url, Boolean(target && onSite(target.hostname)));
     url = next;
   }
   throw new Unavailable(UNREADABLE);
@@ -101,6 +111,8 @@ async function notePage(start: URL, browser: BrowserRun | undefined, keys: reado
   const requested = noteId(start);
   let url = start;
   let preview: { url: URL; note: XhsNote } | undefined;
+  // A note page that answered with a sign-in, captcha or error instead of the note.
+  let walled: URL | undefined;
   trace("start", { at: where(start), share: !requested, browser: Boolean(browser), cookie: Boolean(noteCookie(keys, requested ? start.hostname : NOTE_HOST)) });
   try {
     const page = await get(start, xhsUrl, (target) => {
@@ -120,6 +132,7 @@ async function notePage(start: URL, browser: BrowserRun | undefined, keys: reado
     if (!response.ok || (type && !/html/i.test(type))) {
       await response.body?.cancel().catch(() => {});
       trace("bad-response", { at: where(url), status: response.status, type });
+      walled = url;
       throw new Unavailable(UNREADABLE);
     }
     const bytes = await boundedBody(response, HTML_BYTES);
@@ -131,15 +144,25 @@ async function notePage(start: URL, browser: BrowserRun | undefined, keys: reado
     }
     const wall = wallOf(html, url, id);
     trace("no-note", { at: where(url), via: "fetch", bytes: bytes?.length ?? 0, wall });
-    if (wall === "login" || wall === "captcha" || wall === "limited") throw new Unavailable(UNREADABLE);
+    if (wall === "login" || wall === "captcha" || wall === "limited") {
+      walled = url;
+      throw new Unavailable(UNREADABLE);
+    }
     if (note) preview = { url, note };
   } catch (error) {
+    // The note sent the plain fetch on to a sign-in, captcha or 404 page on the same site.
+    if (error instanceof FinalUnavailable && error.onSite && error.from && noteId(error.from) && (!requested || noteId(error.from) === requested)) {
+      walled = error.from;
+    }
+    // A walled note still opens in the browser with the saved cookie, as a signed-in visitor would see it.
+    if (walled && !(browser && noteCookie(keys, walled.hostname))) walled = undefined;
     if (!(error instanceof Unavailable)) trace("fetch-failed", { at: where(url), error: error instanceof Error ? error.name : "unknown" });
     // A share link that never reached its note may still open in the browser, which follows the page's own redirect.
-    else if (noteId(url) || requested || error instanceof FinalUnavailable) throw error;
+    else if (!walled && (noteId(url) || requested || error instanceof FinalUnavailable)) throw error;
+    if (walled) trace("walled", { at: where(walled), to: "browser" });
   }
   // The browser opens the note, or the share link when a plain fetch could not resolve it.
-  const target = noteId(url) ? url : requested ? null : start;
+  const target = walled ?? (noteId(url) ? url : requested ? null : start);
   if (browser && target && !signal.aborted && (await validateUrlWithDns(target.href)).valid) {
     const cookieOrigin = noteId(target) ? target.origin : `https://${NOTE_HOST}`;
     const cookie = noteCookie(keys, new URL(cookieOrigin).hostname);

@@ -218,6 +218,49 @@ await test("a share link the plain fetch cannot resolve opens in the browser, wi
   assert.equal(calls.length, 1);
 });
 
+await test("a note behind a captcha, sign-in or error opens in the browser with the saved cookie, and the logs keep no secrets", async () => {
+  const calls = [];
+  const browser = { quickAction: async (_action, options) => {
+    calls.push(options);
+    return Response.json({ success: true, result: fixture({ desc: "浏览器带着 Cookie 读到了。" }), meta: { finalUrl: LINK } });
+  } };
+  const captcha = "https://www.xiaohongshu.com/website-login/captcha?redirectPath=sample";
+  const walls = {
+    "a captcha redirect": () => redirect(captcha),
+    "an anti-bot status": () => new Response("", { status: 461, headers: { "content-type": "text/html" } }),
+    "a sign-in page": () => html("<html><head><title>登录小红书</title></head></html>")
+  };
+  const logged = [];
+  const log = console.log;
+  console.log = (...args) => logged.push(args.map(String).join(" "));
+  try {
+    for (const [name, wall] of Object.entries(walls)) {
+      calls.length = 0;
+      const shell = network({ [SHORT]: () => redirect(LINK), [LINK]: wall });
+      assert.match(await read({ compressor: null, browser, keys, xhs: {} }, SHORT), /浏览器带着 Cookie 读到了/, name);
+      assert.deepEqual(shell.map((call) => call.url), [SHORT, LINK], name);
+      assert.equal(calls.length, 1, name);
+      assert.equal(calls[0].url, LINK, `${name}: the browser opens the note, not the wall`);
+      assert.deepEqual(calls[0].cookies.map(({ name: cookie, url }) => [cookie, url]), [
+        ["session", "https://www.xiaohongshu.com/"], ["preference", "https://www.xiaohongshu.com/"]
+      ], name);
+      // Without a saved cookie the browser would meet the same wall, so the read ends.
+      network({ [SHORT]: () => redirect(LINK), [LINK]: wall });
+      assert.match(await read({ compressor: null, browser, keys: [], xhs: {} }, SHORT), /小红书没有返回/, name);
+      assert.equal(calls.length, 1, `${name}: no cookie, no browser`);
+    }
+    network({ [SHORT]: () => redirect("https://unrelated.example/elsewhere/secret-path") });
+    assert.match(await read({ compressor: null, browser, keys, xhs: {} }, SHORT), /小红书没有返回/);
+  } finally {
+    console.log = log;
+  }
+  const lines = logged.filter((line) => line.startsWith("xhs:"));
+  assert.ok(lines.some((line) => line.includes("xhslink.com/o/sa…")), "the share code is shortened, not dropped");
+  for (const secret of ["sample==", "preference=example", "session=", "xsec_token", "/o/sample", "redirectPath", "secret-path"]) {
+    assert.ok(!lines.some((line) => line.includes(secret)), `the logs leave out ${secret}`);
+  }
+});
+
 await test("a note page's state can contain JavaScript values outside the note, with meta tags as a fallback", async () => {
   // A synthetic page shaped like a signed-in note page after the share link's redirect; no real note's content.
   const ref = (value) => `{"__v_isRef":true,"__v_isShallow":false,"_rawValue":${value},"_value":${value},"dep":undefined}`;
