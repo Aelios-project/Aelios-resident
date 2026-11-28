@@ -437,7 +437,7 @@ await step("X post with XAI_API_KEY goes straight to Grok without plain fetch or
   assert.equal(grokReq.headers.authorization, "Bearer xai-test-key");
   const payload = JSON.parse(grokReq.body);
   assert.equal(payload.model, "grok-4.3");
-  assert.equal(payload.max_turns, 2);
+  assert.equal(payload.max_turns, 5, "enough turns to look at the pictures after finding the post");
   assert.deepEqual(payload.tools, [{ type: "x_search", enable_image_understanding: true, enable_video_understanding: true }]);
   assert.ok(payload.input[1].content.includes("status ID 2"));
   assert.ok(payload.input[1].content.includes("https://x.com/alice/status/2"));
@@ -485,6 +485,163 @@ await step("Grok X Search verifies the exact requested status ID via citations o
       });
     const viaAnnotations = await read({ compressor: null, xai }, { url: "https://x.com/alice/status/2" });
     assert.match(viaAnnotations, /通过 annotations 校验通过/);
+  } finally {
+    xaiReply = previous;
+  }
+});
+
+await step("Grok handing back bare picture links is marked unread and not cached; a text-only post is cached as before", async () => {
+  const xai = { apiKey: "xai-test-key", model: "grok-4.3" };
+  const previous = xaiReply;
+  try {
+    xaiReply = () =>
+      Response.json({
+        citations: ["https://x.com/i/status/2"],
+        output_text: "## @alice\n\n今天的晚霞。\n\n- Image 1: https://pbs.twimg.com/media/abc.jpg\n- ![Video](https://video.twimg.com/ext_tw_video/1/pu/vid/720x1280/x.mp4)"
+      });
+    const c = cache();
+    const first = await read({ compressor: null, cache: c, xai }, { url: "https://x.com/alice/status/2" });
+    assert.match(first, /pictures or video were not read/);
+    assert.match(first, /今天的晚霞/);
+    assert.equal(c.pages.size, 0, "a read whose pictures were not seen is not kept");
+    requests = [];
+    await read({ compressor: null, cache: c, xai }, { url: "https://x.com/alice/status/2" });
+    assert.equal(requests.filter((r) => r.url === "https://api.x.ai/v1/responses").length, 1, "asking again reads the post again");
+
+    xaiReply = () =>
+      Response.json({
+        citations: ["https://x.com/i/status/2"],
+        output_text: "## @alice\n\n- 图 1：一只橘猫在夕阳下追泡泡 https://pbs.twimg.com/media/abc.jpg"
+      });
+    const described = await read({ compressor: null, xai }, { url: "https://x.com/alice/status/2" });
+    assert.doesNotMatch(described, /were not read/, "a described picture with its link is fine");
+  } finally {
+    xaiReply = previous;
+  }
+
+  const c = cache();
+  const textOnly = await read({ compressor: null, cache: c, xai }, { url: "https://x.com/alice/status/2" });
+  assert.doesNotMatch(textOnly, /were not read/);
+  assert.match(textOnly, /一只橘猫在夕阳下追泡泡/);
+  requests = [];
+  await read({ compressor: null, cache: c, xai }, { url: "https://x.com/alice/status/2" });
+  assert.equal(requests.length, 0, "a text-only post is kept for an hour as before");
+});
+
+await step("X media links with navigation labels are marked unread and are re-fetched", async () => {
+  const xai = { apiKey: "xai-test-key", model: "grok-4.3" };
+  const url = "https://x.com/alice/status/2";
+  const previous = xaiReply;
+  try {
+    for (const link of [
+      "- 图 1：[查看原图](https://pbs.twimg.com/media/abc?format=jpg&name=large)",
+      "- Video: [Watch here](https://video.twimg.com/ext_tw_video/1/pu/vid/720x1280/x.mp4)",
+      "- Image 1: [View on X](https://x.com/alice/status/2/photo/1)"
+    ]) {
+      xaiReply = () => Response.json({ citations: [url], output_text: "帖子正文。\n\n" + link });
+      const c = cache();
+      const reader = { compressor: null, cache: c, xai };
+      const first = await read(reader, { url });
+      assert.match(first, /pictures or video were not read/, link);
+      assert.equal(c.pages.size, 0);
+      requests = [];
+      await read(reader, { url });
+      assert.deepEqual(requests.map((r) => r.url), ["https://api.x.ai/v1/responses"]);
+    }
+  } finally {
+    xaiReply = previous;
+  }
+});
+
+await step("an external image URL shared as text does not mark X media unread", async () => {
+  const xai = { apiKey: "xai-test-key", model: "grok-4.3" };
+  const url = "https://x.com/alice/status/2";
+  const previous = xaiReply;
+  try {
+    xaiReply = () => Response.json({
+      citations: [url],
+      output_text: "帖子的正文只有这个链接。\n\nhttps://example.com/shared.png"
+    });
+    const c = cache();
+    const out = await read({ compressor: null, cache: c, xai }, { url });
+    assert.doesNotMatch(out, /pictures or video were not read/);
+    assert.ok(c.get(url));
+  } finally {
+    xaiReply = previous;
+  }
+});
+
+await step("an expired X page is re-read without reusing its old summary", async () => {
+  const xai = { apiKey: "xai-test-key", model: "grok-4.3" };
+  const url = "https://x.com/alice/status/2";
+  const input = { url, query: "图片里是什么" };
+  const previous = xaiReply;
+  const c = cache();
+  const reader = { compressor: shrinker(model("旧摘要。")), cache: c, xai };
+  try {
+    xaiReply = () => Response.json({ citations: [url], output_text: LONG + "\n\n图 1：照片里有一面旗。" });
+    assert.match(await read(reader, input), /旧摘要/);
+    assert.equal(c.pages.size, 2);
+    c.pages.delete(url); // The original can expire before the summary that was generated from it.
+
+    xaiReply = () => Response.json({
+      citations: [url], output_text: "本轮正文。\n\n图 1：https://pbs.twimg.com/media/abc.jpg"
+    });
+    const incomplete = await read(reader, input);
+    assert.match(incomplete, /pictures or video were not read/);
+    assert.match(incomplete, /本轮正文/);
+    assert.doesNotMatch(incomplete, /旧摘要/);
+    assert.equal(c.pages.size, 1, "an incomplete read must not replace either cache entry");
+
+    xaiReply = () => Response.json({ citations: [url], output_text: "重新读到的图 1：一面旗上的文字。" });
+    const complete = await read(reader, input);
+    assert.match(complete, /一面旗上的文字/);
+    assert.doesNotMatch(complete, /旧摘要/);
+    requests = [];
+    assert.equal(await read(reader, input), complete);
+    assert.equal(requests.length, 0);
+  } finally {
+    xaiReply = previous;
+  }
+});
+
+await step("legacy X pages and empty redirects are re-read", async () => {
+  const xai = { apiKey: "xai-test-key", model: "grok-4.3" };
+  const post = "https://x.com/alice/status/2";
+  const short = "https://t.co/shortx";
+  for (const [url, oldPage, expected] of [
+    [post, { url: post, grok: true, content: "图 1：https://pbs.twimg.com/media/abc.jpg" }, ["https://api.x.ai/v1/responses"]],
+    [short, { url: post, content: "" }, [short, "https://api.x.ai/v1/responses"]]
+  ]) {
+    requests = [];
+    const c = cache();
+    c.put(url, oldPage);
+    const out = await read({ compressor: null, cache: c, xai }, { url });
+    assert.match(out, /一只橘猫在夕阳下追泡泡/);
+    assert.deepEqual(requests.map((r) => r.url), expected);
+    requests = [];
+    assert.equal(await read({ compressor: null, cache: c, xai }, { url }), out);
+    assert.deepEqual(requests, []);
+  }
+});
+
+await step("a t.co link to X keeps Grok's error, asks Grok once, and caches nothing", async () => {
+  const xai = { apiKey: "xai-test-key", model: "grok-4.3" };
+  const previous = xaiReply;
+  try {
+    xaiReply = () => Response.json({ error: { message: "overloaded" } }, { status: 503 });
+    const b = browser();
+    const c = cache();
+    requests = [];
+    const out = await read({ compressor: null, browser: b, cache: c, xai }, { url: "https://t.co/shortx" });
+    assert.match(out, /Could not read this page: it led to the X post https:\/\/x\.com\/alice\/status\/2, and Grok X Search answered HTTP 503: overloaded/);
+    assert.equal(b.calls.length, 0, "the browser is not sent to ask Grok a second time");
+    assert.equal(requests.filter((r) => r.url === "https://api.x.ai/v1/responses").length, 1);
+    assert.equal(c.pages.size, 0, "no empty page is kept");
+
+    xaiReply = previous;
+    const retried = await read({ compressor: null, browser: b, cache: c, xai }, { url: "https://t.co/shortx" });
+    assert.match(retried, /一只橘猫在夕阳下追泡泡/, "the next ask reads it");
   } finally {
     xaiReply = previous;
   }

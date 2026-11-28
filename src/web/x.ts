@@ -5,6 +5,8 @@
 export const DEFAULT_XAI_MODEL = "grok-4.3";
 const DEFAULT_XAI_ENDPOINT = "https://api.x.ai/v1/responses";
 const XAI_TIMEOUT_MS = 45_000;
+// xAI counts assistant turns, not tool calls; 3-5 is its "balanced" range.
+const X_MAX_TURNS = 5;
 
 const X_HOSTS = new Set([
   "x.com",
@@ -142,8 +144,43 @@ function extractCitedUrls(body: ResponsesBody | null): string[] {
   return urls;
 }
 
+// Where X keeps a post's pictures and videos. A link to one of these, alone on its line, means Grok handed the
+// media back instead of looking at it.
+const X_MEDIA_HOST = /^(?:pbs|video|ton)\.twimg\.com$/i;
+const X_MEDIA_PATH = /\/status(?:es)?\/\d+\/(?:photo|video)\/\d+\/?$/i;
+const MEDIA_LABEL = /\b(?:images?|photos?|pictures?|videos?|media|gif|thumbnails?|attachments?|links?|url)\b|图片?|照片|视频|附件|链接/gi;
+const LINK_ACTION = /\b(?:click|tap|watch|view|open|play|download|see|here|to|original|full[ -]size|on (?:x|twitter))\b|请?(?:点击|点此|点这里|查看|观看|播放|打开|下载)|原图|原视频|此处/gi;
+const URL_IN_TEXT = /https?:\/\/[^\s<>()\]]+/gi;
+
+function isMediaUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw);
+    return X_MEDIA_HOST.test(parsed.hostname) || (X_HOSTS.has(parsed.hostname.toLowerCase()) && X_MEDIA_PATH.test(parsed.pathname));
+  } catch {
+    return false;
+  }
+}
+
+/** Whether Grok's answer gives some of the post's pictures or video only as a bare link, with no words about it. */
+export function hasBareMediaLink(text: string): boolean {
+  for (const line of text.split("\n")) {
+    const urls = line.match(URL_IN_TEXT) ?? [];
+    if (!urls.some(isMediaUrl)) continue;
+    const words = line
+      .replace(URL_IN_TEXT, "")
+      .replace(LINK_ACTION, "")
+      .replace(MEDIA_LABEL, "")
+      .replace(/[\s\d#*_>\-–—:：.,，。;；!！?？()[\]（）【】{}|`'"“”‘’]+/g, "");
+    if (!words) return true;
+  }
+  return false;
+}
+
+/** What Grok read: the text, and whether the post's pictures or video came back only as links. */
+export type XRead = { content: string; mediaUnread: boolean };
+
 /** Reads an X post (text, images, video, and relevant thread context) via xAI Responses API `x_search`. */
-export async function readXWithGrok(xai: XaiReader, url: string, signal: AbortSignal): Promise<string> {
+export async function readXWithGrok(xai: XaiReader, url: string, signal: AbortSignal): Promise<XRead> {
   const targetUrl = canonicalXUrl(url);
   const expectedStatusId = extractXStatusId(targetUrl);
   const fetchSignal = AbortSignal.any([signal, AbortSignal.timeout(XAI_TIMEOUT_MS)]);
@@ -162,6 +199,8 @@ export async function readXWithGrok(xai: XaiReader, url: string, signal: AbortSi
             "You are a faithful X (Twitter) post reader. Use x_search to read the exact post at the given URL (and its parent/quoted post or thread if relevant). " +
             "Return concise, structured Markdown with: author name and @handle, post text, quoted/parent context if any, clear descriptions of any images (including visible text), " +
             "and for any video, a clear walkthrough of what happens, mood, on-screen text/subtitles, and key details. " +
+            "If the post has images or a video, open and look at every one of them before you answer, and describe each one in words (Image 1, Image 2, Video). " +
+            "The reader cannot open media links, so never answer with a bare image or video link in place of a description, and do not describe media from the post text alone. " +
             "Stick strictly to what is actually in the post; if that exact post cannot be fetched, say so plainly and never substitute another post or invent details."
         },
         {
@@ -178,7 +217,9 @@ export async function readXWithGrok(xai: XaiReader, url: string, signal: AbortSi
           enable_video_understanding: true
         }
       ],
-      max_turns: 2
+      // One turn finds the post, the next ones look at its pictures and video before it answers.
+      // With 2 it often stopped after the search and described the text only.
+      max_turns: X_MAX_TURNS
     }),
     signal: fetchSignal
   });
@@ -201,5 +242,5 @@ export async function readXWithGrok(xai: XaiReader, url: string, signal: AbortSi
   }
   const text = extractResponsesText(body);
   if (!text) throw new Error("Grok X Search returned no readable content");
-  return text;
+  return { content: text, mediaUnread: hasBareMediaLink(text) };
 }
