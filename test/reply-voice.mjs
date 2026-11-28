@@ -114,3 +114,13 @@ test("a failed clip stops later audio and reports the error when the reply finis
   assert.deepEqual(removed, ["1"]);
   await assert.rejects(job.finish(first + second), /provider busy/);
 });
+
+test("the summaries of her pictures at the end of a reply are never said, however the stream cuts them", async () => {
+  const { job, calls } = fixture();
+  const block = `<pic-summary n="1">${"她发的购物车截图里是一台咖啡机，标价一千二百九十九元，满一千减一百，她在问今晚要不要下单。".repeat(4)}</pic-summary>`;
+  for (const piece of (first + block).match(/[\s\S]{1,3}/g)) job.push(piece);
+  const done = job.finish(first);
+  for (const call of calls) call.resolve(calls.indexOf(call) + 1);
+  await done;
+  assert.deepEqual(calls.map((call) => call.text), [first]);
+});

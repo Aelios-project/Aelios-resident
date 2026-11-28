@@ -1,4 +1,5 @@
 import { audioTypeOf, SPEAK_MAX_CHARS, speakable, type Speak, type Spoken } from "../voice";
+import { PicSummaryFilter } from "../pic-summaries";
 
 export type VoiceClip = { key: string; seconds: number | null };
 export type VoicePlayback = VoiceClip & { parts?: string[]; live?: true };
@@ -47,6 +48,7 @@ type Segment = { text: string; clip?: VoiceClip };
 export class ReplyVoice {
   private readonly abort = new AbortController();
   private readonly segments: Segment[] = [];
+  private readonly unsaid = new PicSummaryFilter();
   private tail = "";
   private chars = 0;
   private bytes = 0;
@@ -62,6 +64,9 @@ export class ReplyVoice {
 
   push(delta: string): void {
     if (this.closed || this.inputFull || this.abort.signal.aborted) return;
+    // The summaries of her pictures at the end of a reply are never said (pic-summaries.ts).
+    delta = this.unsaid.push(delta);
+    if (!delta) return;
     this.tail += delta;
     if (this.tail.length > SPEAK_MAX_CHARS * 4) {
       // Keep the playable prefix and reconcile the unsaid tail against the stored reply once it is complete.

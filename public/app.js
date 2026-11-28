@@ -182,8 +182,6 @@ function resident() {
       { key: 'WEB_FETCH', label: '读网页', def: 'on', labels: ON_OFF },
       { key: 'XHS_READ', label: '发链接时读小红书', def: 'off', labels: ON_OFF,
         help: '发小红书笔记链接时先读内容再回复。需要登录的笔记，在带钥匙的网站给 www.xiaohongshu.com 添加 Cookie（xiaohongshu.com 也认）。xhslink 短链上的钥匙用不到。' },
-      { key: 'PICTURE_SUMMARIES', label: '发的图片只给住户留摘要', def: 'off', labels: ON_OFF,
-        help: '住户收到图里的具体内容摘要。原图还可点开，住户需要细节时也能再读。' },
       { key: 'READING_NOTES', label: '文件选段批注', def: 'on', labels: ON_OFF,
         help: '选中文本或 Markdown 文件中的一段，点写批注才会调用当前聊天模型。' },
       { key: 'WEB_LEARN', label: '搜到的知识存进 Aelios', help: '挑几条长期都对的存起来，下次聊到不用再搜。要接着 Aelios。', def: 'on', labels: ON_OFF },

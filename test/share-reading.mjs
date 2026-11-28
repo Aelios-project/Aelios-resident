@@ -109,7 +109,7 @@ await test("a short share supplies the actual note and ordered media to the mode
   const browser = { quickAction: async () => { throw new Error("the rendered page has no note data"); } };
   const ai = { run: async (_model, input) => ({ answer: `图里有第 ${Buffer.from(input.image.split(",")[1], "base64").at(-1)} 扇蓝门。` }) };
   const reader = { compressor: selected, browser, keys, xhs: {
-    picture: (image, stop) => pictures.capturePicture(media, ai, image, stop, true), video: describe.videoDescriber(selected, { memory })
+    picture: (image, stop) => pictures.capturePicture(media, ai, image, stop), video: describe.videoDescriber(selected, { memory })
   }, cache: { get: (key) => saved.get(key), put: (key, page) => saved.set(key, page) } };
   const text = "这条好可爱 http://xhslink.com/o/sample！";
   const prepared = await share.withXhsShare(message(text), text, () => reader, signal());
@@ -306,28 +306,67 @@ await test("unread media is reported accurately, and an incomplete read is retri
   assert.doesNotMatch(await read({ ...reader, cache: undefined }, NOTE), /来自另一条笔记/);
 });
 
-await test("a sent picture leaves a model-visible caption and can be read again by key", async () => {
+await test("a summed-up picture is swapped for its key once, and can be read again by key", async () => {
   const media = mediaStore();
   const bytes = png(4);
   const url = `data:image/png;base64,${Buffer.from(bytes).toString("base64")}`;
   const sent = message("看这张图");
   sent.parts.push({ type: "file", mediaType: "image/png", url });
+  const reply = "路牌写着慢行，开慢点。\n\n<pic-summary n=\"1\">她在问路口那块牌子：黄伞路牌，写着「慢行」。</pic-summary>";
+  const swap = pictures.swapSummarizedPictures([sent], reply, media);
+  assert.equal(swap.swapped, 1);
+  const [prepared] = swap.changed;
+  const prompt = JSON.stringify(await convertToModelMessages([prepared]));
+  assert.doesNotMatch(prompt, /base64|"type":"file"/);
+  assert.match(prompt, /pic-summary n=\\"1\\"/);
+  const key = pictures.pictureKey(prepared.parts[1]);
+  assert.equal(prepared.parts[1].text, pictures.picturePlaceholder(key, 1), "fixed words and the key, nothing that changes");
+  assert.deepEqual(pictures.keptPicture(media, key).bytes, bytes);
   const seen = [];
   const ai = { run: async (_model, input) => { seen.push(input); return { answer: "一张配着黄伞的路牌，上面写着「慢行」。" }; } };
-  const prepared = await pictures.summarizePictures(sent, media, ai, signal());
-  const prompt = JSON.stringify(await convertToModelMessages([prepared]));
-  assert.match(prompt, /黄伞.*慢行/);
-  assert.doesNotMatch(prompt, /base64|"type":"file"/);
-  const key = pictures.pictureKey(prepared.parts[1]);
-  assert.deepEqual(pictures.keptPicture(media, key).bytes, bytes);
   const tool = pictures.pictureTools(() => media, ai).read_attached_picture;
   assert.match(await tool.execute({ key, question: "路牌写着什么？" }, { abortSignal: signal() }), /慢行/);
-  assert.equal(seen[1].image, url);
-  assert.match(seen[1].question, /路牌写着什么/);
+  assert.equal(seen[0].image, url);
+  assert.match(seen[0].question, /路牌写着什么/);
+  assert.equal(pictures.swapSummarizedPictures([prepared], reply, media).changed.length, 0, "a swapped message is not touched again");
 
-  const missing = await pictures.summarizePictures(sent, media, { run: async () => { throw new Error("not available"); } }, signal());
-  assert.match(missing.parts[1].text, /没生成内容摘要/);
-  assert.ok(pictures.keptPicture(media, pictures.pictureKey(missing.parts[1])));
+  let tries = 0;
+  const logged = [];
+  const log = console.log;
+  console.log = (...args) => logged.push(args.map(String).join(" "));
+  try {
+    const flaky = { run: async () => { if (tries++ === 0) throw new Error("secret upstream detail"); return { answer: "第二次读到了路牌。" }; } };
+    assert.match(await pictures.pictureTools(() => media, flaky).read_attached_picture.execute({ key }, { abortSignal: signal() }), /第二次读到了路牌/);
+    const broken = { run: async () => { throw new Error("secret upstream detail"); } };
+    assert.match(await pictures.pictureTools(() => media, broken).read_attached_picture.execute({ key }, { abortSignal: signal() }), /send it again/);
+  } finally {
+    console.log = log;
+  }
+  const summaryLogs = logged.filter((line) => line.startsWith("picture-summary:"));
+  assert.equal(summaryLogs.length, 3);
+  assert.ok(summaryLogs.every((line) => !line.includes("secret upstream detail") && line.includes('"failure":"error"')));
+});
+
+await test("pictures are numbered across her messages; one without a well-formed summary stays as it was", async () => {
+  const media = mediaStore();
+  const picture = (last) => ({ type: "file", mediaType: "image/png", url: `data:image/png;base64,${Buffer.from(png(last)).toString("base64")}` });
+  const first = { ...message("两张"), id: "first" };
+  first.parts.push(picture(1), picture(2));
+  const second = { ...message("还有一张"), id: "second" };
+  second.parts.push(picture(3));
+  const reply = "好。<pic-summary n=\"1\">一</pic-summary><pic-summary n=\"2\">  </pic-summary><pic-summary n=\"3\">三</pic-summary>";
+  const swap = pictures.swapSummarizedPictures([first, second], reply, media);
+  assert.deepEqual([swap.pictures, swap.swapped, swap.missing], [3, 2, 1]);
+  assert.deepEqual(swap.changed.map((m) => m.id), ["first", "second"]);
+  assert.match(swap.changed[0].parts[1].text, /^\[attached picture key=[a-f0-9]{32}\]\nPicture 1:/);
+  assert.equal(swap.changed[0].parts[2].type, "file", "an empty summary is no summary");
+  assert.match(swap.changed[1].parts[1].text, /Picture 3:/);
+
+  for (const broken of ["好的", "<pic-summary n=\"1\">没写完", "<pic-summary n=1>一</pic-summary>", "<pic-summary>一</pic-summary>"]) {
+    const kept = pictures.swapSummarizedPictures([first], broken, mediaStore());
+    assert.equal(kept.changed.length, 0, broken);
+    assert.equal(kept.missing, 2, broken);
+  }
 });
 
 globalThis.fetch = originalFetch;

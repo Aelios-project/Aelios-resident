@@ -2,7 +2,9 @@
 // call to the model. The list it picks from is in the system prompt (stickerRules, stickers.ts). The mark is taken
 // out of its words wherever they go (Telegram, WeCom, the web page, a group, a voice message, a push), and the
 // sticker goes right after the paragraph it was in. One per reply: a mark after the first sticker that went out is
-// only taken out.
+// only taken out. The summaries of her pictures a reply ends with (pic-summaries.ts) come out with them.
+
+import { withoutPicSummaries } from "./pic-summaries";
 
 /** A mark of a sticker in a reply. Global: use it with replace, not test. */
 export const SENT_STICKER = /\[sticker:\s*([^\]\n]*?)\s*\]/gi;
@@ -11,6 +13,7 @@ const OPEN_MARK = /\[sticker:[^\]\n]*$/i;
 
 /** The words without their marks, and the stickers the marks named (pack/name), in order. */
 export function stickerMarks(text: string): { text: string; stickers: string[] } {
+  text = withoutPicSummaries(text);
   if (!/\[sticker:/i.test(text)) return { text, stickers: [] };
   const stickers: string[] = [];
   const words = text.replace(SENT_STICKER, (_, handle: string) => {
@@ -20,8 +23,12 @@ export function stickerMarks(text: string): { text: string; stickers: string[] }
   return { text: tidy(words), stickers };
 }
 
-/** The words of a reply as they show, while it is coming in too: without its marks, a half-written one included. */
-export function withoutStickerMarks(text: string): string {
+/**
+ * The words of a reply as they show, while it is coming in too: without its marks, a half-written one included.
+ * `live` for a reply still coming in: an end that may open a picture summary is held back too.
+ */
+export function withoutStickerMarks(text: string, live = false): string {
+  text = withoutPicSummaries(text, live);
   return /\[sticker:/i.test(text) ? tidy(text.replace(SENT_STICKER, "").replace(OPEN_MARK, "")) : text;
 }
 

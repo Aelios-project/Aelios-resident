@@ -83,7 +83,6 @@ export const FIELDS: readonly Field[] = [
   { key: "WEB_LEARN", kind: "choice", choices: ["on", "off"] },
   { key: "WEB_FETCH", kind: "choice", choices: ["on", "off"] },
   { key: "XHS_READ", kind: "choice", choices: ["on", "off"] },
-  { key: "PICTURE_SUMMARIES", kind: "choice", choices: ["on", "off"] },
   { key: "READING_NOTES", kind: "choice", choices: ["on", "off"] },
   { key: "WEB_FETCH_MODEL", kind: "text" },
   { key: "XAI_API_KEY", kind: "secret" },
