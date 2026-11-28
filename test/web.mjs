@@ -437,7 +437,7 @@ await step("X post with XAI_API_KEY goes straight to Grok without plain fetch or
   assert.equal(grokReq.headers.authorization, "Bearer xai-test-key");
   const payload = JSON.parse(grokReq.body);
   assert.equal(payload.model, "grok-4.3");
-  assert.equal(payload.max_turns, 2);
+  assert.equal(payload.max_turns, 5, "enough turns to look at the pictures after finding the post");
   assert.deepEqual(payload.tools, [{ type: "x_search", enable_image_understanding: true, enable_video_understanding: true }]);
   assert.ok(payload.input[1].content.includes("status ID 2"));
   assert.ok(payload.input[1].content.includes("https://x.com/alice/status/2"));

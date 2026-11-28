@@ -5,6 +5,8 @@
 export const DEFAULT_XAI_MODEL = "grok-4.3";
 const DEFAULT_XAI_ENDPOINT = "https://api.x.ai/v1/responses";
 const XAI_TIMEOUT_MS = 45_000;
+// xAI counts assistant turns, not tool calls; 3-5 is its "balanced" range.
+const X_MAX_TURNS = 5;
 
 const X_HOSTS = new Set([
   "x.com",
@@ -162,6 +164,7 @@ export async function readXWithGrok(xai: XaiReader, url: string, signal: AbortSi
             "You are a faithful X (Twitter) post reader. Use x_search to read the exact post at the given URL (and its parent/quoted post or thread if relevant). " +
             "Return concise, structured Markdown with: author name and @handle, post text, quoted/parent context if any, clear descriptions of any images (including visible text), " +
             "and for any video, a clear walkthrough of what happens, mood, on-screen text/subtitles, and key details. " +
+            "If the post has images or a video, open and look at every one of them before you answer; do not describe media from the post text alone. " +
             "Stick strictly to what is actually in the post; if that exact post cannot be fetched, say so plainly and never substitute another post or invent details."
         },
         {
@@ -178,7 +181,9 @@ export async function readXWithGrok(xai: XaiReader, url: string, signal: AbortSi
           enable_video_understanding: true
         }
       ],
-      max_turns: 2
+      // One turn finds the post, the next ones look at its pictures and video before it answers.
+      // With 2 it often stopped after the search and described the text only.
+      max_turns: X_MAX_TURNS
     }),
     signal: fetchSignal
   });
