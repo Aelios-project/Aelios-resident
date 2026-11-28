@@ -26,6 +26,19 @@ const PRIVATE_URLS = [
   String.raw`^[a-z]+://([^/@]*@)?\[(::1?|f[cd][0-9a-f]*:|fe80:)`
 ];
 
+/** Why the browser did not bring a page back: Browser Run itself refused or failed, or the site answered it with an error. */
+export class BrowserFailure extends Error {
+  constructor(
+    readonly side: "browser-run" | "site" | "redirect",
+    readonly status: number | undefined,
+    /** What Browser Run or the page said, unscrubbed: it can carry cookies or signed links. */
+    readonly detail: string | undefined,
+    message: string
+  ) {
+    super(message);
+  }
+}
+
 /** The page's HTML after its scripts have run, its title, and where the browser ended up. */
 export async function renderInBrowser(binding: BrowserRun, url: string, userAgent: string, timeoutMs: number, cookies?: BrowserCookies): Promise<Rendered> {
   const response = await binding.quickAction("content", {
@@ -36,20 +49,33 @@ export async function renderInBrowser(binding: BrowserRun, url: string, userAgen
     rejectRequestPattern: PRIVATE_URLS,
     ...(cookies?.length ? { cookies } : {})
   });
-  const body = (await response.json().catch(() => null)) as
+  const raw = await response.text().catch(() => "");
+  const body = (() => {
+    try {
+      return JSON.parse(raw);
+    } catch {
+      return null;
+    }
+  })() as
     | { success: true; result: string; meta?: { status?: number; title?: string; finalUrl?: string } }
     | { success: false; errors?: { message?: string }[] }
     | null;
   if (!body?.success) {
-    const reason = !cookies?.length && body && !body.success ? body.errors?.[0]?.message : undefined;
-    throw new Error(`the browser answered HTTP ${response.status}${reason ? `: ${reason}` : ""}`);
+    const said = body && !body.success ? body.errors?.map((error) => error.message).filter(Boolean).join("; ") : undefined;
+    const reason = !cookies?.length ? said : undefined;
+    throw new BrowserFailure("browser-run", response.status, said || raw.slice(0, 2_000) || undefined,
+      `the browser answered HTTP ${response.status}${reason ? `: ${reason}` : ""}`);
   }
   const status = body.meta?.status ?? 200;
-  if (status >= 400) throw new Error(`the site answered the browser with HTTP ${status}`);
+  if (status >= 400) {
+    throw new BrowserFailure("site", status, body.meta?.title, `the site answered the browser with HTTP ${status}`);
+  }
   const finalUrl = body.meta?.finalUrl || url;
   if (finalUrl !== url) {
     const check = await validateUrlWithDns(finalUrl);
-    if (!check.valid) throw new Error(`the browser was sent somewhere it may not go: ${check.error}`);
+    if (!check.valid) {
+      throw new BrowserFailure("redirect", undefined, check.error, `the browser was sent somewhere it may not go: ${check.error}`);
+    }
   }
   return { html: body.result, url: finalUrl, ...(body.meta?.title ? { title: body.meta.title } : {}) };
 }

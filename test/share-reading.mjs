@@ -451,7 +451,77 @@ await test("a short link that leaves its first request hanging is asked once mor
   }
   assert.equal(asked, 2);
   assert.ok(Date.now() - started < 20_000, "well inside the read's time");
-  assert.ok(logged.some((line) => line.startsWith("xhs: hop") && line.includes('"retry":"timeout"')));
+  const timeout = logged.find((line) => line.startsWith("xhs: hop") && line.includes('"timeout"'));
+  assert.ok(timeout && timeout.includes('"retry":true') && timeout.includes('"host":"xhslink.com"') && /"ms":\d+/.test(timeout), timeout);
+});
+
+await test("a note request that carries the cookie and hangs is not asked again", async () => {
+  const shell = network({
+    [SHORT]: () => redirect(LINK),
+    [LINK]: ({ options }) => new Promise((_, reject) => options.signal.addEventListener("abort", () => reject(options.signal.reason), { once: true }))
+  });
+  const logged = [];
+  const log = console.log;
+  console.log = (...args) => logged.push(args.map(String).join(" "));
+  const awake = setInterval(() => {}, 1000);
+  try {
+    assert.match(await read({ compressor: null, keys, xhs: {} }, SHORT), /小红书没有返回/);
+  } finally {
+    clearInterval(awake);
+    console.log = log;
+  }
+  assert.deepEqual(shell.map((call) => call.url), [SHORT, LINK], "the signed-in request goes out once");
+  assert.equal(shell[1].headers.get("cookie"), COOKIE);
+  assert.ok(logged.some((line) => line.startsWith("xhs: hop") && line.includes('"retry":false')));
+});
+
+await test("when Browser Run refuses, the log says which side and what it said, with no cookie or signed link", async () => {
+  const browser = { quickAction: async () => Response.json({ success: false, errors: [{
+    message: `Invalid cookie session=sample== for ${LINK}&xsec_source=pc_share, share ${SHORT}`
+  }] }, { status: 422 }) };
+  network({ [SHORT]: () => html("<html><script>location.href='/next'</script></html>") });
+  const logged = [];
+  const log = console.log;
+  console.log = (...args) => logged.push(args.map(String).join(" "));
+  try {
+    assert.match(await read({ compressor: null, browser, keys, xhs: {} }, SHORT), /小红书没有返回/);
+  } finally {
+    console.log = log;
+  }
+  const failed = logged.find((line) => line.startsWith("xhs: browser-failed"));
+  assert.ok(failed, logged.join("\n"));
+  const details = JSON.parse(failed.slice("xhs: browser-failed ".length));
+  assert.equal(details.side, "browser-run");
+  assert.equal(details.status, 422);
+  assert.match(details.detail, /Invalid cookie/);
+  assert.match(details.detail, new RegExp(`www\\.xiaohongshu\\.com/discovery/item/${ID}`));
+  for (const secret of ["sample", "xsec_token=", "pc_share"]) assert.ok(!failed.includes(secret), `${secret} stays out of the log`);
+
+  // The site's own error is told apart from Browser Run's.
+  const site = { quickAction: async () => Response.json({ success: true, result: "", meta: { status: 461, title: "安全验证" } }) };
+  network({ [SHORT]: () => html("<html></html>") });
+  logged.length = 0;
+  console.log = (...args) => logged.push(args.map(String).join(" "));
+  try {
+    await read({ compressor: null, browser: site, keys, xhs: {} }, SHORT);
+  } finally {
+    console.log = log;
+  }
+  const fromSite = JSON.parse(logged.find((line) => line.startsWith("xhs: browser-failed")).slice("xhs: browser-failed ".length));
+  assert.deepEqual([fromSite.side, fromSite.status, fromSite.detail], ["site", 461, "安全验证"]);
+});
+
+await test("a note read through its share link is reused when the note's own address is opened within the hour", async () => {
+  const saved = new Map();
+  const cache = { get: (key) => saved.get(key) ?? null, put: (key, page) => saved.set(key, page) };
+  const shell = network({ [SHORT]: () => redirect(LINK), [LINK]: () => html(fixture({ desc: "只读一次" })) });
+  const reader = { compressor: null, keys, cache, xhs: {} };
+  assert.match(await read(reader, SHORT), /只读一次/);
+  assert.equal(shell.length, 2);
+  const after = network({});
+  assert.match(await read(reader, `${NOTE}?xsec_token=another%3D&xsec_source=pc_share`), /只读一次/);
+  assert.match(await read(reader, SHORT), /只读一次/);
+  assert.equal(after.length, 0, "Xiaohongshu is not asked again");
 });
 
 await test("pictures are numbered across her messages; one without a well-formed summary stays as it was", async () => {

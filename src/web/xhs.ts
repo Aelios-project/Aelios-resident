@@ -2,7 +2,7 @@ import { sniff } from "../stickers";
 import type { DescribeMedia, MediaInput, VideoReader } from "../media-describe";
 import type { CapturedPicture } from "../picture-summary";
 import { boundedBody } from "./bounded-body";
-import { renderInBrowser, WEB_USER_AGENT, type BrowserCookies } from "./browser";
+import { BrowserFailure, renderInBrowser, WEB_USER_AGENT, type BrowserCookies } from "./browser";
 import { headersFor, type SiteKey } from "./site-keys";
 import { validateUrlWithDns } from "./validate-url";
 import { noteId, parseXhsNote, xhsMediaUrl, xhsStateIssue, xhsUrl, type XhsNote } from "./xhs-note";
@@ -80,6 +80,35 @@ function where(value: string | URL | null | undefined): string | undefined {
   return `${url.hostname}${path}`;
 }
 
+const DETAIL_CHARS = 300;
+
+/**
+ * An error text cut down for the logs: links become host and path as `where` writes them, the saved cookie's
+ * values and anything that looks like `name=value` with a long value are masked, so no cookie, xsec_token,
+ * xsec_source or share code is written out.
+ */
+function scrubbed(text: string | undefined, secrets: readonly string[] = []): string | undefined {
+  if (!text) return undefined;
+  let out = text;
+  for (const secret of secrets) if (secret.length >= 6) out = out.split(secret).join("…");
+  out = out
+    .replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s"'<>]+/gi, (link) => where(link) ?? "(link)")
+    .replace(/\b(xsec_token|xsec_source)\b\s*[=:]\s*["']?[^\s"'&;,]*/gi, "$1=…")
+    .replace(/\b([A-Za-z0-9_.-]+)=([^\s;&"',]{6,})/g, "$1=…")
+    .replace(/\bxhslink\.(com|cn)\/(?:[a-z]\/)*([^\s/"']{2})[^\s/"']+/gi, "xhslink.$1/$2…")
+    .replace(/\s+/g, " ")
+    .trim();
+  return out.length > DETAIL_CHARS ? `${out.slice(0, DETAIL_CHARS)}…` : out;
+}
+
+/** The values of the saved cookie, so a browser error that repeats one of them can be masked. */
+function cookieValues(cookie: string | undefined): string[] {
+  return (cookie ?? "").split(";").flatMap((part) => {
+    const value = part.slice(part.indexOf("=") + 1).trim();
+    return part.includes("=") && value ? [value] : [];
+  });
+}
+
 function trace(step: string, details: Record<string, unknown>): void {
   console.log("xhs:", step, JSON.stringify(details));
 }
@@ -91,6 +120,25 @@ function wallOf(html: string, url: URL, id?: string): string {
   if (/^\/404/.test(url.pathname) || /<title>[^<]*(?:访问受限|无法浏览|页面不见)/i.test(html)) return "limited";
   if (!html.trim()) return "empty";
   return (id && xhsStateIssue(html, id)) || (html.includes("__INITIAL_STATE__") ? "no-note-in-state" : "no-state");
+}
+
+const SHARE_HOST = /^xhslink\.(?:com|cn)$/;
+/** How long to wait before asking a hung share link once more, picked at random in this range. */
+const RETRY_PAUSE_MS = [400, 1_200] as const;
+
+function pause(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) return reject(signal.reason);
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", stop);
+      resolve();
+    }, ms);
+    const stop = () => {
+      clearTimeout(timer);
+      reject(signal.reason);
+    };
+    signal.addEventListener("abort", stop, { once: true });
+  });
 }
 
 async function hopOnce(url: URL, headers: (url: URL) => HeadersInit, dns: Map<string, Promise<string[]>>, signal: AbortSignal): Promise<Response> {
@@ -116,12 +164,19 @@ async function get(
   let url = start;
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
     signal.throwIfAborted();
-    const response = await hopOnce(url, headers, dns, signal).catch(async (error) => {
-      // This request hung, not the read: xhslink can leave the first request open and answer the next one at once.
+    const began = Date.now();
+    const asked = headers(url);
+    const response = await hopOnce(url, () => asked, dns, signal).catch(async (error) => {
       if (signal.aborted || !(error instanceof Error && error.name === "TimeoutError")) throw error;
-      log?.({ hop, at: where(url), retry: "timeout" });
+      // This request hung, not the read: xhslink can leave the first request open and answer the next one at once.
+      // Only the share link's own expansion is asked again, once: it carries no cookie, so a second ask there
+      // costs the signed-in account nothing. A request with the cookie is never repeated.
+      const again = SHARE_HOST.test(url.hostname) && !new Headers(asked).has("cookie");
+      log?.({ hop, host: url.hostname, timeout: "no answer", ms: Date.now() - began, retry: again });
+      if (!again) throw error;
       dns.clear();
-      return hopOnce(url, headers, dns, signal);
+      await pause(RETRY_PAUSE_MS[0] + Math.random() * (RETRY_PAUSE_MS[1] - RETRY_PAUSE_MS[0]), signal);
+      return hopOnce(url, () => asked, dns, signal);
     });
     const location = REDIRECTS.has(response.status) ? response.headers.get("location") : null;
     const target = location ? parsed(location, url) : null;
@@ -194,6 +249,7 @@ async function notePage(start: URL, browser: BrowserRun | undefined, keys: reado
   if (browser && target && !signal.aborted && (await validateUrlWithDns(target.href)).valid) {
     const cookieOrigin = noteId(target) ? target.origin : `https://${NOTE_HOST}`;
     const cookie = noteCookie(keys, new URL(cookieOrigin).hostname);
+    const opened = Date.now();
     try {
       const rendered = await renderInBrowser(browser, target.href, WEB_USER_AGENT, 12_000, browserCookies(cookie, cookieOrigin));
       signal.throwIfAborted();
@@ -212,8 +268,16 @@ async function notePage(start: URL, browser: BrowserRun | undefined, keys: reado
       trace("no-note", { at: where(target), landed: where(landed), via: "browser", cookie: Boolean(cookie), bytes: rendered.html.length,
         wall: landed ? wallOf(rendered.html, landed, expected || noteId(target)) : "no-url" });
     } catch (error) {
-      // The browser's errors can mention credentials or signed URLs. Report the note's status only.
-      trace("browser-failed", { at: where(target), status: error instanceof Error ? /HTTP (\d{3})/.exec(error.message)?.[1] : undefined });
+      // Which side said no and what it said, with cookies, signed links and share codes masked.
+      const failure = error instanceof BrowserFailure ? error : undefined;
+      trace("browser-failed", {
+        at: where(target),
+        ms: Date.now() - opened,
+        side: failure?.side ?? "binding",
+        status: failure?.status,
+        error: failure ? undefined : error instanceof Error ? error.name : "unknown",
+        detail: scrubbed(failure ? failure.detail : error instanceof Error ? error.message : String(error), cookieValues(cookie))
+      });
     }
   } else trace("no-browser", { at: where(url), browser: Boolean(browser), target: where(target) });
   signal.throwIfAborted();

@@ -22,7 +22,7 @@ import { headersFor, isAccessSignIn, type SiteKey } from "./site-keys";
 import { validateUrlWithDns } from "./validate-url";
 import { isXUnreadable, isXUrl, readXWithGrok, xaiFromEnv, type XaiReader } from "./x";
 import { readXhs, type XhsMedia } from "./xhs";
-import { xhsUrl } from "./xhs-note";
+import { noteId, xhsUrl } from "./xhs-note";
 
 const MEDIA_UNREAD =
   "Some of the post's pictures or video were not read. Grok returned their links without a description. Asking again reads the post again";
@@ -144,14 +144,23 @@ export async function readCachedPage(reader: Reader, url: string, signal: AbortS
   const oldXPage = saved && reader.xai && ((saved.grok && !saved.readId) || (!saved.content && isXUrl(saved.url)));
   if (saved && !oldXPage) return saved;
   const page = await readPage(reader, url, signal);
-  if (canCache(page) && !signal.aborted) remember(reader, key, page);
+  if (canCache(page) && !signal.aborted) {
+    remember(reader, key, page);
+    // A note read through its share link is kept under the note too, so opening the note's own address
+    // within the hour reuses this read and Xiaohongshu is not asked for the same note again.
+    const noteKey = reader.xhs ? pageCacheKey(reader, page.url) : key;
+    if (noteKey !== key && noteKey.startsWith("xhs:")) remember(reader, noteKey, page);
+  }
   return page;
 }
 
 function pageCacheKey(reader: Reader, url: string): string {
   const note = reader.xhs && xhsUrl(url);
+  if (!note) return url;
+  // One note is one entry whatever its address carries (xsec_token, xsec_source, a share source).
+  const id = noteId(note);
   // A text-only result does not stand in for a read with newly enabled video input.
-  return note ? `xhs:${JSON.stringify([reader.xhs?.video?.model ?? null, reader.xhs?.pictureModel ?? null, note.href])}` : url;
+  return `xhs:${JSON.stringify([reader.xhs?.video?.model ?? null, reader.xhs?.pictureModel ?? null, id ? `note:${id}` : note.href])}`;
 }
 
 function render(page: Page, content: string, note?: string): string {
