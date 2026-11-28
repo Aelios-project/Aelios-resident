@@ -374,7 +374,7 @@ Changing the persona, switching models, deleting or branching messages, deployin
 - **Reading pages** (`web_fetch`): reads a page as Markdown; it can open search results and links you send. It follows the approach of [web-fetch](https://github.com/sakisakisa-design/web-fetch), built into the resident, so there is nothing else to deploy.
   - Local and private-network addresses are never read, and every redirect is checked before it is followed.
   - Pages that need JavaScript to show anything are read with Cloudflare's browser.
-  - X / Twitter links try normal `web_fetch` first; when blocked by a login wall or JS shell, configuring `XAI_API_KEY` falls back to xAI's Grok API (`x_search` with image and video understanding).
+  - With `XAI_API_KEY` set, X / Twitter links go straight to xAI's Grok API (`x_search` with image and video understanding), skipping the headless browser and verifying that the returned citations match the requested post ID.
   - A page read once is kept for 1 hour, so asking again does not fetch it again.
   - Long pages are first condensed by a cheap model (`WEB_FETCH_MODEL`, Workers AI's GLM-4.7-Flash by default); with a question, only the relevant passages are kept. If that model fails, only the first few thousand characters of the page's text come back, with a note.
   - Old encodings such as GBK are recognised.
@@ -587,8 +587,8 @@ Everything is changed on the settings page, except `WEB_KEY` (a Cloudflare secre
 | `READING_NOTES` | `on` | Lets you request annotations in the text and Markdown file reader |
 | `WEB_FETCH` | `on` | `off` turns page reading off |
 | `WEB_FETCH_MODEL` | `@cf/zai-org/glm-4.7-flash` | The model that condenses long pages; any id the main model accepts works; `off` only truncates |
-| `XAI_API_KEY` | empty | Optional xAI key: falls back to Grok API (`x_search`) when normal `web_fetch` cannot read an X / Twitter post, image or video |
-| `XAI_MODEL` | `grok-4.3` | Grok model for the X fallback; used only when `XAI_API_KEY` is set |
+| `XAI_API_KEY` | empty | Optional xAI key: reads X / Twitter posts, images and videos directly via Grok API (`x_search`) |
+| `XAI_MODEL` | `grok-4.3` | Grok model for reading X links; used only when `XAI_API_KEY` is set |
 | `WEB_LEARN` | `on` | Saves lasting facts found by search to Aelios; needs Aelios |
 | `STICKERS` | `on` | `off` stops sending and drawing stickers; the packs are kept |
 | `VOICE_PROVIDER` | `off` | Who speaks: `elevenlabs`, `cartesia` or `openrouter` |

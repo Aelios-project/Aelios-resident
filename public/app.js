@@ -187,7 +187,7 @@ function resident() {
       { key: 'BRAVE_API_KEY', label: 'Brave key', more: true },
       { key: 'PERPLEXITY_API_KEY', label: 'Perplexity key', more: true },
       { key: 'WEB_FETCH_MODEL', label: '压长网页用的模型', help: '主模型能填的 id 这里都能填。off 不压，只截断。', def: '@cf/zai-org/glm-4.7-flash', more: true },
-      { key: 'XAI_API_KEY', label: 'xAI key（读 X 兜底）', help: '普通读网页打不开 X / Twitter 帖子、图片或视频时，改用 Grok API（x_search）读。不填就只走普通读网页。', more: true },
+      { key: 'XAI_API_KEY', label: 'xAI key（读 X）', help: '填了以后，遇到 X / Twitter 链接直接用 Grok API（x_search，支持看图和视频）来读，不走无头浏览器。不填就走普通读网页。', more: true },
       { key: 'XAI_MODEL', label: '读 X 用的 Grok 模型', help: '填了上面的 xAI key 才会用。留空默认 grok-4.3。', def: 'grok-4.3', more: true }
     ] },
     { id: 'thinking', title: '思考和交接信', hint: '聊够了门槛、又安静了一阵，它把旧聊天收进一封交接信。', fields: [

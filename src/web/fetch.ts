@@ -58,7 +58,7 @@ export function readerFor(env: Env, compressor: Compressor | null, cache?: PageC
 export function webFetchVia(reader: Reader): string {
   const browser = reader.browser ? "JS 页面用浏览器" : "没有浏览器绑定";
   const compress = reader.compressor ? `长页用 ${reader.compressor.name} 压` : "长页不压";
-  const xai = reader.xai ? "，X 兜底用 Grok" : "";
+  const xai = reader.xai ? "，X 链接用 Grok" : "";
   return `自己读（${browser}，${compress}${xai}）`;
 }
 
@@ -131,58 +131,46 @@ function render(page: Page, content: string, note?: string): string {
   return `${head}\n\n${clipped || "(no readable text on this page)"}`;
 }
 
-/** Read a page: plainly first, in the browser when that comes back empty or refused, and via Grok X Search for unreadable X posts. */
+/** Read a page: X links go straight to Grok when configured; other pages try plain fetch, then the browser (or Grok if a short link lands on X). */
 export async function readPage(reader: Pick<Reader, "browser" | "keys" | "xai">, url: string, signal: AbortSignal): Promise<Page> {
   const keys = reader.keys ?? [];
   const hasKey = Boolean(headersFor(keys, url));
+  if (isXUrl(url) && reader.xai && !hasKey && !signal.aborted) {
+    const content = await readXWithGrok(reader.xai, url, signal);
+    return { url, content, grok: true };
+  }
   let plain: (Page & { thin: boolean }) | null = null;
   let failure = "";
   try {
-    plain = await plainFetch(url, signal, keys);
-    const plainIsX = isXUrl(url) || isXUrl(plain.url);
-    if (!plain.thin && (!plainIsX || !isXUnreadable(plain.url, plain.content))) return stripThin(plain);
+    plain = await plainFetch(url, signal, keys, Boolean(reader.xai && !hasKey));
+    if (isXUrl(plain.url) && reader.xai && !hasKey && !signal.aborted) {
+      const content = await readXWithGrok(reader.xai, plain.url, signal);
+      return { url: plain.url, content, grok: true };
+    }
+    if (!plain.thin && (!isXUrl(plain.url) || !isXUnreadable(plain.url, plain.content))) return stripThin(plain);
   } catch (error) {
     if (error instanceof Final || signal.aborted) throw error;
     failure = error instanceof Error ? error.message : String(error);
   }
-  let renderedPage: Page | null = null;
-  let browserFailed = false;
   // The browser would open a keyed page without its key, and might be sent its sign-in page instead.
-  if (reader.browser && !hasKey) {
-    try {
-      const rendered = await renderInBrowser(reader.browser, url, USER_AGENT, BROWSER_TIMEOUT_MS);
-      const { markdown, title } = htmlToMarkdown(rendered.html, rendered.url);
-      const name = title || rendered.title;
-      renderedPage = { url: rendered.url, ...(name ? { title: name } : {}), content: markdown, browser: true };
-      const renderedIsX = isXUrl(url) || isXUrl(rendered.url);
-      if (!renderedIsX || !isXUnreadable(rendered.url, markdown)) return renderedPage;
-    } catch (error) {
-      browserFailed = true;
-      console.error("web_fetch: the browser could not open the page", { error: String(error) });
-    }
+  if (!reader.browser || hasKey) {
+    if (plain) return stripThin(plain);
+    throw new Error(failure);
   }
-  const xTarget = isXUrl(url)
-    ? url
-    : plain?.url && isXUrl(plain.url)
-      ? plain.url
-      : renderedPage?.url && isXUrl(renderedPage.url)
-        ? renderedPage.url
-        : null;
-  if (xTarget && reader.xai && !hasKey && !signal.aborted) {
-    try {
-      const content = await readXWithGrok(reader.xai, xTarget, signal);
-      return { url: xTarget, content, grok: true };
-    } catch (error) {
-      console.error("web_fetch: Grok X Search could not read the post", { error: String(error) });
-      if (renderedPage) return renderedPage;
-      if (plain) return stripThin(plain);
-      const reason = error instanceof Error ? error.message : String(error);
-      throw new Error(`${failure || "the page could not be read"}, and ${reason}`);
+  try {
+    const rendered = await renderInBrowser(reader.browser, url, USER_AGENT, BROWSER_TIMEOUT_MS);
+    if (isXUrl(rendered.url) && reader.xai && !signal.aborted) {
+      const content = await readXWithGrok(reader.xai, rendered.url, signal);
+      return { url: rendered.url, content, grok: true };
     }
+    const { markdown, title } = htmlToMarkdown(rendered.html, rendered.url);
+    const name = title || rendered.title;
+    return { url: rendered.url, ...(name ? { title: name } : {}), content: markdown, browser: true };
+  } catch (error) {
+    console.error("web_fetch: the browser could not open the page", { error: String(error) });
+    if (plain) return stripThin(plain);
+    throw new Error(`${failure}, and the browser could not open it either`);
   }
-  if (renderedPage) return renderedPage;
-  if (plain) return stripThin(plain);
-  throw new Error(browserFailed ? `${failure}, and the browser could not open it either` : failure);
 }
 
 function stripThin({ thin: _thin, ...page }: Page & { thin: boolean }): Page {
@@ -196,7 +184,7 @@ function withKey(base: Record<string, string>, key: Record<string, string> | nul
   return headers;
 }
 
-async function plainFetch(url: string, signal: AbortSignal, keys: readonly SiteKey[] = []): Promise<Page & { thin: boolean }> {
+async function plainFetch(url: string, signal: AbortSignal, keys: readonly SiteKey[] = [], stopAtX = false): Promise<Page & { thin: boolean }> {
   const fetchSignal = AbortSignal.any([signal, AbortSignal.timeout(FETCH_TIMEOUT_MS)]);
   const dns = new Map<string, Promise<string[]>>();
   let current = url;
@@ -232,6 +220,7 @@ async function plainFetch(url: string, signal: AbortSignal, keys: readonly SiteK
     const check = await validateUrlWithDns(next, dns);
     if (!check.valid) throw new Final(`it redirected somewhere it may not go: ${check.error}`);
     current = next;
+    if (stopAtX && isXUrl(current)) return { url: current, content: "", thin: true };
     key = headersFor(keys, current);
   }
   if (!response.ok) {

@@ -72,6 +72,7 @@ let dnsReply = (name, type) => {
 
 let xaiReply = () =>
   Response.json({
+    citations: ["https://x.com/i/status/2"],
     output_text: "## @alice\n\n帖子正文与视频画面：一只橘猫在夕阳下追泡泡。"
   });
 
@@ -423,54 +424,69 @@ await step("DNS results are not shared across requests, while the caller map ded
   }
 });
 
-await step("readable X post uses normal web_fetch without calling Grok", async () => {
+await step("X post with XAI_API_KEY goes straight to Grok without plain fetch or browser", async () => {
   const xai = { apiKey: "xai-test-key", model: "grok-4.3" };
-  const out = await read({ compressor: null, xai }, { url: "https://x.com/alice/status/1" });
-  assert.match(out, /普通网页抓取就能完整读出来/);
-  assert.doesNotMatch(out, /read via Grok X Search/);
-  assert.equal(requests.some((r) => r.url === "https://api.x.ai/v1/responses"), false);
-});
-
-await step("unreadable X post falls back to Grok X Search with image and video understanding", async () => {
-  const xai = { apiKey: "xai-test-key", model: "grok-4.3" };
-  const shellBrowser = {
-    calls: [],
-    async quickAction(action, options) {
-      this.calls.push({ action, options });
-      return Response.json({
-        success: true,
-        result: "<html><body><p>Don't miss what's happening. Sign in to X.</p></body></html>",
-        meta: { status: 200, title: "X", finalUrl: options.url }
-      });
-    }
-  };
-  const out = await read({ compressor: null, browser: shellBrowser, xai }, { url: "https://x.com/alice/status/2" });
-  assert.equal(shellBrowser.calls.length, 1, "browser is tried before Grok");
+  const b = browser();
+  const out = await read({ compressor: null, browser: b, xai }, { url: "https://fxtwitter.com/alice/status/2" });
+  assert.equal(b.calls.length, 0, "browser is skipped for X links when Grok is configured");
+  assert.equal(requests.length, 1, "plain fetch to X is skipped");
   assert.match(out, /\(read via Grok X Search\)/);
   assert.match(out, /一只橘猫在夕阳下追泡泡/);
-  const grokReq = requests.find((r) => r.url === "https://api.x.ai/v1/responses");
-  assert.ok(grokReq, "Grok Responses API was called");
+  const grokReq = requests[0];
+  assert.equal(grokReq.url, "https://api.x.ai/v1/responses");
   assert.equal(grokReq.headers.authorization, "Bearer xai-test-key");
   const payload = JSON.parse(grokReq.body);
   assert.equal(payload.model, "grok-4.3");
   assert.equal(payload.max_turns, 2);
   assert.deepEqual(payload.tools, [{ type: "x_search", enable_image_understanding: true, enable_video_understanding: true }]);
+  assert.ok(payload.input[1].content.includes("status ID 2"));
   assert.ok(payload.input[1].content.includes("https://x.com/alice/status/2"));
 });
 
-await step("blocked X post, login redirect, and t.co redirect to X all fall back to Grok", async () => {
+await step("t.co redirect to X stops at the redirect and hands straight off to Grok", async () => {
   const xai = { apiKey: "xai-test-key", model: "grok-4.3" };
-  for (const [url, expectedTarget] of [
-    ["https://x.com/alice/status/3", "https://x.com/alice/status/3"],
-    ["https://x.com/alice/status/4", "https://x.com/alice/status/4"],
-    ["https://t.co/shortx", "https://x.com/alice/status/2"]
-  ]) {
-    requests = [];
-    const out = await read({ compressor: null, xai }, { url });
-    assert.match(out, /\(read via Grok X Search\)/);
-    const grokReq = requests.find((r) => r.url === "https://api.x.ai/v1/responses");
-    assert.ok(grokReq, `${url} fell back to Grok`);
-    assert.ok(JSON.parse(grokReq.body).input[1].content.includes(expectedTarget), `${url} passed ${expectedTarget}`);
+  const b = browser();
+  const out = await read({ compressor: null, browser: b, xai }, { url: "https://t.co/shortx" });
+  assert.equal(b.calls.length, 0, "browser is skipped after t.co lands on X");
+  assert.deepEqual(requests.map((r) => r.url), ["https://t.co/shortx", "https://api.x.ai/v1/responses"]);
+  assert.match(out, /\(read via Grok X Search\)/);
+});
+
+await step("Grok X Search verifies the exact requested status ID via citations or annotations", async () => {
+  const xai = { apiKey: "xai-test-key", model: "grok-4.3" };
+  const previous = xaiReply;
+  try {
+    xaiReply = () =>
+      Response.json({
+        citations: ["https://x.com/other/status/9999"],
+        output_text: "another post"
+      });
+    const wrong = await read({ compressor: null, xai }, { url: "https://x.com/alice/status/2" });
+    assert.match(wrong, /could not verify X post 2 \(fetched status 9999 instead\)/);
+
+    xaiReply = () => Response.json({ output_text: "hallucinated post without citations" });
+    const unverified = await read({ compressor: null, xai }, { url: "https://x.com/alice/status/2" });
+    assert.match(unverified, /could not verify X post 2 \(no matching post citation\)/);
+
+    xaiReply = () =>
+      Response.json({
+        output: [
+          {
+            type: "message",
+            content: [
+              {
+                type: "output_text",
+                text: "通过 annotations 校验通过。",
+                annotations: [{ type: "url_citation", url: "https://x.com/i/status/2" }]
+              }
+            ]
+          }
+        ]
+      });
+    const viaAnnotations = await read({ compressor: null, xai }, { url: "https://x.com/alice/status/2" });
+    assert.match(viaAnnotations, /通过 annotations 校验通过/);
+  } finally {
+    xaiReply = previous;
   }
 });
 
@@ -481,21 +497,20 @@ await step("non-X failures and X without XAI_API_KEY do not call Grok; Grok erro
   assert.equal(requests.some((r) => r.url === "https://api.x.ai/v1/responses"), false);
 
   requests = [];
-  const withoutKey = await read({ compressor: null }, { url: "https://x.com/alice/status/3" });
-  assert.match(withoutKey, /HTTP 403/);
+  const withoutKey = await read({ compressor: null }, { url: "https://x.com/alice/status/1" });
+  assert.match(withoutKey, /普通网页抓取就能完整读出来/);
   assert.equal(requests.some((r) => r.url === "https://api.x.ai/v1/responses"), false);
 
   const previous = xaiReply;
   try {
     xaiReply = () => Response.json({ error: { message: "invalid api key" } }, { status: 401 });
     const failed = await read({ compressor: null, xai }, { url: "https://x.com/alice/status/3" });
-    assert.match(failed, /HTTP 403/);
     assert.match(failed, /Grok X Search answered HTTP 401: invalid api key/);
   } finally {
     xaiReply = previous;
   }
 
-  assert.match(webFetchVia({ compressor: null, xai }), /X 兜底用 Grok/);
+  assert.match(webFetchVia({ compressor: null, xai }), /X 链接用 Grok/);
   assert.doesNotMatch(webFetchVia({ compressor: null }), /Grok/);
 });
 

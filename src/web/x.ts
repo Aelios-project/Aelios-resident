@@ -1,6 +1,6 @@
-// X (Twitter) fallback reader for web_fetch: when plain fetch and headless Chrome cannot read an X post
-// (login wall, JS shell, rate limit, or media-heavy post), call xAI's Responses API with server-side
-// `x_search` (image + video understanding enabled). Only runs when XAI_API_KEY is configured.
+// X (Twitter) reader for web_fetch: when XAI_API_KEY is configured, read X posts directly via xAI's
+// Responses API with server-side `x_search` (image + video understanding enabled), and verify the
+// returned citations include the requested status ID so a wrong or hallucinated post is never returned.
 
 export const DEFAULT_XAI_MODEL = "grok-4.3";
 const DEFAULT_XAI_ENDPOINT = "https://api.x.ai/v1/responses";
@@ -27,6 +27,7 @@ const X_LOGIN_PATHS = /^\/(?:i\/flow\/login|login|account\/access)(?:\/|$)/i;
 const X_HARD_SHELL = /javascript is not available|javascript is disabled|something went wrong\.?\s*(?:but don'?t fret|try reloading)/i;
 const X_SOFT_WALL = /don'?t miss what'?s happening|people on x are the first to know|sign in to x|log in to x|join x today/i;
 const SOFT_WALL_MAX_CHARS = 600;
+const X_STATUS_PATH = /\/status(?:es)?\/(\d+)(?:\/|$)/i;
 
 export type XaiReader = {
   apiKey: string;
@@ -42,6 +43,30 @@ export function isXUrl(url: string): boolean {
     return X_HOSTS.has(parsed.hostname.toLowerCase());
   } catch {
     return false;
+  }
+}
+
+/** Extracts the numeric post ID from an X / Twitter status URL, or null for non-status URLs. */
+export function extractXStatusId(url: string): string | null {
+  try {
+    const parsed = new URL(url);
+    if (!X_HOSTS.has(parsed.hostname.toLowerCase())) return null;
+    return X_STATUS_PATH.exec(parsed.pathname)?.[1] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** Normalizes share wrappers and twitter.com hosts to a canonical x.com URL for Grok x_search. */
+function canonicalXUrl(url: string): string {
+  try {
+    const parsed = new URL(url);
+    if (!X_HOSTS.has(parsed.hostname.toLowerCase())) return url;
+    parsed.protocol = "https:";
+    parsed.hostname = "x.com";
+    return parsed.toString();
+  } catch {
+    return url;
   }
 }
 
@@ -69,9 +94,14 @@ export function xaiFromEnv(env: Pick<Env, "XAI_API_KEY" | "XAI_MODEL">): XaiRead
 
 type ResponsesBody = {
   output_text?: unknown;
+  citations?: unknown;
   output?: {
     type?: string;
-    content?: { type?: string; text?: string }[];
+    content?: {
+      type?: string;
+      text?: string;
+      annotations?: { type?: string; url?: string }[];
+    }[];
   }[];
   error?: { message?: string };
 };
@@ -91,8 +121,31 @@ function extractResponsesText(body: ResponsesBody | null): string {
   return chunks.join("\n\n").trim();
 }
 
+function extractCitedUrls(body: ResponsesBody | null): string[] {
+  if (!body) return [];
+  const urls: string[] = [];
+  if (Array.isArray(body.citations)) {
+    for (const item of body.citations) {
+      if (typeof item === "string" && item.trim()) urls.push(item.trim());
+    }
+  }
+  for (const item of body.output ?? []) {
+    if (item?.type !== "message" || !Array.isArray(item.content)) continue;
+    for (const part of item.content) {
+      for (const annotation of part?.annotations ?? []) {
+        if (typeof annotation?.url === "string" && annotation.url.trim()) {
+          urls.push(annotation.url.trim());
+        }
+      }
+    }
+  }
+  return urls;
+}
+
 /** Reads an X post (text, images, video, and relevant thread context) via xAI Responses API `x_search`. */
 export async function readXWithGrok(xai: XaiReader, url: string, signal: AbortSignal): Promise<string> {
+  const targetUrl = canonicalXUrl(url);
+  const expectedStatusId = extractXStatusId(targetUrl);
   const fetchSignal = AbortSignal.any([signal, AbortSignal.timeout(XAI_TIMEOUT_MS)]);
   const response = await fetch(xai.endpoint ?? DEFAULT_XAI_ENDPOINT, {
     method: "POST",
@@ -109,11 +162,13 @@ export async function readXWithGrok(xai: XaiReader, url: string, signal: AbortSi
             "You are a faithful X (Twitter) post reader. Use x_search to read the exact post at the given URL (and its parent/quoted post or thread if relevant). " +
             "Return concise, structured Markdown with: author name and @handle, post text, quoted/parent context if any, clear descriptions of any images (including visible text), " +
             "and for any video, a clear walkthrough of what happens, mood, on-screen text/subtitles, and key details. " +
-            "Stick strictly to what is actually in the post; never invent missing details."
+            "Stick strictly to what is actually in the post; if that exact post cannot be fetched, say so plainly and never substitute another post or invent details."
         },
         {
           role: "user",
-          content: `Read this X post and describe its text, images, and any video in detail:\n${url}`
+          content: expectedStatusId
+            ? `Read the exact X post with status ID ${expectedStatusId} at ${targetUrl} and describe its text, images, and any video in detail.`
+            : `Read this X page and describe its text, images, and any video in detail:\n${targetUrl}`
         }
       ],
       tools: [
@@ -131,6 +186,18 @@ export async function readXWithGrok(xai: XaiReader, url: string, signal: AbortSi
   if (!response.ok) {
     const reason = body?.error?.message?.trim();
     throw new Error(`Grok X Search answered HTTP ${response.status}${reason ? `: ${reason}` : ""}`);
+  }
+  if (expectedStatusId) {
+    const citedIds = new Set(
+      extractCitedUrls(body)
+        .map((cited) => extractXStatusId(cited))
+        .filter((id): id is string => Boolean(id))
+    );
+    if (!citedIds.has(expectedStatusId)) {
+      const seen = [...citedIds];
+      const detail = seen.length ? ` (fetched status ${seen.slice(0, 3).join(", ")} instead)` : " (no matching post citation)";
+      throw new Error(`Grok X Search could not verify X post ${expectedStatusId}${detail}`);
+    }
   }
   const text = extractResponsesText(body);
   if (!text) throw new Error("Grok X Search returned no readable content");
