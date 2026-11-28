@@ -6,15 +6,16 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { build } from "esbuild";
 import { convertToModelMessages } from "ai";
+import { MockLanguageModelV4 } from "ai/test";
 
 const cacheDir = resolve("node_modules/.cache");
 mkdirSync(cacheDir, { recursive: true });
 const dir = mkdtempSync(join(cacheDir, "resident-share-"));
-const modules = ["web/fetch", "web/share-context", "picture-summary", "media-describe", "media-store"];
-let fetcher, share, pictures, describe, storage;
+const modules = ["web/fetch", "web/share-context", "picture-summary", "media-describe", "media-store", "web/xhs"];
+let fetcher, share, pictures, describe, storage, xhs;
 try {
   await build({ entryPoints: modules.map((name) => `src/${name}.ts`), outdir: dir, platform: "node", format: "esm", bundle: true, packages: "external", logLevel: "error" });
-  [fetcher, share, pictures, describe, storage] = await Promise.all(modules.map((name) => import(pathToFileURL(join(dir, `${name}.js`)).href)));
+  [fetcher, share, pictures, describe, storage, xhs] = await Promise.all(modules.map((name) => import(pathToFileURL(join(dir, `${name}.js`)).href)));
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }
@@ -107,9 +108,9 @@ await test("a short share supplies the actual note and ordered media to the mode
   const saved = new Map();
   const media = mediaStore();
   const browser = { quickAction: async () => { throw new Error("the rendered page has no note data"); } };
-  const ai = { run: async (_model, input) => ({ answer: `图里有第 ${Buffer.from(input.image.split(",")[1], "base64").at(-1)} 扇蓝门。` }) };
+  const looker = { model: selected.name, read: async (image) => `图里有第 ${image.bytes.at(-1)} 扇蓝门。` };
   const reader = { compressor: selected, browser, keys, xhs: {
-    picture: (image, stop) => pictures.capturePicture(media, ai, image, stop), video: describe.videoDescriber(selected, { memory })
+    picture: (image, stop) => pictures.capturePicture(media, looker, image, stop), pictureModel: looker.model, video: describe.videoDescriber(selected, { memory })
   }, cache: { get: (key) => saved.get(key), put: (key, page) => saved.set(key, page) } };
   const text = "这条好可爱 http://xhslink.com/o/sample！";
   const prepared = await share.withXhsShare(message(text), text, () => reader, signal());
@@ -118,7 +119,11 @@ await test("a short share supplies the actual note and ordered media to the mode
   assert.match(prompt, /undefined/);
   assert.match(prompt, /第 1 扇蓝门.*第 2 扇蓝门/);
   assert.match(prompt, /00:04 推开小院门/);
-  assert.doesNotMatch(prompt, /其它笔记|sample%3D|dummy-aelios-key|session=|base64/);
+  const shared = JSON.parse(prepared.parts.at(-1).text.split("\n").slice(1).join("\n"));
+  assert.match(shared.content, /第 1 张图\n\[attached picture key=([a-f0-9]{32})\]\n图片内容摘要：图里有第 1 扇蓝门/, "each picture keeps its key, so the resident can open it itself");
+  assert.deepEqual(pictures.keptPicture(media, /key=([a-f0-9]{32})/.exec(shared.content)[1]).bytes, png(1));
+  assert.equal(shared.url, LINK, "the note's address opens again: its xsec_token is kept");
+  assert.doesNotMatch(prompt, /其它笔记|dummy-aelios-key|session=|base64/);
   assert.equal(seen.find((call) => call.url === LINK).headers.get("cookie"), COOKIE);
   for (const call of seen.filter((item) => item.url !== LINK)) assert.equal(call.headers.get("cookie"), null);
   assert.ok(seen.filter((call) => call.url !== CHAT).every((call) => !call.headers.get("authorization")));
@@ -297,8 +302,8 @@ await test("unread media is reported accurately, and an incomplete read is retri
     [IMG]: () => imageReady ? new Response(png(1)) : new Response(null, { status: 404 })
   });
   const saved = new Map();
-  const reader = { compressor: null, xhs: { picture: async () => "蓝门" }, cache: { get: (key) => saved.get(key), put: (key, page) => saved.set(key, page) } };
-  assert.match(await read(reader, NOTE), /已取得 0 张.*本次未读到视频画面/s);
+  const reader = { compressor: null, xhs: { picture: async () => ({ text: "蓝门", summarized: true }), pictureModel: "reader" }, cache: { get: (key) => saved.get(key), put: (key, page) => saved.set(key, page) } };
+  assert.match(await read(reader, NOTE), /已取得 0 张的内容摘要，留下 0 张原图.*本次未读到视频画面/s);
   assert.equal(saved.size, 0);
   imageReady = true;
   assert.match(await read(reader, NOTE), /第 1 张图\n蓝门/);
@@ -322,29 +327,106 @@ await test("a summed-up picture is swapped for its key once, and can be read aga
   const key = pictures.pictureKey(prepared.parts[1]);
   assert.equal(prepared.parts[1].text, pictures.picturePlaceholder(key, 1), "fixed words and the key, nothing that changes");
   assert.deepEqual(pictures.keptPicture(media, key).bytes, bytes);
-  const seen = [];
-  const ai = { run: async (_model, input) => { seen.push(input); return { answer: "一张配着黄伞的路牌，上面写着「慢行」。" }; } };
-  const tool = pictures.pictureTools(() => media, ai).read_attached_picture;
-  assert.match(await tool.execute({ key, question: "路牌写着什么？" }, { abortSignal: signal() }), /慢行/);
-  assert.equal(seen[0].image, url);
-  assert.match(seen[0].question, /路牌写着什么/);
   assert.equal(pictures.swapSummarizedPictures([prepared], reply, media).changed.length, 0, "a swapped message is not touched again");
+});
 
+await test("read_attached_picture shows Claude the original; another model gets the web reader's look, retried once", async () => {
+  const media = mediaStore();
+  const bytes = png(5);
+  const saved = media.put("picture", "image/png", bytes);
+  const key = saved.key;
+  const options = { abortSignal: signal(), toolCallId: "open-1", messages: [] };
+
+  const seeing = pictures.pictureTools(() => media, { sees: () => true }).read_attached_picture;
+  const shown = await seeing.execute({ key }, options);
+  assert.deepEqual(shown, { key, shown: true }, "what stays in the conversation is the key, not the picture");
+  const output = await seeing.toModelOutput({ toolCallId: "open-1", input: { key }, output: shown });
+  assert.equal(output.type, "content");
+  assert.equal(output.value[0].text, `[opened picture key=${key}]`);
+  assert.deepEqual([output.value[1].type, output.value[1].mediaType, output.value[1].data.data], ["file", "image/png", bytes]);
+  assert.match((await seeing.execute({ key: "0".repeat(32) }, options)).text, /no longer available/);
+
+  const asked = [];
   let tries = 0;
+  const flaky = { model: "openrouter/google/gemini-3.8-flash", read: async (picture, _stop, question) => {
+    asked.push([picture.bytes, question]);
+    if (tries++ === 0) throw new Error("secret upstream detail");
+    return "路牌上写着「慢行」。";
+  } };
   const logged = [];
   const log = console.log;
   console.log = (...args) => logged.push(args.map(String).join(" "));
   try {
-    const flaky = { run: async () => { if (tries++ === 0) throw new Error("secret upstream detail"); return { answer: "第二次读到了路牌。" }; } };
-    assert.match(await pictures.pictureTools(() => media, flaky).read_attached_picture.execute({ key }, { abortSignal: signal() }), /第二次读到了路牌/);
-    const broken = { run: async () => { throw new Error("secret upstream detail"); } };
-    assert.match(await pictures.pictureTools(() => media, broken).read_attached_picture.execute({ key }, { abortSignal: signal() }), /send it again/);
+    const other = pictures.pictureTools(() => media, { sees: () => false, reader: () => flaky }).read_attached_picture;
+    const looked = await other.execute({ key, question: "路牌写着什么？" }, options);
+    assert.match(looked.text, /慢行/);
+    assert.deepEqual(asked.map(([b, q]) => [b, q]), [[bytes, "路牌写着什么？"], [bytes, "路牌写着什么？"]]);
+    assert.deepEqual(await other.toModelOutput({ toolCallId: "x", input: { key }, output: looked }), { type: "text", value: looked.text });
+    const broken = { model: flaky.model, read: async () => { throw new Error("secret upstream detail"); } };
+    assert.match((await pictures.pictureTools(() => media, { sees: () => false, reader: () => broken }).read_attached_picture.execute({ key }, options)).text, /send it again/);
+    assert.match((await pictures.pictureTools(() => media, { sees: () => false }).read_attached_picture.execute({ key }, options)).text, /WEB_FETCH_MODEL/);
   } finally {
     console.log = log;
   }
   const summaryLogs = logged.filter((line) => line.startsWith("picture-summary:"));
   assert.equal(summaryLogs.length, 3);
   assert.ok(summaryLogs.every((line) => !line.includes("secret upstream detail") && line.includes('"failure":"error"')));
+});
+
+await test("an opened picture is carried in its own turn only; later requests carry a fixed line with its key", async () => {
+  const media = mediaStore();
+  const { key } = media.put("picture", "image/png", png(6));
+  const tools = pictures.pictureTools(() => media, { sees: () => true });
+  const opened = { type: "tool-read_attached_picture", toolCallId: "open-2", state: "output-available", input: { key }, output: { key, shown: true } };
+  const turn = [
+    message("那张图上写了什么？"),
+    { id: "reply", role: "assistant", parts: [{ type: "step-start" }, opened, { type: "text", text: "写着「慢行」。" }] }
+  ];
+  const during = await convertToModelMessages(turn, { tools });
+  assert.equal(pictures.withoutOpenedPictures(during).rewritten.length, 0, "in the turn that opened it, the picture stays");
+  const later = await convertToModelMessages([...turn, { ...message("好的"), id: "next" }], { tools });
+  assert.match(JSON.stringify(later), /"type":"file"/);
+  const first = pictures.withoutOpenedPictures(later);
+  assert.deepEqual(first.rewritten, ["open-2"]);
+  const text = JSON.stringify(first.messages);
+  assert.doesNotMatch(text, /"type":"file"|"data"/);
+  assert.ok(text.includes(JSON.stringify(pictures.openedPlaceholder(key))));
+  assert.equal(JSON.stringify(pictures.withoutOpenedPictures(later).messages), text, "the same line on every request");
+  assert.equal(first.messages[0], later[0], "other messages are left as they are");
+});
+
+await test("the web reader looks at pictures only when its model takes them", async () => {
+  const seen = [];
+  const model = new MockLanguageModelV4({ doGenerate: async (call) => {
+    seen.push(call.prompt);
+    return { content: [{ type: "text", text: "  一张蓝色的门。 " }], finishReason: { unified: "stop", raw: "stop" }, usage: { inputTokens: { total: 1 }, outputTokens: { total: 1 } }, warnings: [] };
+  } });
+  for (const name of ["@cf/zai-org/glm-4.7-flash", "off-the-shelf-text"]) assert.equal(describe.pictureReader({ name, model }), undefined, name);
+  assert.equal(describe.pictureReader(null), undefined);
+  const reader = describe.pictureReader({ name: "openrouter/google/gemini-3.8-flash", model });
+  assert.equal(await reader.read({ type: "image/png", bytes: png(7) }, signal(), "门是什么颜色？"), "一张蓝色的门。");
+  const user = seen[0].find((entry) => entry.role === "user");
+  assert.match(user.content[0].text, /门是什么颜色/);
+  assert.equal(user.content[1].type, "file");
+  assert.equal(user.content[1].mediaType, "image/png");
+});
+
+await test("the note's address keeps what reopens it and nothing else; the logs keep neither", async () => {
+  const url = new URL(`${NOTE}?xsec_token=sample%3D&xsec_source=app_share&type=normal&apptime=1`);
+  assert.equal(xhs.reopenable(url), `${NOTE}?xsec_token=sample%3D&xsec_source=app_share`);
+  assert.equal(xhs.reopenable(new URL(NOTE)), NOTE);
+  network({ [url.href]: () => html(fixture({ desc: "能再打开" })) });
+  const logged = [];
+  const log = console.log;
+  console.log = (...args) => logged.push(args.map(String).join(" "));
+  try {
+    const page = await read({ compressor: null, xhs: {} }, url.href);
+    assert.ok(page.includes("xsec_token=sample%3D&xsec_source=app_share"), "the address handed back opens the note again");
+    assert.ok(!page.includes("apptime"));
+  } finally {
+    console.log = log;
+  }
+  assert.ok(logged.every((line) => !line.includes("sample") && !line.includes("app_share")), "no query in the logs");
 });
 
 await test("pictures are numbered across her messages; one without a well-formed summary stays as it was", async () => {

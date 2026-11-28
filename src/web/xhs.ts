@@ -1,5 +1,6 @@
 import { sniff } from "../stickers";
 import type { DescribeMedia, MediaInput, VideoReader } from "../media-describe";
+import type { CapturedPicture } from "../picture-summary";
 import { boundedBody } from "./bounded-body";
 import { renderInBrowser, WEB_USER_AGENT, type BrowserCookies } from "./browser";
 import { headersFor, type SiteKey } from "./site-keys";
@@ -16,7 +17,15 @@ const REDIRECTS = new Set([301, 302, 303, 307, 308]);
 const NOTE_HOST = "www.xiaohongshu.com";
 const UNREADABLE = "小红书没有返回这篇笔记的内容，可能需要登录、更新 Cookie，或当前访问受限。";
 
-export type XhsMedia = { picture?: DescribeMedia; video?: VideoReader };
+/**
+ * picture: keeps a note's picture and has the web reader describe it; pictureModel: that reader, when there is one
+ * (a read is complete once each picture has its summary); video: the reader for the note's video.
+ */
+export type XhsMedia = {
+  picture?: (picture: MediaInput, signal: AbortSignal) => Promise<CapturedPicture | null>;
+  pictureModel?: string;
+  video?: VideoReader;
+};
 
 class Unavailable extends Error {}
 /** A request that should stop, such as an access denial or a redirect away from the note. */
@@ -193,6 +202,17 @@ async function notePage(start: URL, browser: BrowserRun | undefined, keys: reado
   throw new Unavailable(UNREADABLE);
 }
 
+/** The note's address as it opens again: the note's path with only the share's xsec_token and xsec_source kept. */
+export function reopenable(source: URL): string {
+  const kept = new URLSearchParams();
+  for (const name of ["xsec_token", "xsec_source"]) {
+    const value = source.searchParams.get(name);
+    if (value) kept.set(name, value);
+  }
+  const query = kept.toString();
+  return `${source.origin}${source.pathname}${query ? `?${query}` : ""}`;
+}
+
 async function mediaAt(link: string, kind: "image" | "video", signal: AbortSignal): Promise<MediaInput | null> {
   const url = xhsMediaUrl(link);
   if (!url) return null;
@@ -212,17 +232,18 @@ async function mediaAt(link: string, kind: "image" | "video", signal: AbortSigna
     ? { type: "video/webm", bytes } : null;
 }
 
-async function picturesOf(note: XhsNote, describe: DescribeMedia | undefined, signal: AbortSignal): Promise<string[]> {
-  if (!describe) return [];
-  const summaries: string[] = [];
+async function picturesOf(note: XhsNote, capture: XhsMedia["picture"], signal: AbortSignal): Promise<CapturedPicture[]> {
+  if (!capture) return [];
+  const pictures: CapturedPicture[] = [];
   for (const [index, link] of note.images.slice(0, MAX_IMAGES).entries()) {
     if (signal.aborted) break;
     if (!link) continue;
     const image = await mediaAt(link, "image", signal).catch(() => null);
-    const summary = image && await describe(image, signal).catch(() => null);
-    if (summary) summaries.push(`第 ${index + 1} 张图\n${summary}`);
+    if (!image) trace("image-unread", { n: index + 1 });
+    const captured = image && await capture(image, signal).catch(() => null);
+    if (captured) pictures.push({ ...captured, text: `第 ${index + 1} 张图\n${captured.text}` });
   }
-  return summaries;
+  return pictures;
 }
 
 async function videoOf(note: XhsNote, describe: DescribeMedia | undefined, signal: AbortSignal): Promise<string | null> {
@@ -241,10 +262,13 @@ export async function readXhs(
   const { note, url: source } = await notePage(url, browser, keys, signal);
   const mediaSignal = AbortSignal.any([signal, AbortSignal.timeout(48_000)]);
   const [pictures, video] = await Promise.all([picturesOf(note, media.picture, mediaSignal), videoOf(note, media.video?.read, mediaSignal)]);
+  const summarized = pictures.filter((picture) => picture.summarized).length;
   const lines = [note.preview ? "本次只读到分享预览，笔记全文和全部媒体尚未确认。" : "",
-    note.text ? `${note.preview ? "预览文字" : "笔记正文"}\n${note.text}` : "这条笔记未提供可读取的正文。", ...pictures];
-  if (pictures.length < note.images.length) lines.push(`附图共 ${note.images.length} 张，已取得 ${pictures.length} 张的内容摘要。`);
+    note.text ? `${note.preview ? "预览文字" : "笔记正文"}\n${note.text}` : "这条笔记未提供可读取的正文。", ...pictures.map((picture) => picture.text)];
+  if (summarized < note.images.length) lines.push(`附图共 ${note.images.length} 张，已取得 ${summarized} 张的内容摘要，留下 ${pictures.length} 张原图。`);
   if (note.hasVideo) lines.push(video ? `视频画面和声音\n${video}` : "本次未读到视频画面和音轨。");
-  const cacheable = !note.preview && (!media.picture || pictures.length === Math.min(note.images.length, MAX_IMAGES)) && (!media.video || !note.hasVideo || Boolean(video));
-  return { url: `${source.origin}${source.pathname}`, title: note.title || undefined, content: lines.filter(Boolean).join("\n\n"), cacheable };
+  const wanted = Math.min(note.images.length, MAX_IMAGES);
+  const cacheable = !note.preview && (!media.picture || (pictures.length === wanted && (!media.pictureModel || summarized === wanted)))
+    && (!media.video || !note.hasVideo || Boolean(video));
+  return { url: reopenable(source), title: note.title || undefined, content: lines.filter(Boolean).join("\n\n"), cacheable };
 }
