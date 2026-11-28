@@ -2,9 +2,11 @@
 //   - bubbles: a blank line in the reply starts a new Telegram message, posted as soon as
 //     the paragraph is finished, instead of one message edited as it streams;
 //   - a sticker its reply names with a mark (sticker-marks.ts) goes right after its paragraph;
+//   - the summaries of her pictures at the end of a reply (picture-summary.ts) never go out;
 //   - a reply that goes out as one voice message instead (voice.ts);
 //   - the Worker's own Bot API calls (slash commands, webhook setup, stickers, voice messages).
 
+import { hidePicSummaries } from "./pic-summaries";
 import { stickerMarks } from "./sticker-marks";
 
 const DEFAULT_API_BASE = "https://api.telegram.org";
@@ -105,9 +107,9 @@ export function useBubbles(adapter: BubbleAdapter, end: BubbleEnd = {}): void {
     recording();
     const timer = voice ? setInterval(recording, RECORDING_REFRESH_MS) : undefined;
     try {
-      for await (const part of textStream) {
+      for await (const part of hidePicSummaries(textStream)) {
         if (options?.signal?.aborted) break;
-        buffer += typeof part === "string" ? part : part.type === "markdown_text" ? (part.text ?? "") : "";
+        buffer += part;
         // A voice message waits for the whole reply.
         if (voice) continue;
         for (let match = BUBBLE_BREAK.exec(buffer); match; match = BUBBLE_BREAK.exec(buffer)) {

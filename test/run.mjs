@@ -374,6 +374,25 @@ if (phase === "main") {
     assert.equal((await web(`/web/picture?id=${encodeURIComponent(line.id)}&n=0`, "wrong-key")).status, 401, "only with the web key");
   });
 
+  await step("a summed-up photo: the summary never reaches her, and later turns carry it instead of the photo", async () => {
+    const before = (await sent()).length;
+    await post("摘要这张", { photo: "photo-1" });
+    assert.deepEqual(await waitForSends(before, 1), ["收到 1 张，记下了。"], "only the words, never the block");
+    await sleep(500);
+    const { data } = await (await web("/web/messages", "test-web-key")).json();
+    const [asked, answered] = data.slice(-2);
+    assert.deepEqual([asked.text, asked.pictures, answered.text], ["摘要这张", 1, "收到 1 张，记下了。"], "the web page shows the picture, not the block");
+    const picture = await web(`/web/picture?id=${encodeURIComponent(asked.id)}&n=0`, "test-web-key");
+    assert.equal(picture.status, 200, "still openable by its key");
+    assert.match(picture.headers.get("content-type"), /^image\//);
+    const after = (await sent()).length;
+    await post("图还在吗");
+    assert.deepEqual(await waitForSends(after, 1), ["换成摘要的 1 张，那条里还有图 0 张，换掉的前一条有缓存标记。"], "the next request is marked before the swapped message");
+    const again = (await sent()).length;
+    await post("图还在吗");
+    assert.deepEqual(await waitForSends(again, 1), ["换成摘要的 1 张，那条里还有图 0 张。"], "only that one request");
+  });
+
   await step("a photo that cannot be downloaded stays a line of text", async () => {
     const before = (await sent()).length;
     await post("看图", { photo: "gone" });

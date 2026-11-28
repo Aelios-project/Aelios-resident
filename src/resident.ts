@@ -50,7 +50,7 @@ import { quietAfterTools } from "./after-tools";
 import { claudeCodeModel, isClaudeCode, type Segment } from "./claude-code";
 import { isKiro, kiroModel } from "./kiro-box";
 import { BOX_OFFLINE_NOTICE, boxOnline, boxPlugs, boxTurn } from "./box-use";
-import { cacheTtlMs, opensWindow } from "./cache-window";
+import { cacheTtlMs, opensWindow, type CacheControl } from "./cache-window";
 import { buildContext } from "./request-context";
 import { historyAnchor, historyCutoff, historyForWindow } from "./cache-history";
 import { EffectiveHistoryError, installEffectiveHistory } from "./effective-history";
@@ -105,7 +105,8 @@ import { LetterStateStore, type WriteState } from "./letter-state";
 import { deliverLetter } from "./letter-delivery";
 import { letterDeliveryStatus, letterWriteStatus } from "./letter-status";
 import { PICTURE_SEND_BYTES, base64, shrinkWith, withPictures, type Download } from "./pictures";
-import { capturePicture, isPicturePart, keptPicture, pictureKey, pictureTools, summarizePictures } from "./picture-summary";
+import { capturePicture, isPicturePart, keptPicture, pictureKey, pictureTools, swapSummarizedPictures } from "./picture-summary";
+import { PIC_SUMMARY } from "./pic-summaries";
 import { videoDescriber } from "./media-describe";
 import { MEDIA_MAX_BYTES, MediaStore, type KeptVoice, type MediaFile } from "./media-store";
 import { makePushKeys, pushTargetOf, sendPush, type PushKeys, type PushTarget } from "./web-push";
@@ -319,6 +320,8 @@ const RESIDENT_WIPE_RETRY_SECONDS = 5 * 60;
 const FORGETTING = "resident_forgetting";
 // How long a page web_fetch read is kept, so asking about it again costs no second fetch.
 const PAGE_KEEP_MS = 60 * 60 * 1000;
+/** The keys of the pictures the last turn swapped for its summaries, until the next request has been marked for them. */
+const SWAPPED_PICTURES = "pic_swapped";
 // Claude models ("anthropic/…") go out on Anthropic's Messages API, where this asks for prompt caching:
 // persona, rules, boot packet and the earlier turns are read from cache on the next turn, for an hour by
 // default (CACHE_TTL=5m for five minutes; an hour costs 2x the input price to write, five minutes 1.25x).
@@ -2832,21 +2835,16 @@ export class Resident extends Think<Env> {
     // A box model's web reader uses the box, which has no video input route.
     const memory = name && !isClaudeCode(name) && !isKiro(name) ? aeliosConfig(this.cfg) : null;
     return readerFor(this.cfg, compressor, this.pageCache(), keys, {
-      picture: ai ? (picture, signal) => capturePicture(this.media(), ai, picture, signal, true) : undefined,
+      picture: ai ? (picture, signal) => capturePicture(this.media(), ai, picture, signal) : undefined,
       video: videoDescriber(compressor, { memory, ai, gateway: (model) => this.getGateway(model) })
     });
   }
 
+  /** Her message with what a shared Xhs link holds added after it. Her pictures go as they are (picture-summary.ts). */
   private async prepareIncoming(message: UIMessage, signal = AbortSignal.timeout(75_000)): Promise<UIMessage> {
-    const ai = this.env.AI;
-    const pictureWork = ai && this.cfg.PICTURE_SUMMARIES?.trim().toLowerCase() === "on" && message.parts.some(isPicturePart)
-      ? summarizePictures(message, this.media(), ai, signal).catch(() => message) : Promise.resolve(message);
+    if (!this.webFetchOn() || this.cfg.XHS_READ?.trim().toLowerCase() !== "on") return message;
     const said = withoutFiles(message).replace(STAMP_PREFIX, "").replace(QUOTE_MARK, "");
-    const shareWork = this.webFetchOn() && this.cfg.XHS_READ?.trim().toLowerCase() === "on"
-      ? withXhsShare(message, said, () => this.webReader(), signal) : Promise.resolve(message);
-    const [pictures, share] = await Promise.all([pictureWork, shareWork]);
-    // Each reader works on the same original; keep the picture replacements and append only the share material.
-    return share === message ? pictures : { ...pictures, parts: [...pictures.parts, ...share.parts.slice(message.parts.length)] };
+    return withXhsShare(message, said, () => this.webReader(), signal);
   }
 
   #siteKeys: SiteKeyStore | null = null;
@@ -3017,7 +3015,8 @@ export class Resident extends Think<Env> {
       if (admission === "incomplete") throw new Error("Letter history branch is not verified to its root; original chat was not folded.");
       if (admission === "budget") throw new Error("Letter history exceeds the safe hydration budget; original chat was not folded.");
     }
-    const messages = this.windowHistory(ctx.messages);
+    const chatCache = promptCache(this.cfg).anthropic.cacheControl;
+    const messages = await this.markBeforeSwapped(this.windowHistory(ctx.messages), this.#letterPromptId ? null : chatCache);
     const boot = await this.boot();
     const stickers = this.stickerList();
     // Only our own tools: Think's workspace file tools would cost tokens every turn and do nothing here.
@@ -3027,7 +3026,7 @@ export class Resident extends Think<Env> {
       ...buildContext({
         stableInstructions: [ctx.system, stickers, boot && `[长期记忆开机包]\n${boot}`],
         messages,
-        cache: this.#letterPromptId ? { letter: this.letterCache() } : { chat: promptCache(this.cfg).anthropic.cacheControl }
+        cache: this.#letterPromptId ? { letter: this.letterCache() } : { chat: chatCache }
       }),
       activeTools: Object.keys(ctx.tools).filter((name) => own.includes(name)),
       ...(voiceDesign ? { maxSteps: 1 } : {}),
@@ -3801,6 +3800,7 @@ export class Resident extends Think<Env> {
         if (result.requestId) this.#outbox.delete(`req:${result.requestId}`);
         return;
       }
+      await this.swapPictures(result.message);
       // A sticker it sent with a mark is not part of what it said (sticker-marks.ts).
       const marked = stickerMarks(textOf(result.message).trim());
       const reply = marked.text;
@@ -3849,6 +3849,51 @@ export class Resident extends Think<Env> {
         this.dropWebVoice(result.message.id);
       }
     }
+  }
+
+  /**
+   * Her pictures of the turn this reply answers (her messages since its last reply), swapped once for the summaries
+   * the reply ends with (picture-summary.ts). A picture without a well-formed summary stays as it was. Only the kind
+   * of failure and the time are logged, never what a picture or a summary holds.
+   */
+  private async swapPictures(reply: UIMessage): Promise<void> {
+    const messages = this.messages;
+    const found = messages.findIndex((message) => message.id === reply.id);
+    const theirs: UIMessage[] = [];
+    for (let i = (found < 0 ? messages.length : found) - 1; i >= 0 && messages[i].role === "user"; i -= 1) theirs.unshift(messages[i]);
+    if (!theirs.some((message) => message.parts.some((part) => part.type === "file" && part.mediaType?.startsWith("image/")))) return;
+    const started = Date.now();
+    try {
+      const swap = swapSummarizedPictures(theirs, textOf(reply), this.media());
+      for (const message of swap.changed) await this.updateMessageInHistory(message);
+      const keys = swap.changed.flatMap((message) => message.parts.flatMap((part) => pictureKey(part) ?? []));
+      if (keys.length) await this.ctx.storage.put(SWAPPED_PICTURES, keys);
+      if (swap.missing || swap.unstored) {
+        console.log("pic-summary: pictures kept as they were", {
+          pictures: swap.pictures, swapped: swap.swapped, missing: swap.missing, unstored: swap.unstored, ms: Date.now() - started
+        });
+      }
+    } catch (error) {
+      console.error("pic-summary: swap failed", { kind: error instanceof Error ? error.name : typeof error, ms: Date.now() - started });
+    }
+  }
+
+  /**
+   * The request right after pictures were swapped for their summaries: its messages changed from the swapped one on,
+   * so the message before that one is marked for the cache, which still holds the conversation up to there.
+   */
+  private async markBeforeSwapped(messages: ModelMessage[], cache: CacheControl | null): Promise<ModelMessage[]> {
+    const keys = (await this.ctx.storage.get<string[]>(SWAPPED_PICTURES)) ?? [];
+    if (!keys.length) return messages;
+    await this.ctx.storage.delete(SWAPPED_PICTURES);
+    if (!cache) return messages;
+    const marks = keys.map((key) => `[attached picture key=${key}]`);
+    const swapped = messages.findIndex((message) => message.role === "user" && Array.isArray(message.content) &&
+      message.content.some((part) => part.type === "text" && marks.some((mark) => part.text.startsWith(mark))));
+    if (swapped < 1) return messages;
+    return messages.map((message, i) => i === swapped - 1
+      ? ({ ...message, providerOptions: { ...message.providerOptions, anthropic: { ...message.providerOptions?.anthropic, cacheControl: cache } } } as ModelMessage)
+      : message);
   }
 
   /** What lasts from her turn's web searches goes into Aelios as world knowledge (web/learn.ts), after the reply. */
@@ -4175,7 +4220,7 @@ export class Resident extends Think<Env> {
       const partialIndex = lines.findIndex((line, i) => i > finalUser && line.role === "assistant" && line.kind === "chat");
       const voice = this.#webTurns.get(requestId)?.speech?.live();
       const activity = activityOf(draft.parts);
-      const text = withoutStickerMarks(textOf({ parts: draft.parts }));
+      const text = withoutStickerMarks(textOf({ parts: draft.parts }), true);
       const stickers = this.sentStickers(draft.parts);
       const tasks = this.taskCards(taskIdsOf(draft.parts, null));
       if (partialIndex >= 0) {
@@ -4290,7 +4335,7 @@ export class Resident extends Think<Env> {
     const at = meta?.at ?? (sentAt ? new Date(sentAt).getTime() : createdAt);
     if (message.role === "assistant") {
       const said = withoutStickerMarks(text);
-      return said && said !== SKIP ? { id: message.id, role: "assistant", text: said, at, search: searchable(parts, [SENT_STICKER]) } : null;
+      return said && said !== SKIP ? { id: message.id, role: "assistant", text: said, at, search: searchable(parts, [SENT_STICKER, PIC_SUMMARY]) } : null;
     }
     if (isNote(text) || isCheckin(text) || taskOfNote(text)) return null;
     const said = text
@@ -4365,7 +4410,7 @@ export class Resident extends Think<Env> {
     if (input.quote) {
       const quoted = await this.session.getMessage(String(input.quote)).catch(() => null);
       if (quoted && (quoted.role === "user" || quoted.role === "assistant")) {
-        const words = textOf(quoted).trim().replace(STAMP_PREFIX, "").replace(QUOTE_MARK, "").replace(VOICE_MARK, "").replace(SENT_STICKER, "").replace(/\s+/g, " ").trim();
+        const words = textOf(quoted).trim().replace(STAMP_PREFIX, "").replace(QUOTE_MARK, "").replace(VOICE_MARK, "").replace(SENT_STICKER, "").replace(PIC_SUMMARY, "").replace(/\s+/g, " ").trim();
         const excerpt = words.length > QUOTE_MAX ? `${words.slice(0, QUOTE_MAX)}…` : words;
         if (excerpt) {
           metadata.quote = { who: quoted.role, text: excerpt };

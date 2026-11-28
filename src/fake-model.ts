@@ -370,6 +370,26 @@ function decide(options: LanguageModelV4CallOptions): { text: string; delayMs?: 
     const merged = all.includes("[Handoff letter") ? "（并了上一封信）" : "";
     return { text: `亲爱的下一个我：她刚才在测试交接信。${merged}${repeatsPrevious(options) ? "（前文和上一轮一字不差）" : "（前文变了）"}${letterMark(options)}` };
   }
+  // Her pictures summed up in the reply (picture-summary.ts): 摘要这张 writes a block for each picture of her message;
+  // 图还在吗 looks at the first message with a swapped picture: how many were swapped, any picture left in it, and
+  // whether the message before it is marked for the cache.
+  if (said.includes("摘要这张")) {
+    const asked = [...prompt].reverse().find((m) => m.role === "user");
+    const parts = Array.isArray(asked?.content) ? (asked.content as { type: string; mediaType?: string }[]) : [];
+    const pictures = parts.filter((part) => part.type === "file" && part.mediaType?.startsWith("image/")).length;
+    const blocks = Array.from({ length: pictures }, (_, i) => `<pic-summary n="${i + 1}">第 ${i + 1} 张：一扇蓝门。</pic-summary>`);
+    return { text: [`收到 ${pictures} 张，记下了。`, ...blocks].join("\n\n") };
+  }
+  if (said.includes("图还在吗")) {
+    const messages = prompt.filter((m) => m.role !== "system");
+    const partsOf = (m: (typeof messages)[number]) => (m.role === "user" && Array.isArray(m.content) ? (m.content as { type: string; mediaType?: string; text?: string }[]) : []);
+    const swapped = (part: { type: string; text?: string }) => part.type === "text" && Boolean(part.text?.startsWith("[attached picture key="));
+    const at = messages.findIndex((m) => partsOf(m).some(swapped));
+    if (at < 0) return { text: "没有换成摘要的图。" };
+    const left = partsOf(messages[at]).filter((part) => part.type === "file" && part.mediaType?.startsWith("image/")).length;
+    const marked = at > 0 && cacheMark(messages[at - 1] as Marked) ? "，换掉的前一条有缓存标记" : "";
+    return { text: `换成摘要的 ${partsOf(messages[at]).filter(swapped).length} 张，那条里还有图 ${left} 张${marked}。` };
+  }
   // How many pictures came with her message, and whether Think's line of attachment text is still there.
   if (said.includes("看图")) {
     const asked = [...prompt].reverse().find((m) => m.role === "user");
