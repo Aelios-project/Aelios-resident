@@ -14,6 +14,9 @@
   // Cloudflare Images, to scale the photos she sends down to what the model reads (pictures.ts). Its free
   // allowance is 5,000 pictures a month; when it is not available the photos go as they are.
   "images": { "binding": "IMAGES" },
+  // Which version is running and its release tag: the settings page's one-click update (self-update.ts) finds this
+  // Worker by it, and knows whether a newer release is out.
+  "version_metadata": { "binding": "CF_VERSION" },
   // Optional: an R2 bucket for the voice messages she keeps (语音收藏, kept-voices.ts). Without it they stay in
   // the resident's own storage. Create the bucket first, then uncomment and put its name in:
   // "r2_buckets": [{ "binding": "KEPT_VOICES", "bucket_name": "aelios-kept-voices" }],

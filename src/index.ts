@@ -42,6 +42,7 @@ import { REPORT_MAX_BYTES, THREAD_ID } from "./cloud-tasks";
 import { THREAD_FILE_MAX } from "./task-worker";
 import { TELEGRAM_WEBHOOK_PATH, commandOf, isAllowed, timingSafeEqual, type TelegramUpdate } from "./telegram";
 import { DEFAULT_RESIDENT, RESIDENTS_MAX, residentOfPath, residentPrefix } from "./residents";
+import { runningOf } from "./self-update";
 
 export { ThinkMessengerStateAgent } from "@cloudflare/think/messengers";
 export { Resident } from "./resident";
@@ -264,11 +265,40 @@ async function handleGroup(request: Request, env: Env, url: URL): Promise<Respon
   return new Response("not found", { status: 404 });
 }
 
+/**
+ * Updating the Worker itself from a signed release (self-update.ts), with the web door key only: the token kept for it
+ * can replace the Worker. The same for every resident's page, since it lives in the first resident.
+ *   GET  /web/update          the update card (?fresh=1 checks the newest release again)
+ *   POST /web/update/connect  { token }: keep a Cloudflare token once it finds this Worker
+ *   POST /web/update/start    install the newest release in the background
+ *   POST /web/update/forget   drop the token
+ */
+async function handleUpdate(request: Request, env: Env, url: URL, who: WebCaller): Promise<Response> {
+  if (who.via !== "web") return Response.json({ error: "用网页钥匙进门才能更新" }, { status: 403 });
+  const first = await getAgentByName(env.RESIDENT, AGENT_NAME);
+  const running = runningOf(env);
+  const noStore = { "cache-control": "no-store" };
+  if (request.method === "GET" && url.pathname === "/web/update") {
+    return Response.json(await first.updateInfo(running, url.searchParams.get("fresh") === "1"), { headers: noStore });
+  }
+  if (request.method !== "POST") return new Response("method not allowed", { status: 405 });
+  if (Number(request.headers.get("content-length") ?? 0) > JSON_MAX_BYTES) return Response.json({ error: "发的东西太大了" }, { status: 413 });
+  const body = (await request.json().catch(() => ({}))) as { token?: unknown };
+  let done: { error?: string } = {};
+  if (url.pathname === "/web/update/connect") done = await first.updateConnect(running, String(body.token ?? ""));
+  else if (url.pathname === "/web/update/start") done = await first.updateStart(running);
+  else if (url.pathname === "/web/update/forget") await first.updateForget();
+  else return new Response("not found", { status: 404 });
+  if (done.error) return Response.json({ error: done.error }, { status: 400 });
+  return Response.json(await first.updateInfo(running, false), { headers: noStore });
+}
+
 async function handleWeb(request: Request, env: Env, url: URL, at: At): Promise<Response> {
   const who = await webCaller(env, request, at);
   if (!who) return new Response("unauthorized", { status: 401 });
   if (url.pathname === "/web/residents" || url.pathname === "/web/residents/remove") return handleResidents(request, env, url, who);
   if (url.pathname === "/web/groups" || url.pathname === "/web/group" || url.pathname.startsWith("/web/group/")) return handleGroup(request, env, url);
+  if (url.pathname === "/web/update" || url.pathname.startsWith("/web/update/")) return handleUpdate(request, env, url, who);
   if (url.pathname === "/web/session") {
     // Only the Mini App gets sessions; WEB_KEY is used as it is.
     if (request.method !== "POST") return new Response("method not allowed", { status: 405 });

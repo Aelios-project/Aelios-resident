@@ -103,6 +103,10 @@ Aelios-resident 是一个家，你的每一个 AI 都是住在里面的住户。
 
 以前装的、`TG_BOT_TOKEN` 和 `TG_WEBHOOK_SECRET` 放在 Cloudflare 里的：照样能用，`/tg/setup?secret=<TG_WEBHOOK_SECRET>` 也照样能接。设置页存了 token 的话，用设置页的。
 
+### 一键更新
+
+设置页最下面的「更新」：有新版本时点一下就换上，聊天记录和设置都不动。第一次会让你去 Cloudflare 拿一把钥匙（按钮点过去，点「创建」，复制粘回来）。只装 Aelios 签过名的版本。这个按钮从带它的那一版开始才有，更早装的先按老办法更新一次。
+
 ## 怎么运作
 
 整个住户就是一个 Cloudflare Worker 加一个 Durable Object，基于 Cloudflare 的 [Think](https://developers.cloudflare.com/agents/)。

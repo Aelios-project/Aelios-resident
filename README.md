@@ -105,6 +105,10 @@ You need a Cloudflare account (the free plan is enough) and an [Aelios](https://
 
 Set up before the bot token moved to the settings page, with `TG_BOT_TOKEN` and `TG_WEBHOOK_SECRET` in Cloudflare? That keeps working as it is, and `/tg/setup?secret=<TG_WEBHOOK_SECRET>` still connects it. A token saved on the settings page takes precedence over the one in Cloudflare.
 
+### One-click update
+
+**Update** at the bottom of the settings page installs a newer release with one tap; conversations and settings stay. The first time it asks for a Cloudflare token (its button opens the right page: click Create, copy, paste back). It only installs releases signed by Aelios. The button exists from the version that brings it; a resident installed earlier updates the old way once.
+
 ## How it fits together
 
 The whole resident is one Cloudflare Worker with one Durable Object, built on Cloudflare's [Think](https://developers.cloudflare.com/agents/).
