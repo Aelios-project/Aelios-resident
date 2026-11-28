@@ -23,7 +23,7 @@ import { validateUrlWithDns } from "./validate-url";
 import { isXUnreadable, isXUrl, readXWithGrok, xaiFromEnv, type XaiReader } from "./x";
 
 const MEDIA_UNREAD =
-  "the post's pictures or video were not read: Grok only returned their links. Asking again reads the post again";
+  "Some of the post's pictures or video were not read. Grok returned their links without a description. Asking again reads the post again";
 
 // What the model gets back at most.
 const MAX_CHARS = 12_000;
@@ -41,8 +41,17 @@ const REDIRECTS = new Set([301, 302, 303, 307, 308]);
 const USER_AGENT =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
 
-// fresh: not kept in the cache, so asking again reads the page again (an X post whose pictures were not read).
-export type Page = { url: string; title?: string; content: string; browser?: boolean; grok?: boolean; fresh?: boolean; note?: string };
+export type Page = {
+  url: string;
+  title?: string;
+  content: string;
+  browser?: boolean;
+  grok?: boolean;
+  mediaUnread?: boolean;
+  // A Grok summary is reusable only with the X post read that produced it.
+  readId?: string;
+  note?: string;
+};
 
 /** Pages read in the last hour, by the URL that was asked for. */
 export type PageCache = { get(url: string): Page | null; put(url: string, page: Page): void };
@@ -74,7 +83,7 @@ export function webFetchTool(reader: Reader) {
       "Use it to open a web_search result or a URL she gives you. " +
       "Pass `query` when you only need part of a long page." +
       (reader.xai ? " X (Twitter) posts open too, with their pictures and video described in words." : "") +
-      " It reads text pages only: an image, video or other file link (a .jpg, a pbs.twimg.com picture) cannot be opened." +
+      " It cannot read standalone image or video URLs." +
       (keyed.length ? ` They gave you a key for ${keyed.join(", ")}, so the private pages there open too.` : ""),
     inputSchema: z.object({
       url: z.string().describe("The page's full http(s) URL."),
@@ -87,17 +96,21 @@ export function webFetchTool(reader: Reader) {
       const signal = abortSignal ? AbortSignal.any([abortSignal, timeout]) : timeout;
       try {
         let page = cached(reader, url);
-        if (!page) {
+        // Older Grok reads predate the media check. An X redirect could also have cached a blank page after a failure.
+        const oldXPage = page && reader.xai && ((page.grok && !page.readId) || (!page.content && isXUrl(page.url)));
+        if (!page || oldXPage) {
           page = await readPage(reader, url, signal);
-          if (!page.fresh) remember(reader, url, page);
+          if (!page.mediaUnread) remember(reader, url, page);
         }
         // What the model made of this page for this question is kept too, so asking it again costs nothing.
         const asked = `${url}\n${query?.trim() ?? ""}`;
-        const done = cached(reader, asked);
-        if (done) return render(page, done.content, done.note);
+        const done = page.mediaUnread ? null : cached(reader, asked);
+        if (done && done.readId === page.readId) return render(page, done.content, done.note);
         const shrunk = await compressPage(reader.compressor, page.content, query, signal);
-        if (shrunk.content !== page.content && !shrunk.failed && !signal.aborted && !page.fresh) remember(reader, asked, { url, content: shrunk.content, note: shrunk.note });
-        return render(page, shrunk.content, [page.note, shrunk.note].filter(Boolean).join("; ") || undefined);
+        if (!page.mediaUnread && shrunk.content !== page.content && !shrunk.failed && !signal.aborted) {
+          remember(reader, asked, { url, content: shrunk.content, note: shrunk.note, readId: page.readId });
+        }
+        return render(page, shrunk.content, [page.note, shrunk.note].filter(Boolean).join(". ") || undefined);
       } catch (error) {
         return `Could not read this page: ${error instanceof Error ? error.message : String(error)}`;
       }
@@ -140,19 +153,19 @@ function render(page: Page, content: string, note?: string): string {
 export async function readPage(reader: Pick<Reader, "browser" | "keys" | "xai">, url: string, signal: AbortSignal): Promise<Page> {
   const keys = reader.keys ?? [];
   const hasKey = Boolean(headersFor(keys, url));
-  const grok = Boolean(reader.xai && !hasKey);
-  if (grok && isXUrl(url) && !signal.aborted) return readX(reader.xai as XaiReader, url, url, signal);
+  const xai = hasKey ? undefined : reader.xai;
+  if (xai && isXUrl(url) && !signal.aborted) return readX(xai, url, url, signal);
   let plain: (Page & { thin: boolean }) | null = null;
   let failure = "";
   try {
-    plain = await plainFetch(url, signal, keys, grok);
+    plain = await plainFetch(url, signal, keys, Boolean(xai));
     if (!plain.thin && (!isXUrl(plain.url) || !isXUnreadable(plain.url, plain.content))) return stripThin(plain);
   } catch (error) {
     if (error instanceof Final || signal.aborted) throw error;
     failure = error instanceof Error ? error.message : String(error);
   }
   // A short link that led to X: Grok reads it, and its error is the answer (the browser would only ask Grok again).
-  if (grok && plain && isXUrl(plain.url) && !signal.aborted) return readX(reader.xai as XaiReader, url, plain.url, signal);
+  if (xai && plain && isXUrl(plain.url) && !signal.aborted) return readX(xai, url, plain.url, signal);
   // The browser would open a keyed page without its key, and might be sent its sign-in page instead.
   if (!reader.browser || hasKey) {
     if (plain) return stripThin(plain);
@@ -166,7 +179,7 @@ export async function readPage(reader: Pick<Reader, "browser" | "keys" | "xai">,
     if (plain) return stripThin(plain);
     throw new Error(`${failure}, and the browser could not open it either`);
   }
-  if (grok && isXUrl(rendered.url) && !signal.aborted) return readX(reader.xai as XaiReader, url, rendered.url, signal);
+  if (xai && isXUrl(rendered.url) && !signal.aborted) return readX(xai, url, rendered.url, signal);
   const { markdown, title } = htmlToMarkdown(rendered.html, rendered.url);
   const name = title || rendered.title;
   return { url: rendered.url, ...(name ? { title: name } : {}), content: markdown, browser: true };
@@ -176,7 +189,12 @@ export async function readPage(reader: Pick<Reader, "browser" | "keys" | "xai">,
 async function readX(xai: XaiReader, asked: string, post: string, signal: AbortSignal): Promise<Page> {
   try {
     const { content, mediaUnread } = await readXWithGrok(xai, post, signal);
-    return { url: post, content, grok: true, ...(mediaUnread ? { fresh: true, note: MEDIA_UNREAD } : {}) };
+    return {
+      url: post,
+      content,
+      grok: true,
+      ...(mediaUnread ? { mediaUnread, note: MEDIA_UNREAD } : { readId: crypto.randomUUID() })
+    };
   } catch (error) {
     if (signal.aborted) throw error;
     const reason = error instanceof Error ? error.message : String(error);
@@ -252,7 +270,7 @@ async function plainFetch(url: string, signal: AbortSignal, keys: readonly SiteK
   }
   if (type && !type.includes("html") && !type.includes("xml")) {
     await response.body?.cancel();
-    throw new Final(`it is ${type.split(";")[0]}, not a text page; web_fetch reads text pages only (an X post's pictures come described when the post itself is read)`);
+    throw new Final(`it is ${type.split(";")[0]}, not a text page. web_fetch only returns text`);
   }
   const { markdown, title, textLength } = htmlToMarkdown(await readText(response, type), current);
   return { url: current, ...(title ? { title } : {}), content: markdown, thin: textLength < THIN_CHARS };

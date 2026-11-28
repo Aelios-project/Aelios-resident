@@ -147,14 +147,15 @@ function extractCitedUrls(body: ResponsesBody | null): string[] {
 // Where X keeps a post's pictures and videos. A link to one of these, alone on its line, means Grok handed the
 // media back instead of looking at it.
 const X_MEDIA_HOST = /^(?:pbs|video|ton)\.twimg\.com$/i;
-const MEDIA_EXT = /\.(?:jpe?g|png|gif|webp|mp4|m3u8|mov)$/i;
+const X_MEDIA_PATH = /\/status(?:es)?\/\d+\/(?:photo|video)\/\d+\/?$/i;
 const MEDIA_LABEL = /\b(?:images?|photos?|pictures?|videos?|media|gif|thumbnails?|attachments?|links?|url)\b|图片?|照片|视频|附件|链接/gi;
+const LINK_ACTION = /\b(?:click|tap|watch|view|open|play|download|see|here|to|original|full[ -]size|on (?:x|twitter))\b|请?(?:点击|点此|点这里|查看|观看|播放|打开|下载)|原图|原视频|此处/gi;
 const URL_IN_TEXT = /https?:\/\/[^\s<>()\]]+/gi;
 
 function isMediaUrl(raw: string): boolean {
   try {
     const parsed = new URL(raw);
-    return X_MEDIA_HOST.test(parsed.hostname) || MEDIA_EXT.test(parsed.pathname);
+    return X_MEDIA_HOST.test(parsed.hostname) || (X_HOSTS.has(parsed.hostname.toLowerCase()) && X_MEDIA_PATH.test(parsed.pathname));
   } catch {
     return false;
   }
@@ -167,6 +168,7 @@ export function hasBareMediaLink(text: string): boolean {
     if (!urls.some(isMediaUrl)) continue;
     const words = line
       .replace(URL_IN_TEXT, "")
+      .replace(LINK_ACTION, "")
       .replace(MEDIA_LABEL, "")
       .replace(/[\s\d#*_>\-–—:：.,，。;；!！?？()[\]（）【】{}|`'"“”‘’]+/g, "");
     if (!words) return true;
