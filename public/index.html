@@ -1077,6 +1077,29 @@ document.addEventListener('alpine:init', function () {
             <span class="val" x-show="home.can === 'ios'">分享 →「添加到主屏幕」</span>
             <button class="icon-btn sm" type="button" x-show="home.can === 'prompt'" @click="addToHome()" title="放到主屏幕" aria-label="放到主屏幕"><i class="i i-add-home" aria-hidden="true"></i></button>
           </div>
+          <button class="li" type="button" x-show="!miniApp" @click="toggleUpdate()" :aria-expanded="update.open">
+            <span class="name">更新</span>
+            <span class="val" :class="updateNeeds() && 'needs'" x-text="updateSummary()"></span>
+            <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>
+          </button>
+        </div>
+        <!-- one-click update from the signed releases (src/self-update.ts) -->
+        <div class="card section" x-show="!miniApp && update.open" aria-live="polite">
+          <p class="status-line" x-text="updateLine()"></p>
+          <template x-if="update.info && !update.info.connected">
+            <div class="section">
+              <p class="hint">第一次要一把 Cloudflare 钥匙：点下面的按钮，选你的账号，一路点「继续」和「创建」，复制那串字粘回来。</p>
+              <a class="btn small" :href="update.info.tokenPage" target="_blank" rel="noopener noreferrer">去 Cloudflare 拿钥匙</a>
+              <div class="inline">
+                <input x-model="update.token" type="password" placeholder="粘贴钥匙" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Cloudflare 钥匙">
+                <button class="icon-btn sm primary" type="button" x-show="update.token.trim()" :disabled="Boolean(update.busy)" @click="connectUpdate()" title="保存" aria-label="保存"><i class="i i-check" aria-hidden="true"></i></button>
+              </div>
+            </div>
+          </template>
+          <button class="btn" type="button" x-show="update.info && update.info.canUpdate" :disabled="Boolean(update.busy)" @click="startUpdate()" x-text="'更新到 ' + (update.info && update.info.latest)"></button>
+          <button class="btn small" type="button" x-show="update.info && update.info.state === 'done' && update.info.goal && update.info.goal !== update.info.current" @click="location.reload()">刷新页面</button>
+          <p class="error" role="alert" x-show="update.error" x-text="update.error"></p>
+          <button class="more" type="button" x-show="update.info && update.info.connected && update.info.state !== 'running'" :disabled="Boolean(update.busy)" @click="forgetUpdate()">换一把钥匙</button>
         </div>
         <p class="hint">这里存的优先；空着的用 Cloudflare 里同名的变量，再没有就用默认。key 和 bot token 只能填不能看。</p>
         <button class="icon-btn sm danger" type="button" @click="logout()" title="锁上网页门" aria-label="锁上网页门"><i class="i i-lock" aria-hidden="true"></i></button>

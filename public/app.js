@@ -433,6 +433,7 @@ function resident() {
     stepOpen: {},
     letter: { canRetry: false, write: null, delivery: { pending: 0, failed: 0, blocked: 0, latest: null } },
     letterBusy: '',
+    update: { open: false, info: null, token: '', busy: '', error: '' },
     letterError: '',
     mcp: { servers: [] },
     mcpDraft: { name: '', url: '', key: '' },
@@ -3027,6 +3028,7 @@ function resident() {
       this.stickerSkipped = [];
       this.view = 'config';
       this.loadMcp().catch(function () {});
+      if (!this.miniApp && !section) this.loadUpdate(false);
       this.loadSites().catch(function () {});
       this.loadStickers().catch(function () {});
       this.loadTasks().catch(function () {});
@@ -3322,6 +3324,84 @@ function resident() {
         this.letterError = '重试同步失败：' + error.message;
       } finally {
         this.letterBusy = '';
+      }
+    },
+
+    // ---- one-click update from the signed releases (src/self-update.ts) ----
+    async loadUpdate(fresh) {
+      try {
+        this.update.info = await this.api('/web/update' + (fresh ? '?fresh=1' : ''));
+        this.update.error = '';
+      } catch (error) {
+        if (!error.moved) this.update.error = error.message;
+      }
+      // While it runs, look again every few seconds.
+      clearTimeout(this.updateTimer);
+      if (this.update.open && this.update.info && this.update.info.state === 'running') {
+        this.updateTimer = setTimeout(() => this.loadUpdate(false), 3000);
+      }
+    },
+    toggleUpdate() {
+      this.update.open = !this.update.open;
+      if (this.update.open) this.loadUpdate(true);
+    },
+    updateSummary() {
+      var info = this.update.info;
+      if (!info) return '';
+      if (info.state === 'running') return '正在更新';
+      if (info.newer) return info.latest + ' 可更新';
+      return info.current || '';
+    },
+    updateNeeds() {
+      return Boolean(this.update.info && (this.update.info.newer || this.update.info.state === 'failed'));
+    },
+    updateLine() {
+      var info = this.update.info;
+      if (!info) return this.update.error ? '' : '看看有没有新版本…';
+      if (info.state === 'running') return '正在更新：' + (info.step || '') + '…';
+      if (info.state === 'failed') return '没更新成：' + info.error;
+      if (info.state === 'done' && info.goal && info.goal !== info.current) return '已经换成 ' + info.goal + '，刷新页面就是新版。';
+      var now = info.current ? '现在是 ' + info.current : '现在的版本不是一键更新装的';
+      if (info.checkError) return now + '。' + info.checkError;
+      if (info.newer) return now + '，有新版本 ' + info.latest + '。';
+      return now + '，已经是最新的。';
+    },
+    async connectUpdate() {
+      if (this.update.busy) return;
+      this.update.busy = 'connect';
+      this.update.error = '';
+      try {
+        this.update.info = await this.api('/web/update/connect', { method: 'POST', body: { token: this.update.token.trim() } });
+        this.update.token = '';
+        this.notify('钥匙放好了');
+      } catch (error) {
+        this.update.error = error.message;
+      } finally {
+        this.update.busy = '';
+      }
+    },
+    async startUpdate() {
+      if (this.update.busy) return;
+      this.update.busy = 'start';
+      this.update.error = '';
+      try {
+        this.update.info = await this.api('/web/update/start', { method: 'POST', body: {} });
+        this.loadUpdate(false);
+      } catch (error) {
+        this.update.error = error.message;
+      } finally {
+        this.update.busy = '';
+      }
+    },
+    async forgetUpdate() {
+      if (this.update.busy || !confirm('拿掉存着的 Cloudflare 钥匙？以后更新要重新放一把。')) return;
+      this.update.busy = 'forget';
+      try {
+        this.update.info = await this.api('/web/update/forget', { method: 'POST', body: {} });
+      } catch (error) {
+        this.update.error = error.message;
+      } finally {
+        this.update.busy = '';
       }
     },
 

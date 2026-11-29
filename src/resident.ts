@@ -259,6 +259,7 @@ import { MadeFiles, fileTools, type FileHost, type MadeFile } from "./made-files
 import { PERSONA_MAX_CHARS, personaTools } from "./persona-edit";
 import { USAGE_KEEP_DAYS, UsageStore, creditsEntry, entryOf, usageLabel, usageSpans, type StepLike, type UsageLabel, type UsageRow, type UsageTotals } from "./usage";
 import { learnFromSearch, searched, type Searched } from "./web/learn";
+import { type Running, type Source, type UpdateView, updateConnect, updateForget, updateStart, updateView } from "./self-update";
 import { validateUrlWithDns } from "./web/validate-url";
 import {
   MAX_MCP_SERVERS,
@@ -5737,6 +5738,33 @@ export class Resident extends Think<Env> {
   telegramGate(given: string): boolean {
     const secret = this.cfg.TG_WEBHOOK_SECRET?.trim();
     return Boolean(this.telegramConfig().token && secret && timingSafeEqual(given, secret));
+  }
+
+  // ---- updating itself from the signed releases (self-update.ts); only the first resident keeps this ----
+
+  /** Where releases come from: git.dan9.si, or RESIDENT_UPSTREAM_URL for a copy published elsewhere (still signed by RELEASE_KEYS). */
+  private releaseSource(): Source {
+    return { upstream: this.env.RESIDENT_UPSTREAM_URL?.trim() || undefined };
+  }
+
+  /** The update card on the settings page: this version, the newest release, and how the last update went. */
+  updateInfo(running: Running, fresh: boolean): Promise<UpdateView> {
+    return updateView(this.ctx.storage, running, fresh, this.releaseSource());
+  }
+
+  /** Keep the Cloudflare token the update uses, once it is shown to find this very Worker. */
+  updateConnect(running: Running, token: string) {
+    return updateConnect(this.ctx.storage, running, token);
+  }
+
+  /** Drop the kept token and what the last update did. */
+  updateForget(): Promise<void> {
+    return updateForget(this.ctx.storage);
+  }
+
+  /** Start installing the newest release; the page follows it with updateInfo. */
+  updateStart(running: Running) {
+    return updateStart(this.ctx.storage, running, (work) => this.ctx.waitUntil(work), this.releaseSource());
   }
 
   /** The bot token in effect, for the Worker to check what the Mini App signed with it; "" when there is none. */

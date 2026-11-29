@@ -3,6 +3,7 @@
 interface __BaseEnv_Env {
 	BROWSER: BrowserRun;
 	AI: Ai;
+	CF_VERSION: WorkerVersionMetadata;
 	RESIDENT: DurableObjectNamespace<import("./src/index").Resident>;
 	BOXES: DurableObjectNamespace<import("./src/index").BoxHub>;
 }
