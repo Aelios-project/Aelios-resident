@@ -93,7 +93,8 @@ SQLite 表由下列模块拥有。`default` 对象保管住户目录、群聊和
 
 ### 待确认
 
-目前以现有产品与部署契约为基线。未来若出现需要废弃渠道、改变外部协议或迁移持久数据的提案，在此记录具体调用方、迁移方案和回滚方式，再由产品决策。
+- **远端 CI 接入。** 本地回归入口 `test/all.sh` 已执行类型、架构和行为检查。下游 GitHub fork 使用默认 `GITHUB_TOKEN` 同步上游，`.github/workflows/` 的变更需要额外配置具有 `workflows` 权限的 `AELIOS_SYNC_TOKEN`。启用远端 PR 检查前，先确认 Forgejo runner 和 `.forgejo/workflows/` 的适用方式。参见 `.github/workflows/sync-from-dan9.yml`。
+- **产品和数据迁移。** 若后续需要废弃渠道、修改外部协议或迁移持久数据，先确认现有调用方、迁移方案和回滚方式。
 
 ## 进度
 
@@ -113,3 +114,27 @@ SQLite 表由下列模块拥有。`default` 对象保管住户目录、群聊和
 | 4.1 | Worker 入口减到 97 行。网页认证与传输辅助、管理 API、消息渠道和任务回报各自有入口，复用既有请求大小规则。 | 类型、架构与全量离线回归 |
 | 4.2 | 页面入口减到 579 行，交互按职责分开。设置视图由静态脚本同步挂载，HTML 减到 1,186 行。测试按页面声明的脚本顺序加载，并验证属性不冲突、人设 getter 会更新。 | 类型、架构、7 个网页套件与全量离线回归 |
 | 4.3 | 按 Worker 阶段和浏览器场景拆测试。入口分别为 95 行和 22 行。新增仓库文件行数和静态脚本加载门禁，本地脚本可在没有 GNU timeout 的 macOS 上运行。 | 类型、架构、224 个 Worker 测试步骤逐项对比、网页套件输出逐字对比、全量离线回归 |
+
+## 交付基线
+
+| 指标 | 基线 `5284594` | 重构 `b4c3466` |
+| --- | ---: | ---: |
+| `src/resident.ts` 行数 | 6,490 | 1,447 |
+| `Resident` 的直接相对导入 | 81 | 54 |
+| `Resident` 普通方法数 | 378 | 214 |
+| `src/index.ts` 行数 | 804 | 97 |
+| `public/app.js` 行数 | 3,744 | 579 |
+| `public/index.html` 行数 | 1,705 | 1,186 |
+| `test/run.mjs` 行数 | 4,035 | 95 |
+| `test/web-ui.mjs` 行数 | 2,274 | 22 |
+| TypeScript 源码依赖环（含类型引用） | 1 | 0 |
+| 运行时依赖环 | 1 | 0 |
+| 仍从 `Resident` 源码读取方法的测试文件 | 9 | 6 |
+
+- 共核对 353 个受版本控制的自有文本文件，最长 1,447 行，其中 321 个在 500 行以内。两份 npm 生成的锁文件、两份第三方供应文件和三份二进制资源单独计数。
+- `npm run typecheck`、`npm run arch:check`、8 项架构规则测试与差异空白检查通过。离线 Node 套件 75 组通过，另外 5 组使用本地回环地址的套件通过。7 组网页测试验证静态资源加载、属性组合、网页会话和通知等行为。重构前后的浏览器场景输出一致，224 个 Worker 测试步骤均保留。
+- 第一批本地 Worker 集成通过 9 个阶段、156 个步骤。覆盖 `main`、`stickers`、`voice`、`voice-design`、`tasks`、`web`、`residents`、`group` 和 `wecom`。
+- 第二批本地 Worker 集成通过 10 个阶段。覆盖 `alarms`、`mcp-1`、`mcp-2`、`history-worker`、`chat-stop-worker`、`chat-permissions-worker`、`native-push-worker`、`proactive-call-worker`、`native-tasks-1` 和 `native-tasks-2`。MCP 与子线程均在相同存储上重启后运行第二阶段。
+- 独立复审覆盖后端能力提取、路由、网页和测试重组。静态核对保留 12 个调度回调的参数类型、13 个原由 `Resident` 定义的建表语句、77 个命名网页路由分支及默认分支、11 个记录来源的调用点和 4 个 Durable Object 导出。复审未发现新增的行为或持久化回归。
+
+本地集成使用假 Telegram、WeCom、Aelios 和脚本模型。网页模块以生产脚本和模拟浏览器环境执行。线上部署、真实外部服务及远端 CI 仍未执行。
