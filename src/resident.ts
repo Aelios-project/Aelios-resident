@@ -121,12 +121,8 @@ import {
   chatAction,
   chatIdOf,
   deleteWebhook,
-  downloadFile,
   getMe,
-  getStickerSet,
-  mediaKindOf,
   sendBubbles,
-  sendMedia,
   sendDocument,
   sendVoice,
   setMenu,
@@ -136,11 +132,10 @@ import {
   useBubbles,
   webhookInfo,
   type BubbleAdapter,
-  type MediaKind,
   type TelegramConfig,
   type VoiceOut
 } from "./telegram";
-import { StickerStore, type PackView, type RemoteSticker, type Sql } from "./sticker-store";
+import type { Sql } from "./sticker-store";
 import {
   WecomAdapter,
   WecomApi,
@@ -148,7 +143,6 @@ import {
   userOf,
   wecomConfig,
   wecomGap,
-  wecomProblem,
   wecomVerify,
   type Abilities
 } from "./wecom";
@@ -191,27 +185,8 @@ import type { Step } from "./thread-steps";
 import { TOKEN_PAGE, dispatchHands, fingerprint, setUpHands, WORKFLOW, type HandsRepo } from "./hands-repo";
 import { fromOpenAI, toOpenAI } from "./openai-chat";
 import { SENT_STICKER, stickerMarks, withoutStickerMarks } from "./sticker-marks";
-import {
-  DEFAULT_WECOM_STICKER_BACKGROUND,
-  MAKE_STICKER_DESCRIPTION,
-  MAX_STICKERS_PER_PACK,
-  MAX_WEB_BYTES,
-  MAX_ZIP_BYTES,
-  drawSticker,
-  emojiOf,
-  isEmojiPackLink,
-  readPack,
-  slug,
-  stickerRules,
-  hexColour,
-  sniff,
-  stillSticker,
-  telegramSetName,
-  unzip,
-  type Drawing,
-  type StickerFile
-} from "./stickers";
-import type { Rgb } from "./gif";
+import { sniff, type StickerFile } from "./stickers";
+import { StickerService, stickerInputMark, type StickerDisplay } from "./resident/stickers-service";
 import {
   SPEAK_MAX_CHARS,
   joinMp3,
@@ -264,7 +239,6 @@ import { PERSONA_MAX_CHARS, personaTools } from "./persona-edit";
 import { USAGE_KEEP_DAYS, UsageStore, creditsEntry, entryOf, usageLabel, usageSpans, type StepLike, type UsageLabel, type UsageRow, type UsageTotals } from "./usage";
 import { learnFromSearch, searched, type Searched } from "./web/learn";
 import { type Running, type Source, type UpdateView, updateConnect, updateForget, updateStart, updateView } from "./self-update";
-import { validateUrlWithDns } from "./web/validate-url";
 import {
   MAX_MCP_SERVERS,
   MCP_CALLBACK_PATH,
@@ -364,7 +338,7 @@ export type WebLine = {
   via: "telegram" | "wecom" | "web" | "checkin" | "task" | "group" | null;
   activity?: Activity[];
   /** Stickers sent in this reply, shown after its words; or the one she sent from the web page. */
-  stickers?: { url: string; video: boolean }[];
+  stickers?: StickerDisplay[];
   /** How many pictures her message has, each read from /web/picture by its place. */
   pictures?: number;
   /** Files she attached: names and sizes. */
@@ -520,7 +494,6 @@ const STAMP_PREFIX = /^\[\d\d-\d\d [^\]]*\]\s*/;
 // What Telegram gets for a reply with no words. A sticker can be the whole reply, and then this is not sent.
 const EMPTY_REPLY = "（我好像没说出话来，再发一次？）";
 // send_sticker: how replies sent a sticker before the marks (sticker-marks.ts); older replies still show theirs.
-const STICKER_TOOLS = new Set(["send_sticker", "make_sticker"]);
 // What Think leaves of a picture once it has aged out of the conversation (its media eviction).
 const EVICTED_PICTURE = /\[evicted image\/[^\]]*\]/g;
 
@@ -712,6 +685,7 @@ export class Resident extends Think<Env> {
 
   private clearTurn(id: string): void {
     this.sql`DELETE FROM res_turn_flags WHERE request_id = ${id}`;
+    this.#stickerService?.clearTurn(id);
   }
 
   override afterToolCall(ctx: ToolCallResultContext): void {
@@ -1040,9 +1014,9 @@ export class Resident extends Think<Env> {
   private bubbles(adapter: BubbleAdapter): void {
     useBubbles(adapter, {
       // A reply that is only a sticker: the sticker is the reply, not "I said nothing".
-      keepLast: (thread, text) => !(text.trim() === EMPTY_REPLY && this.#outbox.get(`chat:${thread}`)?.length),
-      after: (thread) => this.flushStickers(`chat:${thread}`, thread),
-      sticker: (thread, handle) => this.markedSticker(thread, handle),
+      keepLast: (thread, text) => !(text.trim() === EMPTY_REPLY && this.stickerService().hasPendingChat(thread)),
+      after: (thread) => this.stickerService().flushChat(thread),
+      sticker: (thread, handle) => this.stickerService().markedSticker(thread, handle),
       nothing: EMPTY_REPLY,
       voice: (thread) => this.voiceReply(thread),
       // send_voice said it all and the model wrote nothing more: no "I said nothing" line after it.
@@ -1282,7 +1256,7 @@ export class Resident extends Think<Env> {
     Object.assign(
       tools,
       openFileTools(() => this.media()),
-      this.stickerTools(),
+      this.stickerService().tools(),
       this.voiceTools(),
       this.proactiveCallTools(),
       this.taskTools(),
@@ -2378,236 +2352,31 @@ export class Resident extends Think<Env> {
     return "error" in started ? started : this.webThread(root);
   }
 
-  // ---- stickers ----
+  // The messenger thread each running turn answers, also used for file delivery.
+  #turnThread = new Map<string, string>();
+  #stickerService?: StickerService;
 
-  #stickerStore: StickerStore | null = null;
-
-  private stickers(): StickerStore {
-    this.#stickerStore ??= new StickerStore(this.sqlShownOnWeb(() => this.webHistoryChanged()));
-    return this.#stickerStore;
-  }
-
-  private stickersOn(): boolean {
-    return this.cfg.STICKERS?.trim().toLowerCase() !== "off";
+  private stickerService(): StickerService {
+    return this.#stickerService ??= new StickerService({
+      sql: this.sqlShownOnWeb(() => this.webHistoryChanged()),
+      residentId: this.residentId,
+      cfg: () => this.cfg,
+      telegramConfig: () => this.telegramConfig(),
+      wecomApi: () => this.wecomApi(),
+      cacheWindow: () => this.cacheWindow(),
+      activeTurn: () => this.activeTurn,
+      isLetterTurn: () => Boolean(this.#letterPromptId),
+      herThread: () => this.herThread(),
+      turnThread: (id) => this.#turnThread.get(id),
+      latestTurnForThread: (threadId) => [...this.#turnThread].findLast(([, thread]) => thread === threadId)?.[0]
+    });
   }
 
   private telegramConfig(): TelegramConfig {
     return { token: this.cfg.TG_BOT_TOKEN?.trim() ?? "", apiBase: this.env.TG_API_BASE };
   }
 
-  // Stickers waiting to go out after a reply's words: "chat:<thread>" for a Telegram or WeCom turn, "req:<id>" for a
-  // check-in.
-  #outbox = new Map<string, string[]>();
-  // The chat thread each running turn answers, and the turns that have sent their one sticker.
-  #turnThread = new Map<string, string>();
-  #stickerSent = new Set<string>();
-  // Pictures of Telegram-pack stickers being fetched now, and when one last could not be.
-  #stickerFetches = new Map<string, Promise<StickerFile | null>>();
-  #stickerFailed = new Map<string, number>();
-
-  /** make_sticker, unless STICKERS is off. It sends the others with a mark in its reply (stickerList). */
-  private stickerTools(): ToolSet {
-    if (!this.stickersOn()) return {};
-    return {
-      make_sticker: tool({
-        description: MAKE_STICKER_DESCRIPTION,
-        inputSchema: z.object({
-          name: z.string().describe("Short, like heart or sleepy."),
-          emoji: z.string().describe("One emoji for it."),
-          when: z.string().describe("When to send it, in one line, for your later self."),
-          palette: z.record(z.string(), z.string()),
-          frames: z.array(z.array(z.string())),
-          ms: z.union([z.number(), z.array(z.number())]).optional(),
-          outline: z.boolean().optional(),
-          send: z.boolean().optional()
-        }),
-        execute: async (input) => this.makeSticker(input)
-      })
-    };
-  }
-
-  /**
-   * Every sticker of the packs that are on and how to send one, for the system prompt; "" when there are none or
-   * STICKERS is off. Held for the cache window: one it draws joins the list in the next window (sticker-store.ts).
-   */
-  private stickerList(): string {
-    const lines = this.stickersOn() ? this.stickers().menu(this.cacheWindow()) : [];
-    return lines.length ? stickerRules(lines) : "";
-  }
-
-  /** Why no sticker can go out in this turn; null when one can. */
-  private async stickerRefusal(): Promise<string | null> {
-    const id = this.activeTurn?.requestId;
-    if (!id || this.#letterPromptId) return "Not sent: no stickers here.";
-    if (this.#stickerSent.has(id)) return "Not sent: one sticker per reply, and this reply already has one.";
-    // WeCom shows a GIF as its first frame only, so stickers are off there unless turned on.
-    const trigger = this.activeTurn?.trigger;
-    const thread = this.#turnThread.get(id) ?? (trigger === "scheduled" || trigger === "submission" ? await this.herThread() : null);
-    if (thread && userOf(thread) && !this.wecomStickersOn()) return "Not sent: stickers do not show in this chat. Say it in words.";
-    return null;
-  }
-
-  /** Stickers on WeCom, where they arrive as still pictures: off unless WECOM_STICKERS is on. */
-  private wecomStickersOn(): boolean {
-    return this.cfg.WECOM_STICKERS?.trim().toLowerCase() === "on";
-  }
-
-  /** A sticker goes out after this turn's words: in her chat, or with a check-in. On the web page it shows by itself. */
-  private queueSticker(key: string): void {
-    const id = this.activeTurn?.requestId;
-    if (!id) return;
-    this.#stickerSent.add(id);
-    const thread = this.#turnThread.get(id);
-    const trigger = this.activeTurn?.trigger;
-    const box = thread ? `chat:${thread}` : trigger === "scheduled" || trigger === "submission" ? `req:${id}` : null;
-    if (box) this.#outbox.set(box, [...(this.#outbox.get(box) ?? []), key]);
-  }
-
-  private async makeSticker(input: Drawing & { name: string; emoji: string; when: string; send?: boolean }): Promise<Record<string, unknown>> {
-    const send = input.send !== false;
-    const refused = this.#letterPromptId ? "Not now." : send ? await this.stickerRefusal() : null;
-    if (refused) return { error: refused };
-    const drawn = drawSticker(input);
-    if ("error" in drawn) return { error: drawn.error };
-    const name = slug(String(input.name ?? "")) || `s${Date.now().toString(36)}`;
-    const saved = this.stickers().saveOwn({ name, emoji: emojiOf(input.emoji), when: String(input.when ?? "").trim().slice(0, 160), ...drawn });
-    if ("error" in saved) return saved;
-    const note = this.listedLater(saved.handle);
-    if (!send) return { saved: saved.handle, ...note };
-    const row = this.stickers().find(saved.handle, false);
-    if (row) this.queueSticker(row.key);
-    return { saved: saved.handle, sent: saved.handle, ...note };
-  }
-
-  /** What to tell the model about a sticker it drew that its list does not show yet. */
-  private listedLater(handle: string): { note?: string } {
-    const lines = this.stickers().menu(this.cacheWindow());
-    if (lines.some((line) => line === handle || line.startsWith(`${handle} `))) return {};
-    return { note: `Your sticker list shows it from a later conversation; [sticker: ${handle}] sends it already.` };
-  }
-
-  /** The stickers waiting in one box, to her chat (a Telegram or WeCom thread). Returns the last one posted. */
-  private async flushStickers(box: string, threadId: string | null): Promise<{ id: string; threadId: string } | null> {
-    const keys = this.#outbox.get(box) ?? [];
-    this.#outbox.delete(box);
-    let last: { id: string; threadId: string } | null = null;
-    for (const key of keys) if (threadId) last = (await this.stickerTo(threadId, key)) ?? last;
-    return last;
-  }
-
-  /**
-   * The sticker a mark in its reply named (sticker-marks.ts), to her chat now; null when it is not one it has, could
-   * not go, or this reply already has its one (make_sticker's). It counts as the reply's one, so make_sticker after
-   * it in the same reply sends nothing.
-   */
-  private async markedSticker(threadId: string, handle: string): Promise<{ id: string; threadId: string } | null> {
-    const turn = [...this.#turnThread].findLast(([, thread]) => thread === threadId)?.[0];
-    const taken = Boolean(this.#outbox.get(`chat:${threadId}`)?.length) || Boolean(turn && this.#stickerSent.has(turn));
-    const row = this.stickersOn() && !taken ? this.stickers().find(handle) : null;
-    if (!row) return null;
-    if (turn) this.#stickerSent.add(turn);
-    return this.stickerTo(threadId, row.key);
-  }
-
-  /** One sticker to her chat; null when it could not go out (or stickers are off on WeCom). */
-  private async stickerTo(threadId: string, key: string): Promise<{ id: string; threadId: string } | null> {
-    const chatId = chatIdOf(threadId);
-    const user = userOf(threadId);
-    if (chatId) {
-      const messageId = await this.deliverSticker(chatId, key);
-      return messageId == null ? null : { id: `${chatId}:${messageId}`, threadId };
-    }
-    if (!user || !this.wecomStickersOn()) return null;
-    const messageId = await this.deliverWecomSticker(user, key);
-    return messageId == null ? null : { id: messageId, threadId };
-  }
-
-  /**
-   * One sticker to WeCom, as a still picture (stillSticker): a GIF as a PNG of its fullest frame, a PNG or JPEG as
-   * it is, a WebP or WebM (a Telegram sticker) first made a PNG by the relay, when it was installed with --media.
-   * WeCom turns a see-through background black, so that is filled with WECOM_STICKER_BACKGROUND. Null when it could
-   * not go out.
-   */
-  private async deliverWecomSticker(user: string, key: string): Promise<string | null> {
-    const file = await this.stickerFile(key);
-    if (!file) return null;
-    const api = this.wecomApi();
-    const background = this.wecomStickerBackground();
-    try {
-      let picture = await stillSticker(file, background);
-      if (!picture && (file.type === "video/webm" || file.type === "image/webp")) {
-        if (!(await api.abilities())?.png) {
-          console.log("wecom: sticker not sent: the relay does not convert it", { type: file.type });
-          return null;
-        }
-        const converted = { bytes: await api.convert("png", file.bytes), type: "image/png" };
-        picture = (await stillSticker(converted, background)) ?? converted;
-      }
-      if (!picture) return null;
-      const ext = ({ "image/gif": "gif", "image/png": "png", "image/jpeg": "jpg" } as Record<string, string>)[picture.type];
-      if (!ext) return null;
-      return await api.sendFile(user, "image", { bytes: picture.bytes, type: picture.type, name: `sticker.${ext}` });
-    } catch (error) {
-      console.error("wecom: sticker not sent", { error: wecomProblem(error) });
-      return null;
-    }
-  }
-
-  /** What a see-through sticker background becomes on WeCom: WeChat's light chat grey unless set; "none" leaves it. */
-  private wecomStickerBackground(): Rgb | null {
-    const text = this.cfg.WECOM_STICKER_BACKGROUND?.trim() || DEFAULT_WECOM_STICKER_BACKGROUND;
-    return hexColour(text);
-  }
-
-  /**
-   * One sticker to her chat: by the file id Telegram keeps it under, else uploaded (and that id kept). A file id
-   * that stopped working is dropped and the file uploaded again; a file Telegram will not take as a sticker goes
-   * as its web picture (a GIF as an animation, a WebP or any other still picture as a photo).
-   */
-  private async deliverSticker(chatId: string, key: string): Promise<number | null> {
-    const store = this.stickers();
-    const media = store.telegramMedia(key);
-    if (!media || !this.cfg.TG_BOT_TOKEN?.trim()) return null;
-    const config = this.telegramConfig();
-    let used: { kind: MediaKind; fileId?: string; file?: StickerFile; emoji?: string } = media;
-    let sent = await sendMedia(config, chatId, used);
-    if ("error" in sent && media.fileId && !store.remoteOnly(key)) {
-      store.saveTelegramFile(key, null, null);
-      const fresh = store.telegramMedia(key);
-      if (fresh) sent = await sendMedia(config, chatId, (used = fresh));
-    }
-    if ("error" in sent && used.file) {
-      const web = store.webFile(key);
-      const kind: MediaKind | null = web && "bytes" in web ? (web.type === "image/webp" ? "photo" : mediaKindOf(web.type)) : null;
-      if (web && "bytes" in web && kind && (kind !== used.kind || web.type !== used.file.type)) sent = await sendMedia(config, chatId, (used = { kind, file: web }));
-    }
-    if ("error" in sent) {
-      console.error("tg: sticker not sent", { error: sent.error });
-      return null;
-    }
-    // Kept under the kind it went as, so the next time sends it the same way.
-    if (sent.fileId && !used.fileId) store.saveTelegramFile(key, sent.fileId, used.kind);
-    return sent.messageId;
-  }
-
-  /**
-   * The stickers a reply sent, as the web page shows them: the one make_sticker sent (or send_sticker, before the
-   * marks; kept from a pack turned off since), else the first a mark in its words named that can go now, as on
-   * Telegram.
-   */
-  private sentStickers(parts: readonly { type: string; text?: string; toolName?: string; input?: unknown; output?: unknown }[]): WebLine["stickers"] {
-    const sent = parts.flatMap((part) => {
-      const name = part.toolName ?? (part.type.startsWith("tool-") ? part.type.slice(5) : "");
-      const handle = (part.output as { sent?: unknown } | undefined)?.sent;
-      return STICKER_TOOLS.has(name) && typeof handle === "string" ? [handle] : [];
-    });
-    const marked = parts.flatMap((part) => (part.type === "text" ? stickerMarks(part.text ?? "").stickers : []));
-    const rows = sent.length
-      ? sent.flatMap((handle) => this.stickers().find(handle, false) ?? [])
-      : this.stickersOn() ? marked.flatMap((handle) => this.stickers().find(handle) ?? []) : [];
-    const shown = (sent.length ? rows : rows.slice(0, 1)).map((row) => ({ url: `${residentPrefix(this.residentId)}/stickers/${row.key}`, video: row.web_type === "video/webm" }));
-    return shown.length ? shown : undefined;
-  }
+  private stickerList(): string { return this.stickerService().promptList(); }
 
   /**
    * The tools of the MCP servers set up, as mcp_<server>_<tool>. A server still reconnecting keeps the tools it
@@ -3012,13 +2781,12 @@ export class Resident extends Think<Env> {
     if (thread?.isDirectMessage && (await this.herThread()) !== thread.id) {
       await this.ctx.storage.put("door_thread", thread.id);
     }
-    if (ctx.requestId && thread && !this.#letterPromptId) {
-      // A sticker from a turn that failed before its words went out is not sent with this one.
-      this.#outbox.delete(`chat:${thread.id}`);
+    const messengerTurn = requestId && thread && !this.#letterPromptId;
+    this.stickerService().startTurn(messengerTurn ? thread.id : undefined);
+    if (messengerTurn) {
       if (this.#turnThread.size > 20) this.#turnThread.clear();
-      this.#turnThread.set(ctx.requestId, thread.id);
+      this.#turnThread.set(requestId, thread.id);
     }
-    if (this.#stickerSent.size > 20) this.#stickerSent.clear();
     if (ctx.requestId) {
       // "" is no message's id: the latest message of anyone's.
       const asked = this.userMessageBefore("")?.text ?? "";
@@ -3792,7 +3560,6 @@ export class Resident extends Think<Env> {
         this.#readOutside.delete(result.requestId);
         this.clearTurn(result.requestId);
         this.#turnThread.delete(result.requestId);
-        this.#stickerSent.delete(result.requestId);
         this.#turnTasks.delete(result.requestId);
         this.#usageLabels.delete(result.requestId);
         this.#proactiveTurns.delete(result.requestId);
@@ -3805,7 +3572,7 @@ export class Resident extends Think<Env> {
         return;
       }
       if (await this.#chatStop.finish(result, (id) => this.session.deleteMessages([id]))) {
-        if (result.requestId) this.#outbox.delete(`req:${result.requestId}`);
+        if (result.requestId) this.stickerService().discardRequest(result.requestId);
         this.#turnVoice = null;
         this.dropWebVoice(result.message.id);
         this.webChanged();
@@ -3825,7 +3592,7 @@ export class Resident extends Think<Env> {
       }
       await this.planIdleLetter(activity);
       if (result.status !== "completed") {
-        if (result.requestId) this.#outbox.delete(`req:${result.requestId}`);
+        if (result.requestId) this.stickerService().discardRequest(result.requestId);
         return;
       }
       await this.swapPictures(result.message);
@@ -3858,13 +3625,10 @@ export class Resident extends Think<Env> {
         }
         if (Date.now() - this.#webSeenAt > WEB_AWAY_MS) this.ctx.waitUntil(this.pushOut(reply, "reply"));
       }
-      // A sticker a check-in or a thread's report named goes after its words, as one make_sticker sent does.
-      const named = !placedCall && proactive && this.stickersOn() ? marked.stickers.map((handle) => this.stickers().find(handle)).find(Boolean) : null;
-      if (named && result.requestId && !this.#outbox.get(`req:${result.requestId}`)?.length) this.#outbox.set(`req:${result.requestId}`, [named.key]);
-      if (result.requestId && this.#outbox.has(`req:${result.requestId}`)) {
-        const thread = await this.herThread();
-        if (placedCall || reply === SKIP || !thread) this.#outbox.delete(`req:${result.requestId}`);
-        else await this.flushStickers(`req:${result.requestId}`, thread);
+      if (result.requestId) {
+        await this.stickerService().finishProactive(
+          result.requestId, !placedCall && proactive ? marked.stickers : [], !placedCall && reply !== SKIP
+        );
       }
       // Her turns are recorded by Aelios as they pass through it. A check-in answers no message of hers, so Aelios
       // leaves it out (via-aelios.ts): it is recorded here, as something said to her.
@@ -4044,7 +3808,7 @@ export class Resident extends Think<Env> {
       }`,
       `闹钟：${this.alarmsOn() ? `开，它定了 ${this.alarms().all().length} 个` : this.alarms().all().length ? `关，留着 ${this.alarms().all().length} 个不响` : "关"}`,
       `主动来电：${this.proactiveCallOn() ? (speaker(this.cfg) ? `开（网页门，${this.quietHoursLine()}）` : "开，但还没配好声音") : "关"}`,
-      `表情包：${this.stickersOn() ? `开，${this.stickerSummary()}` : "关"}`,
+      `表情包：${this.stickerService().isOn() ? `开，${this.stickerService().summary()}` : "关"}`,
       await this.voiceLine(),
       `后台帮忙：${
         {
@@ -4160,7 +3924,7 @@ export class Resident extends Think<Env> {
             return "";
           })
           .trim();
-        const sticker = own?.sticker ? this.stickers().byKey(own.sticker) : null;
+        const sticker = own?.sticker ? this.stickerService().byKey(own.sticker) : null;
         lines.push({
           id: message.id,
           role: "user",
@@ -4178,7 +3942,7 @@ export class Resident extends Think<Env> {
       }
       if (message.role !== "assistant") continue;
       const activity = activityOf(message.parts);
-      const stickers = this.sentStickers(message.parts as never);
+      const stickers = this.stickerService().sentStickers(message.parts as never);
       const said = withoutStickerMarks(text);
       if (!said && !activity.length && !stickers) {
         about = null;
@@ -4262,7 +4026,7 @@ export class Resident extends Think<Env> {
       const voice = this.#webTurns.get(requestId)?.speech?.live();
       const activity = activityOf(draft.parts);
       const text = withoutStickerMarks(textOf({ parts: draft.parts }), true);
-      const stickers = this.sentStickers(draft.parts);
+      const stickers = this.stickerService().sentStickers(draft.parts);
       const tasks = this.taskCards(taskIdsOf(draft.parts, null));
       if (partialIndex >= 0) {
         const partial = { ...lines[partialIndex], pending: true };
@@ -4421,7 +4185,7 @@ export class Resident extends Think<Env> {
     const bad = loaded.find((file) => "error" in file);
     if (bad && "error" in bad) return bad;
     // Check the sticker and keep the voice before the slow file reading, so a refusal costs nothing and nothing is left behind.
-    const sticker = input.sticker ? this.stickers().byKey(String(input.sticker)) : null;
+    const sticker = input.sticker ? this.stickerService().byKey(String(input.sticker)) : null;
     if (input.sticker && !sticker) return { error: "这张表情包不在开着的包里了" };
     const stored: string[] = [];
     if (input.voice) {
@@ -4448,8 +4212,7 @@ export class Resident extends Think<Env> {
       (metadata.files ??= []).push({ name: file.name, size: file.bytes.length });
     }
     if (sticker) {
-      const what = [sticker.emoji, sticker.when || sticker.handle.split("/")[1]].filter(Boolean).join(" ");
-      said = `${said}${said ? "\n" : ""}[sticker ${what.replace(/\]/g, "］")}]`;
+      said = `${said}${said ? "\n" : ""}${stickerInputMark(sticker)}`;
       metadata.sticker = String(input.sticker);
     }
     if (!said && !pictures.length) return { status: "empty" };
@@ -6030,13 +5793,7 @@ export class Resident extends Think<Env> {
     return key ? this.media().get(key) : null;
   }
 
-  /** A sticker of this resident's (in a pack that is on), as a group shows it and its residents read it. */
-  groupSticker(key: string): GroupSticker | null {
-    const sticker = this.stickers().byKey(key);
-    if (!sticker) return null;
-    const what = [sticker.emoji, sticker.when || sticker.handle.split("/")[1]].filter(Boolean).join(" ");
-    return { url: `${residentPrefix(this.residentId)}/stickers/${key}`, video: sticker.video, mark: `[sticker ${what.replace(/\]/g, "］")}]` };
-  }
+  groupSticker(key: string): GroupSticker | null { return this.stickerService().groupSticker(key); }
 
   webGroupStop(id: string): { ok: true } | { error: string } {
     return this.groupStore().stop(id);
@@ -6150,7 +5907,7 @@ export class Resident extends Think<Env> {
     const asked = messages.findIndex((message) => message.id === id);
     const answer = asked < 0 ? undefined : messages.slice(asked + 1).find((message) => message.role === "assistant");
     if (!answer) return { text: "", stickers: [] };
-    const stickers = (this.sentStickers(answer.parts as never) ?? []).map((shown) => this.groupSticker(shown.url.split("/").pop() ?? "") ?? { ...shown, mark: "[sticker]" });
+    const stickers = (this.stickerService().sentStickers(answer.parts as never) ?? []).map((shown) => this.groupSticker(shown.url.split("/").pop() ?? "") ?? { ...shown, mark: "[sticker]" });
     return { text: cleanReply(withoutStickerMarks(textOf(answer)), this.webIdentity().name), stickers };
   }
 
@@ -6195,164 +5952,12 @@ export class Resident extends Think<Env> {
     return this.webMcp();
   }
 
-  // ---- stickers on the settings page ----
-
-  private stickerSummary(): string {
-    const on = this.stickers().view().filter((pack) => pack.enabled);
-    const count = on.reduce((sum, pack) => sum + pack.stickers.length, 0);
-    return on.length ? `${on.length} 个包 ${count} 张` : "还没有包（它自己画的会放进「它自己画的」）";
-  }
-
-  webStickers(): { on: boolean; packs: PackView[]; left: number; skipped?: string[] } {
-    return { on: this.stickersOn(), packs: this.stickers().view(), left: this.stickers().catalog().left };
-  }
-
-  /** A pack from a zip uploaded on the settings page (or fetched from a link). `name` names a pack without a pack.json. */
-  async webImportStickerZip(bytes: Uint8Array, name: string): Promise<{ on: boolean; packs: PackView[]; left: number; skipped?: string[] } | { error: string }> {
-    if (bytes.length > MAX_ZIP_BYTES) return { error: `压缩包最多 ${MAX_ZIP_BYTES / 1024 / 1024} MB` };
-    let files: Map<string, Uint8Array>;
-    try {
-      files = await unzip(bytes);
-    } catch (error) {
-      return { error: error instanceof Error ? error.message : String(error) };
-    }
-    const read = readPack(files, name.trim() || "表情包");
-    if ("error" in read) return read;
-    const added = this.stickers().addPack(read.pack, "zip", read.stickers);
-    if ("error" in added) return added;
-    return { ...this.webStickers(), ...(read.skipped.length ? { skipped: read.skipped.slice(0, 10) } : {}) };
-  }
-
-  /** A Telegram sticker pack by its link (t.me/addstickers/…), or a zip by its https address. */
-  async webImportStickerLink(link: string): Promise<{ on: boolean; packs: PackView[]; left: number; skipped?: string[] } | { error: string }> {
-    if (isEmojiPackLink(link)) return { error: "这是 Telegram 的表情符号包（addemoji），不是贴纸包，机器人发不了；要 t.me/addstickers/… 的链接" };
-    const setName = telegramSetName(link);
-    if (setName) return this.importTelegramSet(setName);
-    let url: URL;
-    try {
-      url = new URL(link.trim());
-    } catch {
-      return { error: "认不出这个链接：要 Telegram 贴纸包的 t.me/addstickers/…，或者压缩包的 https 网址" };
-    }
-    if (url.protocol !== "https:") return { error: "压缩包的网址要 https" };
-    // Like web_fetch: no local or private addresses, checked again at every redirect.
-    const dns = new Map<string, Promise<string[]>>();
-    let current = url.href;
-    let response: Response | null = null;
-    for (let hop = 0; ; hop += 1) {
-      const check = await validateUrlWithDns(current, dns);
-      if (!check.valid) return { error: `这个网址不能读：${check.error}` };
-      response = await fetch(current, { redirect: "manual", signal: AbortSignal.timeout(30_000) }).catch(() => null);
-      const location = response && [301, 302, 303, 307, 308].includes(response.status) ? response.headers.get("location") : null;
-      if (!location) break;
-      await response?.body?.cancel();
-      if (hop === 5) return { error: "跳转太多次了" };
-      current = new URL(location, current).href;
-    }
-    if (!response?.ok || !response.body) return { error: `下载不了（${response?.status ?? "连不上"}）` };
-    if (Number(response.headers.get("content-length") ?? 0) > MAX_ZIP_BYTES) return { error: `压缩包最多 ${MAX_ZIP_BYTES / 1024 / 1024} MB` };
-    const reader = response.body.getReader();
-    const chunks: Uint8Array[] = [];
-    let total = 0;
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      total += value.length;
-      if (total > MAX_ZIP_BYTES) {
-        await reader.cancel();
-        return { error: `压缩包最多 ${MAX_ZIP_BYTES / 1024 / 1024} MB` };
-      }
-      chunks.push(value);
-    }
-    const bytes = new Uint8Array(total);
-    let at = 0;
-    for (const chunk of chunks) {
-      bytes.set(chunk, at);
-      at += chunk.length;
-    }
-    const last = new URL(current).pathname.split("/").pop() ?? "";
-    let stem = last;
-    try {
-      stem = decodeURIComponent(last);
-    } catch {
-      // A name with a stray % stays as it is.
-    }
-    stem = stem.replace(/\.zip$/i, "");
-    return this.webImportStickerZip(bytes, stem);
-  }
-
-  private async importTelegramSet(name: string): Promise<{ on: boolean; packs: PackView[]; left: number; skipped?: string[] } | { error: string }> {
-    if (!this.cfg.TG_BOT_TOKEN?.trim()) return { error: "要先在设置页「聊天渠道」接好 Telegram 机器人，才能导 Telegram 的贴纸包" };
-    const set = await getStickerSet(this.telegramConfig(), name).catch((error) => ({ error: String(error) }));
-    if ("error" in set) return { error: `Telegram 说找不到这个贴纸包：${set.error.slice(0, 200)}` };
-    if (set.sticker_type === "custom_emoji") return { error: "这是表情符号包，不是贴纸包，机器人发不了" };
-    const stickers: RemoteSticker[] = set.stickers.slice(0, MAX_STICKERS_PER_PACK).map((sticker, index) => ({
-      name: String(index + 1),
-      emoji: emojiOf(sticker.emoji),
-      when: "",
-      fileId: sticker.file_id,
-      webRemote: (sticker.is_animated ? sticker.thumbnail?.file_id : sticker.file_id) ?? "",
-      webType: sticker.is_video ? "video/webm" : "image/webp"
-    }));
-    if (!stickers.length) return { error: "这个贴纸包是空的" };
-    const info = { id: slug(set.name, 24) || "telegram", name: set.title || set.name, description: "", author: "", license: "", homepage: `https://t.me/addstickers/${set.name}` };
-    const added = this.stickers().addPack(info, "telegram", stickers);
-    if ("error" in added) return added;
-    const over = set.stickers.length - stickers.length;
-    return { ...this.webStickers(), ...(over > 0 ? { skipped: [`一个包最多 ${MAX_STICKERS_PER_PACK} 张，后面 ${over} 张没导`] } : {}) };
-  }
-
-  webStickerPack(id: string, on: boolean): { on: boolean; packs: PackView[]; left: number } {
-    this.stickers().setEnabled(id, on);
-    return this.webStickers();
-  }
-
-  webRemoveStickerPack(id: string): { on: boolean; packs: PackView[]; left: number } {
-    this.stickers().removePack(id);
-    return this.webStickers();
-  }
-
-  webEditSticker(key: string, when: string, emoji: string | undefined): { on: boolean; packs: PackView[]; left: number } | { error: string } {
-    const mark = emoji === undefined ? null : emojiOf(emoji);
-    if (emoji?.trim() && !mark) return { error: "emoji 只能填一个表情符号" };
-    if (!this.stickers().edit(key, when.trim().slice(0, 160), mark)) return { error: "这张已经不在了" };
-    return this.webStickers();
-  }
-
-  webRemoveSticker(key: string): { on: boolean; packs: PackView[]; left: number } {
-    this.stickers().removeSticker(key);
-    return this.webStickers();
-  }
-
-  /**
-   * A sticker's picture for the web page, by its key (public: the key is long and random). One from a Telegram
-   * pack is fetched from Telegram the first time and kept.
-   */
-  async stickerFile(key: string): Promise<StickerFile | null> {
-    const store = this.stickers();
-    const file = store.webFile(key);
-    if (!file) return null;
-    if ("bytes" in file) return file;
-    if (!this.cfg.TG_BOT_TOKEN?.trim() || !file.remote) return null;
-    // Asked for by every page that shows it: fetched once at a time, and one that failed not again for 10 minutes.
-    const failed = this.#stickerFailed.get(key);
-    if (failed && Date.now() - failed < 10 * 60_000) return null;
-    let pending = this.#stickerFetches.get(key);
-    if (!pending) {
-      pending = (async () => {
-        const bytes = await downloadFile(this.telegramConfig(), file.remote, MAX_WEB_BYTES).catch(() => null);
-        const type = bytes ? sniff(bytes) : null;
-        if (!bytes || !type || type === "application/x-tgsticker") {
-          if (this.#stickerFailed.size > 200) this.#stickerFailed.clear();
-          this.#stickerFailed.set(key, Date.now());
-          return null;
-        }
-        store.saveWeb(key, { bytes, type });
-        return { bytes, type };
-      })().finally(() => this.#stickerFetches.delete(key));
-      this.#stickerFetches.set(key, pending);
-    }
-    return pending;
-  }
-
+  webStickers() { return this.stickerService().webStickers(); }
+  async webImportStickerZip(bytes: Uint8Array, name: string) { return this.stickerService().webImportStickerZip(bytes, name); }
+  async webImportStickerLink(link: string) { return this.stickerService().webImportStickerLink(link); }
+  webStickerPack(id: string, on: boolean) { return this.stickerService().webStickerPack(id, on); }
+  webRemoveStickerPack(id: string) { return this.stickerService().webRemoveStickerPack(id); }
+  webEditSticker(key: string, when: string, emoji: string | undefined) { return this.stickerService().webEditSticker(key, when, emoji); }
+  webRemoveSticker(key: string) { return this.stickerService().webRemoveSticker(key); }
+  async stickerFile(key: string): Promise<StickerFile | null> { return this.stickerService().stickerFile(key); }
 }

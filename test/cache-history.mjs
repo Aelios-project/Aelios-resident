@@ -80,9 +80,7 @@ const { historyCutoff, historyAnchor, historyForWindow, ResidentWindowHarness, t
     #spoke = null;
     #draftActive = null;
     #chatStop = new ChatStop();
-    #outbox = new Map();
     #turnThread = new Map();
-    #stickerSent = new Set();
     #turnTasks = new Map();
     #usageLabels = new Map();
     #webTurns = new Map();
@@ -95,6 +93,7 @@ const { historyCutoff, historyAnchor, historyForWindow, ResidentWindowHarness, t
     messages = []; // Think's live UI messages: no web/group metadata in these turns
     // The sticker list and a disconnected box are boundaries here, not what this file tests.
     stickerList() { return ""; }
+    stickerService() { return { startTurn() {} }; }
     // Pictures swapped for their summaries are tested in pic-summaries.mjs; none are swapped in these turns.
     async markBeforeSwapped(messages) { return messages; }
     async offlineBoxModel() { return {}; }

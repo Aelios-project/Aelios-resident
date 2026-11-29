@@ -2,7 +2,7 @@ import { fcmTokenOf, type FcmClient } from "../fcm";
 import { DEFAULT_RESIDENT } from "../residents";
 import { dialectOf, unmarked } from "../voice";
 import { makePushKeys, pushTargetOf, sendPush, type PushKeys, type PushTarget } from "../web-push";
-import type { WebIdentity } from "./types";
+import type { SqlTag, WebIdentity } from "./types";
 
 const PUSH_DEVICES_MAX = 10;
 type PushMode = "on" | "always" | "off";
@@ -20,7 +20,7 @@ type PushHomeStub = {
 };
 
 type PushHost = {
-  sql<T>(strings: TemplateStringsArray, ...values: (string | number)[]): T[];
+  sql: SqlTag;
   residentId: string;
   cfg(): Env;
   env: Pick<Env, "FCM_SERVICE_ACCOUNT">;

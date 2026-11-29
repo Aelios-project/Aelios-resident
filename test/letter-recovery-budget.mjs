@@ -121,8 +121,8 @@ const compiled = await build({
       #letterReason = 'handoff';
       #letterAttempted = false;
       #theirTurns = new Set(); #readOutside = new Set(); #drafts = new Map();
-      #spoke = null; #draftActive = null; #chatStop = new ChatStop(); #outbox = new Map();
-      #turnThread = new Map(); #stickerSent = new Set(); #turnTasks = new Map();
+      #spoke = null; #draftActive = null; #chatStop = new ChatStop();
+      #turnThread = new Map(); #turnTasks = new Map();
       #usageLabels = new Map(); #webTurns = new Map(); #webSeenAt = 0; #turnVoice = null; #lastReply = new Map();
       effectiveHistories = new WeakMap();
       cfg = {}; tz = 'UTC'; liveUser = null;
@@ -133,6 +133,7 @@ const compiled = await build({
       windowHistory(messages) { return messages; }
       async boot() { return ''; } getTools() { return {}; } letterCache() { return null; }
       stickerList() { return ''; } async offlineBoxModel() { return {}; }
+      stickerService() { return { startTurn() {} }; }
       // Pictures swapped for their summaries are tested in pic-summaries.mjs; none are swapped in these turns.
       async markBeforeSwapped(messages) { return messages; }
       async schedule() { throw new Error('Unexpected recovery poll'); }

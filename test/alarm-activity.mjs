@@ -59,14 +59,12 @@ const built = await build({
         #theirTurns = new Set();
         #readOutside = new Set();
         #turnThread = new Map();
-        #stickerSent = new Set();
         #turnTasks = new Map();
         #usageLabels = new Map();
         #webTurns = new Map();
         #turnVoice = null;
         #lastReply = new Map();
         #webSeenAt = 0;
-        #outbox = new Map();
         #short = false;
         // Resident fields the copied methods read; the same defaults as src/resident.ts.
         #voiceDesignTurn = null;
@@ -94,7 +92,7 @@ const built = await build({
         clearTurn() {}
         // make_file's store is a boundary here; made-files.mjs tests it.
         madeFiles() { return { withReply() {} }; }
-        stickersOn() { return false; } // sticker packs: stickers.mjs and the stickers phase
+        stickerService() { return { discardRequest() {}, async finishProactive() {} }; }
         savedModel() { return "fake"; }
         alarmsOn() { return true; }
         async checkinAsVoice() { return false; }
