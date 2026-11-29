@@ -69,24 +69,16 @@ const { historyCutoff, historyAnchor, historyForWindow, ResidentWindowHarness, t
   export class ResidentWindowHarness {
     #letterPromptId: string | null = null;
     // Resident fields the copied methods read; the same defaults as src/resident.ts.
-    #voiceDesignTurn: string | null = null;
-    #proactiveTurns = new Set<string>();
-    #turnCall = new Set<string>();
-    #finishingVoices = new Map();
     #letterReason = "handoff";
     #letterAttempted = false;
     #short = false;
     #drafts = new Map();
-    #spoke = null;
     #draftActive = null;
     #chatStop = new ChatStop();
     #turnThread = new Map();
     #turnTasks = new Map();
     #usageLabels = new Map();
     #webTurns = new Map();
-    #turnVoice = null;
-    #lastReply = new Map();
-    #webSeenAt = 0;
     #theirTurns = new Set();
     #readOutside = new Set();
     ctx = { storage: { put: async () => {} } };
@@ -94,6 +86,9 @@ const { historyCutoff, historyAnchor, historyForWindow, ResidentWindowHarness, t
     // The sticker list and a disconnected box are boundaries here, not what this file tests.
     stickerList() { return ""; }
     stickerService() { return { startTurn() {} }; }
+    proactiveCallService() { return { startTurn() {} }; }
+    voiceDesignService() { return { markDesignTurn() {}, async isRecoveredDesignTurn() { return false; } }; }
+    voiceService() { return { startTurn() {} }; }
     // Pictures swapped for their summaries are tested in pic-summaries.mjs; none are swapped in these turns.
     async markBeforeSwapped(messages) { return messages; }
     async offlineBoxModel() { return {}; }

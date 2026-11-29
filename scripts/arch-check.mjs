@@ -5,7 +5,7 @@ import { parse } from '@babel/parser';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const fileCeilings = {
-  'src/resident.ts': 5470,
+  'src/resident.ts': 4747,
   'src/index.ts': 820,
   'public/app.js': 3800,
 };

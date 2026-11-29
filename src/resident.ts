@@ -2,7 +2,6 @@
 // they are set up) are doors into the same conversation.
 
 import { AsyncLocalStorage } from "node:async_hooks";
-import { createHash } from "node:crypto";
 import {
   Think,
   type ChatErrorClassification,
@@ -45,8 +44,8 @@ import { getAgentByName, type AgentMcpOAuthProvider } from "agents";
 import { webSearchTool } from "agents/websearch/ai-sdk";
 import { asSchema, generateText, tool, type JSONSchema7, type ModelMessage, type ToolSet, type UIMessage } from "ai";
 import { z } from "zod";
-import { aeliosConfig, fetchBoot, findMoment, ingest, keepMoment, memoryTools, pin, recall, type AeliosConfig } from "./aelios";
-import { KeptVoices, keptPrefix, MEMORY_UNSURE } from "./kept-voices";
+import { aeliosConfig, fetchBoot, ingest, memoryTools, pin, recall, type AeliosConfig } from "./aelios";
+import { keptPrefix } from "./kept-voices";
 import { quietAfterTools } from "./after-tools";
 import { claudeCodeModel, isClaudeCode, type Segment } from "./claude-code";
 import { isKiro, kiroModel } from "./kiro-box";
@@ -60,25 +59,10 @@ import { readAuxiliaryAnswer, removeAuxiliaryTurn } from "./letter-auxiliary";
 import { fakeModel } from "./fake-model";
 import { TaskWorker, handedPath, type ThreadFile, type ThreadLine } from "./task-worker";
 import { ALARM_PREFIX, CHAT_RULES, DEFAULT_PERSONA, HEARTBEATS, MAX_HEARTBEATS, LETTER_PREFIX, SKIP, checkinPrompt, heartbeatPrompt, isCheckin, isNote, letterPrompt, stamp } from "./prompts";
-import {
-  PROACTIVE_CALL_TOOL,
-  PROACTIVE_CALL_TOOL_DESCRIPTION,
-  ProactiveCallStore,
-  incomingCallView,
-  isProactiveCallNote,
-  normalizeCallContent,
-  placedProactiveCall,
-  proactiveCallAnsweredNote,
-  proactiveCallFallbackNote,
-  proactiveCallOnlineMs,
-  proactiveCallPromptHint,
-  proactiveCallRingMs,
-  staleErrorOf,
-  type IncomingCallView,
-  type ProactiveCall,
-  type ProactiveCallContent,
-  type ProactiveCallStaleReason
-} from "./proactive-call";
+import { isProactiveCallNote, placedProactiveCall, proactiveCallPromptHint, type IncomingCallView } from "./proactive-call";
+import { ProactiveCallService } from "./resident/proactive-call-service";
+import { VoiceDesignService, VOICE_DESIGN_PREFIX, type WebVoiceDesign } from "./resident/voice-design-service";
+import { VoiceService } from "./resident/voice-service";
 import { inQuietHours, quietHoursInWords, quietHoursOf } from "./quiet-hours";
 import {
   AlarmStore,
@@ -109,7 +93,7 @@ import { PICTURE_SEND_BYTES, base64, shrinkWith, withPictures, type Download } f
 import { capturePicture, isPicturePart, keptPicture, pictureKey, pictureTools, swapSummarizedPictures, withFollowingPictures, withoutOpenedPictures } from "./picture-summary";
 import { PIC_SUMMARY, UNCLOSED_PIC_SUMMARY } from "./pic-summaries";
 import { pictureReader, seesPictures, videoDescriber } from "./media-describe";
-import { MEDIA_MAX_BYTES, MediaStore, type KeptVoice, type MediaFile } from "./media-store";
+import { MediaStore, type MediaFile } from "./media-store";
 import type { PushTarget } from "./web-push";
 import { FcmClient } from "./fcm";
 import { PushService } from "./resident/push-service";
@@ -117,13 +101,11 @@ import type { WebIdentity } from "./resident/types";
 import { REFUSED_PICTURE, refusalOf, refusedNotice, withoutRefused } from "./refused-pictures";
 import {
   TELEGRAM_WEBHOOK_PATH,
-  chatAction,
   chatIdOf,
   deleteWebhook,
   getMe,
   sendBubbles,
   sendDocument,
-  sendVoice,
   setMenu,
   setWebhook,
   splitIntoBubbles,
@@ -131,8 +113,7 @@ import {
   useBubbles,
   webhookInfo,
   type BubbleAdapter,
-  type TelegramConfig,
-  type VoiceOut
+  type TelegramConfig
 } from "./telegram";
 import type { Sql } from "./sticker-store";
 import {
@@ -187,34 +168,10 @@ import { SENT_STICKER, stickerMarks, withoutStickerMarks } from "./sticker-marks
 import { sniff, type StickerFile } from "./stickers";
 import { StickerService, stickerInputMark, type StickerDisplay } from "./resident/stickers-service";
 import {
-  SPEAK_MAX_CHARS,
-  joinMp3,
-  VOICE_DESIGN_PROMPT,
-  VOICE_MARK,
-  audioTypeOf,
-  clock,
-  mp3Seconds,
-  wavSeconds,
-  dialectOf,
-  elevenLabsVoiceDesign,
-  heard,
-  hearing,
-  hearsBy,
-  keyFromGateway,
-  needsText,
-  noteVoiceLengths,
-  providerOf,
-  replyOf,
-  speakable,
-  speaker,
-  speakingGap,
-  unmarked,
-  VoiceDesignHttpError,
-  voiceRules,
-  byWhatItIs,
-  type Spoken
+  VOICE_MARK, byWhatItIs, dialectOf, heard, hearing, hearsBy, keyFromGateway,
+  needsText, noteVoiceLengths, replyOf, speaker, speakingGap, unmarked, voiceRules
 } from "./voice";
-import { ReplyVoice, type VoicePlayback } from "./web/reply-voice";
+import type { ReplyVoice, VoicePlayback } from "./web/reply-voice";
 import { DEFAULT_COMPRESS_MODEL, type Compressor } from "./web/compress";
 import { readerFor, webFetchTool, webFetchVia, type Page, type PageCache, type Reader } from "./web/fetch";
 import { isShareContext, withXhsShare } from "./web/share-context";
@@ -267,8 +224,6 @@ const WEB_PICTURES_MAX = 4;
 const WEB_PICTURE_MAX_BYTES = 12 * 1024 * 1024;
 // The page makes the avatar a 512-pixel square before it comes.
 const AVATAR_MAX_BYTES = 512 * 1024;
-// The page asks for the conversation every few seconds while it is open: longer without, and it has been left.
-const WEB_AWAY_MS = 20_000;
 // The deepest a search walks back along the conversation's branch, as the session's own path reads do.
 const PATH_MAX = 10_000;
 // How long a page web_fetch read is kept, so asking about it again costs no second fetch.
@@ -408,20 +363,6 @@ export type WebThread = {
 };
 
 type LetterOutcome = { status: "written" | "empty" | "failed" | "pending"; error?: string };
-
-type VoiceDesign = {
-  id: string;
-  revision: number;
-  stage: "writing" | "preview" | "saving" | "done" | "failed";
-  configHash: string;
-  error?: string;
-};
-
-type WebVoiceDesign = Omit<VoiceDesign, "configHash">;
-const VOICE_DESIGN_PREFIX = "voice_design_";
-const VOICE_DESIGN_SETTINGS = ["VOICE_PROVIDER", "VOICE_API_KEY", "VOICE_BASE_URL", "VOICE_ID", "VOICE_MODEL", "AI_GATEWAY_ID"] as const;
-const VOICE_SETTINGS_CHANGED = "语音设置在生成期间改过了，请用现在的设置再试一次。";
-const VOICE_SAVE_UNCERTAIN = "ElevenLabs 可能已经保存了音色，请到声音库确认后再试。";
 
 type LetterJob = {
   promptId: string;
@@ -621,7 +562,9 @@ export class Resident extends Think<Env> {
   // so a line on a page ("connect to …") cannot add a server they did not ask for. A task can be sent after reading.
   #theirTurns = new Set<string>();
   #readOutside = new Set<string>();
-  #voiceDesignTurn: string | null = null;
+  #voiceDesignService?: VoiceDesignService;
+  #voiceService?: VoiceService;
+  #proactiveCallService?: ProactiveCallService;
   /** What each running turn is, for its rows in the usage timeline. */
   #usageLabels = new Map<string, UsageLabel>();
   #usageStore: UsageStore | null = null;
@@ -995,9 +938,9 @@ export class Resident extends Think<Env> {
       after: (thread) => this.stickerService().flushChat(thread),
       sticker: (thread, handle) => this.stickerService().markedSticker(thread, handle),
       nothing: EMPTY_REPLY,
-      voice: (thread) => this.voiceReply(thread),
+      voice: (thread) => this.voiceService().voiceReply(thread),
       // send_voice said it all and the model wrote nothing more: no "I said nothing" line after it.
-      instead: (_thread, text) => (text.trim() === EMPTY_REPLY ? this.#spoke : null)
+      instead: (_thread, text) => (text.trim() === EMPTY_REPLY ? this.voiceService().spokeInstead() : null)
     });
   }
 
@@ -1074,18 +1017,6 @@ export class Resident extends Think<Env> {
   /** Downloads a file she sent on Telegram (set by getMessengers). */
   #telegramFile: Download | null = null;
 
-  /** Whether her messages in the turn now running had a voice message, so the reply can be one too. */
-  #heardVoice = false;
-  /** The voice message send_voice sent in the turn now running, if it did. */
-  #spoke: { id: string; threadId: string } | null = null;
-  /** The voice made in the turn now running (send_voice), kept for the web page: onChatResponse puts it with the reply. */
-  #turnVoice: string | null = null;
-  /**
-   * Each chat's newest reply, for a reply said as a voice message there: that goes out after the turn, so the voice is
-   * put with the reply once it is made (voiceReply).
-   */
-  #lastReply = new Map<string, { id: string; at: number }>();
-
   /**
    * A Telegram turn: the voice messages she sent go into her message as text (voice.ts), and the photos as pictures
    * (pictures.ts).
@@ -1099,12 +1030,12 @@ export class Resident extends Think<Env> {
     const wecom = context.messengerId === "wecom";
     if (!wecom && !this.#telegramFile) this.getMessengers();
     const download: Download | null = wecom ? (fileId) => this.wecomFile(fileId) : this.#telegramFile;
-    this.#heardVoice = false;
+    this.voiceService().noteHeardVoice(false);
     let message = userMessage;
     if (typeof message !== "string" && download) {
       const listened = await heard(context, download, wecom ? byWhatItIs(hearing(this.cfg)) : hearing(this.cfg));
       if (listened) {
-        this.#heardVoice = true;
+        this.voiceService().noteHeardVoice(true);
         message = { ...message, parts: toMessengerUserMessage(listened).parts };
       }
       message = await withPictures(message, listened ?? context, download, shrinkWith(this.env.IMAGES));
@@ -1119,101 +1050,6 @@ export class Resident extends Think<Env> {
    */
   private async herThread(): Promise<string | null> {
     return (await this.ctx.storage.get<string>("door_thread")) ?? (await this.ctx.storage.get<string>("tg_thread")) ?? null;
-  }
-
-  /** How this reply goes out as a voice message, or null to post it as text (VOICE_REPLY, voice.ts). */
-  private voiceReply(threadId: string): VoiceOut | null {
-    const mode = replyOf(this.cfg);
-    if (mode === "tool" || (mode === "mirror" && !this.#heardVoice)) return null;
-    const chat = chatIdOf(threadId);
-    if ((!chat && !userOf(threadId)) || !speaker(this.cfg)) return null;
-    // A relay that is known not to make AMR: text, without paying for a voice that cannot be sent.
-    if (!chat && this.wecomApi().knownAbilities()?.amr === false) return null;
-    return {
-      recording: async () => {
-        if (chat) await chatAction(this.telegramConfig(), chat, "record_voice");
-      },
-      send: async (text) => {
-        const asText = unmarked(text, dialectOf(this.cfg));
-        const sent = await this.speakTo(threadId, text);
-        // The reply this voice says was saved a moment ago (onChatResponse): the web page shows it with that.
-        const reply = this.#lastReply.get(threadId);
-        this.#lastReply.delete(threadId);
-        if ("error" in sent) return { posted: null, text: asText };
-        if (sent.key && reply && Date.now() - reply.at < 10 * 60_000) this.media().saySpoken(reply.id, sent.key);
-        return { posted: { id: sent.id ?? "", threadId }, text: needsText(text) ? asText : "" };
-      }
-    };
-  }
-
-  /** A voice message to a chat: as it is to Telegram; to WeCom made AMR by the relay first. Returns its message id. */
-  private async sendVoiceTo(threadId: string, voice: Spoken): Promise<string> {
-    const chat = chatIdOf(threadId);
-    if (chat) return `${chat}:${await sendVoice(this.telegramConfig(), chat, voice)}`;
-    const user = userOf(threadId);
-    if (!user) throw new Error("this chat takes no voice messages");
-    if (voice.seconds > 60) throw new Error(`too long for a WeCom voice message (${Math.round(voice.seconds)} seconds; at most 60)`);
-    const api = this.wecomApi();
-    if ((await api.abilities())?.amr === false) throw new Error("the WeCom relay was installed without --media, so it cannot make voice messages");
-    const amr = await api.convert("amr", voice.audio);
-    return api.sendFile(user, "voice", { bytes: amr, type: "audio/amr", name: "voice.amr" });
-  }
-
-  /**
-   * Say a reply in the voice set up on the settings page and send it to her chat, if there is one. The web page shows
-   * every voice message too: a copy is kept (MediaStore), and its key comes back for the caller to put with the reply.
-   * Why it was not sent comes back instead, and is kept for /status.
-   */
-  private async speakTo(
-    threadId: string | null,
-    text: string,
-    style?: string
-  ): Promise<{ id: string | null; key: string | null } | { error: string }> {
-    const speak = speaker(this.cfg);
-    const said = speakable(text);
-    if (!speak) return { error: "voice messages are not set up" };
-    if (!said) return { error: "nothing to say aloud" };
-    if (said.length > SPEAK_MAX_CHARS) return { error: `too long for a voice message (${said.length} characters; at most ${SPEAK_MAX_CHARS})` };
-    try {
-      const voice = await speak(said, { style });
-      const id = threadId ? await this.sendVoiceTo(threadId, voice) : null;
-      await this.ctx.storage.delete("voice_error");
-      return { id, key: this.keepSpoken(voice) };
-    } catch (error) {
-      const reason = (error instanceof Error ? error.message : String(error)).slice(0, 300);
-      console.error("voice: no voice message sent", { error: reason });
-      await this.ctx.storage.put("voice_error", { at: Date.now(), reason });
-      return { error: reason };
-    }
-  }
-
-  /** send_voice, while a voice is set up and not every reply is a voice message already. */
-  private voiceTools(): ToolSet {
-    if (!speaker(this.cfg) || replyOf(this.cfg) === "always") return {};
-    const said = z.string().describe("What to say, written the way you would say it.");
-    // Only models that take a description of the delivery are offered one.
-    const inputSchema = dialectOf(this.cfg).style
-      ? z.object({ text: said, style: z.string().optional().describe("How to say it, in a few words, like: sleepy and soft.") })
-      : z.object({ text: said });
-    return {
-      send_voice: tool({
-        description:
-          "Send them a voice message in your voice, to the chat they last wrote from (Telegram or WeCom), and to the web " +
-          "page. It is not " +
-          "shown as text, so don't write the same words again; if there is nothing else to say, end your turn without " +
-          "writing anything.",
-        inputSchema: inputSchema as z.ZodType<{ text: string; style?: string }>,
-        execute: async ({ text, style: how }) => {
-          // To her chat when there is one; the web page shows it either way, with this reply (onChatResponse).
-          const thread = await this.herThread();
-          const sent = await this.speakTo(thread, text, how);
-          if ("error" in sent) return `Not sent (${sent.error}). Say it in text instead.`;
-          if (thread && sent.id) this.#spoke = { id: sent.id, threadId: thread };
-          this.#turnVoice = sent.key;
-          return "Sent as a voice message.";
-        }
-      })
-    };
   }
 
   override getTools(): ToolSet {
@@ -1234,8 +1070,8 @@ export class Resident extends Think<Env> {
       tools,
       openFileTools(() => this.media()),
       this.stickerService().tools(),
-      this.voiceTools(),
-      this.proactiveCallTools(),
+      this.voiceService().tools(),
+      this.proactiveCallService().tools(),
       this.taskTools(),
       this.alarmTools(),
       this.ownPersonaTools(),
@@ -2508,13 +2344,9 @@ export class Resident extends Think<Env> {
     const requestId = ctx.requestId;
     let voiceDesign = requestId?.startsWith(VOICE_DESIGN_PREFIX) ?? false;
     if (!voiceDesign && requestId && (ctx.trigger === "recovery-retry" || ctx.trigger === "recovery-continue")) {
-      const design = this.voiceDesign();
-      if (design?.stage === "writing") {
-        const submission = await this.inspectSubmission(design.id);
-        voiceDesign = submission?.status === "running" && submission.requestId === requestId;
-      }
+      voiceDesign = await this.voiceDesignService().isRecoveredDesignTurn(requestId);
     }
-    if (voiceDesign && requestId) this.#voiceDesignTurn = requestId;
+    if (voiceDesign && requestId) this.voiceDesignService().markDesignTurn(requestId);
     const proactive = ctx.trigger === "scheduled" || ctx.trigger === "submission";
     const proactiveCallTurn = isCheckin(askedForThisTurn) &&
       (proactive || ctx.trigger === "recovery-retry" || ctx.trigger === "recovery-continue");
@@ -2538,8 +2370,7 @@ export class Resident extends Think<Env> {
     this.#drafts.clear();
     for (const web of this.#webTurns.values()) web.speech?.cancel();
     this.#webTurns.clear();
-    this.#spoke = null;
-    this.#turnVoice = null;
+    this.voiceService().startTurn();
     this.#draftActive = null;
     const lastSaid = this.messages.findLast((message) => message.role === "user")?.metadata as WebSaidMeta | undefined;
     // A turn in a group chat shows on the group's page, not in this chat.
@@ -2558,15 +2389,7 @@ export class Resident extends Think<Env> {
       if (prefix) draft.chunk({ type: "text-delta", text: prefix });
       this.#drafts.set(ctx.requestId, draft);
       if (via === "web") {
-        const speak = voiceDesign ? null : this.webSpeaker(Boolean(lastSaid?.voice), Boolean(lastSaid?.call));
-        const speech = speak ? new ReplyVoice({
-          speak,
-          maxBytes: MEDIA_MAX_BYTES,
-          keep: (spoken) => this.keepSpoken(spoken),
-          release: (key) => this.media().remove(key),
-          changed: () => this.webChanged(),
-          waitUntil: (work) => this.ctx.waitUntil(work)
-        }) : undefined;
+        const speech = voiceDesign ? undefined : this.voiceService().webSpeech(Boolean(lastSaid?.voice), Boolean(lastSaid?.call));
         if (prefix) speech?.push(prefix);
         this.#webTurns.set(ctx.requestId, { speech });
       }
@@ -2590,11 +2413,7 @@ export class Resident extends Think<Env> {
     if (ctx.requestId) {
       // "" is no message's id: the latest message of anyone's.
       const asked = this.userMessageBefore("")?.text ?? "";
-      if (this.#proactiveTurns.size > 20) this.#proactiveTurns.clear();
-      if (this.#turnCall.size > 20) this.#turnCall.clear();
-      if (!voiceDesign && !this.#letterPromptId && proactiveCallTurn) {
-        this.#proactiveTurns.add(ctx.requestId);
-      }
+      this.proactiveCallService().startTurn(ctx.requestId, !voiceDesign && !this.#letterPromptId && proactiveCallTurn);
       // Cleared as a turn starts, never during one: a turn's count of tasks cannot be reset under it.
       if (this.#turnTasks.size > 20) this.#turnTasks.clear();
       if (!voiceDesign && !proactive && !this.#letterPromptId && asked && !isNote(asked)) {
@@ -2602,7 +2421,7 @@ export class Resident extends Think<Env> {
         // When they last wrote, from the start of their turn: a heartbeat due while it runs sees it and passes.
         await this.ctx.storage.put("their_last_at", Date.now());
         await this.stopHeartbeats();
-        await this.cancelRingingCalls("user_replied");
+        await this.proactiveCallService().cancelRingingCalls("user_replied");
       }
     }
     // Recheck after the auxiliary prompt has actually been persisted, including concurrent appends.
@@ -2638,13 +2457,11 @@ export class Resident extends Think<Env> {
   }
 
   private isVoiceDesignTurn(): boolean {
-    return this.#voiceDesignTurn !== null && this.activeTurn?.requestId === this.#voiceDesignTurn;
+    return this.voiceDesignService().isVoiceDesignTurn(this.activeTurn?.requestId);
   }
 
   protected override async onChatRecovery({ recoveryRootRequestId }: ChatRecoveryContext): Promise<ChatRecoveryOptions | void> {
-    if (!recoveryRootRequestId.startsWith(VOICE_DESIGN_PREFIX)) return;
-    const design = this.voiceDesign();
-    if (design?.id !== recoveryRootRequestId || design.stage !== "writing") return { continue: false };
+    return this.voiceDesignService().recoveryOptions(recoveryRootRequestId);
   }
 
   /** A turn whose model is served by a box that is not connected runs on the default model, and the chat says so. */
@@ -3288,7 +3105,7 @@ export class Resident extends Think<Env> {
     if (replyOf(this.cfg) !== "always" || !speaker(this.cfg)) return false;
     const thread = await this.herThread();
     if (!thread) return false;
-    const sent = await this.speakTo(thread, reply);
+    const sent = await this.voiceService().speakTo(thread, reply);
     if ("error" in sent) return false;
     if (sent.key) this.media().saySpoken(messageId, sent.key);
     if (needsText(reply)) for (const bubble of splitIntoBubbles(unmarked(reply, dialectOf(this.cfg)))) await this.toHer(bubble);
@@ -3346,8 +3163,7 @@ export class Resident extends Think<Env> {
     const speech = web?.speech;
     if (speech) {
       if (result.status === "completed") {
-        this.dropWebVoice(result.message.id);
-        this.#finishingVoices.set(result.message.id, speech);
+        this.voiceService().setFinishingVoice(result.message.id, speech);
       } else speech.cancel();
     }
     let finishingVoice = false;
@@ -3362,8 +3178,7 @@ export class Resident extends Think<Env> {
         this.#turnThread.delete(result.requestId);
         this.#turnTasks.delete(result.requestId);
         this.#usageLabels.delete(result.requestId);
-        this.#proactiveTurns.delete(result.requestId);
-        this.#turnCall.delete(result.requestId);
+        this.proactiveCallService().clearTurn(result.requestId);
       }
       const before = this.userMessageBefore(result.message.id);
       const letter = this.letterJob();
@@ -3373,8 +3188,8 @@ export class Resident extends Think<Env> {
       }
       if (await this.#chatStop.finish(result, (id) => this.session.deleteMessages([id]))) {
         if (result.requestId) this.stickerService().discardRequest(result.requestId);
-        this.#turnVoice = null;
-        this.dropWebVoice(result.message.id);
+        this.voiceService().clearTurnVoice();
+        this.voiceService().dropWebVoice(result.message.id);
         this.webChanged();
         return;
       }
@@ -3401,7 +3216,7 @@ export class Resident extends Think<Env> {
       const marked = stickerMarks(textOf(result.message).trim());
       const reply = marked.text;
       const placedCall = isCheckin(asked) ? placedProactiveCall(result.message.parts) : null;
-      if (placedCall) await this.commitProactiveCall(`c_${result.message.id}`, placedCall);
+      if (placedCall) await this.proactiveCallService().commit(`c_${result.message.id}`, placedCall);
       // When it last said something, for the dot on its avatar in the sidebar (/web/residents).
       if (!placedCall && reply && reply !== SKIP) await this.ctx.storage.put("said_at", Date.now());
       const trigger = this.activeTurn?.trigger;
@@ -3411,19 +3226,18 @@ export class Resident extends Think<Env> {
         isCheckin(asked) || taskOfNote(asked) !== null || ((trigger === "scheduled" || trigger === "submission") && isNote(asked));
       if (!placedCall && proactive && reply && reply !== SKIP) await this.postProactiveReply(reply, result.message.id);
       // A voice message send_voice sent in this turn shows on the web page with this reply.
-      const voiced = this.#turnVoice;
-      this.#turnVoice = null;
+      const voiced = this.voiceService().consumeTurnVoice();
       if (voiced) this.media().saySpoken(result.message.id, voiced);
       // A reply to Telegram or WeCom said as a voice message is made after this: it finds its reply here (voiceReply).
-      if (door) this.#lastReply.set(door, { id: result.message.id, at: Date.now() });
+      if (door) this.voiceService().rememberMessengerReply(door, result.message.id);
       // A reply on the web page: said in the voice too when it should be, and pushed when the page has been left.
       // Not one in a group: it is posted there, where she is.
       if (web && !proactive && !GROUP_HEAD.test(asked.replace(STAMP_PREFIX, "")) && reply && reply !== SKIP) {
         if (!voiced && speech) {
-          this.ctx.waitUntil(this.finishWebVoice(result.message.id, reply, speech));
+          this.ctx.waitUntil(this.voiceService().finishWebVoice(result.message.id, reply, speech));
           finishingVoice = true;
         }
-        if (Date.now() - this.#webSeenAt > WEB_AWAY_MS) this.ctx.waitUntil(this.pushOut(reply, "reply"));
+        if (this.proactiveCallService().isWebAway()) this.ctx.waitUntil(this.pushOut(reply, "reply"));
       }
       if (result.requestId) {
         await this.stickerService().finishProactive(
@@ -3438,8 +3252,8 @@ export class Resident extends Think<Env> {
       }
       if (fromThem && !proactive && searches.length) this.learn(asked, searches, reply);
     } finally {
-      if (!finishingVoice && speech && this.#finishingVoices.get(result.message.id) === speech) {
-        this.dropWebVoice(result.message.id);
+      if (!finishingVoice && speech && this.voiceService().isFinishingVoice(result.message.id, speech)) {
+        this.voiceService().dropWebVoice(result.message.id);
       }
     }
   }
@@ -3607,9 +3421,9 @@ export class Resident extends Think<Env> {
             : "不问（当前模型没有 Anthropic 缓存，或缓存 5 分钟、交接信关着）"
       }`,
       `闹钟：${this.alarmsOn() ? `开，它定了 ${this.alarms().all().length} 个` : this.alarms().all().length ? `关，留着 ${this.alarms().all().length} 个不响` : "关"}`,
-      `主动来电：${this.proactiveCallOn() ? (speaker(this.cfg) ? `开（网页门，${this.quietHoursLine()}）` : "开，但还没配好声音") : "关"}`,
+      `主动来电：${this.proactiveCallService().isOn() ? (speaker(this.cfg) ? `开（网页门，${this.quietHoursLine()}）` : "开，但还没配好声音") : "关"}`,
       `表情包：${this.stickerService().isOn() ? `开，${this.stickerService().summary()}` : "关"}`,
-      await this.voiceLine(),
+      await this.voiceService().statusLine(),
       `后台帮忙：${
         {
           off: "关",
@@ -3660,21 +3474,6 @@ export class Resident extends Think<Env> {
     const error = state.error ? `；${stamp(new Date(state.error.at), this.tz)} 出错：${state.error.reason}` : "";
     const refused = state.refused ? `；${stamp(new Date(state.refused.at), this.tz)} 挡下了 ${state.refused.user}` : "";
     return `企业微信：${who}；${relay}${error}${refused}`;
-  }
-
-  /** /status: how voice messages are heard and sent, and why the latest one could not be sent. */
-  private async voiceLine(): Promise<string> {
-    const provider = providerOf(this.cfg);
-    const by = hearsBy(this.cfg);
-    const hear = by === "scribe" ? "ElevenLabs Scribe（不行就 Whisper）" : by === "whisper" ? "Cloudflare 的 Whisper" : "听不了（没有 AI 绑定）";
-    const gap = speakingGap(this.cfg);
-    const modes = { mirror: "你发语音它就回语音", always: "每条都发语音", tool: "它想发的时候才发" };
-    const gateway = keyFromGateway(this.cfg);
-    const key = gateway ? `，key 用 AI Gateway「${gateway}」里存的` : "";
-    const send =
-      gap === "off" ? "不发语音" : gap ? `发语音还差 ${gap}` : `用 ${provider}${this.cfg.VOICE_MODEL?.trim() ? `（${this.cfg.VOICE_MODEL.trim()}）` : ""}发语音${key}，${modes[replyOf(this.cfg)]}`;
-    const failed = await this.ctx.storage.get<{ at: number; reason: string }>("voice_error");
-    return `语音：收到的用 ${hear} 听；${send}${failed && !gap ? `；${stamp(new Date(failed.at), this.tz)} 那条没发出去：${failed.reason}` : ""}`;
   }
 
   /** Read the stored branch once, keeping the light web projection in memory instead of the SDK's raw messages. */
@@ -3783,7 +3582,7 @@ export class Resident extends Think<Env> {
     const cards = new Map(this.taskCards([...new Set([...taskIds.values()].flat())])?.map((card) => [card.id, card]));
     const decorated = lines.map((line) => {
       const voice = spoken.get(line.id);
-      const finishing = voice ? undefined : this.#finishingVoices.get(line.id);
+      const finishing = voice ? undefined : this.voiceService().getFinishingVoice(line.id);
       const liveVoice = finishing?.live();
       const voicePending = Boolean(finishing);
       const made = files.get(line.id);
@@ -3813,7 +3612,7 @@ export class Resident extends Think<Env> {
     const lines = this.#drafts.size ? [...stored] : stored;
     // Only include a running draft when the SDK has not already exposed its assistant row.
     for (const [requestId, draft] of this.#drafts) {
-      if (this.#turnCall.has(requestId)) continue;
+      if (this.proactiveCallService().hasTurnCall(requestId)) continue;
       if (!this.#draftActive?.()) {
         this.#drafts.delete(requestId);
         this.#webTurns.get(requestId)?.speech?.cancel();
@@ -3840,7 +3639,7 @@ export class Resident extends Think<Env> {
         lines.push({ id: draft.id, role: "assistant", kind: "chat", text, at: draft.at, via: draft.via, activity, pending: true, ...(voice ? { liveVoice: voice } : {}), ...(stickers ? { stickers } : {}), ...(tasks ? { tasks } : {}) });
       }
     }
-    this.#webSeenAt = Date.now();
+    this.proactiveCallService().touchWebSeen();
     return withNotices(lines, notices);
   }
 
@@ -3989,7 +3788,7 @@ export class Resident extends Think<Env> {
     if (input.sticker && !sticker) return { error: "这张表情包不在开着的包里了" };
     const stored: string[] = [];
     if (input.voice) {
-      const heardIt = await this.hearWebVoice(input.voice, Boolean(input.call));
+      const heardIt = await this.voiceService().hearWebVoice(input.voice, Boolean(input.call));
       if ("error" in heardIt) return heardIt;
       stored.push(heardIt.key);
       said = said ? `${said}\n${heardIt.line}` : heardIt.line;
@@ -4042,130 +3841,32 @@ export class Resident extends Think<Env> {
     );
   }
 
-  private voiceDesign(): VoiceDesign | null {
-    const row = this.settings("voice:design");
-    return row ? JSON.parse(row.value) as VoiceDesign : null;
-  }
-
-  private webVoiceDesign(): WebVoiceDesign | null {
-    const design = this.voiceDesign();
-    if (!design) return null;
-    const { id, revision, stage, error } = design;
-    return { id, revision, stage, error };
-  }
-
-  private voiceSettingsHash(): string {
-    return createHash("sha256").update(JSON.stringify(VOICE_DESIGN_SETTINGS.map((field) => this.cfg[field] ?? ""))).digest("hex");
-  }
-
-  private saveVoiceDesign(design: Omit<VoiceDesign, "revision">): void {
-    const revision = (this.voiceDesign()?.revision ?? 0) + 1;
-    this.saveSetting("voice:design", JSON.stringify({ ...design, revision }));
-  }
-
-  private failVoiceDesign(design: VoiceDesign, error: string): void {
-    this.saveVoiceDesign({ ...design, stage: "failed", error });
-    this.addNotice(error);
-  }
-
-  async webStartVoiceDesign(previousId: string): Promise<{ voiceDesign: WebVoiceDesign | null } | { error: string }> {
-    const previous = this.voiceDesign();
-    if ((previous?.id ?? "") !== previousId || (previous && previous.stage !== "done" && previous.stage !== "failed")) {
-      return { voiceDesign: this.webVoiceDesign() };
-    }
-    if (providerOf(this.cfg) !== "elevenlabs") return { error: "请先在语音设置里选 ElevenLabs。" };
-    if (!/^[\x21-\x7e]+$/.test(this.cfg.VOICE_API_KEY?.trim() ?? "")) {
-      return { error: "请在语音设置里填一把有声音生成权限的 ElevenLabs API Key。" };
-    }
-    const at = Date.now();
-    const id = `${VOICE_DESIGN_PREFIX}${crypto.randomUUID()}`;
-    this.saveVoiceDesign({ id, stage: "writing", configHash: this.voiceSettingsHash() });
-    const message: UIMessage = {
-      id, role: "user", parts: [{ type: "text", text: `[${stamp(new Date(at), this.tz)}] ${VOICE_DESIGN_PROMPT}` }], metadata: { at }
-    };
-    const submit = () => this.submitMessages([message], { submissionId: id, idempotencyKey: id });
-    await submit().catch(submit).catch(async () => {
-      const submission = await this.inspectSubmission(id);
-      if (!submission || submission.status === "pending") {
-        if (submission) await this.cancelSubmission(id).catch(() => undefined);
-        const design = this.voiceDesign();
-        if (design?.id === id && design.stage === "writing") this.failVoiceDesign(design, "捏音色的消息没发出去，请再试一次。");
-      }
+  private voiceDesignService(): VoiceDesignService {
+    return this.#voiceDesignService ??= new VoiceDesignService({
+      cfg: () => this.cfg,
+      timeZone: () => this.tz,
+      name: () => this.webIdentity().name,
+      setting: (key) => this.settings(key)?.value,
+      saveSetting: (key, value) => this.saveSetting(key, value),
+      storeVoiceId: (id) => this.storeConfig("VOICE_ID", id),
+      addNotice: (text) => this.addNotice(text),
+      transaction: (work) => this.ctx.storage.transactionSync(work),
+      submitMessages: (messages, options) => this.submitMessages(messages, options),
+      inspectSubmission: (id) => this.inspectSubmission(id),
+      cancelSubmission: (id) => this.cancelSubmission(id),
+      message: (id) => this.session.getMessage(id),
+      textOf,
+      waitUntil: (work) => this.ctx.waitUntil(work)
     });
-    return { voiceDesign: this.webVoiceDesign() };
   }
+
+  async webStartVoiceDesign(previousId: string) { return this.voiceDesignService().webStartVoiceDesign(previousId); }
 
   protected override async onSubmissionStatus(submission: ThinkSubmissionInspection): Promise<void> {
-    if (!submission.submissionId.startsWith(VOICE_DESIGN_PREFIX) || submission.status === "pending" || submission.status === "running") return;
-    const design = this.voiceDesign();
-    if (design?.id !== submission.submissionId || design.stage !== "writing") return;
-    const message = submission.status === "completed" && submission.messageId
-      ? await this.session.getMessage(submission.messageId).catch(() => null)
-      : null;
-    const current = this.voiceDesign();
-    if (current?.id !== design.id || current.stage !== "writing") return;
-    const description = message?.role === "assistant" && !message.parts.some((part) => part.type.startsWith("tool-") || part.type === "dynamic-tool")
-      ? withoutStickerMarks(textOf(message)).replace(/\s+/g, " ").trim()
-      : "";
-    if (description.length < 20 || description.length > 500) {
-      this.failVoiceDesign(current, "捏音色失败，住户没写出可用的描述。");
-      return;
-    }
-    if (current.configHash !== this.voiceSettingsHash()) {
-      this.failVoiceDesign(current, VOICE_SETTINGS_CHANGED);
-      return;
-    }
-    this.saveVoiceDesign({ ...current, stage: "preview" });
-    this.ctx.waitUntil(this.makeDesignedVoice(current, description));
+    return this.voiceDesignService().onSubmissionStatus(submission);
   }
 
-  private async recoverVoiceDesign(): Promise<void> {
-    const design = this.voiceDesign();
-    if (design?.stage === "writing") {
-      const submission = await this.inspectSubmission(design.id);
-      if (submission) await this.onSubmissionStatus(submission);
-      else this.failVoiceDesign(design, "捏音色的消息没发出去，请再试一次。");
-    } else if (design?.stage === "preview" || design?.stage === "saving") {
-      this.failVoiceDesign(design, design.stage === "saving" ? VOICE_SAVE_UNCERTAIN : "生成音色时住户重启了，请再试一次。");
-    }
-  }
-
-  private async makeDesignedVoice(design: VoiceDesign, description: string): Promise<void> {
-    const cfg = this.cfg;
-    let saving = false;
-    try {
-      const voice = elevenLabsVoiceDesign(cfg, cfg.VOICE_API_KEY!.trim());
-      const previewId = await voice.preview(description);
-      if (design.configHash !== this.voiceSettingsHash()) {
-        this.failVoiceDesign(design, VOICE_SETTINGS_CHANGED);
-        return;
-      }
-      this.saveVoiceDesign({ ...design, stage: "saving" });
-      saving = true;
-      const name = Array.from(this.webIdentity().name).slice(0, 64).join("");
-      const voiceId = await voice.save(name, description, previewId);
-      if (design.configHash !== this.voiceSettingsHash()) {
-        this.failVoiceDesign(design, `音色已存到 ElevenLabs。语音设置已改动，可以手动选用音色 ${voiceId}。`);
-        return;
-      }
-      this.ctx.storage.transactionSync(() => {
-        this.storeConfig("VOICE_ID", voiceId);
-        this.saveVoiceDesign({ ...design, stage: "done" });
-        this.addNotice("捏好了自己的声音，下一条语音会用新音色。");
-      });
-    } catch (error) {
-      const status = error instanceof VoiceDesignHttpError ? error.status : 0;
-      if (status === 401 || status === 403) {
-        this.failVoiceDesign(design, "ElevenLabs 拒绝了这把 Key，请检查声音生成权限。");
-      } else if (saving && status === 409) {
-        this.failVoiceDesign(design, "ElevenLabs 的声音预览仍在生成，这次音色还未保存。请稍等再试。");
-      } else if (saving && (status < 400 || status >= 500 || status === 408)) {
-        this.failVoiceDesign(design, VOICE_SAVE_UNCERTAIN);
-      } else {
-        this.failVoiceDesign(design, `ElevenLabs ${saving ? "保存" : "生成"}音色失败${status ? `（HTTP ${status}）` : ""}，请再试一次。`);
-      }
-    }
-  }
+  private async recoverVoiceDesign(): Promise<void> { return this.voiceDesignService().recover(); }
 
   #webBurst = new WebBurst(
     async (take) => {
@@ -4194,7 +3895,7 @@ export class Resident extends Think<Env> {
     if (again && !plan.again) return { error: "这条不是回你的话，没法重新回" };
     await this.session.deleteMessages(plan.ids);
     for (const message of plan.ids) {
-      this.dropWebVoice(message);
+      this.voiceService().dropWebVoice(message);
       this.media().removeSpoken(message);
     }
     // Files it made go with it from the web page (a copy sent to a chat stays there).
@@ -4230,318 +3931,50 @@ export class Resident extends Think<Env> {
     return { type: "file", mediaType: type, url: `data:${type};base64,${btoa(binary)}` };
   }
 
-  /** A voice message recorded on the web page: kept to play back, and heard into her words like one on Telegram. */
-  private async hearWebVoice(voice: { data?: unknown }, call = false): Promise<{ line: string; key: string; seconds: number | null } | { error: string }> {
-    let bytes: Uint8Array;
-    try {
-      bytes = Uint8Array.from(atob(String(voice.data ?? "")), (c) => c.charCodeAt(0));
-    } catch {
-      return { error: "语音没传完整，再录一次" };
-    }
-    const type = audioTypeOf(bytes);
-    if (!bytes.length || !type) return { error: "这段录音读不了，再录一次" };
-    if (bytes.length > MEDIA_MAX_BYTES) return { error: "这段语音太长了" };
-    const seconds = type === "audio/wav" ? wavSeconds(bytes) : type === "audio/mpeg" ? mp3Seconds(bytes) : 0;
-    const saved = this.media().put("voice", type, bytes, seconds || null);
-    if ("error" in saved) return saved;
-    const mark = seconds ? `voice ${clock(seconds)}` : "voice";
-    const onCall = call ? ", on a call" : "";
-    const hear = hearing(this.cfg);
-    try {
-      if (!hear) throw new Error("nothing to hear it with: the Worker has no AI binding");
-      const text = (await hear(bytes, type)).trim().replace(/\s+/g, " ");
-      return { line: `[${mark}${onCall}] ${text || "…"}`, key: saved.key, seconds: seconds || null };
-    } catch (error) {
-      console.error("voice: could not hear a web voice message", { error: String(error) });
-      return { line: `[${mark}, could not be heard${onCall}]`, key: saved.key, seconds: seconds || null };
-    }
-  }
-
   // ---- the web door's own things: pictures, voices, the avatar and name, notices, commands ----
 
   #mediaStore: MediaStore | null = null;
   #madeFileStore: MadeFiles | null = null;
-  #proactiveCallStore: ProactiveCallStore | null = null;
-  #proactiveTurns = new Set<string>();
-  #turnCall = new Set<string>();
-  /** When the web page last asked for the conversation: a reply while it is closed is pushed (web push). */
-  #webSeenAt = 0;
-  #webSeenPersistedAt = 0;
   /** Web turns now running, with their optional speech jobs. */
   #webTurns = new Map<string, { speech?: ReplyVoice }>();
-  #finishingVoices = new Map<string, ReplyVoice>();
 
-  private proactiveCalls(): ProactiveCallStore {
-    this.#proactiveCallStore ??= new ProactiveCallStore(this.sqlShownOnWeb());
-    return this.#proactiveCallStore;
+  private proactiveCallService(): ProactiveCallService {
+    return this.#proactiveCallService ??= new ProactiveCallService({
+      sql: this.sqlShownOnWeb(),
+      residentId: this.residentId,
+      cfg: () => this.cfg,
+      timeZone: () => this.tz,
+      activeRequestId: () => this.activeTurn?.requestId,
+      storage: this.ctx.storage,
+      scheduleTimeout: (when, id) => this.schedule(when, "proactiveCallTimeout", { id }, { idempotent: true }),
+      cancelSchedule: (id) => this.cancelSchedule(id),
+      addMessages: (messages) => this.addMessages(messages),
+      stopHeartbeats: () => this.stopHeartbeats(),
+      planIdleLetter: (activity) => this.planIdleLetter(activity),
+      speakOpening: (id, opening) => this.voiceService().speakOpening(id, opening),
+      postProactiveReply: (text, id) => this.postProactiveReply(text, id),
+      webChanged: () => this.webChanged(),
+      webHistoryChanged: () => this.webHistoryChanged(),
+      waitUntil: (work) => this.ctx.waitUntil(work)
+    });
   }
 
-  private proactiveCallOn(): boolean {
-    return this.cfg.PROACTIVE_CALL?.trim().toLowerCase() === "on";
-  }
-
-  private canOfferProactiveCall(now = Date.now()): boolean {
-    return this.proactiveCallOn() && !speakingGap(this.cfg) && !inQuietHours(quietHoursOf(this.cfg.QUIET_HOURS), now, this.tz);
-  }
-
-  private noteWebSeen(now = Date.now()): void {
-    this.#webSeenAt = now;
-    if (this.proactiveCallOn() && now - this.#webSeenPersistedAt >= 10_000) {
-      this.#webSeenPersistedAt = now;
-      this.ctx.waitUntil(this.ctx.storage.put("web_seen_at", now));
-    }
-  }
-
-  private async lastWebSeen(): Promise<number> {
-    const stored = (await this.ctx.storage.get<number>("web_seen_at")) ?? 0;
-    return Math.max(this.#webSeenAt, stored);
-  }
-
-  private proactiveCallTools(): ToolSet {
-    if (!this.proactiveCallOn() || speakingGap(this.cfg)) return {};
-    return {
-      [PROACTIVE_CALL_TOOL]: tool({
-        description: PROACTIVE_CALL_TOOL_DESCRIPTION,
-        inputSchema: z.object({
-          opening: z.string().describe("What you will say aloud first as soon as they answer the call."),
-          fallback: z.string().describe("A short proactive message to leave instead if they decline, miss it, or the web page is closed."),
-          topic: z.string().optional().describe("Optional short subtitle (a few words) for the incoming call prompt.")
-        }),
-        execute: ({ opening, fallback, topic }) => {
-          const now = Date.now();
-          const requestId = this.activeTurn?.requestId ?? "";
-          if (!requestId || !this.#proactiveTurns.has(requestId)) {
-            return "Not placed: proactive calls can only be started during a scheduled check-in, heartbeat, or alarm.";
-          }
-          if (this.#turnCall.has(requestId)) return "Not placed: a call was already placed in this turn.";
-          if (!this.proactiveCallOn()) return "Not placed: proactive calls are turned off.";
-          if (speakingGap(this.cfg)) return "Not placed: voice is not configured.";
-          if (inQuietHours(quietHoursOf(this.cfg.QUIET_HOURS), now, this.tz)) {
-            return "Not placed: it is quiet hours now.";
-          }
-          const cleaned = normalizeCallContent({ opening, fallback, topic });
-          if ("error" in cleaned) return `Not placed: ${cleaned.error}`;
-          const spokenOpening = speakable(cleaned.opening);
-          if (!spokenOpening) return "Not placed: opening has nothing to say aloud.";
-          if (spokenOpening.length > SPEAK_MAX_CHARS) {
-            return `Not placed: opening is too long to speak (${spokenOpening.length} characters; at most ${SPEAK_MAX_CHARS}).`;
-          }
-          if (this.proactiveCalls().active(now)) return "Not placed: a call is already ringing.";
-          this.#turnCall.add(requestId);
-          return "Placed: your web call is being placed now. Reply with just SKIP and do not send another text message.";
-        }
-      })
-    };
-  }
-
-  private async commitProactiveCall(id: string, content: ProactiveCallContent): Promise<void> {
-    const lastSeen = await this.lastWebSeen();
-    const now = Date.now();
-    if (!this.canOfferProactiveCall(now)) return;
-    const online = lastSeen > 0 && now - lastSeen <= proactiveCallOnlineMs(this.cfg.PROACTIVE_CALL_ONLINE_SECONDS);
-    const expiresAt = online ? now + proactiveCallRingMs(this.cfg.PROACTIVE_CALL_RING_SECONDS) : null;
-    const call = this.proactiveCalls().start({ ...content, id, now, expiresAt });
-    if (!call) return;
-    try {
-      await this.armProactiveCallTimeout(call);
-    } catch (error) {
-      console.error("proactive-call: failed to arm timeout schedule", { id: call.id, error: error instanceof Error ? error.name : typeof error });
-    }
-    if (call.status === "missed") await this.deliverProactiveFallback(call);
-  }
-
-  private async armProactiveCallTimeout(call: ProactiveCall): Promise<void> {
-    const due = Math.max(Date.now(), call.expiresAt);
-    const scheduled = await this.schedule(new Date(Math.ceil(due / 1000) * 1000), "proactiveCallTimeout", { id: call.id }, { idempotent: true });
-    const store = this.proactiveCalls();
-    if (store.get(call.id)?.status === "ringing") store.setScheduleId(call.id, scheduled.id);
-  }
-
-  private async cancelRingingCalls(reason: "user_replied" | "config_off"): Promise<void> {
-    const cancelled = this.proactiveCalls().cancelRinging(Date.now(), reason);
-    for (const call of cancelled) {
-      if (call.scheduleId) await this.cancelSchedule(call.scheduleId).catch(() => false);
-    }
-    if (cancelled.length) this.webChanged();
-  }
-
-  private async expireOverdueProactiveCalls(now = Date.now()): Promise<void> {
-    const store = this.proactiveCalls();
-    for (const call of store.expiredRinging(now)) {
-      const expired = store.expire(call.id, now);
-      if (expired) {
-        await this.deliverProactiveFallback(expired);
-        if (expired.scheduleId) await this.cancelSchedule(expired.scheduleId).catch(() => false);
-      }
-    }
-  }
-
-  private async recoverProactiveCalls(): Promise<void> {
-    const store = this.proactiveCalls();
-    if (!this.proactiveCallOn() || speakingGap(this.cfg)) await this.cancelRingingCalls("config_off");
-    for (const call of [...store.allRinging(), ...store.pendingFallbacks()]) {
-      await this.armProactiveCallTimeout(call);
-    }
-  }
-
-  async proactiveCallTimeout(payload: { id: string }): Promise<void> {
-    const store = this.proactiveCalls();
-    const call = store.get(payload.id);
-    if (!call) return;
-    const now = Date.now();
-    if (call.status === "ringing" && now < call.expiresAt) {
-      await this.armProactiveCallTimeout(call);
-      return;
-    }
-    const resolved = call.status === "ringing" ? store.expire(call.id, now) : call;
-    if (resolved) await this.deliverProactiveFallback(resolved);
-  }
-
-  private async deliverProactiveFallback(call: ProactiveCall): Promise<string | null> {
-    if (call.fallbackSentAt !== null || (call.status !== "declined" && call.status !== "missed")) return call.messageId || null;
-    const at = call.resolvedAt ?? Date.now();
-    const replyId = `call_fb_a_${call.id}`;
-    const fallback = call.fallback;
-    await this.addMessages([{
-      id: `call_fb_u_${call.id}`,
-      role: "user",
-      parts: [{ type: "text", text: proactiveCallFallbackNote(call.reason, stamp(new Date(at), this.tz)) }],
-      metadata: { at }
-    }, {
-      id: replyId,
-      role: "assistant",
-      parts: [{ type: "text", text: fallback }],
-      metadata: { at }
-    }]);
-    const store = this.proactiveCalls();
-    const now = Date.now();
-    if (!store.claimFallbackDelivery(call.id, now)) return replyId;
-    store.setMessageId(call.id, replyId);
-    await this.ctx.storage.put("said_at", now);
-    this.webHistoryChanged();
-    this.ctx.waitUntil(this.postProactiveReply(fallback, replyId).catch((error) =>
-      console.error("proactive-call: fallback delivery failed", { id: call.id, error: error instanceof Error ? error.name : typeof error })
-    ));
-    const memory = aeliosConfig(this.cfg);
-    if (memory) {
-      this.ctx.waitUntil(ingest(memory, [{ role: "assistant", content: fallback }], "aelios-resident:checkin"));
-    }
-    return replyId;
-  }
-
-  async webAnswerProactiveCall(input: { id?: unknown; residentId?: unknown; clientId?: unknown }): Promise<
-    | { status: "answered"; id: string; residentId: string; messageId: string; opening: string }
-    | { status: "stale"; reason: ProactiveCallStaleReason; error: string }
-    | { error: string }
-  > {
-    const id = typeof input.id === "string" ? input.id.trim() : "";
-    if (!id) return { error: "缺少来电编号" };
-    if (typeof input.residentId === "string" && input.residentId.trim() && input.residentId.trim() !== this.residentId) {
-      return { status: "stale", reason: "wrong_resident", error: staleErrorOf("wrong_resident") };
-    }
-    const clientId = typeof input.clientId === "string" ? input.clientId : "";
-    const now = Date.now();
-    this.noteWebSeen(now);
-    const store = this.proactiveCalls();
-    if (!this.canOfferProactiveCall(now) && store.get(id)?.status === "ringing") await this.cancelRingingCalls("config_off");
-    const claimed = store.answer(id, now, clientId);
-    if (!claimed.ok) {
-      if (claimed.expiredCall) {
-        await this.deliverProactiveFallback(claimed.expiredCall);
-        if (claimed.expiredCall.scheduleId) await this.cancelSchedule(claimed.expiredCall.scheduleId).catch(() => false);
-      }
-      return { status: "stale", reason: claimed.reason, error: staleErrorOf(claimed.reason) };
-    }
-    const call = claimed.call;
-    if (call.scheduleId) await this.cancelSchedule(call.scheduleId).catch(() => false);
-    const replyId = `call_ans_a_${call.id}`;
-    await this.addMessages([{
-      id: `call_ans_u_${call.id}`,
-      role: "user",
-      parts: [{ type: "text", text: proactiveCallAnsweredNote(stamp(new Date(now), this.tz)) }],
-      metadata: { at: now }
-    }, {
-      id: replyId,
-      role: "assistant",
-      parts: [{ type: "text", text: call.opening }],
-      metadata: { at: now }
-    }]);
-    store.setMessageId(call.id, replyId);
-    await this.ctx.storage.put("said_at", now);
-    await this.ctx.storage.put("their_last_at", now);
-    await this.ctx.storage.put("wrote_since_letter", true);
-    await this.stopHeartbeats();
-    await this.planIdleLetter(true);
-    const speak = speaker(this.cfg);
-    if (speak && speakable(call.opening)) {
-      this.dropWebVoice(replyId);
-      const speech = new ReplyVoice({
-        speak,
-        maxBytes: MEDIA_MAX_BYTES,
-        keep: (spoken) => this.keepSpoken(spoken),
-        release: (key) => this.media().remove(key),
-        changed: () => this.webChanged(),
-        waitUntil: (work) => this.ctx.waitUntil(work)
-      });
-      this.#finishingVoices.set(replyId, speech);
-      this.ctx.waitUntil(this.finishWebVoice(replyId, call.opening, speech));
-    }
-    const memory = aeliosConfig(this.cfg);
-    if (memory) {
-      this.ctx.waitUntil(ingest(memory, [{ role: "assistant", content: call.opening }], "aelios-resident:checkin"));
-    }
-    this.webHistoryChanged();
-    return { status: "answered", id: call.id, residentId: this.residentId, messageId: replyId, opening: call.opening };
-  }
-
-  async webDeclineProactiveCall(input: { id?: unknown; residentId?: unknown; clientId?: unknown }): Promise<
-    | { status: "declined"; id: string; residentId: string; messageId: string | null }
-    | { status: "stale"; reason: ProactiveCallStaleReason; error: string }
-    | { error: string }
-  > {
-    const id = typeof input.id === "string" ? input.id.trim() : "";
-    if (!id) return { error: "缺少来电编号" };
-    if (typeof input.residentId === "string" && input.residentId.trim() && input.residentId.trim() !== this.residentId) {
-      return { status: "stale", reason: "wrong_resident", error: staleErrorOf("wrong_resident") };
-    }
-    const clientId = typeof input.clientId === "string" ? input.clientId : "";
-    const now = Date.now();
-    this.noteWebSeen(now);
-    const store = this.proactiveCalls();
-    const claimed = store.decline(id, now, clientId);
-    if (!claimed.ok) {
-      if (claimed.expiredCall) {
-        await this.deliverProactiveFallback(claimed.expiredCall);
-        if (claimed.expiredCall.scheduleId) await this.cancelSchedule(claimed.expiredCall.scheduleId).catch(() => false);
-      }
-      return { status: "stale", reason: claimed.reason, error: staleErrorOf(claimed.reason) };
-    }
-    const call = claimed.call;
-    const messageId = await this.deliverProactiveFallback(call);
-    if (call.scheduleId) await this.cancelSchedule(call.scheduleId).catch(() => false);
-    return { status: "declined", id: call.id, residentId: this.residentId, messageId };
-  }
+  private canOfferProactiveCall(now?: number): boolean { return this.proactiveCallService().canOffer(now); }
+  private async recoverProactiveCalls(): Promise<void> { return this.proactiveCallService().recover(); }
+  async proactiveCallTimeout(payload: { id: string }): Promise<void> { return this.proactiveCallService().proactiveCallTimeout(payload); }
+  async webAnswerProactiveCall(input: { id?: unknown; residentId?: unknown; clientId?: unknown }) { return this.proactiveCallService().webAnswerProactiveCall(input); }
+  async webDeclineProactiveCall(input: { id?: unknown; residentId?: unknown; clientId?: unknown }) { return this.proactiveCallService().webDeclineProactiveCall(input); }
 
   private media(): MediaStore {
     this.#mediaStore ??= new MediaStore(
       this.sqlShownOnWeb(),
       (key) => this.readingNotes().remove({ key }),
       // A file removed while in R2 (a reply taken back): its copy there goes too, once R2 is bound.
-      () => this.ctx.waitUntil(this.keptVoices().clear().catch(() => {})),
+      () => this.ctx.waitUntil(this.voiceService().clearKeptCopies().catch(() => {})),
       // The name a voice sent to R2 by the earlier draft went under.
       (key) => `${keptPrefix(this.residentId)}${key}`
     );
     return this.#mediaStore;
-  }
-
-  // One for the isolate: keeping and letting go take turns in it.
-  #keptVoices?: KeptVoices;
-  /** The precious memory a kept voice is going into now, by message, so two keeps at once write it once. */
-  #keepingMoments = new Map<string, Promise<string | null>>();
-
-  private keptVoices(): KeptVoices {
-    this.#keptVoices ??= new KeptVoices(this.media(), this.env.KEPT_VOICES ?? null, this.residentId);
-    return this.#keptVoices;
   }
 
   private madeFiles(): MadeFiles {
@@ -4633,187 +4066,30 @@ export class Resident extends Think<Env> {
     }
   }
 
-  /** A voice recording or read-out kept for the web page. The avatar is public and goes by /avatar/ instead. */
-  async webMedia(key: string, part = false): Promise<MediaFile | null> {
-    const media = this.media();
-    const kind = media.kindOf(key);
-    if (kind !== "voice" && kind !== "spoken") return null;
-    const clips = kind === "spoken" && !part ? media.spokenParts(key) : null;
-    // A kept voice may be in the R2 bucket rather than here.
-    const kept = this.keptVoices();
-    if (!clips) return kept.file(key);
-
-    // Desktop and older web pages expect this key to fetch the complete message as one MP3.
-    const bytes: Uint8Array[] = [];
-    let seconds = 0;
-    for (const clip of clips) {
-      const file = await kept.file(clip.key);
-      if (!file) return null;
-      bytes.push(file.bytes);
-      seconds += clip.seconds ?? 0;
-    }
-    return { type: "audio/mpeg", seconds: seconds || null, bytes: joinMp3(bytes) };
-  }
-
-  /**
-   * 「念给我听」: a reply read out in the voice set up on the settings page. Once said, it is kept and played again
-   * without asking the voice provider twice.
-   */
-  async webSpeak(id: string): Promise<VoicePlayback | { error: string }> {
-    const media = this.media();
-    const had = media.spokenFor(id);
-    if (had) return had;
-    if (this.#finishingVoices.has(id)) return { error: "语音还在生成，等一下就能听" };
-    const speak = speaker(this.cfg);
-    if (!speak) return { error: "还没设置声音：去设置 →「语音」选一家" };
-    const message = await this.session.getMessage(id).catch(() => null);
-    if (!message || message.role !== "assistant") return { error: "找不到这条消息了" };
-    const said = speakable(textOf(message));
-    if (!said) return { error: "这条没有能念的字" };
-    if (said.length > SPEAK_MAX_CHARS) return { error: `太长了，最多念 ${SPEAK_MAX_CHARS} 字` };
-    try {
-      const spoken = await speak(said);
-      const saved = media.put("spoken", audioTypeOf(spoken.audio) ?? "audio/mpeg", spoken.audio, spoken.seconds || null);
-      if ("error" in saved) return saved;
-      media.saySpoken(id, saved.key);
-      return { key: saved.key, seconds: spoken.seconds || null };
-    } catch (error) {
-      const reason = (error instanceof Error ? error.message : String(error)).slice(0, 300);
-      console.error("voice: could not read a message out", { error: reason });
-      return { error: `没念出来：${reason}` };
-    }
-  }
-
-  // ---- 语音收藏: voice messages she keeps (kept-voices.ts) ----
-
-  /**
-   * Keeps the voice of a message, hers or its reply (a call's too), or with `on` false lets it go. Kept, it is
-   * never pruned, and what was said goes into Aelios as a precious memory, with the audio's key to find it by.
-   * The voice is kept even when Aelios cannot be reached: `memory` says whether it went in.
-   */
-  async webKeepVoice(id: string, on: boolean): Promise<{ kept: boolean; memory?: boolean } | { error: string }> {
-    const kept = this.keptVoices();
-    const media = this.media();
-    // All of it in its turn, the message read included, so the last asked is how it ends.
-    const done = await kept.run(async (): Promise<KeptVoice | { kept: false } | { error: string }> => {
-      if (kept.closing) return { error: "这个住户正在删，收藏不了" };
-      if (!on) {
-        const gone = await kept.unkeepNow(id);
-        return "error" in gone ? gone : { kept: false };
-      }
-      let voice: Omit<KeptVoice, "keptAt" | "memory"> | null = media.kept(id);
-      if (!voice) {
-        const message = await this.session.getMessage(id).catch(() => null);
-        if (!message || (message.role !== "user" && message.role !== "assistant")) return { error: "找不到这条消息了" };
-        const at = (message.metadata as { at?: number } | undefined)?.at ?? null;
-        if (message.role === "assistant") {
-          const spoken = media.spokenFor(id);
-          if (!spoken && this.#finishingVoices.has(id)) return { error: "语音还在生成，等它说完再收藏" };
-          if (spoken) {
-            const text = withoutStickerMarks(textOf(message)).trim();
-            voice = { message: id, role: "assistant", at, keys: spoken.parts ?? [spoken.key], seconds: spoken.seconds, text };
-          }
-        } else {
-          const own = message.metadata as WebSaidMeta | undefined;
-          const text = withoutFiles(message).replace(STAMP_PREFIX, "").replace(QUOTE_MARK, "").replace(VOICE_MARK, "").trim();
-          if (own?.voice?.key && media.kindOf(own.voice.key) === "voice") {
-            voice = { message: id, role: "user", at, keys: [own.voice.key], seconds: own.voice.seconds, text };
-          }
-        }
-        if (!voice) return { error: "这条没有能收藏的语音" };
-      }
-      // Kept already, it is kept again all the same: a letting go asked before this one may have just ended.
-      if (!(await kept.keepNow(voice))) return { error: "这段语音已经被清掉了，收藏不了" };
-      return media.kept(id) ?? { error: "这段语音已经被清掉了，收藏不了" };
+  private voiceService(): VoiceService {
+    return this.#voiceService ??= new VoiceService({
+      cfg: () => this.cfg,
+      residentId: this.residentId,
+      timeZone: () => this.tz,
+      name: () => this.cfg.RESIDENT_NAME?.trim() || DEFAULT_NAME,
+      keptBucket: this.env.KEPT_VOICES,
+      storage: this.ctx.storage,
+      media: () => this.media(),
+      telegramConfig: () => this.telegramConfig(),
+      wecomApi: () => this.wecomApi(),
+      herThread: () => this.herThread(),
+      message: (id) => this.session.getMessage(id),
+      textOf,
+      userVoiceText: (message) => withoutFiles(message).replace(STAMP_PREFIX, "").replace(QUOTE_MARK, "").replace(VOICE_MARK, "").trim(),
+      webChanged: () => this.webChanged(),
+      waitUntil: (work) => this.ctx.waitUntil(work)
     });
-    if (!("message" in done)) return done;
-    const voice = done;
-    if (voice.memory !== null && voice.memory !== MEMORY_UNSURE) return { kept: true, memory: true };
-    const memory = aeliosConfig(this.cfg);
-    if (!memory) return { kept: true, memory: false };
-    let writing = this.#keepingMoments.get(id);
-    if (!writing) {
-      const who = voice.role === "assistant" ? this.cfg.RESIDENT_NAME?.trim() || DEFAULT_NAME : "我";
-      const said = voice.text || "（没听清）";
-      const mark = `resident 音频 ${voice.keys.join(",")}`;
-      writing = (async () => {
-        // A write before this one whose answer never came back may have gone in. An Aelios that knows client_key
-        // gives that one back below; for one that does not, look for it first (among its latest 200).
-        if (voice.memory === MEMORY_UNSURE) {
-          const found = await findMoment(memory, mark, AbortSignal.timeout(10_000));
-          if (found === undefined) return null;
-          if (found !== null) {
-            media.keptInMemory(id, found);
-            return found;
-          }
-        }
-        media.keptInMemory(id, MEMORY_UNSURE);
-        // The same key every time this message's voice is kept: an Aelios that knows client_key writes it once.
-        const once = `aelios-resident/${this.residentId}/voice/${id}`;
-        const moment = await keepMoment(memory, `${who}的语音：「${said}」（语音收藏，${mark}）`, AbortSignal.timeout(10_000),
-          once.length <= 200 ? once : undefined);
-        // Let go meanwhile, its row stays (let_go), so keeping it again still finds this memory.
-        if (moment !== null) media.keptInMemory(id, moment);
-        return moment;
-      })().finally(() => this.#keepingMoments.delete(id));
-      this.#keepingMoments.set(id, writing);
-    }
-    return { kept: true, memory: (await writing) !== null };
   }
 
-  /** The kept voices, the latest said first, for the web page's 语音收藏. */
-  webKeptVoices(): { voices: { id: string; role: "user" | "assistant"; text: string; at: number | null; keptAt: number; voice: VoicePlayback }[] } {
-    // Copies in R2 still to clear (a delete that failed) are tried again whenever the list is looked at.
-    if (this.media().toClear().length) this.ctx.waitUntil(this.keptVoices().clear().catch(() => {}));
-    return {
-      voices: this.media().keptVoices().map((voice) => ({
-        id: voice.message,
-        role: voice.role,
-        text: voice.text,
-        at: voice.at,
-        keptAt: voice.keptAt,
-        voice: { key: voice.keys[0], seconds: voice.seconds, ...(voice.keys.length > 1 ? { parts: voice.keys } : {}) }
-      }))
-    };
-  }
-
-  /** A voice it made, kept for the web page to play: its key, or null when it could not be kept. */
-  private keepSpoken(voice: Spoken): string | null {
-    const saved = this.media().put("spoken", audioTypeOf(voice.audio) ?? "audio/mpeg", voice.audio, voice.seconds || null);
-    return "error" in saved ? null : saved.key;
-  }
-
-  /**
-   * A reply on the web page said in the voice too: VOICE_REPLY always, mirror after a voice message of hers, and
-   * whatever the mode on a call.
-   */
-  private webSpeaker(heardVoice: boolean, call = false) {
-    const mode = replyOf(this.cfg);
-    return call || mode === "always" || (mode === "mirror" && heardVoice) ? speaker(this.cfg) : null;
-  }
-
-  private dropWebVoice(messageId: string): void {
-    this.#finishingVoices.get(messageId)?.cancel();
-    this.#finishingVoices.delete(messageId);
-  }
-
-  private async finishWebVoice(messageId: string, reply: string, speech: ReplyVoice): Promise<void> {
-    try {
-      const clips = await speech.finish(reply);
-      if (!clips?.length || this.#finishingVoices.get(messageId) !== speech) return;
-      this.media().saySpoken(messageId, clips[0].key, clips);
-      await this.ctx.storage.delete("voice_error");
-    } catch (error) {
-      const reason = (error instanceof Error ? error.message : String(error)).slice(0, 300);
-      console.error("voice: no voice for a web reply", { error: reason });
-      await this.ctx.storage.put("voice_error", { at: Date.now(), reason });
-    } finally {
-      if (this.#finishingVoices.get(messageId) === speech) {
-        this.#finishingVoices.delete(messageId);
-        this.webChanged();
-      }
-    }
-  }
+  async webMedia(key: string, part = false): Promise<MediaFile | null> { return this.voiceService().webMedia(key, part); }
+  async webSpeak(id: string) { return this.voiceService().webSpeak(id); }
+  async webKeepVoice(id: string, on: boolean) { return this.voiceService().webKeepVoice(id, on); }
+  webKeptVoices() { return this.voiceService().webKeptVoices(); }
 
   /** Slash commands from the web page's buttons: the same answers Telegram gets. */
   async webCommand(name: string): Promise<{ text: string } | { error: string }> {
@@ -4919,12 +4195,13 @@ export class Resident extends Think<Env> {
    */
   async webLook(since: string | null): Promise<({ data: WebLine[]; rev: string } | { same: true; rev: string }) & { turn: ChatTurn | null; permissions: ReturnType<typeof chatPermissions>; waiting: ReturnType<WaitingStore["list"]>; voiceDesign: WebVoiceDesign | null; incomingCall: IncomingCallView | null }> {
     const now = Date.now();
-    this.noteWebSeen(now);
-    await this.expireOverdueProactiveCalls(now);
+    const calls = this.proactiveCallService();
+    calls.noteWebSeen(now);
+    await calls.expireOverdueProactiveCalls(now);
     const waiting = this.waiting().list();
     const permissions = chatPermissions(waiting.items);
-    const voiceDesign = this.webVoiceDesign();
-    const incomingCall = this.canOfferProactiveCall(now) ? incomingCallView(this.proactiveCalls().active(now), this.residentId) : null;
+    const voiceDesign = this.voiceDesignService().view();
+    const incomingCall = calls.incoming(now);
     const rev = `${this.#webBoot}.${this.#webRev}`;
     const turn = this.#chatStop.current();
     if (since && since === rev && !this.#drafts.size) {
@@ -5147,7 +4424,7 @@ export class Resident extends Think<Env> {
     }
     if (key === "TIME_ZONE") await this.rearmAlarms();
     if ((key === "PROACTIVE_CALL" || key === "QUIET_HOURS" || key === "TIME_ZONE" || key.startsWith("VOICE_")) && !this.canOfferProactiveCall()) {
-      await this.cancelRingingCalls("config_off");
+      await this.proactiveCallService().cancelRingingCalls("config_off");
     }
     // Another relay or app: ask the relay again what it does, and forget the last error.
     if (key.startsWith("WECOM_")) {
@@ -5382,7 +4659,7 @@ export class Resident extends Think<Env> {
       storage: this.ctx.storage,
       scheduleWipe: (seconds, job) => this.schedule(seconds, "residentWipeAgain", job),
       telegramConfig: () => this.telegramConfig(),
-      keptVoices: () => this.keptVoices(),
+      keptVoices: () => this.voiceService(),
       destroy: () => this.destroy(),
       residentStub: (id) => getAgentByName(this.env.RESIDENT, id)
     });

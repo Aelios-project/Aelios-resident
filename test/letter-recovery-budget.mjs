@@ -117,13 +117,12 @@ const compiled = await build({
       #letterState = null;
       #letterPromptId = null;
       // Resident fields the copied methods read; the same defaults as src/resident.ts.
-      #voiceDesignTurn = null; #proactiveTurns = new Set(); #turnCall = new Set(); #finishingVoices = new Map();
       #letterReason = 'handoff';
       #letterAttempted = false;
       #theirTurns = new Set(); #readOutside = new Set(); #drafts = new Map();
-      #spoke = null; #draftActive = null; #chatStop = new ChatStop();
+#draftActive = null; #chatStop = new ChatStop();
       #turnThread = new Map(); #turnTasks = new Map();
-      #usageLabels = new Map(); #webTurns = new Map(); #webSeenAt = 0; #turnVoice = null; #lastReply = new Map();
+      #usageLabels = new Map(); #webTurns = new Map();
       effectiveHistories = new WeakMap();
       cfg = {}; tz = 'UTC'; liveUser = null;
       constructor(public session, public sql, public hydrationByteBudget, storage) { this.ctx = { storage }; }
@@ -134,6 +133,9 @@ const compiled = await build({
       async boot() { return ''; } getTools() { return {}; } letterCache() { return null; }
       stickerList() { return ''; } async offlineBoxModel() { return {}; }
       stickerService() { return { startTurn() {} }; }
+      proactiveCallService() { return { startTurn() {} }; }
+      voiceDesignService() { return { markDesignTurn() {}, async isRecoveredDesignTurn() { return false; } }; }
+      voiceService() { return { startTurn() {} }; }
       // Pictures swapped for their summaries are tested in pic-summaries.mjs; none are swapped in these turns.
       async markBeforeSwapped(messages) { return messages; }
       async schedule() { throw new Error('Unexpected recovery poll'); }

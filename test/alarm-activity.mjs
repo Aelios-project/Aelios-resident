@@ -62,15 +62,8 @@ const built = await build({
         #turnTasks = new Map();
         #usageLabels = new Map();
         #webTurns = new Map();
-        #turnVoice = null;
-        #lastReply = new Map();
-        #webSeenAt = 0;
         #short = false;
         // Resident fields the copied methods read; the same defaults as src/resident.ts.
-        #voiceDesignTurn = null;
-        #proactiveTurns = new Set();
-        #turnCall = new Set();
-        #finishingVoices = new Map();
         #letterPromise = null;
         #letterReason = "handoff";
         #letterAttempted = false;
@@ -103,6 +96,8 @@ const built = await build({
         async swapPictures() {}
         // Calls she can be rung on are tested in proactive-call.mjs; this harness never offers one.
         canOfferProactiveCall() { return false; }
+        proactiveCallService() { return { clearTurn() {}, isWebAway: () => true }; }
+        voiceService() { return { consumeTurnVoice: () => null, clearTurnVoice() {}, dropWebVoice() {} }; }
         async noteOpenedPictures() {} // pic-summaries.mjs
         learn(...args) { this.learned.push(args); }
         letterState() { return { write: (value) => this.writes.push(value) }; }
