@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const fileCeilings = {
-  'src/resident.ts': 5983,
+  'src/resident.ts': 5470,
   'src/index.ts': 820,
   'public/app.js': 3800,
 };

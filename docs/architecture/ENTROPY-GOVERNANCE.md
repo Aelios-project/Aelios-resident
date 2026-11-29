@@ -38,9 +38,11 @@ SQLite 表由下列模块拥有。`default` 对象保管住户目录、群聊和
 | 所有者 | SQLite 表 |
 | --- | --- |
 | `Resident` 的回合、配置与人设 | `res_turn_flags`、`res_settings`、`res_persona` |
-| `Resident` 的模型、网页缓存与 MCP | `res_claude_code`、`res_cache_history`、`res_cache_window`、`res_pages`、`res_mcp_tools` |
-| `Resident` 的交接信、网页提示和站点服务 | `res_letter_job`、`res_letters`、`res_web_notices`、`res_residents` |
+| `Resident` 的模型、网页缓存 | `res_claude_code`、`res_cache_history`、`res_cache_window`、`res_pages` |
+| `Resident` 的交接信与网页提示 | `res_letter_job`、`res_letters`、`res_web_notices` |
 | `resident/push-service.ts` | `res_push_targets` |
+| `resident/registry-service.ts` | `res_residents` |
+| `resident/mcp-service.ts` | `res_mcp_tools` |
 | `alarms.ts` | `res_alarms`、`res_alarm_rings`、`res_alarm_ring_jobs` |
 | `letter-state.ts` | `res_letter_write_state`、`res_letter_deliveries` |
 | `group.ts` | `grp_groups`、`grp_said` |
@@ -93,3 +95,4 @@ SQLite 表由下列模块拥有。`default` 对象保管住户目录、群聊和
 | 1.1 | 建立隔离分支、记录架构基线，加入依赖和文件边界检查。 | `npm run typecheck`、`npm run arch:check` |
 | 1.2 | 推送策略、全站设备表和发送归入 `PushService`。原生推送测试直接执行生产模块，主文件减到 6,358 行。 | 类型、架构、原生推送、Web Push、FCM |
 | 1.3 | 贴纸目录、队列和投递归入 `StickerService`，群聊与主聊复用输入标记。主文件减到 5,963 行。 | 类型、架构、贴纸与 WeCom、回合与恢复用例 |
+| 1.4 | 住户目录、群聊调度和 MCP 归各自模块。主文件减到 5,450 行，直接相对导入有 85 条。 | 类型、架构与离线回归 |
