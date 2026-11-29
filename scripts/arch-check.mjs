@@ -6,7 +6,7 @@ import { parse } from '@babel/parser';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const fileCeilings = {
   'src/resident.ts': 1470,
-  'src/index.ts': 820,
+  'src/index.ts': 150,
   'public/app.js': 3800,
 };
 const moduleCeiling = 700;

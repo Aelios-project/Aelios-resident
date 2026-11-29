@@ -24,7 +24,7 @@ flowchart LR
 | 区域 | 当前入口与技术 | 边界 |
 | --- | --- | --- |
 | 网页门 | `public/index.html`、Alpine 3、`public/app.js` 和独立浏览器脚本 | 网页钥匙或 Mini App 会话。主屏幕清单、头像与公开贴纸有各自的访问规则。 |
-| Worker 路由 | `src/index.ts`、`src/residents.ts`、`src/box-routes.ts` | `/` 和 `/r/<id>` 共用路由语义。网页、Telegram、企业微信、runner、box 和任务回报使用各自的凭据。 |
+| Worker 路由 | `src/index.ts`、`src/routes/`、`src/residents.ts`、`src/box-routes.ts` | `/` 和 `/r/<id>` 共用路由语义。网页、Telegram、企业微信、runner、box 和任务回报使用各自的凭据。 |
 | 聊天和任务 | `src/resident.ts`、`src/task-worker.ts`、`src/cloud-tasks.ts` | Think 管回合、恢复、调度和会话。任务可在 Worker 子线程、桌面 runner 或 GitHub Actions 执行，各有调用方。 |
 | 上游与媒体 | `src/via-aelios.ts`、`src/web/`、`src/media-store.ts`、`src/kept-voices.ts` | 长期记忆由 Aelios 保存。会话、媒体和关联索引在住户对象内，收藏音频可放进 R2。 |
 | 配置 | `src/config.ts`、`src/residents.ts`、`env.d.ts`、`env.extra.d.ts` | Worker 环境、住户设置和按住户隔离的默认值共同形成有效配置。发布保留 Dashboard 设置。 |
@@ -110,3 +110,4 @@ SQLite 表由下列模块拥有。`default` 对象保管住户目录、群聊和
 | 2.5 | 子线程沿用 SDK 的持久类名查找父对象，删除最后一处源码环和检查例外。 | 类型、架构、6 个规则用例 |
 | 3.1 | 闹钟恢复、网页历史投影和网页发送各有模块。主文件减到 2,270 行。 | 类型、架构、75 个离线测试套件 |
 | 3.2 | 模型选择、媒体收尾和交接信各有所有者。恢复与调度测试直接执行交接信模块，主文件减到 1,447 行。 | 类型、架构、98 个恢复与生命周期断言及全量离线回归 |
+| 4.1 | Worker 入口减到 97 行。网页认证与传输辅助、管理 API、消息渠道和任务回报各自有入口，复用既有请求大小规则。 | 类型、架构与全量离线回归 |
