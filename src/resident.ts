@@ -27,19 +27,7 @@ import {
   type TurnConfig,
   type TurnContext
 } from "@cloudflare/think";
-import {
-  chatSdkMessenger,
-  defaultChatSdkEvent,
-  toMessengerUserMessage,
-  type MessengerConcurrency,
-  type MessengerContext,
-  type MessengerDefinition,
-  type MessengerEvent,
-  type NormalizedMessengerDefinition,
-  type ThinkMessengers
-} from "@cloudflare/think/messengers";
-import telegramMessenger from "@cloudflare/think/messengers/telegram";
-import type { Adapter } from "chat";
+import { toMessengerUserMessage, type MessengerConcurrency, type MessengerContext, type ThinkMessengers } from "@cloudflare/think/messengers";
 import { getAgentByName, type AgentMcpOAuthProvider } from "agents";
 import { webSearchTool } from "agents/websearch/ai-sdk";
 import { asSchema, generateText, tool, type JSONSchema7, type ModelMessage, type ToolSet, type UIMessage } from "ai";
@@ -49,7 +37,7 @@ import { keptPrefix } from "./kept-voices";
 import { quietAfterTools } from "./after-tools";
 import { claudeCodeModel, isClaudeCode, type Segment } from "./claude-code";
 import { isKiro, kiroModel } from "./kiro-box";
-import { BOX_OFFLINE_NOTICE, boxOnline, boxPlugs, boxTurn } from "./box-use";
+import { BOX_OFFLINE_NOTICE, boxOnline, boxTurn } from "./box-use";
 import { cacheTtlMs, opensWindow, type CacheControl } from "./cache-window";
 import { buildContext } from "./request-context";
 import { historyAnchor, historyCutoff, historyForWindow } from "./cache-history";
@@ -81,15 +69,15 @@ import {
   type AlarmInput
 } from "./alarms";
 import { claudeOnRunPath } from "./claude-run";
-import { cleaned, describe, fieldOf, withSaved, type ConfigField } from "./config";
-import { DEFAULT_RESIDENT, residentEnv, residentPage, residentPrefix } from "./residents";
+import { ConfigService } from "./resident/config-service";
+import { ChannelsService } from "./resident/channels-service";
+import { DEFAULT_RESIDENT, residentPrefix } from "./residents";
 import { isRemovedModel, noModel } from "./no-model";
 import { LETTER_KEEP_TOKENS, chatTokens, foldIntoLetter, letterTokenThreshold, reachesLetterThreshold } from "./fold";
 import { resumeLetterCompaction } from "./letter-recovery";
 import { LetterStateStore, type WriteState } from "./letter-state";
 import { deliverLetter } from "./letter-delivery";
-import { letterDeliveryStatus, letterWriteStatus } from "./letter-status";
-import { PICTURE_SEND_BYTES, base64, shrinkWith, withPictures, type Download } from "./pictures";
+import { PICTURE_SEND_BYTES, base64, shrinkWith, withPictures } from "./pictures";
 import { capturePicture, isPicturePart, keptPicture, pictureKey, pictureTools, swapSummarizedPictures, withFollowingPictures, withoutOpenedPictures } from "./picture-summary";
 import { PIC_SUMMARY, UNCLOSED_PIC_SUMMARY } from "./pic-summaries";
 import { pictureReader, seesPictures, videoDescriber } from "./media-describe";
@@ -97,35 +85,11 @@ import { MediaStore, type MediaFile } from "./media-store";
 import type { PushTarget } from "./web-push";
 import { FcmClient } from "./fcm";
 import { PushService } from "./resident/push-service";
-import type { WebIdentity } from "./resident/types";
+import type { LastUsage, LetterOutcome, WebIdentity } from "./resident/types";
 import { REFUSED_PICTURE, refusalOf, refusedNotice, withoutRefused } from "./refused-pictures";
-import {
-  TELEGRAM_WEBHOOK_PATH,
-  chatIdOf,
-  deleteWebhook,
-  getMe,
-  sendBubbles,
-  sendDocument,
-  setMenu,
-  setWebhook,
-  splitIntoBubbles,
-  timingSafeEqual,
-  useBubbles,
-  webhookInfo,
-  type BubbleAdapter,
-  type TelegramConfig
-} from "./telegram";
+import { chatIdOf, sendDocument, splitIntoBubbles } from "./telegram";
 import type { Sql } from "./sticker-store";
-import {
-  WecomAdapter,
-  WecomApi,
-  canSend,
-  userOf,
-  wecomConfig,
-  wecomGap,
-  wecomVerify,
-  type Abilities
-} from "./wecom";
+import { canSend, userOf, wecomConfig } from "./wecom";
 import {
   LOCAL_QUIET_MAX_MINUTES,
   LOCAL_TASK_OUTPUT,
@@ -168,18 +132,16 @@ import { SENT_STICKER, stickerMarks, withoutStickerMarks } from "./sticker-marks
 import { sniff, type StickerFile } from "./stickers";
 import { StickerService, stickerInputMark, type StickerDisplay } from "./resident/stickers-service";
 import {
-  VOICE_MARK, byWhatItIs, dialectOf, heard, hearing, hearsBy, keyFromGateway,
-  needsText, noteVoiceLengths, replyOf, speaker, speakingGap, unmarked, voiceRules
+  VOICE_MARK, byWhatItIs, dialectOf, heard, hearing, needsText, replyOf, speaker, unmarked, voiceRules
 } from "./voice";
 import type { ReplyVoice, VoicePlayback } from "./web/reply-voice";
 import { DEFAULT_COMPRESS_MODEL, type Compressor } from "./web/compress";
-import { readerFor, webFetchTool, webFetchVia, type Page, type PageCache, type Reader } from "./web/fetch";
+import { readerFor, webFetchTool, webFetchVia, type Reader } from "./web/fetch";
 import { isShareContext, withXhsShare } from "./web/share-context";
-import { SiteKeyStore } from "./web/site-keys";
 import { httpRequestTool } from "./web/http-request";
 import { checkWait, startWait, submissionOf, type Wait, type WaitHost } from "./thread-wait";
-import { searchEngines, searchSource } from "./web/search";
-import { MEMORY_HEADER, aeliosModel, listModels, onMessages, type AeliosModel, type Thinking } from "./via-aelios";
+import { searchSource } from "./web/search";
+import { MEMORY_HEADER, aeliosModel, onMessages, type Thinking } from "./via-aelios";
 import { effortOf } from "./thinking";
 import { takeBack } from "./take-back";
 import { WebBurst } from "./web-burst";
@@ -193,15 +155,12 @@ import { AROUND, SEARCH_PAGE, SEARCH_ROWS, hitIn, searchQuery, searchable, store
 import { findTools, type FindHost } from "./find-tools";
 import { RECOMMENDED_ROLES, ROLES_MAX, RoleStore, unknownRole, withRole, type Role } from "./task-roles";
 import { MadeFiles, fileTools, type FileHost, type MadeFile } from "./made-files";
-import { PERSONA_MAX_CHARS, personaTools } from "./persona-edit";
 import { USAGE_KEEP_DAYS, UsageStore, creditsEntry, entryOf, usageLabel, usageSpans, type StepLike, type UsageLabel, type UsageRow, type UsageTotals } from "./usage";
 import { learnFromSearch, searched, type Searched } from "./web/learn";
 import { type Running, type Source, type UpdateView, updateConnect, updateForget, updateStart, updateView } from "./self-update";
 import { callbackPage, hideUrls } from "./mcp-servers";
 import { McpService, wrapMcpOAuthProvider } from "./resident/mcp-service";
 
-// Used until a model is picked on the web page. Free on the Workers Free plan.
-const DEFAULT_MODEL = "@cf/zai-org/glm-4.7-flash";
 // What threads work with until a model is picked for them: Workers AI's, even when the chat runs on a dear one.
 const DEFAULT_THREAD_MODEL = "@cf/zai-org/glm-4.7-flash";
 // Model calls one GitHub Actions run may make through the resident (hands.mjs stops at 30 steps).
@@ -213,12 +172,6 @@ const HANDS_FILES_BYTES = 50 * 1024 * 1024;
 const FILES_ON_REPORT = 8;
 // How long one of its steps may take: a big context on a slow model takes minutes (hands.mjs waits a little longer).
 const HANDS_MODEL_MINUTES = 5;
-// How many earlier personas the web page can bring back.
-const PERSONA_VERSIONS = 10;
-// How many models that passed their trial call the web page's picker lists first.
-const RECENT_MODELS = 8;
-// The name the web page shows until RESIDENT_NAME is set.
-const DEFAULT_NAME = "住户";
 // Pictures in one message from the web page, and how large one may come (the page makes them smaller first).
 const WEB_PICTURES_MAX = 4;
 const WEB_PICTURE_MAX_BYTES = 12 * 1024 * 1024;
@@ -226,8 +179,6 @@ const WEB_PICTURE_MAX_BYTES = 12 * 1024 * 1024;
 const AVATAR_MAX_BYTES = 512 * 1024;
 // The deepest a search walks back along the conversation's branch, as the session's own path reads do.
 const PATH_MAX = 10_000;
-// How long a page web_fetch read is kept, so asking about it again costs no second fetch.
-const PAGE_KEEP_MS = 60 * 60 * 1000;
 /** The keys of the pictures the last turn swapped for its summaries, until the next request has been marked for them. */
 const SWAPPED_PICTURES = "pic_swapped";
 /** Tool calls of the last reply that showed the model a kept picture, whose results the next request rewrites. */
@@ -310,16 +261,9 @@ export type WebSay = {
 };
 
 /** Token use of the latest model call. Input includes the cached part. */
-export type LastUsage = { at: number; input: number; cacheRead: number; cacheWrite: number; output: number };
+export type { LastUsage } from "./resident/types";
 
-/** Telegram as the settings page shows it: where the token is set, the bot, and whether its updates come here. */
-export type TelegramState = {
-  from: "page" | "cloudflare" | null;
-  bot: string | null;
-  here: boolean;
-  error: string | null;
-  lastError: { at: number; reason: string } | null;
-};
+export type { TelegramState } from "./resident/channels-service";
 
 /** cloud_task's input. */
 type TaskInput = { title: string; job: string; repo?: string; follow_up_of?: string; execution?: TaskExecution; role?: string; files?: string[] };
@@ -362,7 +306,6 @@ export type WebThread = {
   steps?: Step[];
 };
 
-type LetterOutcome = { status: "written" | "empty" | "failed" | "pending"; error?: string };
 
 type LetterJob = {
   promptId: string;
@@ -373,43 +316,9 @@ type LetterJob = {
   createdAt: number;
 };
 
-/**
- * The model as the web page edits it. An empty model means the default is in use. memoryOff: on her latest turn
- * Aelios said this model is not one it keeps memory for, so nothing was recalled or recorded.
- */
-export type WebModel = {
-  model: string;
-  at: number | null;
-  fallback: string;
-  recent: string[];
-  lastUsage: LastUsage | null;
-  memoryOff: boolean;
-  /** An old saved choice that is no longer available (a custom provider's model): the default stands, the page says so. */
-  removed: string;
-};
-
-/** The models the picker offers when Aelios is connected: its own list (via-aelios.ts listModels). */
-export type WebModels = {
-  /** Aelios is connected. When it is not, the picker keeps to the catalog the page ships with. */
-  aelios: boolean;
-  models: AeliosModel[];
-  curated: boolean;
-  /** Why Aelios' list could not be had: the picker falls back to the shipped catalog and says so. */
-  error?: string;
-};
-
-/** The persona as the web page edits it. An empty text means the default line is in use. */
-export type WebPersona = {
-  text: string;
-  at: number | null;
-  fallback: string;
-  versions: { at: number; text: string }[];
-};
+export type { WebModel, WebModels, WebPersona } from "./resident/config-service";
 
 const STAMP_PREFIX = /^\[\d\d-\d\d [^\]]*\]\s*/;
-// What Telegram gets for a reply with no words. A sticker can be the whole reply, and then this is not sent.
-const EMPTY_REPLY = "（我好像没说出话来，再发一次？）";
-// send_sticker: how replies sent a sticker before the marks (sticker-marks.ts); older replies still show theirs.
 // What Think leaves of a picture once it has aged out of the conversation (its media eviction).
 const EVICTED_PICTURE = /\[evicted image\/[^\]]*\]/g;
 
@@ -435,17 +344,6 @@ const QUOTE_MARK = /^\[replying to (?:your|their own) message: "[^\]]*"\]\n?/;
 const STICKER_MARK = /\[sticker [^\]]*\]\n?/;
 // How much of a quoted message goes along.
 const QUOTE_MAX = 120;
-
-/** Which bot's menu button was set to open which page: the bot's id (the token's public part) and the page. */
-function menuMark(token: string, page: string): string {
-  return `${token.split(":")[0]} ${page}`;
-}
-
-/** Whether both of `setMenu`'s steps went through: the commands and the menu button. One of them failing means the
- * mark is not set, so the next start asks Telegram again instead of leaving the commands undone for good. */
-function menuSet(result: { setMyCommands?: unknown; setChatMenuButton?: unknown }): boolean {
-  return Boolean((result.setMyCommands as { ok?: boolean } | undefined)?.ok) && Boolean((result.setChatMenuButton as { ok?: boolean } | undefined)?.ok);
-}
 
 /** "0:12" → 12. */
 function secondsOf(clockText: string): number {
@@ -496,19 +394,6 @@ function textOf(message: { parts?: readonly { type: string; text?: string }[] } 
     .filter((part) => part.type === "text")
     .map((part) => part.text ?? "")
     .join("");
-}
-
-function usageLine(usage: LastUsage | null): string {
-  if (!usage) return "上一次调用模型：还没有";
-  const share = Math.round((usage.cacheRead / usage.input) * 100);
-  return `上一次调用模型：输入 ${usage.input} token，其中缓存读 ${usage.cacheRead}（${share}%）、写 ${usage.cacheWrite}，输出 ${usage.output}`;
-}
-
-/** Put her local time in front of the first message of a burst, so the model knows when she wrote. */
-function stampEvent(event: MessengerEvent, timeZone: string): MessengerEvent {
-  const first = event.skipped?.[0] ?? event.message;
-  if (first) first.text = `[${stamp(new Date(first.createdAt ?? Date.now()), timeZone)}] ${first.text}`;
-  return event;
 }
 
 export class Resident extends Think<Env> {
@@ -694,14 +579,7 @@ export class Resident extends Think<Env> {
     return this.cfg.TIME_ZONE?.trim() || "Asia/Singapore";
   }
 
-  /** The settings in effect: those saved on the web page's settings page over the Worker's own (config.ts). */
-  get cfg(): Env {
-    if (!this.#cfg) {
-      const saved = this.savedConfig();
-      this.#cfg = withSaved(residentEnv(this.env, this.residentId, saved), saved);
-    }
-    return this.#cfg;
-  }
+  get cfg(): Env { return this.configService().cfg; }
 
   /** Which resident this is (residents.ts): "default", or the id another one was made with. */
   get residentId(): string {
@@ -712,38 +590,47 @@ export class Resident extends Think<Env> {
     }
   }
 
-  #cfg: Env | null = null;
+  #configService?: ConfigService;
+  #channelsService?: ChannelsService;
 
-  /** Settings saved on the settings page, by variable name. They live in res_settings as "env:<name>". */
-  private savedConfig(): Record<string, string> {
-    this.sql`CREATE TABLE IF NOT EXISTS res_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, at INTEGER NOT NULL)`;
-    // The retired claude.ai trigger: its settings have no field any more, so they are not kept.
-    this.sql`DELETE FROM res_settings WHERE key IN ('env:CLOUD_TASK_URL', 'env:CLOUD_TASK_TOKEN')`;
-    // The helper keys and box addresses of the tunnel days: the box holds its own credentials now (box-hub.ts), so what was saved is deleted, not read.
-    this.sql`DELETE FROM res_settings WHERE key IN ('env:CLAUDE_CODE_OAUTH_TOKEN', 'env:CLAUDE_BOX_URL', 'env:CLAUDE_BOX_KEY', 'env:KIRO_API_KEY', 'env:KIRO_BOX_URL', 'env:KIRO_BOX_KEY')`;
-    const rows = this.sql<{ key: string; value: string }>`SELECT key, value FROM res_settings WHERE key LIKE 'env:%'`;
-    return Object.fromEntries(rows.map((row) => [row.key.slice(4), row.value]));
+  private configService(): ConfigService {
+    return this.#configService ??= new ConfigService({
+      env: this.env,
+      residentId: () => this.residentId,
+      sql: (strings, ...values) => this.sql(strings, ...values),
+      storeSql: (strings, ...values) => this.sql(strings, ...(values as never[])),
+      writingLetter: () => Boolean(this.#letterPromptId),
+      addNotice: (text) => this.addNotice(text),
+      webHistoryChanged: () => this.webHistoryChanged(),
+      media: () => this.media(),
+      avatarMaxBytes: AVATAR_MAX_BYTES,
+      groupIcon: (key) => this.groupsService().isIcon(key),
+      lastUsage: () => this.lastUsage(),
+      memoryOff: () => this.memoryOff(),
+      tryModel: (model) => this.tryModel(model),
+      telegramState: () => this.channelsService().telegramState(),
+      wecomState: () => this.channelsService().wecomState(),
+      telegramToken: () => this.telegramToken(),
+      telegramTokenChanged: (before) => this.channelsService().telegramTokenChanged(before),
+      reconcileSchedules: () => this.internal_reconcileScheduledTasks(),
+      rearmAlarms: () => this.rearmAlarms(),
+      canOfferProactiveCall: () => this.canOfferProactiveCall(),
+      cancelProactiveCalls: () => this.proactiveCallService().cancelRingingCalls("config_off"),
+      resetWecom: () => this.channelsService().resetWecom(),
+      forgetAeliosBoot: () => this.ctx.storage.delete("aelios_boot"),
+      retryLetterDelivery: (memory) => {
+        if (memory) this.letterState().resumeBlocked(memory, Date.now());
+        this.ctx.waitUntil(this.deliverLetters());
+      }
+    });
   }
 
   override getModel(): ThinkModel {
     return this.chatModel(this.savedModel() || this.defaultModel);
   }
 
-  /** The model picked on the web page, or "" for the default. */
-  private savedModel(): string {
-    const saved = this.settings("model");
-    // A removed provider's model (custom/…) stays stored but is not used: the default stands.
-    if (saved) return isRemovedModel(saved.value) ? "" : saved.value;
-    // The model used to be the MODEL variable: carry it over once, so the switch does not drop back to the default.
-    const old = this.env.MODEL?.trim();
-    if (old) this.saveSetting("model", old);
-    return old ?? "";
-  }
-
-  /** Local tests run on a scripted model, which also becomes a valid choice there. */
-  private get defaultModel(): string {
-    return this.env.FAKE_MODEL === "true" ? "fake" : DEFAULT_MODEL;
-  }
+  private savedModel(): string { return this.configService().savedModel(); }
+  private get defaultModel(): string { return this.configService().defaultModel; }
 
   /**
    * The model the conversation runs on: a box (claude-code/…, kiro/…), or Aelios, which recalls and records
@@ -861,18 +748,6 @@ export class Resident extends Think<Env> {
     return last?.status === "off" && last.model === (this.savedModel() || this.defaultModel);
   }
 
-  /** Small settings written on the web page (the model, the recently used ones), one row per key. */
-  private settings(key: string): { value: string; at: number } | undefined {
-    this.sql`CREATE TABLE IF NOT EXISTS res_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, at INTEGER NOT NULL)`;
-    return this.sql<{ value: string; at: number }>`SELECT value, at FROM res_settings WHERE key = ${key}`[0];
-  }
-
-  private saveSetting(key: string, value: string): void {
-    this.settings(key);
-    this.sql`INSERT INTO res_settings (key, value, at) VALUES (${key}, ${value}, ${Date.now()})
-      ON CONFLICT (key) DO UPDATE SET value = excluded.value, at = excluded.at`;
-  }
-
   // Claude on Cloudflare's run path: `system` as one string, no thinking from earlier turns (see claude-run.ts).
   override getAIBinding(): Ai {
     return claudeOnRunPath(super.getAIBinding());
@@ -881,141 +756,63 @@ export class Resident extends Think<Env> {
   // Think asks for this on every turn (nothing freezes it), so a persona saved on the web applies to the next message.
   override getSystemPrompt(): string {
     const voice = voiceRules(this.cfg);
-    return `${this.personas(1)[0]?.text || DEFAULT_PERSONA}\n\n${CHAT_RULES}${voice ? `\n${voice}` : ""}`;
+    return `${this.configService().personas(1)[0]?.text || DEFAULT_PERSONA}\n\n${CHAT_RULES}${voice ? `\n${voice}` : ""}`;
   }
 
-  /** Personas saved on the web page, newest first. */
-  private personas(limit: number): { at: number; text: string }[] {
-    this.sql`CREATE TABLE IF NOT EXISTS res_persona (at INTEGER NOT NULL, text TEXT NOT NULL)`;
-    return this.sql<{ at: number; text: string }>`SELECT at, text FROM res_persona ORDER BY rowid DESC LIMIT ${limit}`;
-  }
-
-  /**
-   * Telegram, when its bot token is set (on the settings page or in Cloudflare; read once, at start, so a new token
-   * restarts the resident: restartForTelegram). WeCom always: its settings are read as each message comes, and
-   * while they are empty it answers nothing.
-   */
-  override getMessengers(): ThinkMessengers {
-    const messengers: ThinkMessengers = {};
-    const telegram = this.telegramMessenger();
-    if (telegram) messengers.telegram = telegram;
-    messengers.wecom = this.wecomMessenger();
-    return messengers;
-  }
-
-  private telegramMessenger(): MessengerDefinition | null {
-    const token = this.cfg.TG_BOT_TOKEN?.trim();
-    const secretToken = this.cfg.TG_WEBHOOK_SECRET?.trim();
-    if (!token || !secretToken) return null;
-    const definition = telegramMessenger({
-      token,
-      secretToken,
-      userName: this.cfg.TG_BOT_USERNAME?.trim().replace(/^@/, "") || this.telegramBot()?.username || "resident_bot",
-      apiBaseUrl: this.env.TG_API_BASE?.trim() || undefined,
-      // Telegram and the web page share this agent's one conversation.
-      conversation: "self",
-      respondTo: ["direct-message"],
-      delivery: {
-        splitText: splitIntoBubbles,
-        emptyResponseText: EMPTY_REPLY,
-        errorResponseText: "我这边出错了，没能回你。再发一次试试？",
-        interruptedResponseText: "刚才回到一半断了，再发一次好吗？"
-      },
-      toEvent: (input) =>
-        noteVoiceLengths(stampEvent(defaultChatSdkEvent({ ...definition, id: "telegram" } as NormalizedMessengerDefinition, input), this.tz))
-    });
-    const adapter = definition.adapter as unknown as BubbleAdapter & { downloadFile: Download };
-    this.bubbles(adapter);
-    this.#telegramFile = (fileId) => adapter.downloadFile(fileId);
-    return definition;
-  }
-
-  /** How a door posts a reply: a paragraph at a time, with its sticker after it, or as one voice message. */
-  private bubbles(adapter: BubbleAdapter): void {
-    useBubbles(adapter, {
-      // A reply that is only a sticker: the sticker is the reply, not "I said nothing".
-      keepLast: (thread, text) => !(text.trim() === EMPTY_REPLY && this.stickerService().hasPendingChat(thread)),
-      after: (thread) => this.stickerService().flushChat(thread),
-      sticker: (thread, handle) => this.stickerService().markedSticker(thread, handle),
-      nothing: EMPTY_REPLY,
-      voice: (thread) => this.voiceService().voiceReply(thread),
-      // send_voice said it all and the model wrote nothing more: no "I said nothing" line after it.
-      instead: (_thread, text) => (text.trim() === EMPTY_REPLY ? this.voiceService().spokeInstead() : null)
-    });
-  }
-
-  /** WeCom's door (wecom.ts). The adapter checks each push against the settings in effect. */
-  private wecomMessenger(): MessengerDefinition {
-    const adapter = new WecomAdapter({
-      config: () => wecomConfig(this.cfg),
-      api: this.wecomApi(),
-      userName: "resident",
+  private channelsService(): ChannelsService {
+    return this.#channelsService ??= new ChannelsService({
+      cfg: () => this.cfg,
+      apiBase: this.env.TG_API_BASE,
+      timeZone: () => this.tz,
+      storage: this.ctx.storage,
+      setting: (key) => this.configService().settings(key)?.value,
+      saveSetting: (key, value) => this.configService().saveSetting(key, value),
+      removeSetting: (key) => this.configService().removeSetting(key),
+      hasSavedBotToken: () => this.configService().hasSavedBotToken(),
+      saveWebhookSecret: (value) => this.configService().storeConfig("TG_WEBHOOK_SECRET", value),
+      noteOrigin: (origin) => this.noteOrigin(origin),
+      restart: (reason) => this.ctx.abort(reason),
       waitUntil: (work) => this.ctx.waitUntil(work),
-      command: (name) => this.command(name),
-      refused: (user) => this.ctx.storage.put("wecom_refused", { user, at: Date.now() })
-    });
-    const definition = chatSdkMessenger({
-      adapter: adapter as unknown as Adapter,
-      provider: "wecom",
-      userName: "resident",
-      // The same one conversation as Telegram and the web page.
-      conversation: "self",
-      respondTo: ["direct-message"],
-      // WeCom's signature is checked by the adapter, which opens the push with the same keys.
-      verifyWebhook: false,
-      delivery: {
-        splitText: splitIntoBubbles,
-        emptyResponseText: EMPTY_REPLY,
-        errorResponseText: "我这边出错了，没能回你。再发一次试试？",
-        interruptedResponseText: "刚才回到一半断了，再发一次好吗？"
-      },
-      toEvent: (input) => stampEvent(defaultChatSdkEvent({ ...definition, id: "wecom" } as NormalizedMessengerDefinition, input), this.tz)
-    });
-    this.bubbles(adapter as unknown as BubbleAdapter);
-    return definition;
-  }
-
-  #wecomApi: WecomApi | null = null;
-  #wecomTrouble = false;
-
-  /** WeCom's API through the relay. What last went wrong is kept for /status and the settings page. */
-  private wecomApi(): WecomApi {
-    this.#wecomApi ??= new WecomApi(
-      () => wecomConfig(this.cfg),
-      { get: (key) => this.ctx.storage.get(key), put: (key, value) => this.ctx.storage.put(key, value) },
-      (problem) => {
-        if (problem) {
-          this.#wecomTrouble = true;
-          console.error("wecom: call failed", { problem });
-          void this.ctx.storage.put("wecom_error", { at: Date.now(), reason: problem });
-        } else if (this.#wecomTrouble) {
-          this.#wecomTrouble = false;
-          void this.ctx.storage.delete("wecom_error");
-        }
-      }
-    );
-    return this.#wecomApi;
-  }
-
-  /** WeCom checking the app's message URL (a GET), for the Worker. */
-  async wecomVerify(search: string): Promise<{ status: number; body: string }> {
-    return wecomVerify(wecomConfig(this.cfg), new URLSearchParams(search));
-  }
-
-  /** A file she sent on WeCom. A voice message comes as AMR, which nothing here hears: the relay makes it MP3. */
-  private async wecomFile(mediaId: string): Promise<Uint8Array> {
-    const api = this.wecomApi();
-    const bytes = await api.download(mediaId);
-    if (String.fromCharCode(...bytes.subarray(0, 5)) !== "#!AMR") return bytes;
-    if (!(await api.abilities())?.mp3) return bytes;
-    return api.convert("mp3", bytes).catch((error) => {
-      console.error("wecom: voice message not converted", { error: String(error) });
-      return bytes;
+      hasPendingSticker: (thread) => this.stickerService().hasPendingChat(thread),
+      flushStickers: (thread) => this.stickerService().flushChat(thread),
+      markedSticker: (thread, handle) => this.stickerService().markedSticker(thread, handle),
+      voiceReply: (thread) => this.voiceService().voiceReply(thread),
+      spokeInstead: () => this.voiceService().spokeInstead(),
+      session: () => this.session,
+      hydrationByteBudget: () => this.hydrationByteBudget,
+      historyComplete: async () => (await this.historyControl().plan()).complete,
+      letters: () => this.letters(),
+      writeLetter: () => this.writeLetter("handoff"),
+      model: () => this.savedModel() || this.defaultModel,
+      personas: () => this.configService().personas(1),
+      idleMinutes: () => idleMinutes(this.cfg),
+      letterThreshold: () => this.letterThreshold(),
+      promptCacheTtl: () => promptCache(this.cfg).anthropic.cacheControl.ttl,
+      letterWrite: () => this.webLetter().write,
+      letterDelivery: () => this.letterState().summary(),
+      lastUsage: () => this.lastUsage(),
+      memoryOff: () => this.memoryOff(),
+      webFetchStatus: () => this.webFetchOn() ? webFetchVia(readerFor(this.cfg, this.compressor())) : "关",
+      siteKeys: () => this.configService().siteKeys(),
+      heartbeatOn: () => this.heartbeatOn(),
+      heartbeatTimes: () => this.heartbeatTimes(),
+      quietHoursLine: () => this.quietHoursLine(),
+      alarmsOn: () => this.alarmsOn(),
+      alarmCount: () => this.alarms().all().length,
+      callsOn: () => this.proactiveCallService().isOn(),
+      stickersOn: () => this.stickerService().isOn(),
+      stickerSummary: () => this.stickerService().summary(),
+      voiceLine: () => this.voiceService().statusLine(),
+      taskMode: () => this.taskMode(),
+      cloudTasksOn: () => this.cloudTasksOn(),
+      tasksSentToday: () => this.cloudTasks().sentToday(),
+      tasksOpen: () => this.cloudTasks().open(),
+      webMcp: () => this.webMcp()
     });
   }
 
-  /** Downloads a file she sent on Telegram (set by getMessengers). */
-  #telegramFile: Download | null = null;
+  override getMessengers(): ThinkMessengers { return this.channelsService().getMessengers(); }
+  async wecomVerify(search: string) { return this.channelsService().wecomVerify(search); }
 
   /**
    * A Telegram turn: the voice messages she sent go into her message as text (voice.ts), and the photos as pictures
@@ -1028,8 +825,7 @@ export class Resident extends Think<Env> {
     options?: ChatOptions
   ): Promise<void> {
     const wecom = context.messengerId === "wecom";
-    if (!wecom && !this.#telegramFile) this.getMessengers();
-    const download: Download | null = wecom ? (fileId) => this.wecomFile(fileId) : this.#telegramFile;
+    const download = this.channelsService().download(wecom);
     this.voiceService().noteHeardVoice(false);
     let message = userMessage;
     if (typeof message !== "string" && download) {
@@ -1074,27 +870,11 @@ export class Resident extends Think<Env> {
       this.proactiveCallService().tools(),
       this.taskTools(),
       this.alarmTools(),
-      this.ownPersonaTools(),
+      this.configService().ownPersonaTools(),
       this.mcpService().manageTools(),
       this.mcpService().tools()
     );
     return tools;
-  }
-
-  /** edit_persona, when PERSONA_EDIT is on: the persona the web page edits, saved the same way. */
-  private ownPersonaTools(): ToolSet {
-    if (this.cfg.PERSONA_EDIT?.trim().toLowerCase() !== "on") return {};
-    return personaTools({
-      current: () => this.personas(1)[0]?.text || DEFAULT_PERSONA,
-      save: (text) => {
-        // The default line is not a saved persona: on the first change away from it, keep it as an earlier version,
-        // so the page's "bring it back" has something to bring back (the panel promises it).
-        if (!(this.personas(1)[0]?.text ?? "").trim()) this.savePersona(DEFAULT_PERSONA);
-        this.savePersona(text);
-        this.addNotice("它自己改了人设");
-      },
-      blocked: () => (this.#letterPromptId ? "Not changed: not while writing a letter." : null)
-    });
   }
 
   // ---- alarms it sets itself (alarms.ts) ----
@@ -1511,8 +1291,8 @@ export class Resident extends Think<Env> {
         const thread = this.#turnThread.get(turn) ?? (trigger === "scheduled" || trigger === "submission" ? await this.herThread() : null);
         const chat = thread ? chatIdOf(thread) : null;
         const user = thread ? userOf(thread) : null;
-        if (chat) await sendDocument(this.telegramConfig(), chat, file);
-        else if (user) await this.wecomApi().sendFile(user, "file", file);
+        if (chat) await sendDocument(this.channelsService().telegramConfig(), chat, file);
+        else if (user) await this.channelsService().wecomApi().sendFile(user, "file", file);
         return chat ? "Telegram" : user ? "WeCom" : null;
       }
     };
@@ -1788,7 +1568,7 @@ export class Resident extends Think<Env> {
         const task = store.get(id);
         return task && (task.status === "sent" || task.status === "working") ? task : null;
       },
-      keys: () => this.siteKeys().all(),
+      keys: () => this.configService().siteKeys(),
       save: (task, path, bytes) => this.keepTaskFile(task, path, bytes),
       progress: async (task, line) => void (await this.taskReport(task.id, store.codeOf(task.id) ?? "", "progress", { line })),
       wake: async (task, submission, brief) => {
@@ -1841,7 +1621,7 @@ export class Resident extends Think<Env> {
     if (this.webFetchOn()) tools.web_fetch = webFetchTool(this.webReader());
     Object.assign(tools, this.pictureTools(false));
     if (this.threadHttpOn()) {
-      tools.http_request = httpRequestTool(this.siteKeys().all(), (path, bytes) => this.keepTaskFile(task, path, bytes), (request) => startWait(this.waitHost(), task, request));
+      tools.http_request = httpRequestTool(this.configService().siteKeys(), (path, bytes) => this.keepTaskFile(task, path, bytes), (request) => startWait(this.waitHost(), task, request));
     }
     Object.assign(tools, this.mcpService().tools());
     tools.report_progress = tool({
@@ -2174,8 +1954,8 @@ export class Resident extends Think<Env> {
       sql: this.sqlShownOnWeb(() => this.webHistoryChanged()),
       residentId: this.residentId,
       cfg: () => this.cfg,
-      telegramConfig: () => this.telegramConfig(),
-      wecomApi: () => this.wecomApi(),
+      telegramConfig: () => this.channelsService().telegramConfig(),
+      wecomApi: () => this.channelsService().wecomApi(),
       cacheWindow: () => this.cacheWindow(),
       activeTurn: () => this.activeTurn,
       isLetterTurn: () => Boolean(this.#letterPromptId),
@@ -2183,10 +1963,6 @@ export class Resident extends Think<Env> {
       turnThread: (id) => this.#turnThread.get(id),
       latestTurnForThread: (threadId) => [...this.#turnThread].findLast(([, thread]) => thread === threadId)?.[0]
     });
-  }
-
-  private telegramConfig(): TelegramConfig {
-    return { token: this.cfg.TG_BOT_TOKEN?.trim() ?? "", apiBase: this.env.TG_API_BASE };
   }
 
   private stickerList(): string { return this.stickerService().promptList(); }
@@ -2259,14 +2035,14 @@ export class Resident extends Think<Env> {
   }
 
   private webReader(): Reader {
-    const keys = this.siteKeys().all();
+    const keys = this.configService().siteKeys();
     const ai = this.env.AI;
     const compressor = this.compressor();
     const name = compressor?.name;
     // A box model's web reader uses the box, which has no video input route.
     const memory = name && !isClaudeCode(name) && !isKiro(name) ? aeliosConfig(this.cfg) : null;
     const pictures = pictureReader(compressor);
-    return readerFor(this.cfg, compressor, this.pageCache(), keys, {
+    return readerFor(this.cfg, compressor, this.configService().pageCache(), keys, {
       picture: (picture, signal) => capturePicture(this.media(), pictures, picture, signal),
       pictureModel: pictures?.model,
       video: videoDescriber(compressor, { memory, ai, gateway: (model) => this.getGateway(model) })
@@ -2280,56 +2056,9 @@ export class Resident extends Think<Env> {
     return withXhsShare(message, said, () => this.webReader(), signal);
   }
 
-  #siteKeys: SiteKeyStore | null = null;
-
-  /** Keys for sites web_fetch reads (site-keys.ts): set on the settings page only, never in the chat. */
-  private siteKeys(): SiteKeyStore {
-    this.#siteKeys ??= new SiteKeyStore((strings, ...values) => this.sql(strings, ...(values as never[])));
-    return this.#siteKeys;
-  }
-
-  /** The settings page's 带钥匙的网站: hosts and header names, never a key. */
-  webSites(): { sites: { host: string; names: string[] }[] } {
-    return { sites: this.siteKeys().list() };
-  }
-
-  webAddSite(site: string, key: string): { sites: { host: string; names: string[] }[] } | { error: string } {
-    const saved = this.siteKeys().put(site, key);
-    if ("error" in saved) return saved;
-    this.forgetPages();
-    return this.webSites();
-  }
-
-  webRemoveSite(host: string): { sites: { host: string; names: string[] }[] } {
-    this.siteKeys().remove(host);
-    this.forgetPages();
-    return this.webSites();
-  }
-
-  /**
-   * Pages read before a key changed are not served from the cache after. The cache is kept by the address that was
-   * asked for, which may have redirected to the site, so it is emptied whole: it only holds the last hour.
-   */
-  private forgetPages(): void {
-    this.pageCache();
-    this.sql`DELETE FROM res_pages`;
-  }
-
-  /** Pages web_fetch read in the last hour, in this agent's SQLite. */
-  private pageCache(): PageCache {
-    this.sql`CREATE TABLE IF NOT EXISTS res_pages (url TEXT PRIMARY KEY, at INTEGER NOT NULL, page TEXT NOT NULL)`;
-    return {
-      get: (url) => {
-        const [row] = this.sql<{ at: number; page: string }>`SELECT at, page FROM res_pages WHERE url = ${url}`;
-        return row && Date.now() - row.at < PAGE_KEEP_MS ? (JSON.parse(row.page) as Page) : null;
-      },
-      put: (url, page) => {
-        const now = Date.now();
-        this.sql`DELETE FROM res_pages WHERE at < ${now - PAGE_KEEP_MS}`;
-        this.sql`INSERT OR REPLACE INTO res_pages (url, at, page) VALUES (${url}, ${now}, ${JSON.stringify(page)})`;
-      }
-    };
-  }
+  webSites() { return this.configService().webSites(); }
+  webAddSite(site: string, key: string) { return this.configService().webAddSite(site, key); }
+  webRemoveSite(host: string) { return this.configService().webRemoveSite(host); }
 
   override async beforeTurn(ctx: TurnContext): Promise<TurnConfig> {
     if (this.#theirTurns.size > 20) this.#theirTurns.clear();
@@ -3353,128 +3082,7 @@ export class Resident extends Think<Env> {
     };
   }
 
-  /** Slash commands, answered by the Worker without a model turn. */
-  async command(name: string): Promise<string> {
-    switch (name) {
-      case "start":
-        return "在的，直接跟我说话就行。\n/status 看状态，/letter 看最近一封交接信，/handoff 现在就写交接信。";
-      case "status":
-        return this.status();
-      case "letter": {
-        const [latest] = this.letters();
-        return latest ? `${stamp(new Date(latest.at), this.tz)} 写的：\n\n${latest.text}` : "还没写过交接信。";
-      }
-      case "handoff": {
-        const outcome = await this.writeLetter("handoff");
-        if (outcome.status === "empty") return "现在聊得还不多，没什么要收起来的。";
-        if (outcome.status === "pending") return "交接信正在写或恢复中，请稍后用 /status 查看，不会重复开一轮写信。";
-        if (outcome.status === "failed") return `交接信没写成：${outcome.error ?? "模型调用未能完成。"}\n原始聊天没有收起，可以再发 /handoff 重试。`;
-        const [latest] = this.letters();
-        if (!latest) return "交接信状态尚未恢复完成，请稍后用 /status 查看。";
-        return `交接信写好了，旧的聊天收起来了：\n\n${latest.text}`;
-      }
-      default:
-        return "这个命令我不认识。可以用 /status、/letter、/handoff。";
-    }
-  }
-
-  private async status(): Promise<string> {
-    // What the resident carries: the same bounded read Think hydrates, never the whole stored branch.
-    const recent = await this.session.getRecentHistory(this.hydrationByteBudget);
-    const history = recent.messages;
-    const partial = !recent.truncated
-      ? ""
-      : (await this.historyControl().plan()).complete
-        ? "（超过约 32 MiB，只装得下最近一段）"
-        : "（聊天分支超过 1 万条或不完整，只装得下最近一段，旧交接信暂时读不到）";
-    const compactions = await this.session.getCompactions();
-    const tokens = chatTokens(history);
-    const model = this.savedModel() || this.defaultModel;
-    const [persona] = this.personas(1);
-    return [
-      `模型：${model}`,
-      persona?.text
-        ? `人设：网页上填的，${persona.text.length} 字，${stamp(new Date(persona.at), this.tz)} 改的`
-        : "人设：还没填，先用默认的一句（网页门右上角的铅笔）",
-      `对话：${history.length} 条${partial}，约 ${tokens} token（写信后固定保留最近约 ${LETTER_KEEP_TOKENS} token 原始聊天，整轮问答不拆开；交接信另算）`,
-      `交接信：${idleMinutes(this.cfg) ? `对话达到 ${this.letterThreshold()} token 且没动静 ${idleMinutes(this.cfg)} 分钟才自动写，` : "自动写信已关，"}/handoff 可提前写；缓存 ${promptCache(this.cfg).anthropic.cacheControl.ttl}`,
-      `已写交接信：${compactions.length} 封`,
-      `写信状态：${letterWriteStatus(this.webLetter().write)}`,
-      `交接信同步：${letterDeliveryStatus(this.letterState().summary())}`,
-      usageLine(await this.lastUsage()),
-      `长期记忆 Aelios：${
-        !aeliosConfig(this.cfg)
-          ? "关"
-          : (await this.memoryOff())
-            ? "接着，但这个模型不在 Aelios 那个身份的主模型里，上一句没想起旧事、也没记下来"
-            : "开，聊天从 Aelios 过，想起旧事和记下来都由它做"
-      }`,
-      `查网页：搜索 ${searchEngines(this.cfg).join(" → ") || "关"}；读网页 ${this.webFetchOn() ? webFetchVia(readerFor(this.cfg, this.compressor())) : "关"}${
-        this.siteKeys().all().length ? `；带钥匙的网站：${this.siteKeys().all().map((key) => key.host).join("、")}` : ""
-      }`,
-      `主动找你：${this.cfg.CHECKIN_SCHEDULE?.trim() || "关"}`,
-      `心跳：${
-        this.heartbeatOn()
-          ? `开，没动静 ${Math.max(1, Math.round(idleMinutes(this.cfg)))} 分钟、尚不需要写信时问它要不要找你，一段沉默最多 ${this.heartbeatTimes()} 次；${this.quietHoursLine()}`
-          : !this.heartbeatTimes()
-            ? "关"
-            : "不问（当前模型没有 Anthropic 缓存，或缓存 5 分钟、交接信关着）"
-      }`,
-      `闹钟：${this.alarmsOn() ? `开，它定了 ${this.alarms().all().length} 个` : this.alarms().all().length ? `关，留着 ${this.alarms().all().length} 个不响` : "关"}`,
-      `主动来电：${this.proactiveCallService().isOn() ? (speaker(this.cfg) ? `开（网页门，${this.quietHoursLine()}）` : "开，但还没配好声音") : "关"}`,
-      `表情包：${this.stickerService().isOn() ? `开，${this.stickerService().summary()}` : "关"}`,
-      await this.voiceService().statusLine(),
-      `后台帮忙：${
-        {
-          off: "关",
-          local: "开，交给自己的线程",
-          linux: "开，交给自己的线程，要跑命令的交给 GitHub Actions"
-        }[this.taskMode()]
-      }${this.cloudTasksOn() ? `；24 小时内派了 ${this.cloudTasks().sentToday()} 单，在干的 ${this.cloudTasks().open()} 单` : ""}`,
-      `别的 MCP：${
-        this.webMcp()
-          .servers.map((server) => `${server.name}（${server.state === "ready" ? `${server.tools} 个工具` : server.state === "authenticating" ? "等你授权" : "没连上"}）`)
-          .join("、") || "没接"
-      }`,
-      await this.wecomLine()
-    ].join("\n");
-  }
-
-  /** How WeCom stands, for /status and the settings page. */
-  private async wecomState(): Promise<{
-    gap: string | null;
-    allowed: string[];
-    relay: Abilities | null;
-    error: { at: number; reason: string } | null;
-    refused: { at: number; user: string } | null;
-  }> {
-    const gap = wecomGap(this.cfg);
-    const config = wecomConfig(this.cfg);
-    const refused = (await this.ctx.storage.get<{ at: number; user: string }>("wecom_refused")) ?? null;
-    return {
-      gap,
-      allowed: config?.allowed ?? [],
-      relay: canSend(config) ? await this.wecomApi().abilities() : null,
-      error: config ? ((await this.ctx.storage.get<{ at: number; reason: string }>("wecom_error")) ?? null) : null,
-      // Only someone still shut out.
-      refused: refused && config && !config.allowed.includes(refused.user.toLowerCase()) ? refused : null
-    };
-  }
-
-  private async wecomLine(): Promise<string> {
-    const state = await this.wecomState();
-    if (state.gap === "off") return "企业微信：没接";
-    if (state.gap) return `企业微信：还差 ${state.gap}`;
-    const who = state.allowed.length ? `放行 ${state.allowed.join("、")}` : "谁都不回（WECOM_ALLOWED 空着）";
-    const relay = !state.relay
-      ? "转发机连不上"
-      : state.relay.amr
-        ? "转发机能转语音"
-        : "转发机没装转码，语音回复改发文字";
-    const error = state.error ? `；${stamp(new Date(state.error.at), this.tz)} 出错：${state.error.reason}` : "";
-    const refused = state.refused ? `；${stamp(new Date(state.refused.at), this.tz)} 挡下了 ${state.refused.user}` : "";
-    return `企业微信：${who}；${relay}${error}${refused}`;
-  }
+  async command(name: string): Promise<string> { return this.channelsService().command(name); }
 
   /** Read the stored branch once, keeping the light web projection in memory instead of the SDK's raw messages. */
   private async readWebHistory(): Promise<StoredWebHistory> {
@@ -3846,9 +3454,9 @@ export class Resident extends Think<Env> {
       cfg: () => this.cfg,
       timeZone: () => this.tz,
       name: () => this.webIdentity().name,
-      setting: (key) => this.settings(key)?.value,
-      saveSetting: (key, value) => this.saveSetting(key, value),
-      storeVoiceId: (id) => this.storeConfig("VOICE_ID", id),
+      setting: (key) => this.configService().settings(key)?.value,
+      saveSetting: (key, value) => this.configService().saveSetting(key, value),
+      storeVoiceId: (id) => this.configService().storeConfig("VOICE_ID", id),
       addNotice: (text) => this.addNotice(text),
       transaction: (work) => this.ctx.storage.transactionSync(work),
       submitMessages: (messages, options) => this.submitMessages(messages, options),
@@ -4071,12 +3679,12 @@ export class Resident extends Think<Env> {
       cfg: () => this.cfg,
       residentId: this.residentId,
       timeZone: () => this.tz,
-      name: () => this.cfg.RESIDENT_NAME?.trim() || DEFAULT_NAME,
+      name: () => this.configService().name(),
       keptBucket: this.env.KEPT_VOICES,
       storage: this.ctx.storage,
       media: () => this.media(),
-      telegramConfig: () => this.telegramConfig(),
-      wecomApi: () => this.wecomApi(),
+      telegramConfig: () => this.channelsService().telegramConfig(),
+      wecomApi: () => this.channelsService().wecomApi(),
       herThread: () => this.herThread(),
       message: (id) => this.session.getMessage(id),
       textOf,
@@ -4091,51 +3699,13 @@ export class Resident extends Think<Env> {
   async webKeepVoice(id: string, on: boolean) { return this.voiceService().webKeepVoice(id, on); }
   webKeptVoices() { return this.voiceService().webKeptVoices(); }
 
-  /** Slash commands from the web page's buttons: the same answers Telegram gets. */
-  async webCommand(name: string): Promise<{ text: string } | { error: string }> {
-    if (!["status", "letter", "handoff"].includes(name)) return { error: "没有这个命令" };
-    return { text: await this.command(name) };
-  }
+  async webCommand(name: string) { return this.channelsService().webCommand(name); }
 
-  /** The name the web page shows (RESIDENT_NAME), and its avatar's address, if one was put up. */
-  webIdentity(): WebIdentity {
-    const key = this.settings("avatar")?.value;
-    return { id: this.residentId, name: this.cfg.RESIDENT_NAME?.trim() || DEFAULT_NAME, avatar: key ? `${residentPrefix(this.residentId)}/avatar/${key}` : null };
-  }
-
-  /** The avatar's media type, for the home-screen app's icon: its address has no extension for a browser to go by. */
-  avatarType(): string | null {
-    const key = this.settings("avatar")?.value;
-    return key ? this.media().typeOf(key) : null;
-  }
-
-  /** A new avatar from the web page: a square picture, made small there first. */
-  webSetAvatar(bytes: Uint8Array): { name: string; avatar: string | null } | { error: string } {
-    const type = sniff(bytes);
-    if (type !== "image/png" && type !== "image/jpeg" && type !== "image/webp") return { error: "头像要 PNG、JPEG 或 WebP" };
-    if (bytes.length > AVATAR_MAX_BYTES) return { error: `头像最多 ${AVATAR_MAX_BYTES / 1024} KB` };
-    const saved = this.media().put("avatar", type, bytes);
-    if ("error" in saved) return saved;
-    const before = this.settings("avatar")?.value;
-    this.saveSetting("avatar", saved.key);
-    if (before) this.media().remove(before);
-    return this.webIdentity();
-  }
-
-  webRemoveAvatar(): { name: string; avatar: string | null } {
-    const before = this.settings("avatar")?.value;
-    if (before) {
-      this.media().remove(before);
-      this.saveSetting("avatar", "");
-    }
-    return this.webIdentity();
-  }
-
-  /** The avatar's picture, or a group chat's icon, public (the key changes with every new one). */
-  avatarFile(key: string): MediaFile | null {
-    const ours = this.settings("avatar")?.value === key || (this.residentId === DEFAULT_RESIDENT && this.groupsService().isIcon(key));
-    return ours ? this.media().get(key) : null;
-  }
+  webIdentity(): WebIdentity { return this.configService().webIdentity(); }
+  avatarType() { return this.configService().avatarType(); }
+  webSetAvatar(bytes: Uint8Array) { return this.configService().webSetAvatar(bytes); }
+  webRemoveAvatar() { return this.configService().webRemoveAvatar(); }
+  avatarFile(key: string): MediaFile | null { return this.configService().avatarFile(key); }
 
   /** The web page's own notices, oldest first: a few weeks of them. */
   private notices(): { id: string; at: number; text: string }[] {
@@ -4279,186 +3849,30 @@ export class Resident extends Think<Env> {
     return this.pushService().pushOut(text, why);
   }
 
-  async webModel(): Promise<WebModel> {
-    this.savedModel();
-    const saved = this.settings("model");
-    const removed = saved && isRemovedModel(saved.value) ? saved.value : "";
-    return {
-      model: removed ? "" : (saved?.value ?? ""),
-      removed,
-      at: saved?.at ?? null,
-      fallback: this.defaultModel,
-      // kiro/auto is offered as a suggestion once a box offers the kiro plug.
-      recent: (await boxPlugs(this.env, this.residentId)).includes("kiro") && !this.recentModels().includes("kiro/auto") ? [...this.recentModels(), "kiro/auto"] : this.recentModels(),
-      lastUsage: await this.lastUsage(),
-      memoryOff: await this.memoryOff()
-    };
+  private async tryModel(model: string): Promise<boolean> {
+    const result = await generateText({
+      model: this.resolveModel(this.chatModel(model, { auxiliary: true })),
+      // Shaped like a real turn (a system prompt and the cache marker), so a model that would fail in the chat fails here.
+      system: "You are a test assistant.",
+      prompt: "Reply with one word: ok",
+      maxOutputTokens: 64,
+      providerOptions: promptCache(this.cfg),
+      abortSignal: AbortSignal.timeout(30_000),
+      onStepEnd: (step) => this.recordUsage(step, { kind: "trial", via: "" })
+    });
+    return result.response.headers?.[MEMORY_HEADER] !== "off";
   }
 
-  /**
-   * What the model picker lists. With Aelios connected, every model goes out through Aelios, so what it lists is
-   * what can be picked: the owner's model list, or the upstream's whole catalog when none is saved. It can be down
-   * or refuse the key; the picker then falls back to the catalog it ships with, and is told why.
-   */
-  async webModels(): Promise<WebModels> {
-    const memory = aeliosConfig(this.cfg);
-    if (!memory) return { aelios: false, models: [], curated: false };
-    try {
-      return { aelios: true, ...(await listModels(memory, AbortSignal.timeout(8_000))) };
-    } catch (error) {
-      return { aelios: true, models: [], curated: false, error: hideUrls(error instanceof Error ? error.message : String(error)).slice(0, 200) };
-    }
-  }
+  async webModel() { return this.configService().webModel(); }
+  async webModels() { return this.configService().webModels(); }
+  async webSetModel(id: string) { return this.configService().webSetModel(id); }
+  async webPersona() { return this.configService().webPersona(); }
+  async webSetPersona(text: string) { return this.configService().webSetPersona(text); }
+  async webConfig() { return this.configService().webConfig(); }
+  async webSetConfig(key: string, raw: string) { return this.configService().webSetConfig(key, raw); }
 
-  /** Models that passed their trial call here, newest first. */
-  private recentModels(): string[] {
-    try {
-      const list: unknown = JSON.parse(this.settings("recent_models")?.value ?? "[]");
-      return Array.isArray(list) ? list.filter((id): id is string => typeof id === "string") : [];
-    } catch {
-      return [];
-    }
-  }
-
-  /**
-   * Pick the model from the web page. It is tried with one tiny call first, so a typo,
-   * a model the plan does not include, or a missing key is reported here instead of in the chat.
-   * Empty goes back to the default.
-   */
-  async webSetModel(id: string): Promise<WebModel | { error: string }> {
-    const model = id.trim();
-    if (isRemovedModel(model)) return { error: "自己的供应商（custom/…）已经不支持了：从 Aelios 的清单里选一个模型，或者用 Claude 盒子、Kiro 盒子的模型。" };
-    if (model) {
-      try {
-        const result = await generateText({
-          model: this.resolveModel(this.chatModel(model, { auxiliary: true })),
-          // Shaped like a real turn (a system prompt and the cache marker), so a model that would fail in the chat fails here.
-          system: "You are a test assistant.",
-          prompt: "Reply with one word: ok",
-          maxOutputTokens: 64,
-          providerOptions: promptCache(this.cfg),
-          abortSignal: AbortSignal.timeout(30_000),
-          onStepEnd: (step) => this.recordUsage(step, { kind: "trial", via: "" })
-        });
-        if (result.response.headers?.[MEMORY_HEADER] === "off") {
-          return { error: "这个模型能调通，但在 Aelios 里不是这个身份的主模型：从它那儿过不会想起旧事，也不会记下来。先在 Aelios 后台把它加进主模型，再换。" };
-        }
-      } catch (error) {
-        const reason = error instanceof Error ? error.message : String(error);
-        return { error: `这个模型用不了：${reason.slice(0, 300)}` };
-      }
-    }
-    const before = this.savedModel();
-    this.saveSetting("model", model);
-    if (model) {
-      const recent = [model, ...this.recentModels().filter((id) => id !== model)].slice(0, RECENT_MODELS);
-      this.saveSetting("recent_models", JSON.stringify(recent));
-    }
-    if (model !== before) this.addNotice(model ? `换成了 ${model}` : `换回了默认的 ${this.defaultModel}`);
-    return this.webModel();
-  }
-
-  /** The persona panel on the web page: the current persona and the ones before it. */
-  async webPersona(): Promise<WebPersona> {
-    const [current, ...older] = this.personas(PERSONA_VERSIONS + 1);
-    const text = current?.text ?? "";
-    // Each earlier persona once, skipping empties and the one in use (bringing one back saves it again).
-    const seen = new Set([text, ""]);
-    const versions = older.filter((version) => !seen.has(version.text) && Boolean(seen.add(version.text)));
-    return { text, at: current?.at ?? null, fallback: DEFAULT_PERSONA, versions };
-  }
-
-  /** Save a persona from the web page. Empty goes back to the default line. */
-  async webSetPersona(text: string): Promise<WebPersona | { error: string }> {
-    const persona = text.trim();
-    if (persona.length > PERSONA_MAX_CHARS) return { error: `人设最多 ${PERSONA_MAX_CHARS} 字` };
-    if (persona !== (this.personas(1)[0]?.text ?? "")) this.savePersona(persona);
-    return this.webPersona();
-  }
-
-  /** A new persona, from the web page or edit_persona; the ones before it stay as earlier versions. */
-  private savePersona(text: string): void {
-    this.sql`INSERT INTO res_persona (at, text) VALUES (${Date.now()}, ${text})`;
-    this.sql`DELETE FROM res_persona WHERE rowid NOT IN (SELECT rowid FROM res_persona ORDER BY rowid DESC LIMIT ${PERSONA_VERSIONS + 1})`;
-  }
-
-  /** The settings page: each setting, what is saved there and what the Worker has. Secrets only say whether they are set. */
-  async webConfig(): Promise<{
-    fields: ConfigField[];
-    voice: { hears: "scribe" | "whisper" | null; gap: string | null; keyFrom: string | null };
-    telegram: TelegramState;
-    wecom: Awaited<ReturnType<Resident["wecomState"]>>;
-  }> {
-    // What the voice settings still need, which the page cannot tell by itself (whether there is an AI binding), and
-    // the AI Gateway whose stored key voice relies on; how Telegram and WeCom stand.
-    const [telegram, wecom] = await Promise.all([this.telegramState(), this.wecomState()]);
-    return {
-      fields: describe(residentEnv(this.env, this.residentId, this.savedConfig()), this.savedConfig()),
-      voice: { hears: hearsBy(this.cfg), gap: speakingGap(this.cfg), keyFrom: keyFromGateway(this.cfg) },
-      telegram,
-      wecom
-    };
-  }
-
-  /**
-   * Save one setting from the settings page; empty goes back to the Worker's own value. It applies from the
-   * next message. A check-in schedule or time zone is armed right away, and one that cannot be armed is not kept.
-   */
-  async webSetConfig(key: string, raw: string): Promise<Awaited<ReturnType<Resident["webConfig"]>> | { error: string }> {
-    const field = fieldOf(key);
-    if (!field) return { error: "没有这个设置" };
-    const result = cleaned(field, raw);
-    if ("error" in result) return result;
-    const before = this.savedConfig()[key];
-    const tokenBefore = this.telegramConfig().token;
-    this.storeConfig(key, result.value);
-    if (key === "TG_BOT_TOKEN") await this.telegramTokenChanged(tokenBefore);
-    if (key === "CHECKIN_SCHEDULE" || key === "TIME_ZONE") {
-      try {
-        await this.internal_reconcileScheduledTasks();
-      } catch (error) {
-        this.storeConfig(key, before ?? "");
-        await this.internal_reconcileScheduledTasks().catch(() => undefined);
-        return { error: `排不上：${error instanceof Error ? error.message : String(error)}` };
-      }
-    }
-    if (key === "TIME_ZONE") await this.rearmAlarms();
-    if ((key === "PROACTIVE_CALL" || key === "QUIET_HOURS" || key === "TIME_ZONE" || key.startsWith("VOICE_")) && !this.canOfferProactiveCall()) {
-      await this.proactiveCallService().cancelRingingCalls("config_off");
-    }
-    // Another relay or app: ask the relay again what it does, and forget the last error.
-    if (key.startsWith("WECOM_")) {
-      this.#wecomApi = null;
-      this.#wecomTrouble = false;
-      await this.ctx.storage.delete("wecom_error");
-    }
-    // A different Aelios has a different boot packet.
-    if (key.startsWith("AELIOS_")) {
-      await this.ctx.storage.delete("aelios_boot");
-      const memory = aeliosConfig(this.cfg);
-      if (memory) this.letterState().resumeBlocked(memory, Date.now());
-      this.ctx.waitUntil(this.deliverLetters());
-    }
-    return this.webConfig();
-  }
-
-  private storeConfig(key: string, value: string): void {
-    if (value) this.saveSetting(`env:${key}`, value);
-    else this.sql`DELETE FROM res_settings WHERE key = ${`env:${key}`}`;
-    this.#cfg = null;
-    if (key === "STICKERS") this.webHistoryChanged();
-  }
-
-  /** Who may talk to the resident on Telegram (TG_ALLOWED as now in effect), for the Worker's check. */
-  telegramAllowed(): string {
-    return this.cfg.TG_ALLOWED ?? "";
-  }
-
-  /** For the Worker, before it reads an update: whether a bot is set up and the update carries its webhook secret. */
-  telegramGate(given: string): boolean {
-    const secret = this.cfg.TG_WEBHOOK_SECRET?.trim();
-    return Boolean(this.telegramConfig().token && secret && timingSafeEqual(given, secret));
-  }
+  telegramAllowed(): string { return this.channelsService().telegramAllowed(); }
+  telegramGate(given: string): boolean { return this.channelsService().telegramGate(given); }
 
   // ---- updating itself from the signed releases (self-update.ts); only the first resident keeps this ----
 
@@ -4487,146 +3901,11 @@ export class Resident extends Think<Env> {
     return updateStart(this.ctx.storage, running, (work) => this.ctx.waitUntil(work), this.releaseSource());
   }
 
-  /** The bot token in effect, for the Worker to check what the Mini App signed with it; "" when there is none. */
-  telegramToken(): string {
-    return this.telegramConfig().token;
-  }
-
-  /** A slash command from Telegram, answered there without a model turn. */
-  async telegramCommand(name: string, chatId: string): Promise<void> {
-    await sendBubbles(this.telegramConfig(), chatId, await this.command(name), { bubbles: false });
-  }
-
-  /** /tg/setup, for a webhook secret set in Cloudflare: the secret given must be that one. */
-  async telegramSetup(given: string, origin: string): Promise<{ status: number; text: string; json: boolean }> {
-    if (!this.telegramConfig().token) return { status: 400, text: "no bot token yet: fill it in on the settings page (聊天渠道 → Telegram), which connects it", json: false };
-    const secret = this.cfg.TG_WEBHOOK_SECRET?.trim();
-    if (!secret) return { status: 400, text: "no TG_WEBHOOK_SECRET: connect from the settings page (聊天渠道 → Telegram) instead, which makes one", json: false };
-    if (!timingSafeEqual(given, secret)) return { status: 401, text: "unauthorized", json: false };
-    // The address an MCP sign-in started from the chat comes back to.
-    await this.noteOrigin(origin);
-    return { status: 200, text: JSON.stringify((await this.connectTelegram(origin)).result), json: true };
-  }
-
-  /** The settings page's 「重新接一次」: the bot pointed at this address again. */
-  async webTelegramConnect(): Promise<{ telegram: TelegramState } | { error: string }> {
-    if (!this.telegramConfig().token) return { error: "还没填 bot token" };
-    const origin = await this.ctx.storage.get<string>("origin");
-    if (!origin) return { error: "不知道住户的网址：从住户自己的网址打开设置页再试" };
-    const done = await this.connectTelegram(origin);
-    if (done.error) return { error: done.error };
-    return { telegram: await this.telegramState() };
-  }
-
-  /**
-   * A new bot token from the settings page: the old bot stops sending here, the new one is pointed here, and the
-   * resident starts again, since Telegram's side of it is built once, at start.
-   */
-  private async telegramTokenChanged(before: string): Promise<void> {
-    const after = this.telegramConfig().token;
-    if (before === after) return;
-    if (before) await deleteWebhook({ ...this.telegramConfig(), token: before });
-    this.sql`DELETE FROM res_settings WHERE key = 'tg:bot'`;
-    const origin = await this.ctx.storage.get<string>("origin");
-    if (after && origin) await this.connectTelegram(origin);
-    this.restartSoon("the Telegram bot token changed");
-  }
-
-  /**
-   * Points the bot at this resident: the token checked with getMe, a webhook secret made when there is none, then
-   * the webhook, the commands and (over https) the menu button that opens the web page as a Mini App.
-   */
-  private async connectTelegram(origin: string): Promise<{ result: Record<string, unknown>; error?: string }> {
-    const config = this.telegramConfig();
-    const me = await getMe(config);
-    if ("error" in me) return { result: { getMe: { ok: false, description: me.error } }, error: `Telegram 不认这个 token：${me.error}` };
-    this.saveSetting("tg:bot", JSON.stringify({ username: me.username }));
-    let secret = this.cfg.TG_WEBHOOK_SECRET?.trim();
-    const made = !secret;
-    if (!secret) {
-      // Made here and kept with the settings, never shown: only Telegram and the Worker's check need it.
-      secret = Array.from(crypto.getRandomValues(new Uint8Array(24)), (byte) => byte.toString(16).padStart(2, "0")).join("");
-      this.storeConfig("TG_WEBHOOK_SECRET", secret);
-    }
-    // Telegram only opens Mini Apps from https; over http (local tests) the menu button is left alone.
-    const https = origin.startsWith("https:");
-    try {
-      const result = await setWebhook(config, `${origin}${TELEGRAM_WEBHOOK_PATH}`, secret, https ? { miniAppUrl: residentPage(origin) } : {});
-      if (!https) result.setChatMenuButton = { skipped: "the Mini App needs https; open the settings page on the https address" };
-      if (menuSet(result)) this.saveSetting("tg:menu", menuMark(config.token, residentPage(origin)));
-      const hook = result.setWebhook as { ok?: boolean; description?: string } | undefined;
-      return hook?.ok ? { result } : { result, error: `Telegram 没接受这个地址：${hook?.description ?? "setWebhook 失败"}` };
-    } catch (error) {
-      const reason = error instanceof Error ? error.message : String(error);
-      return { result: { setWebhook: { ok: false, description: reason } }, error: `连不上 Telegram：${reason}` };
-    } finally {
-      // Only once Telegram has been told everything: starting again cuts off what is still being asked of it,
-      // the menu button last of all.
-      if (made) this.restartSoon("a Telegram webhook secret was made");
-    }
-  }
-
-  /**
-   * The commands and the menu button that opens the web page, for a bot connected here before there was one, or
-   * cut off while being connected: set when the resident starts, once for each bot and address, and only while the
-   * bot's updates come here (a bot moved to another resident keeps that one's button).
-   */
-  private async repairMenuButton(): Promise<void> {
-    const config = this.telegramConfig();
-    const origin = await this.ctx.storage.get<string>("origin");
-    if (!config.token || !origin?.startsWith("https:")) return;
-    const page = residentPage(origin);
-    if (this.settings("tg:menu")?.value === menuMark(config.token, page)) return;
-    const hook = await webhookInfo(config);
-    if ("error" in hook || hook.url !== `${origin}${TELEGRAM_WEBHOOK_PATH}`) return;
-    const menu = await setMenu(config, page);
-    if (menuSet(menu)) this.saveSetting("tg:menu", menuMark(config.token, page));
-    else console.error("tg: menu and commands not set", { commands: menu.setMyCommands.description, description: menu.setChatMenuButton?.description });
-  }
-
-  /** The bot the token belongs to, as Telegram last said. */
-  private telegramBot(): { username: string } | null {
-    try {
-      const row = this.settings("tg:bot");
-      return row ? (JSON.parse(row.value) as { username: string }) : null;
-    } catch {
-      return null;
-    }
-  }
-
-  /** Telegram on the settings page: whether a token is set and where, the bot, and whether its updates come here. */
-  private async telegramState(): Promise<TelegramState> {
-    const config = this.telegramConfig();
-    const from = this.savedConfig().TG_BOT_TOKEN ? "page" : config.token ? "cloudflare" : null;
-    if (!from) return { from, bot: null, here: false, error: null, lastError: null };
-    const [me, hook, origin] = await Promise.all([getMe(config), webhookInfo(config), this.ctx.storage.get<string>("origin")]);
-    if ("error" in me) return { from, bot: null, here: false, error: `Telegram 不认这个 token：${me.error}`, lastError: null };
-    if (this.telegramBot()?.username !== me.username) this.saveSetting("tg:bot", JSON.stringify({ username: me.username }));
-    if ("error" in hook) return { from, bot: me.username, here: false, error: hook.error, lastError: null };
-    const here = origin ? hook.url === `${origin}${TELEGRAM_WEBHOOK_PATH}` : Boolean(hook.url);
-    // An error from the last day is worth showing; an old one Telegram still remembers is not.
-    const lastError = hook.lastError && hook.lastErrorAt && Date.now() - hook.lastErrorAt < 86_400_000 ? { at: hook.lastErrorAt, reason: hook.lastError } : null;
-    return { from, bot: me.username, here, error: null, lastError };
-  }
-
-  /**
-   * Starts the resident again in a moment, after this request has answered: what was built at start (Telegram's
-   * messenger) is built again from the settings now in effect. A reply being written then is picked up again.
-   */
-  private restartSoon(reason: string): void {
-    if (this.#restarting) return;
-    this.#restarting = true;
-    this.ctx.waitUntil(
-      (async () => {
-        await new Promise((resolve) => setTimeout(resolve, 1000));
-        console.log("resident: starting again", { reason });
-        // The runtime logs this as an uncaught error; the next request starts the resident afresh.
-        this.ctx.abort(`starting again: ${reason}`);
-      })()
-    );
-  }
-
-  #restarting = false;
+  telegramToken(): string { return this.channelsService().telegramToken(); }
+  async telegramCommand(name: string, chatId: string): Promise<void> { return this.channelsService().telegramCommand(name, chatId); }
+  async telegramSetup(given: string, origin: string) { return this.channelsService().telegramSetup(given, origin); }
+  async webTelegramConnect() { return this.channelsService().webTelegramConnect(); }
+  private async repairMenuButton(): Promise<void> { return this.channelsService().repairMenuButton(); }
 
   /** Whether long-term memory is set up, for the web page. */
   hasMemory(): boolean {
@@ -4658,7 +3937,7 @@ export class Resident extends Think<Env> {
       residentId: this.residentId,
       storage: this.ctx.storage,
       scheduleWipe: (seconds, job) => this.schedule(seconds, "residentWipeAgain", job),
-      telegramConfig: () => this.telegramConfig(),
+      telegramConfig: () => this.channelsService().telegramConfig(),
       keptVoices: () => this.voiceService(),
       destroy: () => this.destroy(),
       residentStub: (id) => getAgentByName(this.env.RESIDENT, id)

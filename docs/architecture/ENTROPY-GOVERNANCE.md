@@ -37,8 +37,9 @@ SQLite 表由下列模块拥有。`default` 对象保管住户目录、群聊和
 
 | 所有者 | SQLite 表 |
 | --- | --- |
-| `Resident` 的回合、配置与人设 | `res_turn_flags`、`res_settings`、`res_persona` |
-| `Resident` 的模型、网页缓存 | `res_claude_code`、`res_cache_history`、`res_cache_window`、`res_pages` |
+| `Resident` 的回合 | `res_turn_flags` |
+| `resident/config-service.ts` | `res_settings`、`res_persona`、`res_pages` |
+| `Resident` 的模型与会话缓存 | `res_claude_code`、`res_cache_history`、`res_cache_window` |
 | `Resident` 的交接信与网页提示 | `res_letter_job`、`res_letters`、`res_web_notices` |
 | `resident/push-service.ts` | `res_push_targets` |
 | `resident/registry-service.ts` | `res_residents` |
@@ -98,3 +99,4 @@ SQLite 表由下列模块拥有。`default` 对象保管住户目录、群聊和
 | 1.4 | 住户目录、群聊调度和 MCP 归各自模块。主文件减到 5,450 行，直接相对导入有 85 条。 | 类型、架构与离线回归 |
 | 2.1 | 用 TypeScript 语法树取代正则，覆盖紧凑导入、带括号的注释、类型引用和动态导入。 | 类型、架构、6 个规则用例 |
 | 2.2 | 来电、语音及音色分别拥有状态和恢复路径。主文件减到 4,727 行。 | 类型、架构、来电、语音、收藏、回合和启动恢复 |
+| 2.3 | Telegram 和 WeCom 的连接、命令归渠道模块，设置和页面缓存归配置模块。统一设置建表与读写入口，主文件减到 4,006 行。 | 类型、架构、配置、渠道、回合和恢复 |
