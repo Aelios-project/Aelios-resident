@@ -20,6 +20,8 @@ import {
   type ThinkScheduledTasks,
   type ThinkSession,
   type ThinkSubmissionInspection,
+  type PrepareStepContext,
+  type StepConfig,
   type StepContext,
   type StreamCallback,
   type ToolCallDecision,
@@ -105,9 +107,9 @@ import { LetterStateStore, type WriteState } from "./letter-state";
 import { deliverLetter } from "./letter-delivery";
 import { letterDeliveryStatus, letterWriteStatus } from "./letter-status";
 import { PICTURE_SEND_BYTES, base64, shrinkWith, withPictures, type Download } from "./pictures";
-import { capturePicture, isPicturePart, keptPicture, pictureKey, pictureTools, swapSummarizedPictures, withoutOpenedPictures } from "./picture-summary";
+import { capturePicture, isPicturePart, keptPicture, pictureKey, pictureTools, swapSummarizedPictures, withFollowingPictures, withoutOpenedPictures } from "./picture-summary";
 import { PIC_SUMMARY, UNCLOSED_PIC_SUMMARY } from "./pic-summaries";
-import { pictureReader, videoDescriber } from "./media-describe";
+import { pictureReader, seesPictures, videoDescriber } from "./media-describe";
 import { MEDIA_MAX_BYTES, MediaStore, type KeptVoice, type MediaFile } from "./media-store";
 import { makePushKeys, pushTargetOf, sendPush, type PushKeys, type PushTarget } from "./web-push";
 import { FcmClient, fcmTokenOf } from "./fcm";
@@ -2831,13 +2833,23 @@ export class Resident extends Think<Env> {
   }
 
   /**
-   * read_attached_picture (picture-summary.ts). In the chat, Claude on the Messages API sees the picture itself; a
-   * task's thread and any other model get the web reader's description of it.
+   * read_attached_picture (picture-summary.ts). In the chat, Claude on the Messages API sees the picture itself in the
+   * tool's result; another chat model that sees pictures gets it in a message right after (beforeStep); a task's
+   * thread and any other model get the web reader's description of it.
    */
   private pictureTools(inChat: boolean): ToolSet {
     const model = this.savedModel() || this.defaultModel;
-    const sees = inChat && (model === "fake" || (onMessages(model) && !isClaudeCode(model) && !isKiro(model)));
-    return pictureTools(() => this.media(), { sees: () => sees, reader: () => pictureReader(this.compressor()) });
+    const box = isClaudeCode(model) || isKiro(model);
+    const sees = inChat && (model === "fake" || (onMessages(model) && !box));
+    const follows = inChat && !sees && !box && seesPictures(model);
+    return pictureTools(() => this.media(), { sees: () => sees, follows: () => follows, reader: () => pictureReader(this.compressor()) });
+  }
+
+  /** Pictures read_attached_picture opened this turn for a model that takes them only in her messages. */
+  override beforeStep(ctx: PrepareStepContext): StepConfig | void {
+    const messages = withFollowingPictures(ctx.messages, this.media());
+    // StepConfig omits model from a union with undefined, which loses its fields in the type; messages is supported.
+    if (messages) return { messages } as StepConfig;
   }
 
   private webReader(): Reader {

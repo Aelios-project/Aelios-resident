@@ -11,7 +11,9 @@
 //
 // read_attached_picture opens a kept picture again when the resident wants to look itself. Claude gets the original
 // in the tool's result for that turn only; later turns carry a fixed line with its key in its place
-// (withoutOpenedPictures), and the first request after marks the message before it for the cache, as above. Pictures
+// (withoutOpenedPictures), and the first request after marks the message before it for the cache, as above. Other
+// models that see pictures (GPT, Gemini, …) cannot take one in a tool's result on Chat Completions, so the result
+// says the picture follows and each step of that turn adds it in a message of hers right after (withFollowingPictures). Pictures
 // of a shared note (web/xhs.ts) are read by the web reader's model (WEB_FETCH_MODEL) and kept by key the same way.
 
 import { Buffer } from "node:buffer";
@@ -93,17 +95,26 @@ function failureOf(error: unknown, signal: AbortSignal): string {
   return name === "TimeoutError" || name === "AbortError" ? "timeout" : "error";
 }
 
+/** An upstream error's status and the start of its message, with long tokens, links and data masked. */
+export function failureDetail(error: unknown): { status?: number; detail?: string } {
+  if (!(error instanceof Error)) return {};
+  const status = (error as { statusCode?: unknown }).statusCode;
+  const detail = error.message.replace(/data:[^\s"']+/g, "data:…").replace(/https?:\/\/\S+/g, "<url>")
+    .replace(/[A-Za-z0-9_\-+/=]{24,}/g, "…").slice(0, 160);
+  return { ...(typeof status === "number" ? { status } : {}), ...(detail ? { detail } : {}) };
+}
+
 /** Describe a picture, and say in the Worker's logs why it failed, with its size and how long it took. */
 async function described(reader: PictureReader, picture: MediaInput, signal: AbortSignal, question?: string): Promise<string | null> {
   const started = Date.now();
-  const log = (failure: string) =>
-    console.log("picture-summary:", JSON.stringify({ failure, ms: Date.now() - started, type: picture.type, bytes: picture.bytes.length }));
+  const log = (failure: string, error?: unknown) =>
+    console.log("picture-summary:", JSON.stringify({ failure, ...failureDetail(error), model: reader.model, ms: Date.now() - started, type: picture.type, bytes: picture.bytes.length }));
   try {
     const summary = await reader.read(picture, signal, question);
     if (!summary) log("empty");
     return summary;
   } catch (error) {
-    log(failureOf(error, signal));
+    log(failureOf(error, signal), error);
     return null;
   }
 }
@@ -133,8 +144,11 @@ export async function capturePicture(media: MediaStore, reader: PictureReader | 
 const OPENED_MARK = "[opened picture key=";
 const OPENED_KEY = /^\[opened picture key=([a-f0-9]{32})\]/;
 
+const FOLLOWS_MARK = "[picture follows key=";
+const FOLLOWS_KEY = /^\[picture follows key=([a-f0-9]{32})\]/;
+
 /** What read_attached_picture keeps in the conversation: the key, and the reader's words when it described it. */
-type Opened = { key: string; shown?: boolean; text?: string };
+type Opened = { key: string; shown?: boolean; follows?: boolean; text?: string };
 
 /** What an opened picture leaves in a later turn's request: fixed words and the key, the same on every request. */
 export function openedPlaceholder(key: string): string {
@@ -143,10 +157,11 @@ export function openedPlaceholder(key: string): string {
 
 /**
  * read_attached_picture: the resident looks at a kept picture again. A chat model that takes a picture in a tool's
- * result (Claude on the Messages API) gets the original itself, for the turn it opened it in; any other model gets
- * the web reader's description, with its question, when the reader takes pictures.
+ * result (Claude on the Messages API) gets the original itself, for the turn it opened it in; another model that
+ * sees pictures (follows) gets it in a message right after the result, for that turn; any other model gets the web
+ * reader's description, with its question, when the reader takes pictures.
  */
-export function pictureTools(media: () => MediaStore, options: { sees: () => boolean; reader?: () => PictureReader | undefined }): ToolSet {
+export function pictureTools(media: () => MediaStore, options: { sees: () => boolean; follows?: () => boolean; reader?: () => PictureReader | undefined }): ToolSet {
   return {
     read_attached_picture: tool({
       description: "Open a kept picture again by its key in an [attached picture key=…] line, to look at it yourself when you need more than what was kept of it. Ask a question to say what you are looking for.",
@@ -155,6 +170,7 @@ export function pictureTools(media: () => MediaStore, options: { sees: () => boo
         const picture = keptPicture(media(), key);
         if (!picture) return { key, text: "The original picture is no longer available." };
         if (options.sees()) return { key, shown: true };
+        if (options.follows?.()) return { key, follows: true };
         const reader = options.reader?.();
         if (!reader) return { key, text: "The original picture cannot be opened with this model, and no picture reader is set (WEB_FETCH_MODEL)." };
         const summary = await describedAgain(reader, picture, abortSignal ?? AbortSignal.timeout(45_000), question);
@@ -162,6 +178,7 @@ export function pictureTools(media: () => MediaStore, options: { sees: () => boo
       },
       toModelOutput: ({ output }) => {
         const opened = output as Opened;
+        if (opened.follows) return { type: "text", value: followsLine(opened.key) };
         const picture = opened.shown ? keptPicture(media(), opened.key) : null;
         if (!picture) return { type: "text", value: opened.text ?? "The original picture is no longer available." };
         return { type: "content", value: [
@@ -171,6 +188,38 @@ export function pictureTools(media: () => MediaStore, options: { sees: () => boo
       }
     })
   };
+}
+
+/** The result of read_attached_picture when the picture comes in the next message. */
+function followsLine(key: string): string {
+  return `${FOLLOWS_MARK}${key}]\nThe picture is in the next message.`;
+}
+
+/**
+ * A step's request for a model that sees pictures only in her messages: after each tool message of this turn (after
+ * her latest message) whose read_attached_picture result says the picture follows, one message of hers carrying those
+ * pictures. Nothing is stored; every step of the turn adds them the same way, and later turns carry the placeholder
+ * (withoutOpenedPictures). Returns null when there is nothing to add.
+ */
+export function withFollowingPictures(messages: ModelMessage[], media: MediaStore): ModelMessage[] | null {
+  const latest = messages.findLastIndex((message) => message.role === "user");
+  let added = false;
+  const result = messages.flatMap((message, i) => {
+    if (i <= latest || message.role !== "tool" || !Array.isArray(message.content)) return [message];
+    const pictures = (message.content as ToolResultLike[]).flatMap((part) => {
+      if (part.type !== "tool-result" || part.toolName !== "read_attached_picture" || part.output?.type !== "text") return [];
+      const key = FOLLOWS_KEY.exec(String(part.output.value ?? ""))?.[1];
+      const picture = key ? keptPicture(media, key) : null;
+      return key && picture ? [{ key, picture }] : [];
+    });
+    if (!pictures.length) return [message];
+    added = true;
+    return [message, { role: "user", content: pictures.flatMap(({ key, picture }) => [
+      { type: "text" as const, text: `[opened picture key=${key}] (from read_attached_picture)` },
+      { type: "file" as const, mediaType: picture.type, data: picture.bytes }
+    ]) } as ModelMessage];
+  });
+  return added ? result : null;
 }
 
 type ToolResultLike = { type: string; toolCallId?: string; toolName?: string; output?: { type: string; value?: unknown } };
@@ -187,9 +236,10 @@ export function withoutOpenedPictures(messages: ModelMessage[]): { messages: Mod
     if (i > latest || message.role !== "tool" || !Array.isArray(message.content)) return message;
     let touched = false;
     const content = (message.content as ToolResultLike[]).map((part) => {
-      if (part.type !== "tool-result" || part.toolName !== "read_attached_picture" || part.output?.type !== "content") return part;
-      const first = (part.output.value as { type: string; text?: string }[] | undefined)?.[0];
-      const key = first?.type === "text" ? OPENED_KEY.exec(first.text ?? "")?.[1] : undefined;
+      if (part.type !== "tool-result" || part.toolName !== "read_attached_picture") return part;
+      const first = part.output?.type === "content" ? (part.output.value as { type: string; text?: string }[] | undefined)?.[0] : undefined;
+      const key = first?.type === "text" ? OPENED_KEY.exec(first.text ?? "")?.[1]
+        : part.output?.type === "text" ? FOLLOWS_KEY.exec(String(part.output.value ?? ""))?.[1] : undefined;
       if (!key) return part;
       touched = true;
       if (part.toolCallId) rewritten.push(part.toolCallId);
