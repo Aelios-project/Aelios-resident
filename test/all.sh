@@ -37,6 +37,7 @@ pair() {
 trap 'down; stop_mock' EXIT
 
 want typecheck && check typecheck npm run -s typecheck
+want arch-check && check arch-check npm run -s arch:check
 for file in test/*.mjs; do
   name=$(basename "$file" .mjs)
   case $name in run|mock-server|zip|machine-e2e|*-worker|letter-failures|native-tasks) continue ;; esac
