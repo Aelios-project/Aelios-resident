@@ -284,3 +284,20 @@ await test("a failed update says why and can be tried again", async () => {
 await test("the real public key in RELEASE_KEYS is a 32-byte Ed25519 key", () => {
   for (const key of u.RELEASE_KEYS) assert.equal(Buffer.from(key, "base64").length, 32);
 });
+
+await test("a token from the RESIDENT_UPDATE_CLOUDFLARE_TOKEN secret updates without one being pasted, and is never stored", async () => {
+  const store = memoryStore();
+  const running = { tag: "v1.0.0", id: "ver-live" };
+  const w = world({ release: makeRelease("v1.1.0") });
+  const withSecret = { ...source(w), token: TOKEN };
+  assert.equal((await u.updateView(store, running, false, source(w))).canUpdate, false);
+  const view = await u.updateView(store, running, false, withSecret);
+  assert.equal(view.connected, true);
+  assert.equal(view.canUpdate, true);
+  const work = [];
+  assert.deepEqual(await u.updateStart(store, running, (p) => work.push(p), withSecret), {});
+  await Promise.all(work);
+  assert.equal(w.state.put.script, "aelios-resident");
+  assert.equal((await u.updateView(store, running, false, withSecret)).state, "done");
+  assert.ok(!JSON.stringify([...store.map.values()]).includes(TOKEN), "the secret's token is not copied into storage");
+});

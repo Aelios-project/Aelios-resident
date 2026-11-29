@@ -5744,7 +5744,7 @@ export class Resident extends Think<Env> {
 
   /** Where releases come from: git.dan9.si, or RESIDENT_UPSTREAM_URL for a copy published elsewhere (still signed by RELEASE_KEYS). */
   private releaseSource(): Source {
-    return { upstream: this.env.RESIDENT_UPSTREAM_URL?.trim() || undefined };
+    return { upstream: this.env.RESIDENT_UPSTREAM_URL?.trim() || undefined, token: this.env.RESIDENT_UPDATE_CLOUDFLARE_TOKEN?.trim() || undefined };
   }
 
   /** The update card on the settings page: this version, the newest release, and how the last update went. */

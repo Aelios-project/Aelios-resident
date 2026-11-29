@@ -59,7 +59,9 @@ export type Manifest = {
 export type Release = { manifest: Manifest; payloadUrl: string };
 export type Target = { account: string; script: string };
 /** Where releases come from and who may sign them; tests swap these. */
-export type Source = { fetcher?: typeof fetch; upstream?: string; keys?: readonly string[] };
+/** `token`: a Cloudflare token set as the RESIDENT_UPDATE_CLOUDFLARE_TOKEN secret (the installer at install.dan9.si
+ * puts one there), used when none was pasted on the settings page. */
+export type Source = { fetcher?: typeof fetch; upstream?: string; keys?: readonly string[]; token?: string };
 
 /** A reason to stop, said the way the settings page shows it. */
 export class UpdateError extends Error {}
@@ -389,7 +391,7 @@ export async function updateView(store: Store, running: Running, fresh = false, 
     current: running.tag,
     latest: newest.version ?? null,
     newer,
-    connected: Boolean(saved?.token && saved.target),
+    connected: Boolean((saved?.token && saved.target) || source.token),
     script: saved?.target?.script ?? null,
     state,
     step: state === "running" ? saved?.step ?? null : null,
@@ -397,7 +399,7 @@ export async function updateView(store: Store, running: Running, fresh = false, 
     error: state === "failed" ? saved?.error ?? "上次更新没有做完，再点一次" : null,
     checkError: newest.error ?? null,
     tokenPage: TOKEN_PAGE,
-    canUpdate: Boolean(running.id) && newer && state !== "running" && Boolean(saved?.token && saved.target)
+    canUpdate: Boolean(running.id) && newer && state !== "running" && Boolean((saved?.token && saved.target) || source.token)
   };
 }
 
@@ -433,11 +435,15 @@ export async function updateStart(
   source: Source = {}
 ): Promise<{ error?: string }> {
   const fetcher = source.fetcher ?? fetch;
-  const saved = await store.get<Saved>(KEY);
-  if (!saved?.token || !saved.target) return { error: "先放一把 Cloudflare 钥匙" };
+  // What is kept in storage stays as it is: a token from the secret is used, never written there.
+  const saved = (await store.get<Saved>(KEY)) ?? {};
+  const pasted = Boolean(saved.token && saved.target);
+  const token = pasted ? saved.token : source.token;
+  if (!token) return { error: "先放一把 Cloudflare 钥匙" };
+  const preferred = pasted ? saved.target!.script : DEFAULT_SCRIPT;
   if (!running.id) return { error: "这一版还不能一键更新，先按老办法手动更新一次" };
   if (saved.state === "running" && Date.now() - (saved.at ?? 0) < RUN_STALE_MS) return { error: "正在更新，等它做完" };
-  const c: Cloudflare = { token: saved.token, fetcher };
+  const c: Cloudflare = { token, fetcher };
   const mark = (patch: Partial<Saved>) => store.put(KEY, { ...saved, ...patch, at: Date.now() });
   await mark({ state: "running", step: "找最新版本", error: undefined, goal: undefined });
   const work = (async () => {
@@ -451,7 +457,7 @@ export async function updateStart(
       await mark({ state: "running", step: "下载新版本", goal });
       const payload = await payloadOf(release, fetcher);
       await mark({ state: "running", step: "确认是这个住户", goal });
-      const target = await findSelf(c, running.id!, saved.target!.script);
+      const target = await findSelf(c, running.id!, preferred);
       if (!target) throw new UpdateError("钥匙看不到这个住户了：重新放一把钥匙");
       await install(c, target, release, payload, (step) => mark({ state: "running", step, goal, target }));
       await mark({ state: "done", step: undefined, goal, target });

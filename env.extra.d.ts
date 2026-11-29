@@ -40,6 +40,8 @@ interface Env {
   WEB_FETCH_MODEL?: string;
   // Where the one-click update looks for releases (self-update.ts); default git.dan9.si/Aelios-project/Aelios-resident.
   RESIDENT_UPSTREAM_URL?: string;
+  // A Cloudflare token (Workers Scripts: Edit) for the one-click update, as a secret; install.dan9.si sets it.
+  RESIDENT_UPDATE_CLOUDFLARE_TOKEN?: string;
   // Optional xAI fallback for X (Twitter) links when normal web_fetch cannot read them (web/x.ts).
   XAI_API_KEY?: string;
   XAI_MODEL?: string;
