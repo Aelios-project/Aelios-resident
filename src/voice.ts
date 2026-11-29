@@ -12,6 +12,7 @@
 // Each voice model reads its own marks for laughs, sighs and pauses (dialectOf): the resident is told the ones the
 // model in use reads, and only those.
 
+import { base64 } from "./base64";
 import type { MessengerAttachment, MessengerContext, MessengerEvent, MessengerMessage } from "@cloudflare/think/messengers";
 import type { Download } from "./pictures";
 import { withoutStickerMarks } from "./sticker-marks";
@@ -148,12 +149,6 @@ export function elevenLabsVoiceDesign(env: Env, key: string) {
 
 /** Turns one voice message into text. */
 export type Hear = (audio: Uint8Array, mediaType: string) => Promise<string>;
-
-function base64(bytes: Uint8Array): string {
-  let binary = "";
-  for (let at = 0; at < bytes.length; at += 0x8000) binary += String.fromCharCode(...bytes.subarray(at, at + 0x8000));
-  return btoa(binary);
-}
 
 async function whisper(ai: Ai, audio: Uint8Array): Promise<string> {
   const result = (await ai.run(WHISPER as never, { audio: base64(audio) } as never)) as { text?: string };

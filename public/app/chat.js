@@ -1,0 +1,563 @@
+function residentChatPage(getEpoch, pollMs) {
+  var FAST_MS = 900;
+  // A tool call in a few words (its name when it is none of these).
+  var TOOL_WORDS = {
+    memory_recall: '翻了记忆', memory_remember: '记下了', memory_notebook: '翻了小本本', memory_forget: '忘掉了', memory_keep_moment: '存了一刻',
+    web_search: '搜了网', web_fetch: '读了网页', make_sticker: '画了表情包', send_sticker: '发了表情包', send_voice: '发了语音', cloud_task: '交给线程',
+    call_web: '发起了来电', set_alarm: '定了闹钟', list_alarms: '看了闹钟', cancel_alarm: '取消了闹钟', mcp_connect: '接了工具', edit_persona: '改了人设'
+  };
+  // The same rule as Telegram: a blank line starts a new bubble, except inside a fenced code block.
+  function bubbleTexts(text) {
+    var parts = [];
+    var now = [];
+    var fence = null;
+    String(text || '').split('\n').forEach(function (line) {
+      var mark = /^\s{0,3}(`{3,}|~{3,})/.exec(line);
+      if (mark && (!fence || mark[1].charAt(0) === fence.charAt(0) && mark[1].length >= fence.length)) fence = fence ? null : mark[1];
+      if (!fence && !line.trim()) {
+        if (now.join('').trim()) parts.push(now.join('\n').trim());
+        now = [];
+      } else now.push(line);
+    });
+    if (now.join('').trim()) parts.push(now.join('\n').trim());
+    return parts;
+  }
+  function parsed(text) { try { return JSON.parse(text); } catch (e) { return null; } }
+  function dayKey(at) { var d = new Date(at); return d.getFullYear() + '-' + d.getMonth() + '-' + d.getDate(); }
+  var pollTimer = 0;
+  var holdTimer = 0;
+  // The version of the conversation the page has (GET /web/messages?since=).
+  var seenRev = '';
+  var refreshSequence = 0;
+  var lastCallPoll = 0;
+  var picLoading = {};
+  // Her lines from the server that already took the place of one sent from here.
+  var settled = {};
+  var seq = 0;
+
+  return {
+    stopChatPolling() { clearTimeout(pollTimer); },
+    resetChatRevision() { seenRev = ''; },
+    resetChatProjection() {
+      this.resetChatRevision();
+      settled = {};
+      picLoading = {};
+    },
+    // the conversation
+    lines: [],
+    outbox: [],
+    loaded: false,
+    sending: 0,
+    takingBack: false,
+    pinned: {},
+    openBusy: {},
+    openTool: {},
+    openLetter: {},
+    picUrls: {},
+    nearBottom: true,
+    unseen: 0,
+    // the composer
+    draft: '',
+    pics: [],
+    quote: null,
+    panel: '',
+    panelTab: 'tools',
+    stickerList: [],
+    // sheets and menus
+    menu: { open: false, id: '', role: '', text: '', x: 0, y: 0, voice: false, local: '', backdropPressed: false },
+    lightbox: '',
+    // ---- the conversation, as rows ----
+    rows() {
+      var self = this;
+      var out = [];
+      var lastDay = '';
+      var lastVia = null;
+      // A thread's card shows once, under the newest line about it: sent under one reply, reported under a later one.
+      var newest = {};
+      this.lines.forEach(function (line) { (line.tasks || []).forEach(function (task) { newest[task.id] = line.id; }); });
+      this.lines.forEach(function (line) {
+        if (line.at) {
+          var day = dayKey(line.at);
+          if (day !== lastDay) {
+            out.push({ key: 'day_' + line.id, type: 'day', text: self.dayText(line.at) });
+            lastDay = day;
+          }
+        }
+        if (line.kind === 'notice') { out.push({ key: line.id, type: 'notice', text: line.text }); return; }
+        if (line.kind === 'letter') { out.push({ key: line.id, type: 'letter', line: line }); lastVia = null; return; }
+        // A message it wrote without being asked says so once, above it.
+        if (line.role === 'assistant' && (line.via === 'checkin' || line.via === 'task') && lastVia !== line.via) {
+          out.push({ key: 'why_' + line.id, type: 'why', text: (line.via === 'task' ? '线程交回' : '主动找你') + (line.at ? ' · ' + self.clock(line.at) : '') });
+        }
+        lastVia = line.role === 'user' ? null : line.via;
+        var cards = (line.tasks || []).filter(function (task) { return newest[task.id] === line.id; });
+        out.push({ key: line.id, type: 'line', line: line, cards: cards });
+      });
+      this.outbox.forEach(function (item) { out.push({ key: item.tid, type: 'local', item: item }); });
+      if (this.chatPermissionRows) out = out.concat(this.chatPermissionRows());
+      if (this.waiting()) out.push({ key: 'typing', type: 'typing' });
+      return out;
+    },
+    // Waiting for a reply that has not started to show.
+    waiting() {
+      if (!this.sending && !this.chatTurn) return false;
+      if (this.outbox.some(function (item) { return item.state === 'sending'; })) return true;
+      var lastUser = -1;
+      for (var i = this.lines.length - 1; i >= 0; i--) if (this.lines[i].role === 'user') { lastUser = i; break; }
+      return !this.lines.slice(lastUser + 1).some(function (line) { return line.role === 'assistant' && line.kind === 'chat'; });
+    },
+    replying() {
+      return Boolean(this.chatTurn) || this.sending > 0 || this.lines.some(function (line) { return line.pending; });
+    },
+    // Its latest reply, once it is done, can be taken back from its menu: deleted, or answered again.
+    takeBackable(line) {
+      if (line.role !== 'assistant' || line.kind !== 'chat' || line.pending || this.takingBack || this.replying()) return false;
+      var last = this.lines.filter(function (l) { return l.kind !== 'notice'; }).pop();
+      return Boolean(last && last.id === line.id);
+    },
+    // A check-in or a thread's report answers no message of hers, so it can only be deleted.
+    answersHer(line) {
+      return line.via !== 'checkin' && line.via !== 'task';
+    },
+    async takeBack(line, again) {
+      if (!again && !confirm('删掉这条？')) return;
+      this.takingBack = true;
+      if (again) {
+        // The reply goes at once, and the dots show until the new one starts.
+        var lastUser = this.lines.map(function (l) { return l.role; }).lastIndexOf('user');
+        this.lines = this.lines.filter(function (l, i) { return i <= lastUser || l.kind !== 'chat'; });
+        this.sending += 1;
+        this.poll(true);
+      }
+      try {
+        var result = await this.api('/web/take-back', { method: 'POST', body: { id: line.id, again: again } });
+        if (again && result.status !== 'completed' && result.status !== 'aborted') throw new Error('没回出来（' + result.status + '），再点一次试试');
+      } catch (error) {
+        this.notify(error.message);
+      } finally {
+        if (again) this.sending -= 1;
+        this.takingBack = false;
+        await this.refresh(true).catch(function () {});
+        this.poll(this.replying());
+      }
+    },
+    bubblesOf(line) {
+      var texts = line.role === 'assistant' ? bubbleTexts(line.text) : (String(line.text || '').trim() ? [line.text] : []);
+      return texts.map(function (text, index) { return { text: text, first: index === 0, last: index === texts.length - 1 }; });
+    },
+    // What it was busy with in a reply: one dashed line, and what is behind it.
+    busyOf(line) {
+      var activity = line.activity || [];
+      var thoughts = activity.filter(function (item) { return item.type === 'reasoning' && item.text; });
+      var tools = activity.filter(function (item) { return item.type === 'tool'; });
+      if (!thoughts.length && !tools.length) return null;
+      var bits = [];
+      if (thoughts.length) bits.push(line.pending && !tools.length ? '正在想…' : '想了一下');
+      if (tools.length) bits.push('忙活了 ' + tools.length + ' 回' + (line.pending ? ' · 还在继续' : ''));
+      var items = [];
+      thoughts.forEach(function (item, index) { items.push({ key: 'r' + index, what: '想了一下', detail: item.text.replace(/\s+/g, ' ').slice(0, 80), state: '', body: [{ label: '', text: item.text }] }); });
+      tools.forEach(function (item) {
+        var input = parsed(item.input);
+        var detail = input && typeof input === 'object' ? String(input.query || input.url || input.note || input.title || input.sticker || input.name || input.text || '') : String(item.input || '');
+        var state = { 'output-available': '', 'output-error': '出错了', 'output-denied': '没执行', 'input-streaming': '准备中' }[item.state];
+        var what = TOOL_WORDS[item.name] || (item.name.indexOf('mcp_') === 0 ? '用了工具 ' + item.name.slice(4) : item.name);
+        items.push({ key: 't' + item.id, what: what, detail: detail.replace(/\s+/g, ' ').slice(0, 80), state: state === undefined ? '进行中' : state,
+          body: [{ label: '参数', text: item.input || '（无）' }].concat(item.output !== undefined ? [{ label: '结果', text: item.output }] : []) });
+      });
+      return { label: bits.join(' · '), live: Boolean(line.pending), items: items };
+    },
+    // Pages it read in a reply, as cards to open.
+    pagesOf(line) {
+      var seen = {};
+      return (line.activity || []).filter(function (item) { return item.type === 'tool' && item.name === 'web_fetch' && item.state === 'output-available'; }).map(function (item) {
+        var input = parsed(item.input);
+        var url = input && typeof input.url === 'string' ? input.url : '';
+        var host = '';
+        try { var parsedUrl = new URL(url); if (parsedUrl.protocol !== 'https:' && parsedUrl.protocol !== 'http:') return null; host = parsedUrl.host; } catch (e) { return null; }
+        if (seen[url]) return null;
+        seen[url] = true;
+        var heading = String(item.output || '').split('\n').map(function (s) { return s.replace(/^#+\s*/, '').trim(); }).find(function (s) { return s && s.length < 120 && s.charAt(0) !== '{'; });
+        return { url: url, host: host, title: heading || host };
+      }).filter(Boolean).slice(0, 3);
+    },
+    // Alarms it set in a reply, as cards: still there, moved, or gone.
+    alarmCardsOf(line) {
+      var self = this;
+      return (line.activity || []).filter(function (item) { return item.type === 'tool' && item.name === 'set_alarm' && item.state === 'output-available'; }).map(function (item) {
+        var out = parsed(item.output);
+        if (!out || !out.id) return null;
+        var now = self.alarms.alarms.find(function (alarm) { return alarm.id === out.id; });
+        return { id: out.id, note: out.note || '', rings: now ? now.next : out.rings, when: now ? now.when : (out.repeat ? '重复' : '一次'), alive: Boolean(now), alarm: now || null };
+      }).filter(Boolean);
+    },
+    toggleBusy(id) {
+      var next = Object.assign({}, this.openBusy);
+      next[id] = !next[id];
+      this.openBusy = next;
+      this.resettle();
+    },
+    toggleTool(key) {
+      var next = Object.assign({}, this.openTool);
+      next[key] = !next[key];
+      this.openTool = next;
+      this.resettle();
+    },
+    toggleLetter(id) {
+      var next = Object.assign({}, this.openLetter);
+      next[id] = !next[id];
+      this.openLetter = next;
+      this.resettle();
+    },
+    // Only this resident's own sticker addresses (another resident's start with /r/<id>).
+    stickersOf(line) {
+      var prefix = this.residentPrefix();
+      return (line.stickers || []).filter(function (sticker) {
+        var url = String(sticker.url || '');
+        return url.slice(0, prefix.length) === prefix && /^\/stickers\/[0-9a-f]{24}$/.test(url.slice(prefix.length));
+      });
+    },
+    picsOf(line) {
+      var list = [];
+      for (var n = 0; n < Math.min(line.pictures || 0, 8); n++) list.push(n);
+      return list;
+    },
+    // A picture of hers, read with the web key and shown from memory.
+    picUrl(id, n) {
+      var key = id + ':' + n;
+      var url = this.picUrls[key];
+      if (url !== undefined || picLoading[key]) return url || '';
+      picLoading[key] = true;
+      var self = this;
+      this.api('/web/picture?id=' + encodeURIComponent(id) + '&n=' + n, { blob: true }).then(function (blob) {
+        var next = Object.assign({}, self.picUrls);
+        next[key] = URL.createObjectURL(blob);
+        self.picUrls = next;
+      }).catch(function () {
+        var next = Object.assign({}, self.picUrls);
+        next[key] = '';
+        self.picUrls = next;
+      });
+      return '';
+    },
+    viaBadge(line) {
+      return line.via === 'telegram' || line.via === 'wecom' ? this.viaLabel(line.via) : '';
+    },
+    voiceLen(voice) {
+      if (!voice || !voice.seconds) return '';
+      var s = Math.max(1, Math.round(voice.seconds));
+      return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+    },
+    waveOf(voice) {
+      var count = Math.max(10, Math.min(26, Math.round(((voice && voice.seconds) || 6) * 1.6)));
+      var bars = [];
+      for (var i = 0; i < count; i++) bars.push(6 + Math.round(16 * Math.abs(Math.sin(i * 1.7 + count))));
+      return bars;
+    },
+    letterExcerpt(line) {
+      return String(line.text || '').replace(/\s+/g, ' ').slice(0, 120);
+    },
+    dayText(at) {
+      var date = new Date(at);
+      var now = new Date();
+      var yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+      if (date.toDateString() === now.toDateString()) return '今天';
+      if (date.toDateString() === yesterday.toDateString()) return '昨天';
+      return (date.getFullYear() === now.getFullYear() ? '' : date.getFullYear() + '年') + (date.getMonth() + 1) + '月' + date.getDate() + '日';
+    },
+    clock(at) {
+      return new Date(at).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
+    },
+
+    // ---- keeping up with the server ----
+    poll(fast) {
+      var self = this;
+      clearTimeout(pollTimer);
+      pollTimer = setTimeout(async function () {
+        if (self.authed && (!document.hidden || self.hasLiveVoice())) await self.refresh().catch(function () {});
+        if (self.authed) self.poll(self.replying());
+      }, fast || self.hasLiveVoice() || self.voiceDesignActive() || self.incomingCall ? FAST_MS : pollMs);
+    },
+    // What /web/messages gave: the lines, or null when nothing has changed since the version the page has.
+    took(data, sequence) {
+      this.syncVoiceDesign(data);
+      if (this.syncChatPermissions) this.syncChatPermissions(data);
+      if (data && this.syncIncomingCall && Object.prototype.hasOwnProperty.call(data, 'incomingCall') && (sequence === undefined || sequence > lastCallPoll)) {
+        if (sequence !== undefined) lastCallPoll = sequence;
+        this.syncIncomingCall(data);
+      }
+      if (data && data.rev) seenRev = data.rev;
+      if (data && this.syncChatTurn && Object.prototype.hasOwnProperty.call(data, 'turn')) this.syncChatTurn(data.turn);
+      if (data && data.same) return null;
+      var lines = (data && data.data) || [];
+      for (var line of lines) if (line.liveVoice) line.voice = line.liveVoice;
+      return lines;
+    },
+    async refresh(full) {
+      if (!this.authed) return;
+      var epoch = getEpoch();
+      var sequence = ++refreshSequence;
+      var since = full ? '' : seenRev;
+      var data = await this.api('/web/messages' + (since ? '?since=' + encodeURIComponent(since) : ''));
+      if (!this.authed || epoch !== getEpoch()) return;
+      var lines = this.took(data, sequence);
+      if (!lines) return;
+      var before = this.lines.length;
+      var stick = this.isNearBottom();
+      this.lines = lines;
+      this.syncVoicePlayback();
+      this.settleOutbox();
+      if (lines.length > before && !stick) this.unseen += lines.length - before;
+      // Something new was said, as when it comes back with what a thread did: the threads' count follows.
+      if (lines.length !== before && this.cloud.on) this.loadTasks().catch(function () {});
+      // At the bottom before the new lines came: follow them, however tall they are.
+      if (stick) this.scrollSoon(true);
+    },
+    // A line typed here leaves the outbox once the server has its copy.
+    // Each line of hers settles one item, oldest first, so two sent together do not both go with the first.
+    settleOutbox() {
+      var self = this;
+      this.outbox = this.outbox.filter(function (item) {
+        if (item.state !== 'sending') return true;
+        var match = self.lines.find(function (line) {
+          return line.role === 'user' && line.via === 'web' && item.known.indexOf(line.id) < 0 && !settled[line.id];
+        });
+        if (!match) return true;
+        settled[match.id] = true;
+        return false;
+      });
+    },
+    isNearBottom() {
+      var el = this.$refs && this.$refs.stream;
+      return !el || el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+    },
+    onScroll() {
+      this.nearBottom = this.isNearBottom();
+      if (this.nearBottom) this.unseen = 0;
+    },
+    scrollSoon(force) {
+      var self = this;
+      if (force) this.nearBottom = true;
+      this.$nextTick(function () {
+        var el = self.$refs && self.$refs.stream;
+        if (!el || !(force || self.isNearBottom())) return;
+        el.scrollTop = el.scrollHeight;
+        self.unseen = 0;
+      });
+    },
+    // The conversation keeps to its bottom while she is there: when the keyboard, the + panel or a quote makes it
+    // shorter, when it comes into view (Alpine shows it a frame later), and when a picture or sticker in it loads.
+    watchStream() {
+      var self = this;
+      var el = this.$refs && this.$refs.stream;
+      if (!el) return;
+      var pin = function () { if (self.nearBottom && el.clientHeight) el.scrollTop = el.scrollHeight; };
+      if (typeof ResizeObserver !== 'undefined') new ResizeObserver(pin).observe(el);
+      el.addEventListener('load', pin, true);
+      el.addEventListener('loadeddata', pin, true);
+    },
+    // Opening or closing something in the conversation moves its bottom without a scroll: say where she is now.
+    resettle() {
+      var self = this;
+      this.$nextTick(function () { self.nearBottom = self.isNearBottom(); });
+    },
+
+    // ---- saying something ----
+    canSend() {
+      return Boolean(this.draft.trim() || this.pics.length || this.docs.length);
+    },
+    sendDraft() {
+      if (!this.canSend()) return;
+      var payload = { text: this.draft.trim() };
+      if (this.pics.length) payload.pictures = this.pics.map(function (pic) { return { data: pic.data }; });
+      if (this.docs.length) payload.files = this.docs.map(function (doc) { return { name: doc.name, data: doc.data }; });
+      if (this.quote) payload.quote = this.quote.id;
+      var shown = { text: this.draft.trim(), pics: this.pics.map(function (pic) { return pic.url; }), files: this.docs.map(function (doc) { return { name: doc.name, size: doc.size }; }), quote: this.quote };
+      this.draft = '';
+      this.saveTextDraft('chat', this.resident, '', '');
+      this.pics = [];
+      this.docs = [];
+      this.quote = null;
+      this.panel = '';
+      this.fit();
+      return this.send(payload, shown);
+    },
+    async send(payload, shown) {
+      var item = Object.assign({ tid: 'local_' + (++seq), at: Date.now(), state: 'sending', error: '', text: '', pics: [], files: [], quote: null, voice: null, sticker: null }, shown,
+        { payload: payload, known: this.lines.map(function (line) { return line.id; }) });
+      this.outbox.push(item);
+      this.sending += 1;
+      this.scrollSoon(true);
+      this.poll(true);
+      try {
+        var result = await this.api('/web/say', { method: 'POST', body: payload });
+        if (result.status === 'empty' || result.status === 'aborted') this.dropLocal(item.tid);
+        else if (result.status !== 'completed') throw new Error('这句没回出来（' + result.status + '），再发一次试试');
+      } catch (error) {
+        var still = this.outbox.find(function (o) { return o.tid === item.tid; });
+        if (still) { still.state = 'failed'; still.error = error.message; }
+        else this.notify(error.message);
+      } finally {
+        this.sending -= 1;
+        await this.refresh().catch(function () {});
+        this.loadModel().catch(function () {});
+        if (payload.voice || this.alarms.on) this.loadAlarms().catch(function () {});
+        this.loadTasks().catch(function () {});
+        this.poll(this.replying());
+      }
+    },
+    dropLocal(tid) {
+      this.outbox = this.outbox.filter(function (item) { return item.tid !== tid; });
+    },
+    retry(item) {
+      this.dropLocal(item.tid);
+      var shown = { text: item.text, pics: item.pics, files: item.files, quote: item.quote, voice: item.voice, sticker: item.sticker };
+      return this.send(item.payload, shown);
+    },
+    keydown(event) {
+      // Enter sends with a keyboard; on a phone it starts a new line and the button sends.
+      if (event.key !== 'Enter' || event.shiftKey || event.isComposing || event.keyCode === 229) return;
+      if (!matchMedia('(pointer: fine)').matches) return;
+      event.preventDefault();
+      this.sendDraft();
+    },
+    fit() {
+      var el = this.$refs && this.$refs.input;
+      if (!el) return;
+      this.$nextTick(function () {
+        el.style.height = 'auto';
+        el.style.height = Math.min(el.scrollHeight, window.innerHeight * 0.38) + 'px';
+      });
+    },
+    // + opens what it can do, the smiley the stickers; the same button again closes it.
+    togglePanel(tab) {
+      tab = tab || 'tools';
+      if (this.panel && this.panelTab === tab) { this.panel = ''; return; }
+      this.panel = 'open';
+      this.panelTab = tab || 'tools';
+      if (this.panelTab === 'stickers') this.loadStickerList();
+    },
+    async loadStickerList() {
+      try {
+        var data = await this.api('/web/stickers');
+        this.stickers = data;
+        var list = [];
+        (data.packs || []).forEach(function (pack) {
+          if (!pack.enabled) return;
+          pack.stickers.forEach(function (sticker) { list.push({ key: sticker.key, emoji: sticker.emoji, when: sticker.when, video: sticker.video }); });
+        });
+        this.stickerList = list;
+      } catch (error) {
+        this.notify(error.message);
+      }
+    },
+    sendSticker(sticker) {
+      this.panel = '';
+      var payload = { sticker: sticker.key };
+      if (this.quote) payload.quote = this.quote.id;
+      var shown = { sticker: { url: this.stickerUrl(sticker.key), video: sticker.video }, quote: this.quote };
+      this.quote = null;
+      return this.send(payload, shown);
+    },
+    async addPhotos(event) {
+      var files = Array.prototype.slice.call(event.target.files || []);
+      event.target.value = '';
+      this.panel = '';
+      for (var i = 0; i < files.length && this.pics.length < 4; i++) {
+        try {
+          var file = files[i];
+          var blob = file.type === 'image/gif' && file.size < 3.5 * 1024 * 1024 ? file : await shrinkPicture(file, 1568, false);
+          var bytes = new Uint8Array(await blob.arrayBuffer());
+          this.pics.push({ url: URL.createObjectURL(blob), data: base64Of(bytes) });
+        } catch (error) {
+          this.notify('这张图读不了');
+        }
+      }
+      if (files.length > 4) this.notify('一次最多 4 张');
+    },
+    removePic(index) {
+      this.pics.splice(index, 1);
+    },
+    // Words to start a message with, from the panel.
+    prefill(text) {
+      this.panel = '';
+      this.draft = text;
+      this.saveTextDraft('chat', this.resident, '', text);
+      var el = this.$refs && this.$refs.input;
+      this.$nextTick(function () { if (el) { el.focus(); el.setSelectionRange(text.length, text.length); } });
+      this.fit();
+    },
+
+    // ---- a voice message ----
+    // ---- holding a message: a small menu ----
+    pressStart(event, line) {
+      var self = this;
+      var target = event.currentTarget;
+      clearTimeout(holdTimer);
+      holdTimer = setTimeout(function () { self.openMenu({ currentTarget: target, preventDefault: function () {} }, line); }, 450);
+    },
+    pressEnd() {
+      clearTimeout(holdTimer);
+    },
+    openMenu(event, line) {
+      if (event.preventDefault) event.preventDefault();
+      clearTimeout(holdTimer);
+      var rect = event.currentTarget.getBoundingClientRect();
+      var width = this.takeBackable(line) ? 340 : 280;
+      var x = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
+      var y = rect.top - 64 < 70 ? rect.bottom + 8 : rect.top - 64;
+      this.menu = { open: true, id: line.id, role: line.role, text: line.text || '', x: x, y: y, voice: Boolean(line.voice && line.voice.key), local: '', backdropPressed: false };
+      try { if (navigator.vibrate) navigator.vibrate(10); } catch (e) {}
+    },
+    closeMenu() {
+      this.menu = { open: false, id: '', role: '', text: '', x: 0, y: 0, voice: false, local: '', backdropPressed: false };
+    },
+    dismissMenuFromBackdrop() {
+      // The opening hold can send a contextmenu or click after the backdrop has appeared.
+      if (this.menu.backdropPressed) this.closeMenu();
+    },
+    menuLine() {
+      return this.lines.find(function (l) { return l.id === this.menu.id; }, this);
+    },
+    // Only its latest reply's menu has 重新生成 and 删掉.
+    menuTakesBack() {
+      var line = this.menuLine();
+      return Boolean(this.menu.open && line && this.takeBackable(line));
+    },
+    takeBackFromMenu(again) {
+      var line = this.menuLine();
+      this.closeMenu();
+      if (line && this.takeBackable(line)) return this.takeBack(line, again);
+    },
+    quoteFromMenu() {
+      var line = this.menuLine();
+      if (line) this.quote = { id: line.id, who: line.role, text: String(line.text || (line.voice ? '[语音]' : line.pictures ? '[图片]' : '')).replace(/\s+/g, ' ').slice(0, 80) };
+      this.closeMenu();
+      var el = this.$refs && this.$refs.input;
+      if (el && matchMedia('(pointer: fine)').matches) el.focus();
+    },
+    async copyFromMenu() {
+      var text = this.menu.text;
+      this.closeMenu();
+      try { await navigator.clipboard.writeText(text); this.notify('复制好了'); } catch (e) { this.notify('复制不了'); }
+    },
+    async pinFromMenu() {
+      var id = this.menu.id;
+      var text = this.menu.text;
+      this.closeMenu();
+      if (!id || this.pinned[id]) return;
+      try {
+        var result = await this.api('/web/pin', { method: 'POST', body: { text: text } });
+        if (!result.ok) throw new Error('没存上');
+        var next = Object.assign({}, this.pinned);
+        next[id] = true;
+        this.pinned = next;
+        this.notify('已存进珍贵');
+      } catch (error) {
+        this.notify(error.message);
+      }
+    },
+    quoteName(who) {
+      return who === 'assistant' ? this.identity.name : '你';
+    },
+  };
+}

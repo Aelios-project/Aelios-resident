@@ -1,0 +1,76 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
+import { html, context, copy, markup } from "./harness.mjs";
+
+// A thread's card that waits for her: 不用了 puts it aside on every card of it at once; a failure puts it back.
+const asideCalls = [];
+const aside = vm.runInContext('testPage()', context);
+aside.notify = () => {};
+aside.refresh = async () => {};
+aside.loadTasks = async () => {};
+const waitingCard = () => ({ id: 't_0123456789', title: '看 PR', status: 'needs_you', choices: [], chosen: '', waiting: true, thread: 't_0123456789' });
+aside.lines = [{ id: 'a1', role: 'assistant', kind: 'chat', text: '派了', tasks: [waitingCard()] }, { id: 'a2', role: 'assistant', kind: 'chat', text: '它在等你', tasks: [waitingCard()] }];
+aside.cloud = { ...aside.cloud, tasks: [waitingCard(), { ...waitingCard(), id: 't_1111111111', status: 'working', waiting: false }] };
+assert.equal(aside.workingTasks(), 2, 'one at work, one waiting for her');
+aside.cloud.tasks.push({ ...waitingCard(), id: 't_2222222222', status: 'sent', waiting: false, test: true });
+assert.equal(aside.workingTasks(), 2, 'a test from the settings page is not a thread');
+aside.cloud.open = 0;
+assert.equal(aside.workingTasks(), 0, 'the count the resident gives, as 线程 lists them');
+delete aside.cloud.open;
+// When something new is said (it comes back with what a thread did), the count is read again.
+const counted = [];
+const recount = vm.runInContext('testPage()', context);
+recount.authed = true;
+recount.cloud = { ...recount.cloud, on: true };
+recount.loadTasks = async () => { counted.push('tasks'); };
+let spoken = [{ id: 'x1', role: 'assistant', kind: 'chat', text: '在', at: 1 }];
+recount.api = async () => ({ data: spoken });
+await recount.refresh();
+assert.equal(counted.length, 1);
+await recount.refresh();
+assert.equal(counted.length, 1, 'not on every look');
+spoken = [...spoken, { id: 'x2', role: 'assistant', kind: 'chat', text: '线程交差了', at: 2 }];
+await recount.refresh();
+assert.equal(counted.length, 2);
+assert.equal(aside.taskStatusText(aside.stateOf(aside.lines[0].tasks[0])), '等你拍板');
+aside.api = async (path, options) => { asideCalls.push([path, options.body]); return { ok: true }; };
+await aside.settle(aside.lines[0].tasks[0]);
+assert.deepEqual(copy(asideCalls), [['/web/task/settle', { id: 't_0123456789' }]]);
+assert.deepEqual(aside.lines.map((line) => line.tasks[0].waiting), [false, false], 'both cards of it stop asking');
+assert.equal(aside.taskStatusText(aside.stateOf(aside.lines[1].tasks[0])), '处理过了');
+assert.equal(aside.taskStatusText(aside.stateOf({ ...waitingCard(), waiting: false, chosen: '好' })), '拍板了');
+// Work that waits for the machine says so; a follow-up shows its number; a turn's notes are bound as text.
+assert.equal(aside.taskStatusText(aside.stateOf({ status: 'sent', queued: true })), '排队中');
+assert.equal(aside.stateOf({ status: 'done', queued: true }), 'done', 'a finished task is not queued');
+assert.equal(aside.taskPill(aside.stateOf({ status: 'working', queued: true })), 'warn');
+assert.equal(aside.taskTitle({ title: '查配置', nth: 1 }), '查配置');
+assert.equal(aside.taskTitle({ title: '查配置' }), '查配置', 'an older card without nth');
+assert.equal(aside.taskTitle({ title: '查配置', nth: 2 }), '查配置 · 第 2 单');
+assert.ok(html.includes('<span x-text="line.note"></span>'), 'the notes a turn left are bound as text');
+await aside.settle(aside.lines[0].tasks[0]);
+assert.equal(asideCalls.length, 1, 'not twice');
+aside.lines = [{ id: 'a3', role: 'assistant', kind: 'chat', text: 'x', tasks: [waitingCard()] }];
+aside.api = async () => { throw new Error('这张卡已经不等你了'); };
+await aside.settle(aside.lines[0].tasks[0]);
+assert.equal(aside.lines[0].tasks[0].waiting, true, 'a put-aside that did not get through is undone');
+aside.threads = { loaded: true, on: true, threads: [{ id: 'a', status: 'needs_you', waiting: false }, { id: 'b', status: 'needs_you', waiting: true }, { id: 'c', status: 'working', waiting: false }] };
+assert.deepEqual(copy(aside.threadsIn('open').map((thread) => thread.id)), ['b', 'c'], 'a thread put aside is listed with the finished ones');
+aside.thread = { ...aside.thread, loaded: true, runs: 'linux', status: 'needs_you', tasks: [{ ...waitingCard(), waiting: false }] };
+const report = { id: 'result_t_0123456789', role: 'result', task: 't_0123456789', status: 'needs_you' };
+assert.equal(aside.waitingFor(report), null);
+assert.match(aside.threadSub(), /处理过了$/);
+aside.thread.tasks = [waitingCard()];
+assert.equal(aside.waitingFor(report).id, 't_0123456789', 'the report of the task that waits');
+assert.equal(aside.waitingFor({ ...report, role: 'user', id: 'task_t_0123456789' }), null, 'not what was asked');
+assert.equal(aside.lineState(report), 'needs_you');
+// 不用了 sits at the end of the row of buttons it already has (打开会话 on the thread page, 打开线程 in the chat),
+// with nothing written to explain it.
+const reportRow = html.slice(html.indexOf('<div class="links" x-show='), html.indexOf('<div class="card" x-ref="fileView"'));
+assert.ok(reportRow.indexOf('title="打开会话" aria-label="打开会话"><i class="i i-open" aria-hidden="true"></i></a>') < reportRow.indexOf('<button class="icon-btn sm end" type="button" :disabled="Boolean(choosing)" @click="settle(waitingFor(line))" title="不用了" aria-label="不用了">'));
+assert.ok(reportRow.includes('choose(waitingFor(line), choice)'));
+assert.ok(!html.includes('ask-bar') && !html.includes('这一单在等你拍板') && !html.includes('它就不再挂着等你'));
+const cardRow = markup.slice(markup.indexOf('title="打开线程" aria-label="打开线程">'));
+assert.ok(cardRow.includes('<button class="icon-btn sm end" type="button" :disabled="Boolean(choosing)" @click="settle(task)" title="不用了" aria-label="不用了">'), 'and at the end of the card in the chat');
+assert.match(readFileSync('public/app.css', 'utf8'), /\.icon-btn\.end \{ margin-left: auto; \}/, 'at the right end, also on a wrapped line');
+console.log('PASS 不用了 puts aside a card that waits for her, on every card of it, in the thread list and on its page');

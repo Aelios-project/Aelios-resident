@@ -4,7 +4,10 @@
 
 import { toMessengerUserMessage, type MessengerAttachment, type MessengerContext, type MessengerMessage } from "@cloudflare/think/messengers";
 import type { UIMessage } from "ai";
+import { base64 } from "./base64";
 import { sniff } from "./stickers";
+
+export { base64 } from "./base64";
 
 /** Larger files are not downloaded: Telegram lets a bot download up to 20 MB. */
 export const PICTURE_MAX_BYTES = 20 * 1024 * 1024;
@@ -46,12 +49,6 @@ export function shrinkWith(images: ImagesBinding | undefined): Shrink | null {
     const smaller = new Uint8Array(await new Response(result.image()).arrayBuffer());
     return smaller.length ? smaller : null;
   };
-}
-
-export function base64(bytes: Uint8Array): string {
-  let binary = "";
-  for (let at = 0; at < bytes.length; at += 0x8000) binary += String.fromCharCode(...bytes.subarray(at, at + 0x8000));
-  return btoa(binary);
 }
 
 /**

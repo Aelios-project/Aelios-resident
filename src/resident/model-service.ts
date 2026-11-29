@@ -1,0 +1,328 @@
+import type { StepContext, Think, ThinkModel } from "@cloudflare/think";
+import { generateText, type LanguageModel, type ToolSet, type UIMessage } from "ai";
+import { aeliosConfig, ingest, recall, type AeliosConfig } from "../aelios";
+import { localOf } from "../alarms";
+import { BOX_OFFLINE_NOTICE, boxOnline, boxTurn } from "../box-use";
+import type { CacheControl } from "../cache-window";
+import { claudeCodeModel, isClaudeCode, type Segment } from "../claude-code";
+import { fakeModel } from "../fake-model";
+import { isKiro, kiroModel } from "../kiro-box";
+import { pictureReader, seesPictures, videoDescriber } from "../media-describe";
+import type { MediaStore } from "../media-store";
+import { noModel } from "../no-model";
+import { capturePicture, pictureTools } from "../picture-summary";
+import type { Sql } from "../sticker-store";
+import { effortOf } from "../thinking";
+import { USAGE_KEEP_DAYS, UsageStore, creditsEntry, entryOf, usageSpans, type StepLike, type UsageLabel, type UsageRow, type UsageTotals } from "../usage";
+import { MEMORY_HEADER, aeliosModel, onMessages, type Thinking } from "../via-aelios";
+import { DEFAULT_COMPRESS_MODEL, type Compressor } from "../web/compress";
+import { readerFor, webFetchVia, type Reader } from "../web/fetch";
+import { withXhsShare } from "../web/share-context";
+import type { ConfigService } from "./config-service";
+import type { LastUsage } from "./types";
+import { QUOTE_MARK, STAMP_PREFIX, withoutFiles } from "./web-history-service";
+
+type ModelHost = {
+  env: Env;
+  sql: Sql;
+  storage: Pick<DurableObjectStorage, "get" | "put" | "transactionSync">;
+  cfg(): Env;
+  timeZone(): string;
+  sessionId(): string;
+  residentId(): string;
+  currentModel(): string;
+  defaultModel(): string;
+  isVoiceDesignTurn(): boolean;
+  redoId(): string | null;
+  requestId(): string | undefined;
+  cacheOptions(): { anthropic: { cacheControl: CacheControl } };
+  resolveModel(model: ThinkModel): LanguageModel;
+  getGateway(model: string): ReturnType<Think<Env>["getGateway"]>;
+  siteKeys(): ReturnType<ConfigService["siteKeys"]>;
+  pageCache(): ReturnType<ConfigService["pageCache"]>;
+  media(): MediaStore;
+  addNotice(text: string): void;
+  waitUntil(work: Promise<unknown>): void;
+};
+
+/** Model selection, auxiliary readers, memory adapters and the resulting usage. */
+export class ModelService {
+  #usageStore: UsageStore | null = null;
+  #usageLabels = new Map<string, UsageLabel>();
+
+  constructor(private readonly host: ModelHost) {}
+
+  labelTurn(requestId: string, label: UsageLabel): void {
+    if (this.#usageLabels.size > 20) this.#usageLabels.clear();
+    this.#usageLabels.set(requestId, label);
+  }
+
+  clearTurn(requestId: string): void { this.#usageLabels.delete(requestId); }
+
+  webFetchStatus(): string {
+    return this.webFetchOn() ? webFetchVia(readerFor(this.host.cfg(), this.compressor())) : "关";
+  }
+
+  /**
+   * The model the conversation runs on: a box (claude-code/…, kiro/…), or Aelios, which recalls and records
+   * (via-aelios.ts). With neither set up it fails with NO_MODEL.
+   * `thinking: false` for work outside the conversation, which keeps the model's own way of thinking.
+   */
+  chatModel(id: string, { auxiliary = false, thinking: asked = true } = {}): ThinkModel {
+    if (id === "fake" && this.host.env.FAKE_MODEL === "true") return fakeModel();
+    const thinking: Thinking | undefined = asked ? { effort: effortOf(this.host.cfg().THINKING_EFFORT) } : undefined;
+    // Claude on her own subscription goes to the Claude box, with or without Aelios (claude-code.ts).
+    if (isClaudeCode(id)) return this.claudeCode(id, { auxiliary, thinking });
+    if (isKiro(id)) return this.kiro(id, auxiliary);
+    const memory = aeliosConfig(this.host.cfg());
+    if (!memory) return noModel();
+    // What Aelios did about memory on her turn, kept so the web page and /status can say when it is off.
+    const report = (status: string) => {
+      this.host.waitUntil(this.host.storage.put("aelios_memory", { status, model: id, at: Date.now() }));
+    };
+    // Think uses an empty ID for its primary session. The Durable Object owns that transcript.
+    return aeliosModel(memory, id, {
+      auxiliary: auxiliary || this.host.isVoiceDesignTurn(),
+      report,
+      thinking,
+      redo: () => this.host.redoId(),
+      session: () => this.host.sessionId()
+    });
+  }
+
+  /**
+   * `claude-code/<model>`: the turn goes to the Claude box, signed in with her setup token. The conversation keeps
+   * what the box wrote for it (res_claude_code), and with Aelios connected the resident recalls and records her
+   * turns itself, since they do not pass through Aelios. Work outside the conversation is one call, nothing kept.
+   */
+  private claudeCode(id: string, { auxiliary, thinking }: { auxiliary: boolean; thinking?: Thinking }): ThinkModel {
+    const memory = auxiliary || this.host.isVoiceDesignTurn() ? null : aeliosConfig(this.host.cfg());
+    return claudeCodeModel(
+      id,
+      {
+        send: (body) => boxTurn(this.host.env, this.host.residentId(), "claude", body),
+        ...(auxiliary ? {} : { segments: { load: () => this.claudeCodeHeld(), save: (segments) => this.holdClaudeCode(segments) } }),
+        ...(memory ? this.memoryHooks(memory, id) : {})
+      },
+      thinking
+    );
+  }
+
+  /** Recall before a turn and record after it, for models that do not pass through Aelios themselves. */
+  private memoryHooks(memory: AeliosConfig, id: string) {
+    return {
+      recall: (said: string) => this.recallFor(memory, said),
+      record: (said: string, reply: string) => {
+        this.host.waitUntil(
+          ingest(memory, [{ role: "user", content: said }, { role: "assistant", content: reply }], "aelios-resident").then((kept) =>
+            this.host.storage.put("aelios_memory", { status: kept ? "on" : "off", model: id, at: Date.now() })
+          )
+        );
+      }
+    };
+  }
+
+  /** `kiro/<model>`: the turn goes to the Kiro box, signed in with the owner's Kiro API key (kiro-box.ts). */
+  private kiro(id: string, auxiliary: boolean): ThinkModel {
+    const memory = auxiliary || this.host.isVoiceDesignTurn() ? null : aeliosConfig(this.host.cfg());
+    return kiroModel(id, {
+      // The box keeps one live Kiro session for the resident's own conversation, none for work outside it.
+      ...(auxiliary ? {} : { conversation: this.host.residentId() }),
+      send: (body) => boxTurn(this.host.env, this.host.residentId(), "kiro", body),
+      credits: (credits) => this.recordCredits(credits, id),
+      ...(memory ? this.memoryHooks(memory, id) : {})
+    });
+  }
+
+  /** What the Claude box holds of the conversation, message by message (claude-code.ts). */
+  private ensureClaudeSegments(): void {
+    this.host.sql`CREATE TABLE IF NOT EXISTS res_claude_code (pos INTEGER PRIMARY KEY, fp TEXT NOT NULL, entries TEXT)`;
+  }
+
+  private claudeCodeHeld(): Segment[] {
+    this.ensureClaudeSegments();
+    return this.host.sql<{ fp: string; entries: string | null }>`SELECT fp, entries FROM res_claude_code ORDER BY pos`.map((row) => ({
+      fp: row.fp,
+      entries: row.entries ? (JSON.parse(row.entries) as unknown[]) : null
+    }));
+  }
+
+  /** Keeps what the box holds after a turn, rewriting only from the first message that changed. */
+  private holdClaudeCode(segments: Segment[]): void {
+    this.ensureClaudeSegments();
+    const old = this.host.sql<{ fp: string; empty: number }>`SELECT fp, entries IS NULL AS empty FROM res_claude_code ORDER BY pos`;
+    let from = 0;
+    while (from < segments.length && from < old.length && old[from].fp === segments[from].fp && Boolean(old[from].empty) === !segments[from].entries) from += 1;
+    this.host.storage.transactionSync(() => {
+      this.host.sql`DELETE FROM res_claude_code WHERE pos >= ${from}`;
+      for (let pos = from; pos < segments.length; pos += 1) {
+        const { fp, entries } = segments[pos];
+        this.host.sql`INSERT INTO res_claude_code (pos, fp, entries) VALUES (${pos}, ${fp}, ${entries ? JSON.stringify(entries) : null})`;
+      }
+    });
+  }
+
+  /** What Aelios brings up for her words, as a note put before them; "" when nothing, or Aelios cannot be asked. */
+  private async recallFor(memory: AeliosConfig, said: string): Promise<string> {
+    // Her words without the time stamp every message of hers starts with.
+    const query = said.replace(/^\[[^\]]*\]\s*/, "").slice(0, 2000);
+    if (!query.trim()) return "";
+    try {
+      const hits = await recall(memory, query, 5, AbortSignal.timeout(5_000));
+      return hits.length ? `[Aelios 记忆]\n${hits.map((hit) => `- ${hit.content}`).join("\n")}` : "";
+    } catch (error) {
+      console.error("claude-code: recall failed", { error: String(error) });
+      return "";
+    }
+  }
+
+  /** Whether Aelios kept no memory on her latest turn with the model now in use. */
+  async memoryOff(): Promise<boolean> {
+    if (!aeliosConfig(this.host.cfg())) return false;
+    const last = await this.host.storage.get<{ status: string; model: string }>("aelios_memory");
+    return last?.status === "off" && last.model === (this.host.currentModel());
+  }
+
+  /**
+   * The model web_fetch shrinks long pages with: WEB_FETCH_MODEL, any id the model picker takes. A Workers AI id
+   * runs on Cloudflare here; any other goes through Aelios when it is connected (marked auxiliary, so nothing is
+   * recorded). Null when it is "off" or cannot be used.
+   */
+  compressor(kind: "compress" | "learn" | "file" = "compress"): Compressor | null {
+    const name = this.host.cfg().WEB_FETCH_MODEL?.trim() || DEFAULT_COMPRESS_MODEL;
+    const onWorkersAi = name.startsWith("@cf/");
+    if (name.toLowerCase() === "off" || (onWorkersAi ? !this.host.env.AI : !aeliosConfig(this.host.cfg()))) return null;
+    try {
+      return {
+        name,
+        model: this.host.resolveModel(onWorkersAi ? name : this.chatModel(name, { auxiliary: true, thinking: false })),
+        onStep: (step) => this.recordUsage(step, { kind, via: "" })
+      };
+    } catch (error) {
+      console.error("web_fetch: WEB_FETCH_MODEL cannot be used", { name, error: String(error) });
+      return null;
+    }
+  }
+
+  webFetchOn(): boolean {
+    return this.host.cfg().WEB_FETCH?.trim().toLowerCase() !== "off";
+  }
+
+  /**
+   * read_attached_picture (picture-summary.ts). In the chat, Claude on the Messages API sees the picture itself in the
+   * tool's result; another chat model that sees pictures gets it in a message right after (beforeStep); a task's
+   * thread and any other model get the web reader's description of it.
+   */
+  pictureTools(inChat: boolean): ToolSet {
+    const model = this.host.currentModel();
+    const box = isClaudeCode(model) || isKiro(model);
+    const sees = inChat && (model === "fake" || (onMessages(model) && !box));
+    const follows = inChat && !sees && !box && seesPictures(model);
+    return pictureTools(() => this.host.media(), { sees: () => sees, follows: () => follows, reader: () => pictureReader(this.compressor()) });
+  }
+
+  webReader(): Reader {
+    const keys = this.host.siteKeys();
+    const ai = this.host.env.AI;
+    const compressor = this.compressor();
+    const name = compressor?.name;
+    // A box model's web reader uses the box, which has no video input route.
+    const memory = name && !isClaudeCode(name) && !isKiro(name) ? aeliosConfig(this.host.cfg()) : null;
+    const pictures = pictureReader(compressor);
+    return readerFor(this.host.cfg(), compressor, this.host.pageCache(), keys, {
+      picture: (picture, signal) => capturePicture(this.host.media(), pictures, picture, signal),
+      pictureModel: pictures?.model,
+      video: videoDescriber(compressor, { memory, ai, gateway: (model) => this.host.getGateway(model) })
+    });
+  }
+
+  /** Her message with what a shared Xhs link holds added after it. Her pictures go as they are (picture-summary.ts). */
+  async prepareIncoming(message: UIMessage, signal = AbortSignal.timeout(75_000)): Promise<UIMessage> {
+    if (!this.webFetchOn() || this.host.cfg().XHS_READ?.trim().toLowerCase() !== "on") return message;
+    const said = withoutFiles(message).replace(STAMP_PREFIX, "").replace(QUOTE_MARK, "");
+    return withXhsShare(message, said, () => this.webReader(), signal);
+  }
+
+  /** A turn whose model is served by a box that is not connected runs on the default model, and the chat says so. */
+  async offlineBoxModel(): Promise<{ model?: ThinkModel }> {
+    const id = this.host.currentModel();
+    if ((await boxOnline(this.host.env, this.host.residentId(), id)) !== false) return {};
+    this.host.addNotice(BOX_OFFLINE_NOTICE(id));
+    return { model: this.chatModel(this.host.defaultModel()) };
+  }
+
+  /**
+   * Token use of each model step: the latest one for /status and the web page, and a row in the usage timeline.
+   */
+  async onStepFinish(step: StepContext): Promise<void> {
+    const requestId = this.host.requestId();
+    this.recordUsage(step, (requestId && this.#usageLabels.get(requestId)) || { kind: "chat", via: "" });
+    const usage = step.usage;
+    if (!usage?.inputTokens) return;
+    await this.host.storage.put<LastUsage>("last_usage", {
+      at: Date.now(),
+      input: usage.inputTokens,
+      cacheRead: usage.inputTokenDetails?.cacheReadTokens ?? 0,
+      cacheWrite: usage.inputTokenDetails?.cacheWriteTokens ?? 0,
+      output: usage.outputTokens ?? 0
+    });
+  }
+
+  private usageStore(): UsageStore {
+    this.#usageStore ??= new UsageStore(this.host.sql);
+    return this.#usageStore;
+  }
+
+  /** A row in the usage timeline for one call to a model. Never fails the call it records. */
+  recordUsage(step: StepLike, label: UsageLabel): void {
+    try {
+      const entry = entryOf(step, label, Date.now(), this.host.cfg().CACHE_TTL?.trim() === "5m" ? "5m" : "1h");
+      if (entry) this.usageStore().add(entry);
+    } catch (error) {
+      console.error("usage: call not recorded", { error: String(error) });
+    }
+  }
+
+  /** A row in the usage timeline for a Kiro call: its credits, labeled as the token rows of the same turn are. */
+  private recordCredits(credits: number, model: string): void {
+    try {
+      const requestId = this.host.requestId();
+      const entry = creditsEntry(credits, model, (requestId && this.#usageLabels.get(requestId)) || { kind: "chat", via: "" }, Date.now());
+      if (entry) this.usageStore().add(entry);
+    } catch (error) {
+      console.error("usage: credits not recorded", { error: String(error) });
+    }
+  }
+
+  /** The usage timeline for the web page: today, 7 and 30 days in her time zone, and the calls, newest first. */
+  webUsage(before: number | null): {
+    totals: { today: UsageTotals; week: UsageTotals; month: UsageTotals } | null;
+    rows: UsageRow[];
+    more: boolean;
+    keepDays: number;
+  } {
+    const store = this.usageStore();
+    const now = Date.now();
+    const spans = usageSpans(now, localOf(now, this.host.timeZone()));
+    const totals = before === null ? { today: store.totals(spans.today), week: store.totals(spans.week), month: store.totals(spans.month) } : null;
+    return { totals, ...store.rows(before), keepDays: USAGE_KEEP_DAYS };
+  }
+
+  async lastUsage(): Promise<LastUsage | null> {
+    return (await this.host.storage.get<LastUsage>("last_usage")) ?? null;
+  }
+
+  async tryModel(model: string): Promise<boolean> {
+    const result = await generateText({
+      model: this.host.resolveModel(this.chatModel(model, { auxiliary: true })),
+      // Shaped like a real turn (a system prompt and the cache marker), so a model that would fail in the chat fails here.
+      system: "You are a test assistant.",
+      prompt: "Reply with one word: ok",
+      maxOutputTokens: 64,
+      providerOptions: this.host.cacheOptions(),
+      abortSignal: AbortSignal.timeout(30_000),
+      onStepEnd: (step) => this.recordUsage(step, { kind: "trial", via: "" })
+    });
+    return result.response.headers?.[MEMORY_HEADER] !== "off";
+  }
+}

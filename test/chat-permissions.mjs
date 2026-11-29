@@ -1,47 +1,52 @@
+import { loadAppScripts, loadPageHtml } from './support/web-page.mjs';
 // Shared approval state, chat rendering, and the permission-report push trigger.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import vm from 'node:vm';
-import { build, transform } from 'esbuild';
+import { build } from 'esbuild';
 
-const bundled = await build({ entryPoints: ['src/machine.ts', 'src/cloud-tasks.ts', 'src/waiting-store.ts', 'src/chat-permissions.ts'], bundle: true, platform: 'node', format: 'esm', outdir: '/unused', write: false });
-const modules = await Promise.all(bundled.outputFiles.map(async (file) => [file.path.split('/').pop(), await import('data:text/javascript;base64,' + Buffer.from(file.text).toString('base64'))]));
-const loaded = Object.fromEntries(modules);
-const { MachineStore, machineReply } = loaded['machine.js'];
-const { TaskStore } = loaded['cloud-tasks.js'];
-const { WaitingStore } = loaded['waiting-store.js'];
-const { chatPermissions } = loaded['chat-permissions.js'];
-const source = readFileSync('src/resident.ts', 'utf8');
-// Execute the real orchestration method, with real machine and Waiting stores.
-const method = source.slice(source.indexOf('  async machineRequest('), source.indexOf('\n  /** A file handed', source.indexOf('  async machineRequest(')));
-const compiled = await transform('class Host {' + method + '\n}', { loader: 'ts', target: 'es2022' });
-const Host = vm.runInNewContext(compiled.code + '; Host', { machineReply });
+const bundled = await build({
+  stdin: { contents: `
+    export { MachineService } from './src/resident/machine-service.ts';
+    export { TaskStore } from './src/cloud-tasks.ts';
+    export { chatPermissions } from './src/chat-permissions.ts';
+  `, resolveDir: process.cwd() },
+  bundle: true, platform: 'node', format: 'esm', write: false,
+});
+const { MachineService, TaskStore, chatPermissions } = await import(
+  `data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].text).toString('base64')}`
+);
 
-async function fixture() {
+async function fixture(t) {
   const db = new DatabaseSync(':memory:');
-  const sql = (strings, ...values) => { const stmt = db.prepare(strings.join('?')); return /^\s*SELECT/i.test(strings[0]) ? stmt.all(...values) : (stmt.run(...values), []); };
+  t.after(() => db.close());
+  const sql = (strings, ...values) => {
+    const statement = db.prepare(strings.join('?'));
+    if (statement.columns().length) return statement.all(...values);
+    statement.run(...values);
+    return [];
+  };
   const tasks = new TaskStore(sql);
-  const machines = new MachineStore(sql, tasks, (fn) => fn());
-  const { token } = await machines.register({ label: 'Synthetic runner' }, true);
-  await machines.heartbeat(token);
-  const { task } = tasks.add({ title: 'Synthetic approval', job: 'Run a command', execution: 'machine' });
-  machines.enqueue(task, 'job', 'Run a command');
-  const { work } = await machines.poll(token, { claimKey: 'ck_aaaaaaaa' });
-  const waiting = new WaitingStore(sql, tasks, machines);
-  const host = new Host();
-  host.machines = () => machines;
   const pushes = [];
-  host.pushWaitingAsks = async () => pushes.push(...waiting.unpushed());
+  const host = new MachineService({
+    sql, quietSql: sql, atomic: (operation) => operation(), tasks: () => tasks,
+    pushEnabled: () => true, name: () => 'Synthetic resident',
+    push: async (message) => { pushes.push(message); }
+  });
+  const { body: { token } } = await host.machineRegister({ label: 'Synthetic runner' }, true);
+  await host.machineRequest(token, 'heartbeat', {});
+  const { task } = tasks.add({ title: 'Synthetic approval', job: 'Run a command', execution: 'machine' });
+  host.enqueue(task, 'job', 'Run a command');
+  const { body: { work } } = await host.machineRequest(token, 'poll', { claimKey: 'ck_aaaaaaaa' });
   const report = { workId: work.workId, token: work.token, id: 'p_0123456789', state: 'held', title: 'Run command', kind: 'other', detail: 'example --check' };
-  return { machines, waiting, host, token, report, pushes };
+  return { host, token, report, pushes };
 }
 
-await test('a live approval appears in chat and pushes once on the held report', async () => {
-  const f = await fixture();
+await test('a live approval appears in chat and pushes once on the held report', async (t) => {
+  const f = await fixture(t);
   assert.equal((await f.host.machineRequest(f.token, 'permission', f.report)).status, 200);
-  const cards = chatPermissions(f.waiting.list().items);
+  const cards = chatPermissions(f.host.webWaiting().items);
   assert.equal(cards.length, 1);
   assert.equal(cards[0].detail, 'example --check');
   assert.equal(f.pushes.length, 1);
@@ -53,20 +58,20 @@ await test('a live approval appears in chat and pushes once on the held report',
   assert.equal(f.pushes.length, 1);
 });
 
-await test('answering in Waiting or closing on the desktop clears the shared chat projection', async () => {
+await test('answering in Waiting or closing on the desktop clears the shared chat projection', async (t) => {
   for (const settle of ['allow', 'deny', 'desktop']) {
-    const f = await fixture();
+    const f = await fixture(t);
     await f.host.machineRequest(f.token, 'permission', f.report);
     if (settle === 'desktop') await f.host.machineRequest(f.token, 'permission', { workId: f.report.workId, token: f.report.token, id: f.report.id, state: 'closed' });
-    else assert.equal(f.waiting.decide(f.report.id, settle === 'allow'), true);
-    assert.deepEqual(chatPermissions(f.waiting.list().items), [], settle);
-    assert.deepEqual(f.waiting.list().items, [], settle);
+    else assert.ok(!('error' in f.host.webWaitingPermission(f.report.id, settle === 'allow')));
+    assert.deepEqual(chatPermissions(f.host.webWaiting().items), [], settle);
+    assert.deepEqual(f.host.webWaiting().items, [], settle);
   }
 });
 
 function page() {
   const context = vm.createContext({ document: { documentElement: { dataset: {} } }, localStorage: { getItem() { return ''; }, setItem() {}, removeItem() {} }, window: {}, console, Date, setTimeout, clearTimeout });
-  for (const path of ['public/app.js', 'public/waiting.js', 'public/chat-permissions.js']) vm.runInContext(readFileSync(path, 'utf8'), context);
+  loadAppScripts(context, { extra: ['/waiting.js', '/chat-permissions.js'] });
   return vm.runInContext('resident()', context);
 }
 const item = { id: 't:perm:p_0123456789', kind: 'permission', perm: 'p_0123456789', detail: '<script>unsafe</script>' };
@@ -109,7 +114,7 @@ await test('chat Allow and Deny use the shared authenticated endpoint and refres
     assert.equal(p.chatPermissions.length, 0);
     assert.equal(p.waitList.items.length, 0);
   }
-  const html = readFileSync('public/index.html', 'utf8');
+  const html = loadPageHtml();
   assert.ok(html.includes('x-text="row.permission.detail"'), 'command is rendered as text');
   assert.ok(html.includes(':disabled="Boolean(choosing)"'), 'double decisions are disabled');
 });

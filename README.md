@@ -433,7 +433,7 @@ To **design a voice**, select ElevenLabs under **Voice**, save an API key with V
 
 By default kept voices stay in the resident's own storage. To keep them in R2 instead, create a bucket and bind it as `KEPT_VOICES` in `wrangler.jsonc` (`"r2_buckets": [{ "binding": "KEPT_VOICES", "bucket_name": "your-bucket" }]`): each voice you keep moves there, and comes back when you let it go. Remove the binding later and the voices already in R2 still play only once it is back, and a resident with voices there cannot be deleted until then (they would be left in the bucket). A copy in R2 that is to go (let go, or its reply taken back) is written down first and only crossed off once R2 has deleted it, so one whose delete failed is tried again, and the resident is deleted only once all of them are gone.
 
-The code is in `src/voice.ts`; the call is in `public/app.js` (`startCall`), resident-initiated web calls live in `src/proactive-call.ts` and `public/proactive-call.js`, and keeping voices is in `src/kept-voices.ts`.
+The code is in `src/voice.ts`; the call is in `public/app/voice.js` (`startCall`), resident-initiated web calls live in `src/proactive-call.ts` and `public/proactive-call.js`, and keeping voices is in `src/kept-voices.ts`.
 
 ### Stickers
 

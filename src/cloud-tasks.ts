@@ -425,6 +425,38 @@ export function cardOf(task: Task, newest = true, nth = 1): TaskCard {
 /** A file of a thread here, as the thread lists it (task-worker.ts's ThreadFile). */
 export type ThreadFileEntry = { path: string; size: number; at: number };
 
+/** A message of the thread as the web page shows it: its words, and a line for each tool it used. */
+export type ThreadLine = { id: string; role: "user" | "assistant"; text: string; steps: string[] };
+/** A file of the thread's. `at` is when it was last written. */
+export type ThreadFile = ThreadFileEntry;
+
+// What the web page can open or download at once.
+export const THREAD_FILE_MAX = 10 * 1024 * 1024;
+
+/**
+ * Where a file a run on GitHub Actions hands back goes among the thread's files: its path in the run's workspace,
+ * from the top. Null for one that is not a plain relative path (dot files, "..", control characters).
+ */
+export function handedPath(raw: string): string | null {
+  const parts = raw.split("/");
+  if (!raw || raw.length > 200 || /[\\\u0000-\u001f\u007f]/.test(raw) || parts.some((part) => !part || part.startsWith(".") || part === "node_modules")) return null;
+  return `/${raw}`;
+}
+
+/** The task orchestration's access to the named Think child and its workspace. */
+export type ThreadWorkerPort = {
+  has(root: string): boolean;
+  get(root: string): Promise<{
+    enqueue(job: { id: string; code: string; brief: string; submission?: string }): Promise<unknown>;
+    finishedReport(submissionId: string): Promise<{ status: string; summary: string; links?: string[] } | null>;
+    threadView(): Promise<ThreadLine[]>;
+    listFiles(): Promise<ThreadFile[]>;
+    keepFile(path: string, bytes: Uint8Array): Promise<void>;
+    fileBytes(path: string): Promise<Uint8Array | null>;
+  }>;
+  delete(root: string): Promise<void>;
+};
+
 /** A thread find found: what it was asked, how it stands, what it reported, and its files. */
 export type FoundThread = {
   id: string;

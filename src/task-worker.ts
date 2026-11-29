@@ -2,11 +2,11 @@
 // of tasks, so a follow-up carries on where the last one stopped. Only the brief enters its history: the task's code
 // and every key stay with the host, which the thread reaches over RPC for its model settings and its tools.
 import { Think, type TurnContext, type TurnConfig, type ThinkSubmissionInspection, type StepContext } from "@cloudflare/think";
+import type { SubAgentClass } from "agents";
 import { jsonSchema, dynamicTool, type ToolSet, type JSONSchema7 } from "ai";
 import type { AeliosConfig } from "./aelios";
 import type { StepLike } from "./usage";
-import { Resident } from "./resident";
-import { LOCAL_TASK_OUTPUT, LOCAL_TASK_STEPS, LOCAL_TASK_SYSTEM, extractHttpsLinks, localStepProgress } from "./cloud-tasks";
+import { LOCAL_TASK_OUTPUT, LOCAL_TASK_STEPS, LOCAL_TASK_SYSTEM, extractHttpsLinks, localStepProgress, THREAD_FILE_MAX, type ThreadFile, type ThreadLine } from "./cloud-tasks";
 import { aeliosModel } from "./via-aelios";
 import { noModel } from "./no-model";
 import { fakeModel } from "./fake-model";
@@ -21,25 +21,12 @@ type TaskParent = {
   taskWorkerFinished(id: string, code: string, body: unknown, submission?: string): Promise<void>;
 };
 
-/** A message of the thread as the web page shows it: its words, and a line for each tool it used. */
-export type ThreadLine = { id: string; role: "user" | "assistant"; text: string; steps: string[] };
-/** A file of the thread's. `at` is when it was last written. */
-export type ThreadFile = { path: string; size: number; at: number };
+export { handedPath, THREAD_FILE_MAX, type ThreadFile, type ThreadLine } from "./cloud-tasks";
+
+// Think resolves a facet parent by its registered class name.
+const RESIDENT_PARENT = { name: "Resident" } as unknown as SubAgentClass;
 
 const FILES_MAX = 300;
-// What the web page can open or download at once.
-export const THREAD_FILE_MAX = 10 * 1024 * 1024;
-
-/**
- * Where a file a run on GitHub Actions hands back goes among the thread's files: its path in the run's workspace,
- * from the top. Null for one that is not a plain relative path (dot files, "..", control characters).
- */
-export function handedPath(raw: string): string | null {
-  const parts = raw.split("/");
-  if (!raw || raw.length > 200 || /[\\\u0000-\u001f\u007f]/.test(raw) || parts.some((part) => !part || part.startsWith(".") || part === "node_modules")) return null;
-  return `/${raw}`;
-}
-
 const LINES_MAX = 200;
 const FINISHED = ["completed", "error", "aborted", "skipped"];
 
@@ -68,7 +55,7 @@ export class TaskWorker extends Think<Env> {
 
   override async beforeTurn(ctx: TurnContext): Promise<TurnConfig> {
     const job = await this.currentJob(ctx.requestId);
-    const parent = await this.parentAgent(Resident) as unknown as TaskParent;
+    const parent = await this.parentAgent(RESIDENT_PARENT) as unknown as TaskParent;
     const config = await parent.taskWorkerConfig(job.id, job.code);
     const model = config.model === "fake" && this.env.FAKE_MODEL === "true" ? fakeModel()
       : config.memory ? aeliosModel(config.memory, config.model, { auxiliary: true })
@@ -93,7 +80,7 @@ export class TaskWorker extends Think<Env> {
 
   override async onStepEnd(step: StepContext): Promise<void> {
     const job = await this.currentJob(this.activeTurn?.requestId);
-    const parent = await this.parentAgent(Resident) as unknown as TaskParent;
+    const parent = await this.parentAgent(RESIDENT_PARENT) as unknown as TaskParent;
     await parent.taskWorkerUsage(job.id, job.code, {
       model: step.model, usage: step.usage, response: { modelId: step.response.modelId },
       toolCalls: step.toolCalls.map((call) => ({ toolName: call.toolName }))
@@ -118,7 +105,7 @@ export class TaskWorker extends Think<Env> {
     if (!FINISHED.includes(submission.status)) return;
     const { taskId, code } = submission.metadata ?? {};
     if (typeof taskId !== "string" || typeof code !== "string") return;
-    const parent = await this.parentAgent(Resident) as unknown as TaskParent;
+    const parent = await this.parentAgent(RESIDENT_PARENT) as unknown as TaskParent;
     await parent.taskWorkerFinished(taskId, code, await this.reportOf(submission), submission.submissionId);
   }
 

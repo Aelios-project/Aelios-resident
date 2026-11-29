@@ -57,7 +57,9 @@ const { historyCutoff, historyAnchor, historyForWindow, ResidentWindowHarness, t
   import { withoutOpenedPictures } from "./src/picture-summary.ts";
   import { taskOfNote } from "./src/cloud-tasks.ts";
   import { usageLabel } from "./src/usage.ts";
-  import { ChatStop } from "./src/chat-stop.ts";
+  import { STAMP_PREFIX, textOf } from "./src/resident/web-history-service.ts";
+  import { userMessageBefore } from "./src/resident/media-lifecycle-service.ts";
+  import { LettersService } from "./src/resident/letters-service.ts";
   import { quietAfterTools } from "./src/after-tools.ts";
   export { historyCutoff, historyAnchor, historyForWindow, LETTER_PREFIX };
   ${residentSource.match(/^function promptCache\([^\n]*[\s\S]*?^\}/m)[0]}
@@ -67,47 +69,42 @@ const { historyCutoff, historyAnchor, historyForWindow, ResidentWindowHarness, t
   export ${sdkFunction("truncationKeepRecent")}
   export const SDK_STEP = MODEL_TRUNCATION_STEP;
   export class ResidentWindowHarness {
-    #letterPromptId: string | null = null;
-    // Resident fields the copied methods read; the same defaults as src/resident.ts.
-    #voiceDesignTurn: string | null = null;
-    #proactiveTurns = new Set<string>();
-    #turnCall = new Set<string>();
-    #finishingVoices = new Map();
-    #letterReason = "handoff";
-    #letterAttempted = false;
-    #short = false;
-    #drafts = new Map();
-    #spoke = null;
-    #draftActive = null;
-    #chatStop = new ChatStop();
-    #outbox = new Map();
     #turnThread = new Map();
-    #stickerSent = new Set();
-    #turnTasks = new Map();
-    #usageLabels = new Map();
-    #webTurns = new Map();
-    #turnVoice = null;
-    #lastReply = new Map();
-    #webSeenAt = 0;
     #theirTurns = new Set();
     #readOutside = new Set();
     ctx = { storage: { put: async () => {} } };
     messages = []; // Think's live UI messages: no web/group metadata in these turns
     // The sticker list and a disconnected box are boundaries here, not what this file tests.
     stickerList() { return ""; }
+    stickerService() { return { startTurn() {} }; }
+    tasksService() { return { startTurn() {}, clearTurn() {} }; }
+    proactiveCallService() { return { startTurn() {} }; }
+    voiceDesignService() { return { markDesignTurn() {}, async isRecoveredDesignTurn() { return false; } }; }
+    voiceService() { return { startTurn() {} }; }
+    webHistoryService() { return { resetTurn() {}, startDraft() {} }; }
+    webChatService() { return { startTurn() {} }; }
     // Pictures swapped for their summaries are tested in pic-summaries.mjs; none are swapped in these turns.
-    async markBeforeSwapped(messages) { return messages; }
-    async offlineBoxModel() { return {}; }
-    failed = null;
-    failLetter(error) { this.failed = error; }
     // The shared effective planner is tested with real Sessions in effective-history.mjs.
     // Here isolate the actual Resident admission boundaries, not a copy of that planner.
     historyControl() { return { admission: async (reserve) => this.admit ? this.admit(reserve) : "fits" }; }
-    constructor(public sql: any, public cfg: { CACHE_TTL?: string } = {}) {}
-    setLetter(active: boolean) { this.#letterPromptId = active ? "synthetic-letter-prompt" : null; }
+    constructor(public sql: any, public cfg: { CACHE_TTL?: string } = {}) {
+      this.letters = new LettersService({
+        sql,
+        cfg: () => this.cfg,
+        storage: this.ctx.storage,
+        session: () => this.session,
+        historyControl: () => this.historyControl(),
+      });
+    }
+    lettersService() { return this.letters; }
+    setLetter(active: boolean) {
+      this.letters.beginTurn(active ? { promptId: "synthetic-letter-prompt", reason: "handoff" } : null, LETTER_PREFIX);
+    }
+    modelService() { return { labelTurn() {}, offlineBoxModel: async () => ({}) }; }
+    mediaLifecycle() { return { markBeforeSwapped: async (messages) => messages }; }
     ${residentField("truncationStep")}
     ${residentField("mediaEviction")}
-    ${["windowHistory", "windowState", "setWindow", "cacheWindow", "letterCache", "letterJob", "saveLetterJob", "deleteLetterJob", "performWriteLetter", "beforeTurn"].map(residentMethod).join("\n")}
+    ${["windowHistory", "ensureWindowTable", "windowState", "setWindow", "cacheWindow", "letterCache", "beforeTurn"].map(residentMethod).join("\n")}
   }
 `, "cache-history-harness.ts");
 
@@ -237,7 +234,7 @@ test("Resident assembles the same prefix for different turns and marks only the 
   assert.equal(second.instructions, first.instructions);
   assert.equal(second.messages.at(-1), group);
 
-  resident.saveLetterJob({ promptId: "letter", reason: "handoff", fromMessageId: "first", toMessageId: "last", summary: null, createdAt: fixture.now });
+  resident.lettersService().saveLetterJob({ promptId: "letter", reason: "handoff", fromMessageId: "first", toMessageId: "last", summary: null, createdAt: fixture.now });
   const letterPrompt = { role: "user", content: `${LETTER_PREFIX}; synthetic instructions` };
   const letter = await assemble([...groupMessages, letterPrompt]);
   assert.equal(letter.instructions, first.instructions);
@@ -616,7 +613,7 @@ test("a persisted in-flight letter keeps cacheWindow old even before beforeTurn 
   const history = freeze(historyFixture());
   const first = f.resident.windowHistory(history);
   const row = f.row();
-  f.resident.saveLetterJob({
+  f.resident.lettersService().saveLetterJob({
     promptId: "synthetic-recovery-prompt", reason: "handoff", fromMessageId: "synthetic-start",
     toMessageId: "synthetic-end", summary: null, createdAt: f.now,
   });
@@ -625,7 +622,7 @@ test("a persisted in-flight letter keeps cacheWindow old even before beforeTurn 
   assert.equal(recovered.cacheWindow(), row.opened_at, "getTools/boot must not preemptively open a new window");
   assert.deepEqual(recovered.windowHistory(history), first);
   assert.deepEqual(f.row(), row);
-  recovered.deleteLetterJob("synthetic-recovery-prompt");
+  recovered.lettersService().deleteLetterJob("synthetic-recovery-prompt");
   assert.equal(recovered.cacheWindow(), f.now, "ordinary turn can open a window once no letter remains");
 });
 
@@ -647,7 +644,7 @@ test("actual letter admission requests a 64 KiB auxiliary-prompt reserve", async
   const f = sqliteFixture(t);
   let requested;
   f.resident.admit = async (reserve) => { requested = reserve; return "budget"; };
-  const result = await f.resident.performWriteLetter("handoff");
+  const result = await f.resident.lettersService().writeLetter("handoff");
   assert.equal(result.status, "failed");
   assert.equal(requested, 64 * 1024);
 });
@@ -661,15 +658,15 @@ test("actual letter admission refuses an incomplete-hydration risk before readin
     getHistory: async () => { throw new Error("must not load oversized payloads"); },
     compact: async () => { throw new Error("must not fold unseen messages"); },
   };
-  const result = await f.resident.performWriteLetter("handoff");
+  const result = await f.resident.lettersService().writeLetter("handoff");
   assert.equal(result.status, "failed");
   assert.match(result.error, /安全装载范围/);
-  assert.equal(f.resident.failed, result.error);
+  assert.equal(f.resident.lettersService().webLetter().write.error, result.error);
   assert.equal(metadataReads, 1);
-  assert.equal(f.resident.letterJob(), null);
+  assert.equal(f.resident.lettersService().letterJob(), null);
   // A branch the SDK cannot walk to its root gets its own reason, not a size complaint.
   f.resident.admit = async () => "incomplete";
-  const deep = await f.resident.performWriteLetter("handoff");
+  const deep = await f.resident.lettersService().writeLetter("handoff");
   assert.equal(deep.status, "failed");
   assert.match(deep.error, /1 万条/);
   assert.doesNotMatch(deep.error, /安全装载范围/);
@@ -680,18 +677,16 @@ test("actual beforeTurn rechecks after admission, even when a pending letter is 
   f.resident.hydrationByteBudget = 32 * 1024 * 1024;
   assert.equal(await f.resident.historyControl().admission(64 * 1024), "fits", "initial admission can pass");
   const job = { promptId: "synthetic-over-budget", reason: "handoff", fromMessageId: "start", toMessageId: "end", summary: null, createdAt: f.now };
-  f.resident.saveLetterJob(job);
-  f.resident.userMessageBefore = () => null;
+  f.resident.lettersService().saveLetterJob(job);
   f.resident.admit = async (reserve) => { assert.equal(reserve, 0); return "budget"; };
   await assert.rejects(f.resident.beforeTurn({ messages: [{ role: "user", content: LETTER_PREFIX }], tools: {}, system: "synthetic" }), /safe hydration budget/);
-  assert.deepEqual(f.resident.letterJob(), job, "the admission hook does not discard original history or a recovery job");
+  assert.deepEqual(f.resident.lettersService().letterJob(), job, "the admission hook does not discard original history or a recovery job");
 });
 
 test("pending over-budget letter does not block an ordinary bounded model turn", async (t) => {
   const f = sqliteFixture(t);
   const job = { promptId: "pending", reason: "handoff", fromMessageId: "a", toMessageId: "b", summary: null, createdAt: f.now };
-  f.resident.saveLetterJob(job);
-  f.resident.userMessageBefore = () => ({ id: job.promptId, text: LETTER_PREFIX });
+  f.resident.lettersService().saveLetterJob(job);
   f.resident.admit = async () => { throw new Error("ordinary turns must not run letter admission"); };
   f.resident.boot = async () => "";
   f.resident.getTools = () => ({});
@@ -699,7 +694,7 @@ test("pending over-budget letter does not block an ordinary bounded model turn",
   const config = await f.resident.beforeTurn({ messages, tools: {}, system: "synthetic" });
   assert.deepEqual(config.messages, messages);
   assert.ok(config.providerOptions);
-  assert.deepEqual(f.resident.letterJob(), job);
+  assert.deepEqual(f.resident.lettersService().letterJob(), job);
 });
 
 test("a letter without any preceding saved view can initialize a window", (t) => {

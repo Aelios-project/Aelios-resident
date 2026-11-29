@@ -27,12 +27,12 @@ const glue = ["historyControl", "configureSession"].map(name => {
 const glued = await build({ stdin: {
   contents: `import { installEffectiveHistory } from './src/effective-history.ts';
     import { historyPathComplete } from './src/history-path.ts';
-    import { foldIntoLetter } from './src/fold.ts';
+    import { LettersService } from './src/resident/letters-service.ts';
     export class ResidentHistoryHarness {
       effectiveHistories = new WeakMap();
-      #short = false;
+      letters = new LettersService({});
+      lettersService() { return this.letters; }
       constructor(public session, public sql, public hydrationByteBudget) {}
-      async letterTurn() { throw new Error('model must not run in installation test'); }
       ${glue}
     }`,
   resolveDir: fileURLToPath(new URL("../", import.meta.url)), loader: "ts"

@@ -1,8 +1,7 @@
+import { loadAppScripts } from './support/web-page.mjs';
 // Execute the actual frontend with a mocked Capacitor bridge; no Worker, keys or native device needed.
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
-const code = readFileSync('public/app.js', 'utf8');
 const copy = (value) => JSON.parse(JSON.stringify(value));
 const tick = async () => { for (let i = 0; i < 30; i++) await Promise.resolve(); };
 let passed = 0;
@@ -33,7 +32,7 @@ function harness({ store = new Map(), native = true, pluginMissing = false } = {
     },
     setTimeout, clearTimeout, console, Date, URL, URLSearchParams, Blob, TextDecoder, TextEncoder, atob, btoa
   });
-  vm.runInContext(code, context);
+  loadAppScripts(context);
   const page = vm.runInContext('resident()', context);
   page.authed = true; page.key = 'synthetic-session-key'; page.notify = (message) => notices.push(message);
   const h = { page, context, calls, store, bridge, counts, listeners, emit, notices,

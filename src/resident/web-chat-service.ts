@@ -1,0 +1,332 @@
+import type { ChatResponseResult, ThinkSession } from "@cloudflare/think";
+import { generateText, type LanguageModel, type UIMessage } from "ai";
+import { ATTACH_MAX_FILES, loadFile } from "../attachments";
+import { base64 } from "../base64";
+import { ChatStop, type StopResult } from "../chat-stop";
+import { chatLine, summarize } from "../file-summary";
+import { toText } from "../file-text";
+import { MadeFiles } from "../made-files";
+import type { MediaStore } from "../media-store";
+import { hideUrls } from "../mcp-servers";
+import { isPicturePart, keptPicture, pictureKey } from "../picture-summary";
+import { PICTURE_SEND_BYTES, shrinkWith } from "../pictures";
+import { stamp } from "../prompts";
+import { withoutStickerMarks } from "../sticker-marks";
+import type { Sql } from "../sticker-store";
+import { sniff } from "../stickers";
+import { takeBack } from "../take-back";
+import type { StepLike, UsageLabel } from "../usage";
+import { VOICE_MARK } from "../voice";
+import { WebBurst } from "../web-burst";
+import type { Compressor } from "../web/compress";
+import { annotationContext, passageIn, readingDocument, readingFile, ReadingNotes } from "../web/reading";
+import { stickerInputMark, type StickerService } from "./stickers-service";
+import type { VoiceService } from "./voice-service";
+import { QUOTE_MARK, STAMP_PREFIX, textOf, withoutFiles, type WebSaidMeta } from "./web-history-service";
+
+// Pictures in one message from the web page, and how large one may come (the page makes them smaller first).
+const WEB_PICTURES_MAX = 4;
+const WEB_PICTURE_MAX_BYTES = 12 * 1024 * 1024;
+// How much of a quoted message goes along.
+const QUOTE_MAX = 120;
+
+/** A message from the web page (webSay): words, and any of pictures, a voice message, a sticker, a reply to. */
+export type WebSay = {
+  text?: string;
+  /** Pictures, base64. */
+  pictures?: { data?: string }[];
+  /** Files (PDF, text, code, office documents), base64, each with the name it had (attachments.ts). */
+  files?: { name?: string; data?: string }[];
+  /** A voice message recorded there (WAV, WebM or MP4), base64. */
+  voice?: { data?: string };
+  /** The voice message was said on a call: answered at once, and spoken back whatever VOICE_REPLY says. */
+  call?: boolean;
+  /** A sticker's key, from a pack that is on. */
+  sticker?: string;
+  /** The id of the message she replies to. */
+  quote?: string;
+};
+
+type WebChatHost = {
+  env: Pick<Env, "AI" | "IMAGES">;
+  sql: Sql;
+  visibleSql(): Sql;
+  cfg(): Pick<Env, "READING_NOTES">;
+  timeZone(): string;
+  delayMs(): number;
+  session(): Pick<ThinkSession, "getMessage" | "deleteMessages">;
+  messages(): UIMessage[];
+  saveMessages(messages: UIMessage[] | (() => Promise<UIMessage[]>)): Promise<{ status: string }>;
+  prepareIncoming(message: UIMessage, signal: AbortSignal): Promise<UIMessage>;
+  stickers(): Pick<StickerService, "byKey">;
+  voice(): Pick<VoiceService, "hearWebVoice" | "dropWebVoice">;
+  media(): MediaStore;
+  fileCompressor(): Compressor | null;
+  activeDraft(): boolean;
+  letterPending(): boolean;
+  threadFile(root: string, path: string): Promise<Uint8Array | null>;
+  annotationModel(): LanguageModel;
+  recordUsage(step: StepLike, label: UsageLabel): void;
+  cancelSpeech(id: string): void;
+  cancelChat(id: string, reason: string): void;
+  webChanged(): void;
+};
+
+/** Web message admission, cancellation, and the files users open or annotate from chat. */
+export class WebChatService {
+  #chatStop = new ChatStop();
+  #madeFileStore: MadeFiles | null = null;
+
+  constructor(private readonly host: WebChatHost) {
+    this.#webBurst = new WebBurst(
+      async (take) => {
+        const saved = await host.saveMessages(async () => {
+          const signal = AbortSignal.timeout(75_000);
+          const prepared: UIMessage[] = [];
+          for (const message of take()) prepared.push(signal.aborted ? message : await host.prepareIncoming(message, signal));
+          return prepared;
+        });
+        return { status: saved.status };
+      },
+      host.delayMs
+    );
+  }
+
+  /**
+   * A message from the web page: one turn in the same conversation, answered there (not on Telegram). Besides
+   * words it can carry pictures, a voice message recorded there (heard like one on Telegram, voice.ts), a sticker
+   * from a pack that is on, and the message it replies to. What could not be taken comes back as an error, and
+   * nothing is sent.
+   */
+  async webSay(input: WebSay): Promise<{ status: string } | { error: string }> {
+    let said = String(input.text ?? "").trim().slice(0, 4000);
+    const metadata: WebSaidMeta = { at: Date.now() };
+    const pictures: UIMessage["parts"] = [];
+    for (const picture of (input.pictures ?? []).slice(0, WEB_PICTURES_MAX)) {
+      const part = await this.webPicturePart(picture);
+      if ("error" in part) return part;
+      pictures.push(part);
+    }
+    if ((input.files?.length ?? 0) > ATTACH_MAX_FILES) return { error: `一次最多 ${ATTACH_MAX_FILES} 个文件` };
+    // Each file is kept; the small model reads it once; the conversation holds one line with the summary (file-summary.ts).
+    const loaded = (input.files ?? []).map((file) => loadFile(file ?? {}));
+    const bad = loaded.find((file) => "error" in file);
+    if (bad && "error" in bad) return bad;
+    // Check the sticker and keep the voice before the slow file reading, so a refusal costs nothing and nothing is left behind.
+    const sticker = input.sticker ? this.host.stickers().byKey(String(input.sticker)) : null;
+    if (input.sticker && !sticker) return { error: "这张表情包不在开着的包里了" };
+    const stored: string[] = [];
+    if (input.voice) {
+      const heardIt = await this.host.voice().hearWebVoice(input.voice, Boolean(input.call));
+      if ("error" in heardIt) return heardIt;
+      stored.push(heardIt.key);
+      said = said ? `${said}\n${heardIt.line}` : heardIt.line;
+      metadata.voice = { key: heardIt.key, seconds: heardIt.seconds };
+      if (input.call) metadata.call = true;
+    }
+    const aux = loaded.length ? this.host.fileCompressor() : null;
+    const files = loaded as Exclude<(typeof loaded)[number], { error: string }>[];
+    const texts = await Promise.all(files.map((file) => toText(this.host.env.AI, file)));
+    const summaries = await Promise.all(files.map((file, n) => summarize(aux, file, texts[n])));
+    for (const [n, file] of files.entries()) {
+      const kept = this.host.media().put("file", file.type, file.bytes);
+      if ("error" in kept) {
+        for (const key of stored) this.host.media().remove(key);
+        return kept;
+      }
+      stored.push(kept.key);
+      if (texts[n]) this.host.media().putText(kept.key, texts[n]!);
+      pictures.push(chatLine(file, kept.key, summaries[n]));
+      (metadata.files ??= []).push({ name: file.name, size: file.bytes.length });
+    }
+    if (sticker) {
+      said = `${said}${said ? "\n" : ""}${stickerInputMark(sticker)}`;
+      metadata.sticker = String(input.sticker);
+    }
+    if (!said && !pictures.length) return { status: "empty" };
+    let lead = "";
+    if (input.quote) {
+      const quoted = await this.host.session().getMessage(String(input.quote)).catch(() => null);
+      if (quoted && (quoted.role === "user" || quoted.role === "assistant")) {
+        const raw = quoted.role === "user" ? withoutFiles(quoted) : withoutStickerMarks(textOf(quoted));
+        const words = raw.trim().replace(STAMP_PREFIX, "").replace(QUOTE_MARK, "").replace(VOICE_MARK, "").replace(/\s+/g, " ").trim();
+        const excerpt = words.length > QUOTE_MAX ? `${words.slice(0, QUOTE_MAX)}…` : words;
+        if (excerpt) {
+          metadata.quote = { who: quoted.role, text: excerpt };
+          lead = `[replying to ${quoted.role === "assistant" ? "your" : "their own"} message: "${excerpt.replace(/[\]"]/g, (c) => (c === "]" ? "］" : "”"))}"]\n`;
+        }
+      }
+    }
+    // Answered together with what else she sends within DEBOUNCE_SECONDS, as on Telegram (web-burst.ts). On a call
+    // the page has already waited for her to stop talking, so the reply starts at once.
+    return this.#webBurst.add(
+      {
+        id: crypto.randomUUID(),
+        role: "user",
+        parts: [{ type: "text", text: `[${stamp(new Date(), this.host.timeZone())}] ${lead}${said}` }, ...pictures],
+        metadata
+      },
+      metadata.call ? 0 : undefined
+    );
+  }
+
+  readonly #webBurst: WebBurst;
+
+  redoId(): string | null { return this.#redo; }
+
+  startTurn(id: string, active: () => boolean): void { this.#chatStop.start(id, active); }
+  currentTurn() { return this.#chatStop.current(); }
+
+  finishTurn(result: ChatResponseResult): Promise<boolean> {
+    return this.#chatStop.finish(result, (id) => this.host.session().deleteMessages([id]));
+  }
+
+  removeReadingNotes(file: Parameters<ReadingNotes["remove"]>[0]): void { this.readingNotes().remove(file); }
+  removeThreadNotes(root: string): void { this.readingNotes().removeThread(root); }
+
+  /** While a reply asked for again runs: the id its calls go to Aelios with, so it is recorded as a new exchange. */
+  #redo: string | null = null;
+
+  /**
+   * Its latest reply taken back from the web page (take-back.ts): deleted, and with `again` her message answered
+   * anew, like a message she sent from there. Not while it is still replying.
+   */
+  async webTakeBack(id: string, again: boolean): Promise<{ status: string } | { error: string }> {
+    if (this.host.activeDraft() || this.host.letterPending() || this.#webBurst.waiting) return { error: "它还在说，等它说完" };
+    const plan = takeBack(this.host.messages(), id);
+    if ("error" in plan) return plan;
+    if (again && !plan.again) return { error: "这条不是回你的话，没法重新回" };
+    await this.host.session().deleteMessages(plan.ids);
+    for (const message of plan.ids) {
+      this.host.voice().dropWebVoice(message);
+      this.host.media().removeSpoken(message);
+    }
+    // Files it made go with it from the web page (a copy sent to a chat stays there).
+    for (const files of this.madeFiles().ofReplies(plan.ids).values()) for (const file of files) this.host.media().remove(file.key);
+    if (!again) return { status: "removed" };
+    this.#redo = crypto.randomUUID();
+    try {
+      return { status: (await this.host.saveMessages([])).status };
+    } finally {
+      this.#redo = null;
+    }
+  }
+
+  /** A picture sent from the web page, as the model reads it: shrunk like one from Telegram (pictures.ts). */
+  async webPicturePart(picture: { data?: unknown }): Promise<UIMessage["parts"][number] | { error: string }> {
+    let bytes: Uint8Array;
+    try {
+      bytes = Uint8Array.from(atob(String(picture.data ?? "")), (c) => c.charCodeAt(0));
+    } catch {
+      return { error: "图片没传完整，再发一次" };
+    }
+    if (!bytes.length || bytes.length > WEB_PICTURE_MAX_BYTES) return { error: `图片太大了，最多 ${WEB_PICTURE_MAX_BYTES / 1024 / 1024} MB` };
+    const shrink = shrinkWith(this.host.env.IMAGES);
+    if (shrink) {
+      const smaller = await shrink(bytes).catch((error) => (console.error("pictures: could not shrink", { error: String(error) }), null));
+      if (smaller) bytes = smaller;
+    }
+    const type = sniff(bytes);
+    if (!type?.startsWith("image/") || type === "image/svg+xml") return { error: "这不是一张能看的图片（要 JPEG、PNG、WebP 或 GIF）" };
+    if (bytes.length > PICTURE_SEND_BYTES) return { error: "图片太大了，模型看不了，换一张小一点的" };
+    return { type: "file", mediaType: type, url: `data:${type};base64,${base64(bytes)}` };
+  }
+
+  madeFiles(): MadeFiles {
+    this.host.media();
+    this.#madeFileStore ??= new MadeFiles(this.host.visibleSql());
+    return this.#madeFileStore;
+  }
+
+  /** A file a reply handed over, for the web page to open or download. */
+  webFile(key: string): Uint8Array | null {
+    return this.madeFiles().get(key) && this.host.media().kindOf(key) === "file" ? (this.host.media().get(key)?.bytes ?? null) : null;
+  }
+
+  #readingNotes: ReadingNotes | null = null;
+
+  private readingNotes(): ReadingNotes {
+    this.#readingNotes ??= new ReadingNotes(this.host.sql);
+    return this.#readingNotes;
+  }
+
+  private async readingFileAt(input: unknown, revision: unknown) {
+    const file = readingFile(input);
+    if (!file || typeof revision !== "string" || !/^[0-9a-f]{64}$/.test(revision)) {
+      return { status: 400, error: "缺少要批注的文件或版本" };
+    }
+    const made = "key" in file ? this.madeFiles().get(file.key) : null;
+    const bytes = "key" in file ? this.webFile(file.key) : await this.host.threadFile(file.id, file.path);
+    if (!bytes) {
+      this.readingNotes().remove(file);
+      return { status: 404, error: "找不到这个文件了" };
+    }
+    const name = "path" in file ? file.path : made?.name ?? "";
+    const doc = await readingDocument(JSON.stringify(file), name, bytes);
+    if (!doc) return { status: 400, error: "批注支持 1 MB 以内的 UTF-8 文本和 Markdown" };
+    if (doc.revision !== revision) return { status: 409, error: "文件已经更新，重新打开后再选一段" };
+    return { ...doc, file };
+  }
+
+  async webReadingNotes(input: unknown, revision: unknown) {
+    if (this.host.cfg().READING_NOTES?.trim().toLowerCase() === "off") return { notes: null };
+    const doc = await this.readingFileAt(input, revision);
+    return "error" in doc ? doc : { notes: this.readingNotes().list(doc) };
+  }
+
+  async webReadingNote(input: unknown, revision: unknown, selection: unknown) {
+    if (this.host.cfg().READING_NOTES?.trim().toLowerCase() === "off") return { status: 403, error: "文件批注已在设置里关闭" };
+    const doc = await this.readingFileAt(input, revision);
+    if ("error" in doc) return doc;
+    const passage = passageIn(doc, selection);
+    if (!passage) return { status: 400, error: "请在当前文件里选一段文字（最多 1200 字）" };
+    try {
+      const note = await this.readingNotes().add(doc, passage, async () => {
+        const result = await generateText({
+          model: this.host.annotationModel(),
+          ...annotationContext(doc, passage),
+          maxOutputTokens: 2048,
+          maxRetries: 0,
+          abortSignal: AbortSignal.timeout(30_000),
+          onStepEnd: (step) => this.host.recordUsage(step, { kind: "annotation", via: "" })
+        });
+        if (result.finishReason === "length") throw new Error("模型写到一半就到了输出上限，请再试一次");
+        if (result.finishReason === "content-filter") throw new Error("模型没能完成这条批注");
+        const available = "key" in doc.file
+          ? this.host.media().kindOf(doc.file.key) === "file"
+          : !("error" in await this.readingFileAt(doc.file, doc.revision));
+        if (!available) throw new Error("文件已删除或更新，请重新打开");
+        return result.text;
+      });
+      return { note };
+    } catch (error) {
+      const reason = hideUrls(error instanceof Error ? error.message : String(error)).slice(0, 200);
+      return { status: 502, error: `批注没写出来，${reason}` };
+    }
+  }
+
+  /** A picture of a message, by its place among the message's pictures. Null when there is none (any more). */
+  async webPicture(id: string, n: number): Promise<{ type: string; bytes: Uint8Array } | null> {
+    const message = await this.host.session().getMessage(id).catch(() => null);
+    const part = message?.parts.filter(isPicturePart)[n];
+    const key = part && pictureKey(part);
+    if (key) return keptPicture(this.host.media(), key);
+    const found = part?.type === "file" ? part.url?.match(/^data:([^;,]+);base64,(.*)$/s) : null;
+    if (!found || !found[1].startsWith("image/") || found[1] === "image/svg+xml") return null;
+    try {
+      return { type: found[1], bytes: Uint8Array.from(atob(found[2]), (c) => c.charCodeAt(0)) };
+    } catch {
+      return null;
+    }
+  }
+
+  /** Cancels only the current chat turn; queued messages and machine jobs are untouched. */
+  webStop(requestId?: string): StopResult {
+    const result = this.#chatStop.stop(requestId, (id) => {
+      this.host.cancelSpeech(id);
+      this.host.cancelChat(id, "Stopped by the user.");
+    });
+    this.host.webChanged();
+    return result;
+  }
+}
