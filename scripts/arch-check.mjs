@@ -10,7 +10,6 @@ const fileCeilings = {
   'public/app.js': 3800,
 };
 const moduleCeiling = 700;
-const knownCycle = ['src/resident.ts', 'src/task-worker.ts'];
 const domainDirectories = ['src/resident/', 'src/routes/'];
 
 function runtimeDeclaration(kind, specifiers = [], kindKey) {
@@ -86,7 +85,7 @@ function dependencyGraphs(sources) {
   return { all, runtime };
 }
 
-// Strongly connected components catch cycles that share an edge with an approved cycle.
+// Strongly connected components report each group of mutually dependent modules once.
 function cyclesIn(graph) {
   const index = new Map();
   const low = new Map();
@@ -127,10 +126,7 @@ export function analyzeFiles(sources) {
   const { all, runtime } = dependencyGraphs(sources);
   const errors = [];
   const cycles = cyclesIn(all);
-  for (const cycle of cycles) {
-    const approved = cycle.length === knownCycle.length && cycle.every((file, i) => file === knownCycle[i] && !all.get(file).has(file));
-    if (!approved) errors.push(`Circular dependency among ${cycle.join(', ')}`);
-  }
+  for (const cycle of cycles) errors.push(`Circular dependency among ${cycle.join(', ')}`);
   for (const [file, edges] of all) {
     if (isDomainFile(file) && edges.has('src/resident.ts')) errors.push(`${file} imports the Resident Durable Object`);
   }

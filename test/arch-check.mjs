@@ -64,13 +64,13 @@ test('cycles through types are reported even when runtime dependencies are acycl
   assert.deepEqual(report.errors, ['Circular dependency among src/a.ts, src/b.ts']);
 });
 
-test('the existing two-file exception does not allow a larger cycle', () => {
+test('both the former Resident cycle and a larger cycle are rejected', () => {
   const files = new Map([
     ['src/resident.ts', "import './task-worker';"],
     ['src/task-worker.ts', "import './resident';"],
     ['src/events.ts', "import './resident';"],
   ]);
-  assert.deepEqual(analyzeFiles(files).errors, []);
+  assert.deepEqual(analyzeFiles(files).errors, ['Circular dependency among src/resident.ts, src/task-worker.ts']);
   files.set('src/task-worker.ts', "import './resident'; import './events';");
   assert.deepEqual(analyzeFiles(files).errors, ['Circular dependency among src/events.ts, src/resident.ts, src/task-worker.ts']);
 });
