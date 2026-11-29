@@ -30,6 +30,7 @@ const built = await build({
       import { reachesLetterThreshold, letterTokenThreshold } from "./src/fold.ts";
       import { inQuietHours, quietHoursInWords, quietHoursOf } from "./src/quiet-hours.ts";
       import { ChatStop } from "./src/chat-stop.ts";
+     import { STAMP_PREFIX, textOf } from "./src/resident/web-history-service.ts";
       import { stickerMarks } from "./src/sticker-marks.ts";
       import { placedProactiveCall, proactiveCallPromptHint } from "./src/proactive-call.ts";
       export { ALARM_PREFIX, SKIP };
@@ -50,17 +51,14 @@ const built = await build({
       const chatIdOf = (thread) => thread;
       const resumeLetterCompaction = async () => { throw new Error("unexpected recovery boundary"); };
       const VOICE_DESIGN_PREFIX = "voice_design_"; // as in src/resident.ts
-      ${["idleMinutes", "promptCache", "textOf"].map(fn).join("\n")}
+      ${["idleMinutes", "promptCache"].map(fn).join("\n")}
       export class ActivityHarness {
-        #drafts = new Map();
-        #draftActive = null;
         #chatStop = new ChatStop();
         #searches = new Map();
         #theirTurns = new Set();
         #readOutside = new Set();
         #turnThread = new Map();
         #usageLabels = new Map();
-        #webTurns = new Map();
         #short = false;
         // Resident fields the copied methods read; the same defaults as src/resident.ts.
         #letterPromise = null;
@@ -84,6 +82,8 @@ const built = await build({
         clearTurn() {}
         // make_file's store is a boundary here; made-files.mjs tests it.
         madeFiles() { return { withReply() {} }; }
+       webHistoryService() { return { clearDraft() {}, webTurn() {}, clearWebTurn() {} }; }
+       webChatService() { return { finishTurn: (result) => this.#chatStop.finish(result, (id) => this.session.deleteMessages([id])) }; }
         stickerService() { return { discardRequest() {}, async finishProactive() {} }; }
         savedModel() { return "fake"; }
         alarmsOn() { return true; }

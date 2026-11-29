@@ -30,8 +30,7 @@ import {
 import { toMessengerUserMessage, type MessengerConcurrency, type MessengerContext, type ThinkMessengers } from "@cloudflare/think/messengers";
 import { getAgentByName, type AgentMcpOAuthProvider } from "agents";
 import { webSearchTool } from "agents/websearch/ai-sdk";
-import { generateText, tool, type ModelMessage, type ToolSet, type UIMessage } from "ai";
-import { z } from "zod";
+import { generateText, type ModelMessage, type ToolSet, type UIMessage } from "ai";
 import { aeliosConfig, fetchBoot, ingest, memoryTools, pin, recall, type AeliosConfig } from "./aelios";
 import { keptPrefix } from "./kept-voices";
 import { quietAfterTools } from "./after-tools";
@@ -47,27 +46,12 @@ import { readAuxiliaryAnswer, removeAuxiliaryTurn } from "./letter-auxiliary";
 import { fakeModel } from "./fake-model";
 import { TaskWorker } from "./task-worker";
 import { ALARM_PREFIX, CHAT_RULES, DEFAULT_PERSONA, HEARTBEATS, MAX_HEARTBEATS, LETTER_PREFIX, SKIP, checkinPrompt, heartbeatPrompt, isCheckin, isNote, letterPrompt, stamp } from "./prompts";
-import { isProactiveCallNote, placedProactiveCall, proactiveCallPromptHint, type IncomingCallView } from "./proactive-call";
+import { placedProactiveCall, proactiveCallPromptHint } from "./proactive-call";
+import { localOf } from "./alarms";
 import { ProactiveCallService } from "./resident/proactive-call-service";
-import { VoiceDesignService, VOICE_DESIGN_PREFIX, type WebVoiceDesign } from "./resident/voice-design-service";
+import { VoiceDesignService, VOICE_DESIGN_PREFIX } from "./resident/voice-design-service";
 import { VoiceService } from "./resident/voice-service";
 import { inQuietHours, quietHoursInWords, quietHoursOf } from "./quiet-hours";
-import {
-  AlarmStore,
-  CANCEL_ALARM_DESCRIPTION,
-  LIST_ALARMS_DESCRIPTION,
-  MAX_ALARMS,
-  SET_ALARM_DESCRIPTION,
-  alarmNote,
-  localOf,
-  nextRing,
-  parseAt,
-  parseRule,
-  planAlarm,
-  ruleInWords,
-  type Alarm,
-  type AlarmInput
-} from "./alarms";
 import { claudeOnRunPath } from "./claude-run";
 import { ConfigService } from "./resident/config-service";
 import { ChannelsService } from "./resident/channels-service";
@@ -77,7 +61,7 @@ import { LETTER_KEEP_TOKENS, chatTokens, foldIntoLetter, letterTokenThreshold, r
 import { resumeLetterCompaction } from "./letter-recovery";
 import { LetterStateStore, type WriteState } from "./letter-state";
 import { deliverLetter } from "./letter-delivery";
-import { PICTURE_SEND_BYTES, base64, shrinkWith, withPictures } from "./pictures";
+import { base64, shrinkWith, withPictures } from "./pictures";
 import { capturePicture, isPicturePart, keptPicture, pictureKey, pictureTools, swapSummarizedPictures, withFollowingPictures, withoutOpenedPictures } from "./picture-summary";
 import { PIC_SUMMARY, UNCLOSED_PIC_SUMMARY } from "./pic-summaries";
 import { pictureReader, seesPictures, videoDescriber } from "./media-describe";
@@ -86,54 +70,45 @@ import type { PushTarget } from "./web-push";
 import { FcmClient } from "./fcm";
 import { PushService } from "./resident/push-service";
 import type { LastUsage, LetterOutcome, WebIdentity } from "./resident/types";
-import { REFUSED_PICTURE, refusalOf, refusedNotice, withoutRefused } from "./refused-pictures";
+import { refusalOf, refusedNotice, withoutRefused } from "./refused-pictures";
 import { chatIdOf, sendDocument, splitIntoBubbles } from "./telegram";
 import type { Sql } from "./sticker-store";
 import { canSend, userOf, wecomConfig } from "./wecom";
-import { taskOfNote, threadName, type TaskCard, type TaskExecution, type ThreadWorkerPort } from "./cloud-tasks";
+import { taskOfNote, threadName, type TaskExecution, type ThreadWorkerPort } from "./cloud-tasks";
 import { MachineService } from "./resident/machine-service";
 import { HandsService } from "./resident/hands-service";
 import { TasksService } from "./resident/tasks-service";
-import { chatPermissions } from "./chat-permissions";
-import { ATTACH_MARK, ATTACH_MAX_FILES, loadFile } from "./attachments";
-import { chatLine, openFileTools, summarize } from "./file-summary";
-import { toText } from "./file-text";
-import { SENT_STICKER, stickerMarks, withoutStickerMarks } from "./sticker-marks";
+import { openFileTools } from "./file-summary";
+import { stickerMarks, withoutStickerMarks } from "./sticker-marks";
 import { sniff, type StickerFile } from "./stickers";
-import { StickerService, stickerInputMark, type StickerDisplay } from "./resident/stickers-service";
+import { StickerService } from "./resident/stickers-service";
 import {
   VOICE_MARK, byWhatItIs, dialectOf, heard, hearing, needsText, replyOf, speaker, unmarked, voiceRules
 } from "./voice";
-import type { ReplyVoice, VoicePlayback } from "./web/reply-voice";
 import { DEFAULT_COMPRESS_MODEL, type Compressor } from "./web/compress";
 import { readerFor, webFetchTool, webFetchVia, type Reader } from "./web/fetch";
-import { isShareContext, withXhsShare } from "./web/share-context";
+import { withXhsShare } from "./web/share-context";
 import { searchSource } from "./web/search";
 import { MEMORY_HEADER, aeliosModel, onMessages, type Thinking } from "./via-aelios";
 import { effortOf } from "./thinking";
-import { takeBack } from "./take-back";
-import { WebBurst } from "./web-burst";
-import { activityOf, taskIdsOf, WebDraft, type Activity } from "./web/history";
-import { annotationContext, passageIn, readingDocument, readingFile, ReadingNotes } from "./web/reading";
-import { ChatStop, type ChatTurn, type StopResult } from "./chat-stop";
 import { GROUP_HEAD, type GroupSticker } from "./group";
 import { GroupService } from "./resident/groups-service";
 import { ResidentRegistryService } from "./resident/registry-service";
-import { AROUND, SEARCH_PAGE, SEARCH_ROWS, hitIn, searchQuery, searchable, storedLike, type ChatHit, type ChatLine } from "./chat-search";
-import { MadeFiles, type FileHost, type MadeFile } from "./made-files";
+import type { FileHost, MadeFiles } from "./made-files";
 import { USAGE_KEEP_DAYS, UsageStore, creditsEntry, entryOf, usageLabel, usageSpans, type StepLike, type UsageLabel, type UsageRow, type UsageTotals } from "./usage";
 import { learnFromSearch, searched, type Searched } from "./web/learn";
 import { type Running, type Source, type UpdateView, updateConnect, updateForget, updateStart, updateView } from "./self-update";
-import { callbackPage, hideUrls } from "./mcp-servers";
+import { callbackPage } from "./mcp-servers";
 import { McpService, wrapMcpOAuthProvider } from "./resident/mcp-service";
+import { AlarmsService } from "./resident/alarms-service";
+import { QUOTE_MARK, STAMP_PREFIX, textOf, withoutFiles, WebHistoryService, type WebSaidMeta } from "./resident/web-history-service";
+import { WebChatService, type WebSay } from "./resident/web-chat-service";
 
-// Pictures in one message from the web page, and how large one may come (the page makes them smaller first).
-const WEB_PICTURES_MAX = 4;
-const WEB_PICTURE_MAX_BYTES = 12 * 1024 * 1024;
+export type { WebSay } from "./resident/web-chat-service";
+export type { WebLine } from "./resident/web-history-service";
+
 // The page makes the avatar a 512-pixel square before it comes.
 const AVATAR_MAX_BYTES = 512 * 1024;
-// The deepest a search walks back along the conversation's branch, as the session's own path reads do.
-const PATH_MAX = 10_000;
 /** The keys of the pictures the last turn swapped for its summaries, until the next request has been marked for them. */
 const SWAPPED_PICTURES = "pic_swapped";
 /** Tool calls of the last reply that showed the model a kept picture, whose results the next request rewrites. */
@@ -163,58 +138,6 @@ function num(value: string | undefined, fallback: number): number {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 }
 
-/** One line of the web page's conversation view. */
-export type WebLine = {
-  id: string;
-  role: "user" | "assistant";
-  /** notice: a line of the web page's own (the model was changed), not part of the conversation. */
-  kind: "chat" | "letter" | "notice";
-  text: string;
-  at: number | null;
-  via: "telegram" | "wecom" | "web" | "checkin" | "task" | "group" | null;
-  activity?: Activity[];
-  /** Stickers sent in this reply, shown after its words; or the one she sent from the web page. */
-  stickers?: StickerDisplay[];
-  /** How many pictures her message has, each read from /web/picture by its place. */
-  pictures?: number;
-  /** Files she attached: names and sizes. */
-  attached?: { name: string; size: number }[];
-  /** A voice message: hers (its recording when she made it on the web page), or the voice this reply was said in. */
-  voice?: { key: string | null; seconds: number | null; missed?: boolean; parts?: string[] };
-  liveVoice?: VoicePlayback;
-  voicePending?: boolean;
-  /** The message she was replying to. */
-  quote?: { who: "user" | "assistant"; text: string };
-  /** Cloud tasks this reply sent, or reported on, as cards. */
-  tasks?: TaskCard[];
-  /** Files this reply handed over (make_file), each read from /web/file by its key. */
-  files?: MadeFile[];
-  /** Its voice is kept (语音收藏, kept-voices.ts). */
-  kept?: true;
-  pending?: boolean;
-};
-
-type WebNotice = { id: string; at: number; text: string };
-type StoredWebHistory = { lines: WebLine[]; taskIds: Map<string, string[]> };
-type StoredWebView = { lines: WebLine[]; notices: WebNotice[] };
-
-/** A message from the web page (webSay): words, and any of pictures, a voice message, a sticker, a reply to. */
-export type WebSay = {
-  text?: string;
-  /** Pictures, base64. */
-  pictures?: { data?: string }[];
-  /** Files (PDF, text, code, office documents), base64, each with the name it had (attachments.ts). */
-  files?: { name?: string; data?: string }[];
-  /** A voice message recorded there (WAV, WebM or MP4), base64. */
-  voice?: { data?: string };
-  /** The voice message was said on a call: answered at once, and spoken back whatever VOICE_REPLY says. */
-  call?: boolean;
-  /** A sticker's key, from a pack that is on. */
-  sticker?: string;
-  /** The id of the message she replies to. */
-  quote?: string;
-};
-
 /** Token use of the latest model call. Input includes the cached part. */
 export type { LastUsage } from "./resident/types";
 
@@ -234,59 +157,6 @@ type LetterJob = {
 
 export type { WebModel, WebModels, WebPersona } from "./resident/config-service";
 
-const STAMP_PREFIX = /^\[\d\d-\d\d [^\]]*\]\s*/;
-// What Think leaves of a picture once it has aged out of the conversation (its media eviction).
-const EVICTED_PICTURE = /\[evicted image\/[^\]]*\]/g;
-
-// What a message typed on the web page carries besides its words (webSay), kept in its metadata.
-type WebSaidMeta = {
-  at?: number;
-  /** A voice message recorded on the web page: its recording (media-store.ts) and length. */
-  voice?: { key: string; seconds: number | null };
-  /** That voice message was said on a call. */
-  call?: boolean;
-  /** A sticker she sent, by its key. */
-  sticker?: string;
-  /** Files attached: their names and sizes, for the web page (the content is in the message's parts). */
-  files?: { name: string; size: number }[];
-  /** The message she replied to. */
-  quote?: { who: "user" | "assistant"; text: string };
-  /** The group chat it was handed to it from (groupHear). */
-  group?: string;
-};
-
-// The lines webSay puts in front of her words for the model, taken off again on the web page.
-const QUOTE_MARK = /^\[replying to (?:your|their own) message: "[^\]]*"\]\n?/;
-const STICKER_MARK = /\[sticker [^\]]*\]\n?/;
-// How much of a quoted message goes along.
-const QUOTE_MAX = 120;
-
-/** "0:12" → 12. */
-function secondsOf(clockText: string): number {
-  const [minutes, seconds] = clockText.split(":").map(Number);
-  return minutes * 60 + seconds;
-}
-
-/**
- * The page's own notices (the model was changed) among the conversation, each before the first line that came
- * after it. Lines without a time (a letter) keep their place.
- */
-function withNotices(lines: WebLine[], notices: WebNotice[]): WebLine[] {
-  // Notices older than everything shown are left out: their moment has scrolled away with the chat.
-  const shownFrom = lines.find((line) => line.at !== null)?.at ?? Infinity;
-  let next = notices.findIndex((notice) => notice.at >= shownFrom);
-  if (next < 0) return lines;
-  const out: WebLine[] = [];
-  const add = (notice: { id: string; at: number; text: string }) =>
-    out.push({ id: notice.id, role: "assistant", kind: "notice", text: notice.text, at: notice.at, via: null });
-  for (const line of lines) {
-    while (next < notices.length && line.at !== null && notices[next].at < line.at) add(notices[next++]);
-    out.push(line);
-  }
-  for (const notice of notices.slice(next)) add(notice);
-  return out;
-}
-
 /** The letter in the letter turn's answer: its text after the last tool call, should the model have made one. */
 function letterText(answer: readonly { parts?: readonly { type: string; text?: string }[] }[]): string {
   const parts = answer.flatMap((message) => message.parts ?? []);
@@ -296,20 +166,6 @@ function letterText(answer: readonly { parts?: readonly { type: string; text?: s
     .map((part) => (part.type === "text" ? (part.text ?? "") : ""))
     .join("")
     .trim();
-}
-
-/** The user's own words for the web view, separate from attachments and material read from a share. */
-function withoutFiles(message: { parts: readonly { type: string; text?: string }[] }): string {
-  return textOf({ parts: message.parts.filter((part) =>
-    !pictureKey(part) && !isShareContext(part) && !(part.type === "text" && part.text?.startsWith(ATTACH_MARK))
-  ) }).trim();
-}
-
-function textOf(message: { parts?: readonly { type: string; text?: string }[] } | undefined): string {
-  return (message?.parts ?? [])
-    .filter((part) => part.type === "text")
-    .map((part) => part.text ?? "")
-    .join("");
 }
 
 export class Resident extends Think<Env> {
@@ -341,18 +197,9 @@ export class Resident extends Think<Env> {
   // When each reply started, for the web page (stored rows carry no time of their own).
   override messageMetadata: MessageMetadataCallback = ({ part }) => (part.type === "start" ? { at: Date.now() } : undefined);
 
-  // Live activity is a web-only projection; the SDK remains the owner of the transcript.
-  #drafts = new Map<string, WebDraft>();
-  #draftActive: (() => boolean) | null = null;
-  #chatStop = new ChatStop();
-
   override onChunk({ chunk }: ChunkContext): void {
     const id = this.activeTurn?.requestId;
-    if (!id) return;
-    this.#drafts.get(id)?.chunk(chunk as { type: string; [key: string]: unknown });
-    const speech = this.#webTurns.get(id)?.speech;
-    if (chunk.type === "text-delta" && typeof chunk.text === "string") speech?.push(chunk.text);
-    if (chunk.type === "tool-call" && chunk.toolName === "send_voice") speech?.cancel();
+    if (id) this.webHistoryService().onChunk(id, chunk as { type: string; [key: string]: unknown });
   }
 
   // What web_search found in each turn, for learnFromSearch once the turn is answered.
@@ -423,14 +270,7 @@ export class Resident extends Think<Env> {
       // A turn that failed never reaches onChatResponse: keep only the latest few.
       for (const id of this.#searches.keys()) if (this.#searches.size > 5) this.#searches.delete(id);
     }
-    const draft = ctx.requestId ? this.#drafts.get(ctx.requestId) : undefined;
-    draft?.chunk({
-      type: ctx.success ? "tool-result" : "tool-error",
-      toolCallId: ctx.toolCallId,
-      toolName: ctx.toolName,
-      input: ctx.input,
-      ...(ctx.success ? { output: ctx.output } : { error: String(ctx.error) })
-    });
+    this.webHistoryService().afterToolCall(ctx);
   }
 
   // Other MCP servers' tools come in through getTools (mcp-servers.ts), their descriptions cut short.
@@ -471,17 +311,7 @@ export class Resident extends Think<Env> {
     } catch (error) {
       console.error("startup: letter delivery scheduling failed; durable deliveries retained for retry", kind(error));
     }
-    try {
-      for (const alarm of this.alarms().all()) {
-        try {
-          await this.armAlarm(alarm, alarm.next);
-        } catch (error) {
-          console.error("startup: alarm scheduling failed; durable alarm retained for retry", { id: alarm.id, ...kind(error) });
-        }
-      }
-    } catch (error) {
-      console.error("startup: alarm restoration failed; durable alarms retained for retry", kind(error));
-    }
+    await this.alarmsService().recoverOnStart(kind);
     try {
       await this.recoverProactiveCalls();
     } catch (error) {
@@ -529,7 +359,7 @@ export class Resident extends Think<Env> {
       telegramToken: () => this.telegramToken(),
       telegramTokenChanged: (before) => this.channelsService().telegramTokenChanged(before),
       reconcileSchedules: () => this.internal_reconcileScheduledTasks(),
-      rearmAlarms: () => this.rearmAlarms(),
+      rearmAlarms: () => this.alarmsService().rearmAlarms(),
       canOfferProactiveCall: () => this.canOfferProactiveCall(),
       cancelProactiveCalls: () => this.proactiveCallService().cancelRingingCalls("config_off"),
       resetWecom: () => this.channelsService().resetWecom(),
@@ -570,7 +400,7 @@ export class Resident extends Think<Env> {
       auxiliary: auxiliary || this.isVoiceDesignTurn(),
       report,
       thinking,
-      redo: () => this.#redo,
+      redo: () => this.webChatService().redoId(),
       session: () => this.ctx.id.toString()
     });
   }
@@ -713,8 +543,8 @@ export class Resident extends Think<Env> {
       heartbeatOn: () => this.heartbeatOn(),
       heartbeatTimes: () => this.heartbeatTimes(),
       quietHoursLine: () => this.quietHoursLine(),
-      alarmsOn: () => this.alarmsOn(),
-      alarmCount: () => this.alarms().all().length,
+      alarmsOn: () => this.alarmsService().alarmsOn(),
+      alarmCount: () => this.alarmsService().count(),
       callsOn: () => this.proactiveCallService().isOn(),
       stickersOn: () => this.stickerService().isOn(),
       stickerSummary: () => this.stickerService().summary(),
@@ -785,7 +615,7 @@ export class Resident extends Think<Env> {
       this.voiceService().tools(),
       this.proactiveCallService().tools(),
       this.tasksService().tools(this.fileHost()),
-      this.alarmTools(),
+      this.alarmsService().alarmTools(),
       this.configService().ownPersonaTools(),
       this.mcpService().manageTools(),
       this.mcpService().tools()
@@ -793,212 +623,29 @@ export class Resident extends Think<Env> {
     return tools;
   }
 
-  // ---- alarms it sets itself (alarms.ts) ----
+  #alarmsService?: AlarmsService;
 
-  #alarmStore: AlarmStore | null = null;
-
-  private alarms(): AlarmStore {
-    this.#alarmStore ??= new AlarmStore((strings, ...values) => this.sql(strings, ...(values as never[])));
-    return this.#alarmStore;
+  private alarmsService(): AlarmsService {
+    return this.#alarmsService ??= new AlarmsService({
+      sql: (strings, ...values) => this.sql(strings, ...(values as never[])),
+      env: this.env,
+      cfg: () => this.cfg,
+      timeZone: () => this.tz,
+      requestId: () => this.activeTurn?.requestId,
+      writingLetter: () => Boolean(this.#letterPromptId),
+      fromUser: (id) => this.#theirTurns.has(id),
+      canOfferProactiveCall: (now) => this.canOfferProactiveCall(now),
+      schedule: (when, callback, payload, options) => this.schedule(when, callback, payload, options),
+      cancelSchedule: (id) => this.cancelSchedule(id),
+      submitMessages: (messages, options) => this.submitMessages(messages, options),
+      inspectSubmission: (id) => this.inspectSubmission(id)
+    });
   }
 
-  // Off unless they turn it on: a ring after an hour of quiet pays for the whole conversation again.
-  private alarmsOn(): boolean {
-    return this.cfg.ALARMS?.trim().toLowerCase() === "on";
-  }
-
-  /** A minute, shorter in the local tests (ALARM_MINUTE_SECONDS). */
-  private minuteMs(): number {
-    const seconds = Number(this.env.ALARM_MINUTE_SECONDS);
-    return Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : 60_000;
-  }
-
-  /** set_alarm, list_alarms and cancel_alarm, when ALARMS is on. The descriptions never change, for the cache. */
-  private alarmTools(): ToolSet {
-    if (!this.alarmsOn()) return {};
-    return {
-      set_alarm: tool({
-        description: SET_ALARM_DESCRIPTION,
-        inputSchema: z.object({
-          note: z.string().describe("What it is for, written to yourself: you read it when it rings."),
-          in_minutes: z.number().optional().describe("Ring once, this many minutes from now."),
-          at: z.string().optional().describe('Ring once at their local time: "2026-10-24 21:30", or "21:30" for the next time the clock shows it.'),
-          repeat: z
-            .string()
-            .optional()
-            .describe('Ring again and again: "every day at 21:30", "every weekday at 08:00", "every week on sat,sun at 10:00" or "every 3 hours".')
-        }),
-        execute: async (input) => this.setAlarm(input)
-      }),
-      list_alarms: tool({
-        description: LIST_ALARMS_DESCRIPTION,
-        inputSchema: z.object({}),
-        execute: async () => ({ alarms: this.alarms().all().map((alarm) => this.alarmForModel(alarm)) })
-      }),
-      cancel_alarm: tool({
-        description: CANCEL_ALARM_DESCRIPTION,
-        inputSchema: z.object({ id: z.string().describe("The alarm's id, a_…") }),
-        execute: async ({ id }) => ((await this.removeAlarm(id.trim())) ? { cancelled: id.trim() } : { error: `No alarm ${id}. list_alarms shows them.` })
-      })
-    };
-  }
-
-  private alarmForModel(alarm: Alarm): Record<string, string> {
-    return { id: alarm.id, note: alarm.note, rings: stamp(new Date(alarm.next), this.tz), ...(alarm.repeat ? { repeat: alarm.repeat } : {}) };
-  }
-
-  private async setAlarm(input: AlarmInput): Promise<Record<string, unknown>> {
-    const id = this.activeTurn?.requestId;
-    if (!id || this.#letterPromptId) return { error: "Not set: no alarms from this turn." };
-    const now = Date.now();
-    const plan = planAlarm(input, now, this.tz, this.#theirTurns.has(id), this.minuteMs());
-    if ("error" in plan) return plan;
-    const added = this.alarms().add(input.note ?? "", plan.next, plan.repeat, now);
-    if ("error" in added) return added;
-    try {
-      await this.armAlarm(added, plan.next);
-    } catch (error) {
-      // Not left behind unarmed, taking a place and never ringing.
-      this.alarms().remove(added.id);
-      return { error: `Not set: ${error instanceof Error ? error.message : String(error)}` };
-    }
-    return { ...this.alarmForModel(this.alarms().get(added.id) ?? added), status: "Set. When it rings you get your note back." };
-  }
-
-  /** Point the alarm's one schedule at its next ring. */
-  private async armAlarm(alarm: Alarm, next: number): Promise<void> {
-    if (alarm.next !== next) this.alarms().next(alarm.id, next);
-    try {
-      const schedule = await this.schedule(new Date(next), "alarmRings", { id: alarm.id, at: next }, { idempotent: true });
-      if (alarm.scheduleId && alarm.scheduleId !== schedule.id) await this.cancelSchedule(alarm.scheduleId).catch(() => false);
-      this.alarms().armed(alarm.id, next, schedule.id);
-    } catch (error) {
-      if (alarm.next !== next) this.alarms().next(alarm.id, alarm.next);
-      throw error;
-    }
-  }
-
-  private async removeAlarm(id: string): Promise<boolean> {
-    const alarm = this.alarms().get(id);
-    if (!alarm) return false;
-    if (alarm.scheduleId) await this.cancelSchedule(alarm.scheduleId).catch(() => false);
-    return this.alarms().remove(id);
-  }
-
-  /** A new time zone moves the repeating alarms' wall-clock times with it. */
-  private async rearmAlarms(): Promise<void> {
-    const now = Date.now();
-    for (const alarm of this.alarms().all()) {
-      const rule = alarm.repeat ? parseRule(alarm.repeat) : null;
-      if (rule && !("error" in rule) && rule.kind === "days") await this.armAlarm(alarm, nextRing(rule, alarm.anchor, now, this.tz));
-    }
-  }
-
-  /**
-   * An alarm's time has come: if alarms are on and today's rings are not used up, one turn of the resident's with
-   * its note, like a check-in. Then a repeating one is set for its next time, a one-time one is gone. The ring is
-   * counted under a key of its own, so a schedule that runs again after a restart neither rings twice nor uses
-   * up a second one of today's rings.
-   */
-  async alarmRings(payload: { id: string; at?: number }): Promise<void> {
-    const store = this.alarms();
-    const alarm = store.get(payload.id);
-    const now = Date.now();
-    // Only the ring the alarm is set for now: a schedule left from before it was moved (and not cancelled) passes.
-    if (!alarm || (payload.at === undefined ? now < alarm.next - 30_000 : payload.at !== alarm.next)) return;
-    const rule = alarm.repeat ? parseRule(alarm.repeat) : null;
-    // The next ring is counted from this ring's time, not from now: schedules keep whole seconds and can run a
-    // moment early, which would land on this same ring again.
-    const advance = async () => {
-      if (rule && !("error" in rule)) await this.armAlarm(alarm, nextRing(rule, alarm.anchor, Math.max(now, alarm.next), this.tz));
-      else store.remove(alarm.id);
-    };
-    if (!this.alarmsOn()) {
-      await advance();
-      return;
-    }
-    const ringKey = `alarm_${alarm.id}_${alarm.next}`;
-    if (!store.ring(now, ringKey)) {
-      console.log("alarm: today's rings are used up, this one passes", { id: alarm.id });
-      await advance();
-      return;
-    }
-    const text = alarmNote(
-      alarm,
-      stamp(new Date(now), this.tz),
-      stamp(new Date(alarm.setAt), this.tz),
-      this.canOfferProactiveCall(now) ? proactiveCallPromptHint() : ""
-    );
-    const message = { id: ringKey, role: "user", parts: [{ type: "text", text }], metadata: { at: now } } as UIMessage;
-    try {
-      await this.submitMessages([message], { submissionId: ringKey, idempotencyKey: ringKey });
-    } catch (error) {
-      if (!(await this.inspectSubmission(ringKey))) {
-        store.releaseRing(ringKey);
-        throw error;
-      }
-    }
-    await advance();
-  }
-
-  /** The settings page's list of the alarms it set. */
-  webAlarms(): {
-    on: boolean;
-    limit: number;
-    alarms: { id: string; note: string; next: string; when: string; date: string; time: string; edit: "date" | "time" | null }[];
-  } {
-    const pad = (n: number) => String(n).padStart(2, "0");
-    return {
-      on: this.alarmsOn(),
-      limit: MAX_ALARMS,
-      alarms: this.alarms()
-        .all()
-        .map((alarm) => {
-          const local = localOf(alarm.next, this.tz);
-          const rule = alarm.repeat ? parseRule(alarm.repeat) : null;
-          return {
-            id: alarm.id,
-            note: alarm.note,
-            next: stamp(new Date(alarm.next), this.tz),
-            when: ruleInWords(alarm.repeat),
-            date: `${local.year}-${pad(local.month)}-${pad(local.day)}`,
-            time: `${pad(local.hour)}:${pad(local.minute)}`,
-            // What the page lets her change: a one-time alarm's day and time, a daily or weekly one's time of day.
-            edit: !rule ? "date" : !("error" in rule) && rule.kind === "days" ? "time" : null
-          };
-        })
-    };
-  }
-
-  /** The web page moves an alarm: a one-time one to another day and time, a repeating one to another time of day. */
-  async webEditAlarm(id: string, when: string): Promise<ReturnType<Resident["webAlarms"]> | { error: string }> {
-    const alarm = this.alarms().get(id);
-    if (!alarm) return { error: "这个闹钟已经没了" };
-    const now = Date.now();
-    const text = when.trim();
-    if (alarm.repeat) {
-      const time = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(text);
-      if (!time) return { error: "填一个钟点，比如 07:30" };
-      if (!/ at \d{1,2}:\d{2}$/.test(alarm.repeat)) return { error: "这个闹钟按小时重复，没有钟点可改" };
-      const repeat = alarm.repeat.replace(/ at \d{1,2}:\d{2}$/, ` at ${time[1].padStart(2, "0")}:${time[2]}`);
-      const rule = parseRule(repeat);
-      if ("error" in rule) return { error: "这个时间排不上" };
-      this.alarms().repeatAt(id, repeat, now);
-      await this.armAlarm({ ...alarm, repeat, anchor: now }, nextRing(rule, now, now, this.tz));
-    } else {
-      const at = parseAt(text, now, this.tz);
-      if (typeof at !== "number") return { error: "填一个时间，比如 2026-11-02 09:00" };
-      if (at < now + 60_000) return { error: "要在至少一分钟以后" };
-      if (at > now + 366 * 86400_000) return { error: "最多一年以后" };
-      await this.armAlarm(alarm, at);
-    }
-    return this.webAlarms();
-  }
-
-  async webRemoveAlarm(id: string): Promise<ReturnType<Resident["webAlarms"]>> {
-    await this.removeAlarm(id);
-    return this.webAlarms();
-  }
+  async alarmRings(payload: { id: string; at?: number }): Promise<void> { return this.alarmsService().alarmRings(payload); }
+  webAlarms() { return this.alarmsService().webAlarms(); }
+  async webEditAlarm(id: string, when: string) { return this.alarmsService().webEditAlarm(id, when); }
+  async webRemoveAlarm(id: string) { return this.alarmsService().webRemoveAlarm(id); }
 
   #machineService?: MachineService;
   #handsService?: HandsService;
@@ -1017,7 +664,7 @@ export class Resident extends Think<Env> {
       atomic: (operation) => this.ctx.storage.transactionSync(operation),
       tasks: () => this.tasksService().store(),
       media: () => this.media(),
-      replyActive: () => Boolean(this.activeTurn || this.#draftActive?.()),
+      replyActive: () => Boolean(this.activeTurn || this.webHistoryService().activeDraft()),
       scheduleNote: (id) => this.schedule(10, "machineNote", id),
       appendHistory: (message) => this.appendMessageToHistory(message),
       tellAboutTask: (task, note) => this.tasksService().tellAboutTask(task, note),
@@ -1062,7 +709,7 @@ export class Resident extends Think<Env> {
       textOf,
       media: () => this.media(),
       schedule: (seconds, callback, payload) => this.schedule(seconds, callback, payload),
-      removeThreadNotes: (root) => this.readingNotes().removeThread(root),
+      removeThreadNotes: (root) => this.webChatService().removeThreadNotes(root),
       webFetchOn: () => this.webFetchOn(),
       webReader: () => this.webReader(),
       pictureTools: () => this.pictureTools(false),
@@ -1072,7 +719,7 @@ export class Resident extends Think<Env> {
       submitMessages: (messages, options) => this.submitMessages(messages, options),
       noteOrigin: (origin) => this.noteOrigin(origin),
       origin: () => this.ctx.storage.get<string>("origin"),
-      chatHits: (query, before, page, skip) => this.chatHits(query, before, page, skip),
+      chatHits: (query, before, page, skip) => this.webHistoryService().chatHits(query, before, page, skip),
       chatAround: (id) => this.webChatAround(id),
       webSay: (text) => this.webSay({ text })
     });
@@ -1282,12 +929,9 @@ export class Resident extends Think<Env> {
         })
       );
     }
-    // A failed turn can finish before an assistant row exists, so no response hook is guaranteed.
-    this.#drafts.clear();
-    for (const web of this.#webTurns.values()) web.speech?.cancel();
-    this.#webTurns.clear();
+    const webHistory = this.webHistoryService();
+    webHistory.resetTurn();
     this.voiceService().startTurn();
-    this.#draftActive = null;
     const lastSaid = this.messages.findLast((message) => message.role === "user")?.metadata as WebSaidMeta | undefined;
     // A turn in a group chat shows on the group's page, not in this chat.
     if (ctx.requestId && !this.#letterPromptId && !lastSaid?.group) {
@@ -1298,21 +942,14 @@ export class Resident extends Think<Env> {
         : !voiceDesign && (proactive || proactiveCallTurn)
           ? "checkin"
           : "web";
-      const draft = new WebDraft(`live_${ctx.requestId}`, Date.now(), via);
       const previous = ctx.trigger === "recovery-continue" ? this.messages.at(-1) : undefined;
       // Think appends recovery-continue to its saved assistant leaf. A retry generates a new reply.
       const prefix = previous?.role === "assistant" ? textOf(previous) : "";
-      if (prefix) draft.chunk({ type: "text-delta", text: prefix });
-      this.#drafts.set(ctx.requestId, draft);
-      if (via === "web") {
-        const speech = voiceDesign ? undefined : this.voiceService().webSpeech(Boolean(lastSaid?.voice), Boolean(lastSaid?.call));
-        if (prefix) speech?.push(prefix);
-        this.#webTurns.set(ctx.requestId, { speech });
-      }
       // activeTurn is async-context-local; a separate history RPC must check it inside the captured turn.
       const withinTurn = AsyncLocalStorage.snapshot();
-      this.#draftActive = () => withinTurn(() => this.activeTurn?.requestId === ctx.requestId);
-      this.#chatStop.start(ctx.requestId, this.#draftActive);
+      const active = () => withinTurn(() => this.activeTurn?.requestId === ctx.requestId);
+      webHistory.startDraft(ctx.requestId, via, prefix, () => voiceDesign ? undefined : this.voiceService().webSpeech(Boolean(lastSaid?.voice), Boolean(lastSaid?.call)), active);
+      this.webChatService().startTurn(ctx.requestId, active);
       this.webChanged();
     }
     const thread = ctx.messenger?.thread;
@@ -2072,10 +1709,10 @@ export class Resident extends Think<Env> {
   }
 
   override async onChatResponse(result: ChatResponseResult): Promise<void> {
-    if (result.requestId && this.#drafts.delete(result.requestId)) this.webChanged();
-    if (!this.#drafts.size) this.#draftActive = null;
+    const webHistory = this.webHistoryService();
+    webHistory.clearDraft(result.requestId);
     const searches = (result.requestId && this.#searches.get(result.requestId)) || [];
-    const web = result.requestId ? this.#webTurns.get(result.requestId) : undefined;
+    const web = result.requestId ? webHistory.webTurn(result.requestId) : undefined;
     const speech = web?.speech;
     if (speech) {
       if (result.status === "completed") {
@@ -2086,7 +1723,7 @@ export class Resident extends Think<Env> {
     try {
       const door = result.requestId ? this.#turnThread.get(result.requestId) : undefined;
       if (result.requestId) {
-        this.#webTurns.delete(result.requestId);
+        webHistory.clearWebTurn(result.requestId);
         this.#searches.delete(result.requestId);
         this.#theirTurns.delete(result.requestId);
         this.#readOutside.delete(result.requestId);
@@ -2102,7 +1739,7 @@ export class Resident extends Think<Env> {
         await this.finishLetter(letter, result.status, result.message.id);
         return;
       }
-      if (await this.#chatStop.finish(result, (id) => this.session.deleteMessages([id]))) {
+      if (await this.webChatService().finishTurn(result)) {
         if (result.requestId) this.stickerService().discardRequest(result.requestId);
         this.voiceService().clearTurnVoice();
         this.voiceService().dropWebVoice(result.message.id);
@@ -2127,7 +1764,7 @@ export class Resident extends Think<Env> {
         return;
       }
       await this.swapPictures(result.message);
-    await this.noteOpenedPictures(result.message);
+      await this.noteOpenedPictures(result.message);
       // A sticker it sent with a mark is not part of what it said (sticker-marks.ts).
       const marked = stickerMarks(textOf(result.message).trim());
       const reply = marked.text;
@@ -2271,370 +1908,71 @@ export class Resident extends Think<Env> {
 
   async command(name: string): Promise<string> { return this.channelsService().command(name); }
 
-  /** Read the stored branch once, keeping the light web projection in memory instead of the SDK's raw messages. */
-  private async readWebHistory(): Promise<StoredWebHistory> {
-    const lines: WebLine[] = [];
-    const taskIds = new Map<string, string[]>();
-    let via: WebLine["via"] = null;
-    // The task the latest note was about: its card goes with the reply to it.
-    let about: string | null = null;
-    for (const message of (await this.session.getRecentHistory(this.hydrationByteBudget)).messages) {
-      const text = textOf(message).trim();
-      const meta = message.metadata as { at?: number; messenger?: { messengerId?: string; message?: { createdAt?: string } } } | undefined;
-      const sentAt = meta?.messenger?.message?.createdAt;
-      const at = meta?.at ?? (sentAt ? new Date(sentAt).getTime() : null);
-      if (message.id.startsWith("compaction_")) {
-        lines.push({ id: message.id, role: "assistant", kind: "letter", text, at: null, via: null });
-        continue;
-      }
-      if (message.role === "user") {
-        about = taskOfNote(text);
-        if (about) {
-          via = "task";
-          continue;
-        }
-        if (isCheckin(text) || isProactiveCallNote(text)) {
-          via = "checkin";
-          continue;
-        }
-        const own = message.metadata as WebSaidMeta | undefined;
-        via = own?.group ? "group" : meta?.messenger ? (meta.messenger.messengerId === "wecom" ? "wecom" : "telegram") : "web";
-        // What a group chat handed it, and its answer, are on the group's page, not in this chat.
-        if (via === "group") continue;
-        const pictures = message.parts.filter(isPicturePart).length;
-        // Pictures that aged out of the conversation before media were kept: only their mark is left.
-        const gone = text.match(EVICTED_PICTURE)?.length ?? 0;
-        let voice: WebLine["voice"];
-        let said = withoutFiles(message).replace(EVICTED_PICTURE, "").replace(REFUSED_PICTURE, "\n[图片被退回]").trim().replace(STAMP_PREFIX, "");
-        if (own?.quote) said = said.replace(QUOTE_MARK, "");
-        if (own?.sticker) said = said.replace(STICKER_MARK, "");
-        said = said
-          .replace(VOICE_MARK, (_, length?: string, missed?: string) => {
-            voice ??= {
-              key: own?.voice?.key ?? null,
-              seconds: length ? secondsOf(length) : (own?.voice?.seconds ?? null),
-              ...(missed ? { missed: true } : {})
-            };
-            return "";
-          })
-          .trim();
-        const sticker = own?.sticker ? this.stickerService().byKey(own.sticker) : null;
-        lines.push({
-          id: message.id,
-          role: "user",
-          kind: "chat",
-          text: [said, ...Array(gone).fill("[图片]")].filter(Boolean).join("\n"),
-          at,
-          via,
-          ...(pictures ? { pictures } : {}),
-          ...(own?.files?.length ? { attached: own.files } : {}),
-          ...(voice ? { voice } : {}),
-          ...(own?.quote ? { quote: own.quote } : {}),
-          ...(own?.sticker ? { stickers: [{ url: `${residentPrefix(this.residentId)}/stickers/${own.sticker}`, video: sticker?.video ?? false }] } : {})
-        });
-        continue;
-      }
-      if (message.role !== "assistant") continue;
-      const activity = activityOf(message.parts);
-      const stickers = this.stickerService().sentStickers(message.parts as never);
-      const said = withoutStickerMarks(text);
-      if (!said && !activity.length && !stickers) {
-        about = null;
-        continue;
-      }
-      // A check-in or a thread's report it passed on says nothing; a group chat's answer was posted there.
-      if (((via === "checkin" || via === "task") && said === SKIP) || via === "group") continue;
-      if (via === "checkin" && placedProactiveCall(message.parts)) continue;
-      const ids = taskIdsOf(message.parts, about);
-      if (ids.length) taskIds.set(message.id, ids);
-      about = null;
-      lines.push({
-        id: message.id,
-        role: "assistant",
-        kind: "chat",
-        text: said,
-        at,
-        via,
-        ...(activity.length ? { activity } : {}),
-        ...(stickers ? { stickers } : {})
-      });
-    }
-    return { lines, taskIds };
-  }
+  #webHistoryService?: WebHistoryService;
+  #webChatService?: WebChatService;
 
-  /** Refresh cards and attachments when their stores change, without walking the message branch again. */
-  private async projectWebHistory(): Promise<StoredWebView> {
-    const read = this.#webHistoryRead ??= this.readWebHistory();
-    const { lines, taskIds } = await read.catch((error) => {
-      if (this.#webHistoryRead === read) this.#webHistoryRead = null;
-      throw error;
+  private webHistoryService(): WebHistoryService {
+    return this.#webHistoryService ??= new WebHistoryService({
+      sql: (strings, ...values) => this.sql(strings, ...(values as never[])),
+      execSql: (query, values) => this.ctx.storage.sql.exec(query, ...values),
+      residentId: () => this.residentId,
+      session: () => this.session,
+      hydrationByteBudget: () => this.hydrationByteBudget,
+      stickers: () => this.stickerService(),
+      media: () => this.media(),
+      madeFiles: () => this.madeFiles(),
+      tasks: () => this.tasksService(),
+      voice: () => this.voiceService(),
+      calls: () => this.proactiveCallService(),
+      machine: () => this.machineService(),
+      voiceDesign: () => this.voiceDesignService(),
+      chatTurn: () => this.webChatService().currentTurn()
     });
-    const replies = lines.filter((line) => line.role === "assistant" && line.kind === "chat").map((line) => line.id);
-    const media = this.media();
-    const spoken = media.spokenOf(replies);
-    const kept = media.keptAmong(lines.filter((line) => line.voice?.key).map((line) => line.id).concat([...spoken.keys()]));
-    const files = this.madeFiles().ofReplies(replies);
-    const cards = new Map(this.tasksService().cards([...new Set([...taskIds.values()].flat())])?.map((card) => [card.id, card]));
-    const decorated = lines.map((line) => {
-      const voice = spoken.get(line.id);
-      const finishing = voice ? undefined : this.voiceService().getFinishingVoice(line.id);
-      const liveVoice = finishing?.live();
-      const voicePending = Boolean(finishing);
-      const made = files.get(line.id);
-      const tasks = taskIds.get(line.id)?.map((id) => cards.get(id)).filter((card) => card !== undefined);
-      const isKept = kept.has(line.id);
-      if (!voice && !liveVoice && !voicePending && !made && !tasks?.length && !isKept) return line;
-      return {
-        ...line,
-        ...(voice ? { voice } : {}),
-        ...(liveVoice ? { liveVoice } : {}),
-        ...(voicePending ? { voicePending } : {}),
-        ...(made ? { files: made } : {}),
-        ...(tasks?.length ? { tasks } : {}),
-        ...(isKept ? { kept: true as const } : {})
-      };
+  }
+
+  private webChatService(): WebChatService {
+    return this.#webChatService ??= new WebChatService({
+      env: this.env,
+      sql: (strings, ...values) => this.sql(strings, ...(values as never[])),
+      visibleSql: () => this.sqlShownOnWeb(),
+      cfg: () => this.cfg,
+      timeZone: () => this.tz,
+      delayMs: () => num(this.env.DEBOUNCE_SECONDS, 3) * 1000,
+      session: () => this.session,
+      messages: () => this.messages,
+      saveMessages: (messages) => this.saveMessages(messages),
+      prepareIncoming: (message, signal) => this.prepareIncoming(message, signal),
+      stickers: () => this.stickerService(),
+      voice: () => this.voiceService(),
+      media: () => this.media(),
+      fileCompressor: () => this.compressor("file"),
+      activeDraft: () => this.webHistoryService().activeDraft(),
+      letterPending: () => Boolean(this.letterJob()),
+      threadFile: (id, path) => this.webThreadFile(id, path),
+      annotationModel: () => this.resolveModel(this.chatModel(this.savedModel() || this.defaultModel, { auxiliary: true, thinking: false })),
+      recordUsage: (step, label) => this.recordUsage(step, label),
+      cancelSpeech: (id) => this.webHistoryService().cancelSpeech(id),
+      cancelChat: (id, reason) => this.cancelChat(id, reason),
+      webChanged: () => this.webChanged()
     });
-    return { lines: decorated, notices: this.notices() };
   }
 
-  /** The page's stored conversation plus a transient draft. Never edit the shared stored lines. */
-  private async webHistory(): Promise<WebLine[]> {
-    const projection = this.#webProjection ??= this.projectWebHistory();
-    const { lines: stored, notices } = await projection.catch((error) => {
-      if (this.#webProjection === projection) this.#webProjection = null;
-      throw error;
-    });
-    const lines = this.#drafts.size ? [...stored] : stored;
-    // Only include a running draft when the SDK has not already exposed its assistant row.
-    for (const [requestId, draft] of this.#drafts) {
-      if (this.proactiveCallService().hasTurnCall(requestId)) continue;
-      if (!this.#draftActive?.()) {
-        this.#drafts.delete(requestId);
-        this.#webTurns.get(requestId)?.speech?.cancel();
-        this.webChanged();
-        continue;
-      }
-      if (draft.via === "checkin") continue;
-      const finalUser = lines.findLastIndex((line) => line.role === "user");
-      const partialIndex = lines.findIndex((line, i) => i > finalUser && line.role === "assistant" && line.kind === "chat");
-      const voice = this.#webTurns.get(requestId)?.speech?.live();
-      const activity = activityOf(draft.parts);
-      const text = withoutStickerMarks(textOf({ parts: draft.parts }), true);
-      const stickers = this.stickerService().sentStickers(draft.parts);
-      const tasks = this.tasksService().cards(taskIdsOf(draft.parts, null));
-      if (partialIndex >= 0) {
-        const partial = { ...lines[partialIndex], pending: true };
-        if (activity.length) partial.activity = activity;
-        if (voice) partial.liveVoice = voice;
-        if (text) partial.text = text;
-        if (stickers) partial.stickers = stickers;
-        if (tasks) partial.tasks = tasks;
-        lines[partialIndex] = partial;
-      } else if (text || activity.length || stickers) {
-        lines.push({ id: draft.id, role: "assistant", kind: "chat", text, at: draft.at, via: draft.via, activity, pending: true, ...(voice ? { liveVoice: voice } : {}), ...(stickers ? { stickers } : {}), ...(tasks ? { tasks } : {}) });
-      }
-    }
-    this.proactiveCallService().touchWebSeen();
-    return withNotices(lines, notices);
-  }
+  private webChanged(): void { this.webHistoryService().webChanged(); }
+  private webHistoryChanged(): void { this.webHistoryService().webHistoryChanged(); }
+  private sqlShownOnWeb(changed?: () => void): Sql { return this.webHistoryService().sqlShownOnWeb(changed); }
+  private addNotice(text: string): void { this.webHistoryService().addNotice(text); }
+  private madeFiles(): MadeFiles { return this.webChatService().madeFiles(); }
 
-  /**
-   * The search on the web page: messages of hers and its on the current branch whose words contain the query,
-   * newest first, the ones a handoff letter folded away included. A page at a time; `next` continues it.
-   */
-  async webChatSearch(raw: string, before?: number): Promise<{ results: ChatHit[]; next: number | null } | { error: string }> {
-    const asked = searchQuery(raw);
-    if ("error" in asked) return asked;
-    return this.chatHits(asked.query, before, SEARCH_PAGE);
-  }
-
-  /**
-   * Up to `page` hits for `query`, newest first, before the message at `before` (seq) if given; `next` continues.
-   * `skip`: a message left out (the one a turn that searches with find answers, which has the words in it).
-   */
-  private async chatHits(query: string, before: number | undefined, page: number, skip = ""): Promise<{ results: ChatHit[]; next: number | null }> {
-    const sessionId = this.session.sessionId;
-    // Long messages keep the rest of their JSON in continuation rows: those are read whole and checked here.
-    const rows = this.sql<{ id: string; seq: number; content: string; chunks: number; created_at: number }>`
-      WITH RECURSIVE path(id, depth) AS (
-        SELECT id, 0 FROM cf_agents_session_messages WHERE session_id = ${sessionId}
-          AND seq = (SELECT MAX(seq) FROM cf_agents_session_messages WHERE session_id = ${sessionId})
-        UNION ALL
-        SELECT m.parent_id, p.depth + 1 FROM path p JOIN cf_agents_session_messages m ON m.session_id = ${sessionId} AND m.id = p.id
-        WHERE m.parent_id IS NOT NULL AND p.depth < ${PATH_MAX}
-      )
-      SELECT m.id, m.seq, m.content, m.content_chunks AS chunks, m.created_at FROM path p
-      JOIN cf_agents_session_messages m ON m.session_id = ${sessionId} AND m.id = p.id
-      WHERE m.seq < ${before ?? Number.MAX_SAFE_INTEGER} AND (m.content_chunks > 0 OR m.content LIKE ${storedLike(query)} ESCAPE '\\')
-      ORDER BY m.seq DESC LIMIT ${SEARCH_ROWS}`;
-    const results: ChatHit[] = [];
-    for (const row of rows) {
-      if (row.id === skip) continue;
-      const message = await this.storedMessage(row);
-      const line = message && this.plainLine(message, row.created_at);
-      const hit = line && hitIn(line, line.search, query);
-      if (!hit) continue;
-      results.push(hit);
-      if (results.length === page) return { results, next: row.seq };
-    }
-    return { results, next: rows.length === SEARCH_ROWS ? rows[rows.length - 1].seq : null };
-  }
-
-  /** A hit opened on the web page: the messages around it on the current branch, it marked. */
-  async webChatAround(id: string): Promise<{ lines: ChatLine[] } | { error: string }> {
-    const sessionId = this.session.sessionId;
-    const path = this.sql<{ id: string; depth: number }>`
-      WITH RECURSIVE path(id, depth) AS (
-        SELECT id, 0 FROM cf_agents_session_messages WHERE session_id = ${sessionId}
-          AND seq = (SELECT MAX(seq) FROM cf_agents_session_messages WHERE session_id = ${sessionId})
-        UNION ALL
-        SELECT m.parent_id, p.depth + 1 FROM path p JOIN cf_agents_session_messages m ON m.session_id = ${sessionId} AND m.id = p.id
-        WHERE m.parent_id IS NOT NULL AND p.depth < ${PATH_MAX}
-      )
-      SELECT id, depth FROM path ORDER BY depth DESC`;
-    const at = path.findIndex((row) => row.id === id);
-    if (at < 0) return { error: "这条已经不在现在的聊天里了" };
-    // Notes and empty turns are left out, so a few more are read than are shown.
-    const ids = path.slice(Math.max(0, at - 3 * AROUND), at + 3 * AROUND + 1).map((row) => row.id);
-    const rows = this.sql<{ id: string; seq: number; content: string; chunks: number; created_at: number }>`
-      SELECT id, seq, content, content_chunks AS chunks, created_at FROM cf_agents_session_messages
-      WHERE session_id = ${sessionId} AND id IN (SELECT value FROM json_each(${JSON.stringify(ids)})) ORDER BY seq`;
-    const lines: ChatLine[] = [];
-    for (const row of rows) {
-      const message = await this.storedMessage(row);
-      const line = message && this.plainLine(message, row.created_at);
-      if (line) lines.push({ id: line.id, role: line.role, text: line.text, at: line.at, ...(row.id === id ? { hit: true as const } : {}) });
-    }
-    const hit = lines.findIndex((line) => line.hit);
-    if (hit < 0) return { error: "这条没有能显示的字" };
-    return { lines: lines.slice(Math.max(0, hit - AROUND), hit + AROUND + 1).map((line) => ({ ...line, text: line.text.slice(0, 1500) })) };
-  }
-
-  /** A stored message row as the message it holds; one with continuation rows is read through the session. */
-  private async storedMessage(row: { id: string; content: string; chunks: number }): Promise<UIMessage | null> {
-    if (row.chunks > 0) return ((await this.session.getMessage(row.id).catch(() => null)) as UIMessage | null) ?? null;
-    try {
-      return JSON.parse(row.content) as UIMessage;
-    } catch {
-      return null;
-    }
-  }
-
-  /**
-   * A message as the search shows it: her words or its, without the marks only the model reads (the time stamp,
-   * a quote, a sticker, a voice message), and the text the words are looked for in (chat-search.ts); null for the
-   * system's notes, a check-in it passed on and the letters.
-   */
-  private plainLine(message: UIMessage, createdAt: number): (ChatLine & { search: string }) | null {
-    if (message.id.startsWith("compaction_") || (message.role !== "user" && message.role !== "assistant")) return null;
-    const parts = message.parts.flatMap((part) => (part.type === "text" ? [part.text ?? ""] : []));
-    const text = parts.join("").trim();
-    const meta = message.metadata as { at?: number; messenger?: { message?: { createdAt?: string } } } | undefined;
-    const sentAt = meta?.messenger?.message?.createdAt;
-    const at = meta?.at ?? (sentAt ? new Date(sentAt).getTime() : createdAt);
-    if (message.role === "assistant") {
-      const said = withoutStickerMarks(text);
-      return said && said !== SKIP
-        ? { id: message.id, role: "assistant", text: said, at, search: searchable(parts, [SENT_STICKER, PIC_SUMMARY, UNCLOSED_PIC_SUMMARY]) }
-        : null;
-    }
-    if (isNote(text) || isCheckin(text) || taskOfNote(text)) return null;
-    const userParts = message.parts.flatMap((part) =>
-      part.type === "text" && !pictureKey(part) && !isShareContext(part) && !part.text?.startsWith(ATTACH_MARK) ? [part.text ?? ""] : []
-    );
-    const said = userParts
-      .join("")
-      .replace(EVICTED_PICTURE, "[图片]")
-      .replace(REFUSED_PICTURE, "[图片被退回]")
-      .trim()
-      .replace(STAMP_PREFIX, "")
-      .replace(GROUP_HEAD, "")
-      .replace(QUOTE_MARK, "")
-      .replace(STICKER_MARK, "[表情包]")
-      .replace(VOICE_MARK, "")
-      .trim();
-    if (!said) return null;
-    const search = searchable(userParts, [EVICTED_PICTURE, REFUSED_PICTURE, STAMP_PREFIX, GROUP_HEAD, QUOTE_MARK, STICKER_MARK, VOICE_MARK]);
-    return { id: message.id, role: "user", text: said, at, search };
-  }
-
-  /**
-   * A message from the web page: one turn in the same conversation, answered there (not on Telegram). Besides
-   * words it can carry pictures, a voice message recorded there (heard like one on Telegram, voice.ts), a sticker
-   * from a pack that is on, and the message it replies to. What could not be taken comes back as an error, and
-   * nothing is sent.
-   */
-  async webSay(input: WebSay): Promise<{ status: string } | { error: string }> {
-    let said = String(input.text ?? "").trim().slice(0, 4000);
-    const metadata: WebSaidMeta = { at: Date.now() };
-    const pictures: UIMessage["parts"] = [];
-    for (const picture of (input.pictures ?? []).slice(0, WEB_PICTURES_MAX)) {
-      const part = await this.webPicturePart(picture);
-      if ("error" in part) return part;
-      pictures.push(part);
-    }
-    if ((input.files?.length ?? 0) > ATTACH_MAX_FILES) return { error: `一次最多 ${ATTACH_MAX_FILES} 个文件` };
-    // Each file is kept; the small model reads it once; the conversation holds one line with the summary (file-summary.ts).
-    const loaded = (input.files ?? []).map((file) => loadFile(file ?? {}));
-    const bad = loaded.find((file) => "error" in file);
-    if (bad && "error" in bad) return bad;
-    // Check the sticker and keep the voice before the slow file reading, so a refusal costs nothing and nothing is left behind.
-    const sticker = input.sticker ? this.stickerService().byKey(String(input.sticker)) : null;
-    if (input.sticker && !sticker) return { error: "这张表情包不在开着的包里了" };
-    const stored: string[] = [];
-    if (input.voice) {
-      const heardIt = await this.voiceService().hearWebVoice(input.voice, Boolean(input.call));
-      if ("error" in heardIt) return heardIt;
-      stored.push(heardIt.key);
-      said = said ? `${said}\n${heardIt.line}` : heardIt.line;
-      metadata.voice = { key: heardIt.key, seconds: heardIt.seconds };
-      if (input.call) metadata.call = true;
-    }
-    const aux = loaded.length ? this.compressor("file") : null;
-    const files = loaded as Exclude<(typeof loaded)[number], { error: string }>[];
-    const texts = await Promise.all(files.map((file) => toText(this.env.AI, file)));
-    const summaries = await Promise.all(files.map((file, n) => summarize(aux, file, texts[n])));
-    for (const [n, file] of files.entries()) {
-      const kept = this.media().put("file", file.type, file.bytes);
-      if ("error" in kept) {
-        for (const key of stored) this.media().remove(key);
-        return kept;
-      }
-      stored.push(kept.key);
-      if (texts[n]) this.media().putText(kept.key, texts[n]!);
-      pictures.push(chatLine(file, kept.key, summaries[n]));
-      (metadata.files ??= []).push({ name: file.name, size: file.bytes.length });
-    }
-    if (sticker) {
-      said = `${said}${said ? "\n" : ""}${stickerInputMark(sticker)}`;
-      metadata.sticker = String(input.sticker);
-    }
-    if (!said && !pictures.length) return { status: "empty" };
-    let lead = "";
-    if (input.quote) {
-      const quoted = await this.session.getMessage(String(input.quote)).catch(() => null);
-      if (quoted && (quoted.role === "user" || quoted.role === "assistant")) {
-        const raw = quoted.role === "user" ? withoutFiles(quoted) : withoutStickerMarks(textOf(quoted));
-        const words = raw.trim().replace(STAMP_PREFIX, "").replace(QUOTE_MARK, "").replace(VOICE_MARK, "").replace(/\s+/g, " ").trim();
-        const excerpt = words.length > QUOTE_MAX ? `${words.slice(0, QUOTE_MAX)}…` : words;
-        if (excerpt) {
-          metadata.quote = { who: quoted.role, text: excerpt };
-          lead = `[replying to ${quoted.role === "assistant" ? "your" : "their own"} message: "${excerpt.replace(/[\]"]/g, (c) => (c === "]" ? "］" : "”"))}"]\n`;
-        }
-      }
-    }
-    // Answered together with what else she sends within DEBOUNCE_SECONDS, as on Telegram (web-burst.ts). On a call
-    // the page has already waited for her to stop talking, so the reply starts at once.
-    return this.#webBurst.add(
-      {
-        id: crypto.randomUUID(),
-        role: "user",
-        parts: [{ type: "text", text: `[${stamp(new Date(), this.tz)}] ${lead}${said}` }, ...pictures],
-        metadata
-      },
-      metadata.call ? 0 : undefined
-    );
-  }
+  async webLook(since: string | null) { return this.webHistoryService().webLook(since); }
+  async webChatSearch(raw: string, before?: number) { return this.webHistoryService().webChatSearch(raw, before); }
+  async webChatAround(id: string) { return this.webHistoryService().webChatAround(id); }
+  async webSay(input: WebSay) { return this.webChatService().webSay(input); }
+  async webTakeBack(id: string, again: boolean) { return this.webChatService().webTakeBack(id, again); }
+  async webPicture(id: string, n: number) { return this.webChatService().webPicture(id, n); }
+  webFile(key: string) { return this.webChatService().webFile(key); }
+  async webReadingNotes(input: unknown, revision: unknown) { return this.webChatService().webReadingNotes(input, revision); }
+  async webReadingNote(input: unknown, revision: unknown, selection: unknown) { return this.webChatService().webReadingNote(input, revision, selection); }
+  webStop(requestId?: string) { return this.webChatService().webStop(requestId); }
 
   private voiceDesignService(): VoiceDesignService {
     return this.#voiceDesignService ??= new VoiceDesignService({
@@ -2663,75 +2001,9 @@ export class Resident extends Think<Env> {
 
   private async recoverVoiceDesign(): Promise<void> { return this.voiceDesignService().recover(); }
 
-  #webBurst = new WebBurst(
-    async (take) => {
-      const saved = await this.saveMessages(async () => {
-        const signal = AbortSignal.timeout(75_000);
-        const prepared: UIMessage[] = [];
-        for (const message of take()) prepared.push(signal.aborted ? message : await this.prepareIncoming(message, signal));
-        return prepared;
-      });
-      return { status: saved.status };
-    },
-    () => num(this.env.DEBOUNCE_SECONDS, 3) * 1000
-  );
-
-  /** While a reply asked for again runs: the id its calls go to Aelios with, so it is recorded as a new exchange. */
-  #redo: string | null = null;
-
-  /**
-   * Its latest reply taken back from the web page (take-back.ts): deleted, and with `again` her message answered
-   * anew, like a message she sent from there. Not while it is still replying.
-   */
-  async webTakeBack(id: string, again: boolean): Promise<{ status: string } | { error: string }> {
-    if (this.#draftActive?.() || this.letterJob() || this.#webBurst.waiting) return { error: "它还在说，等它说完" };
-    const plan = takeBack(this.messages, id);
-    if ("error" in plan) return plan;
-    if (again && !plan.again) return { error: "这条不是回你的话，没法重新回" };
-    await this.session.deleteMessages(plan.ids);
-    for (const message of plan.ids) {
-      this.voiceService().dropWebVoice(message);
-      this.media().removeSpoken(message);
-    }
-    // Files it made go with it from the web page (a copy sent to a chat stays there).
-    for (const files of this.madeFiles().ofReplies(plan.ids).values()) for (const file of files) this.media().remove(file.key);
-    if (!again) return { status: "removed" };
-    this.#redo = crypto.randomUUID();
-    try {
-      return { status: (await this.saveMessages([])).status };
-    } finally {
-      this.#redo = null;
-    }
-  }
-
-  /** A picture sent from the web page, as the model reads it: shrunk like one from Telegram (pictures.ts). */
-  private async webPicturePart(picture: { data?: unknown }): Promise<UIMessage["parts"][number] | { error: string }> {
-    let bytes: Uint8Array;
-    try {
-      bytes = Uint8Array.from(atob(String(picture.data ?? "")), (c) => c.charCodeAt(0));
-    } catch {
-      return { error: "图片没传完整，再发一次" };
-    }
-    if (!bytes.length || bytes.length > WEB_PICTURE_MAX_BYTES) return { error: `图片太大了，最多 ${WEB_PICTURE_MAX_BYTES / 1024 / 1024} MB` };
-    const shrink = shrinkWith(this.env.IMAGES);
-    if (shrink) {
-      const smaller = await shrink(bytes).catch((error) => (console.error("pictures: could not shrink", { error: String(error) }), null));
-      if (smaller) bytes = smaller;
-    }
-    const type = sniff(bytes);
-    if (!type?.startsWith("image/") || type === "image/svg+xml") return { error: "这不是一张能看的图片（要 JPEG、PNG、WebP 或 GIF）" };
-    if (bytes.length > PICTURE_SEND_BYTES) return { error: "图片太大了，模型看不了，换一张小一点的" };
-    let binary = "";
-    for (let at = 0; at < bytes.length; at += 0x8000) binary += String.fromCharCode(...bytes.subarray(at, at + 0x8000));
-    return { type: "file", mediaType: type, url: `data:${type};base64,${btoa(binary)}` };
-  }
-
   // ---- the web door's own things: pictures, voices, the avatar and name, notices, commands ----
 
   #mediaStore: MediaStore | null = null;
-  #madeFileStore: MadeFiles | null = null;
-  /** Web turns now running, with their optional speech jobs. */
-  #webTurns = new Map<string, { speech?: ReplyVoice }>();
 
   private proactiveCallService(): ProactiveCallService {
     return this.#proactiveCallService ??= new ProactiveCallService({
@@ -2763,102 +2035,13 @@ export class Resident extends Think<Env> {
   private media(): MediaStore {
     this.#mediaStore ??= new MediaStore(
       this.sqlShownOnWeb(),
-      (key) => this.readingNotes().remove({ key }),
+      (key) => this.webChatService().removeReadingNotes({ key }),
       // A file removed while in R2 (a reply taken back): its copy there goes too, once R2 is bound.
       () => this.ctx.waitUntil(this.voiceService().clearKeptCopies().catch(() => {})),
       // The name a voice sent to R2 by the earlier draft went under.
       (key) => `${keptPrefix(this.residentId)}${key}`
     );
     return this.#mediaStore;
-  }
-
-  private madeFiles(): MadeFiles {
-    this.media();
-    this.#madeFileStore ??= new MadeFiles(this.sqlShownOnWeb());
-    return this.#madeFileStore;
-  }
-
-  /** A file a reply handed over, for the web page to open or download. */
-  webFile(key: string): Uint8Array | null {
-    return this.madeFiles().get(key) && this.media().kindOf(key) === "file" ? (this.media().get(key)?.bytes ?? null) : null;
-  }
-
-  #readingNotes: ReadingNotes | null = null;
-
-  private readingNotes(): ReadingNotes {
-    this.#readingNotes ??= new ReadingNotes((strings, ...values) => this.sql(strings, ...(values as never[])));
-    return this.#readingNotes;
-  }
-
-  private async readingFileAt(input: unknown, revision: unknown) {
-    const file = readingFile(input);
-    if (!file || typeof revision !== "string" || !/^[0-9a-f]{64}$/.test(revision)) {
-      return { status: 400, error: "缺少要批注的文件或版本" };
-    }
-    const made = "key" in file ? this.madeFiles().get(file.key) : null;
-    const bytes = "key" in file ? this.webFile(file.key) : await this.webThreadFile(file.id, file.path);
-    if (!bytes) {
-      this.readingNotes().remove(file);
-      return { status: 404, error: "找不到这个文件了" };
-    }
-    const name = "path" in file ? file.path : made?.name ?? "";
-    const doc = await readingDocument(JSON.stringify(file), name, bytes);
-    if (!doc) return { status: 400, error: "批注支持 1 MB 以内的 UTF-8 文本和 Markdown" };
-    if (doc.revision !== revision) return { status: 409, error: "文件已经更新，重新打开后再选一段" };
-    return { ...doc, file };
-  }
-
-  async webReadingNotes(input: unknown, revision: unknown) {
-    if (this.cfg.READING_NOTES?.trim().toLowerCase() === "off") return { notes: null };
-    const doc = await this.readingFileAt(input, revision);
-    return "error" in doc ? doc : { notes: this.readingNotes().list(doc) };
-  }
-
-  async webReadingNote(input: unknown, revision: unknown, selection: unknown) {
-    if (this.cfg.READING_NOTES?.trim().toLowerCase() === "off") return { status: 403, error: "文件批注已在设置里关闭" };
-    const doc = await this.readingFileAt(input, revision);
-    if ("error" in doc) return doc;
-    const passage = passageIn(doc, selection);
-    if (!passage) return { status: 400, error: "请在当前文件里选一段文字（最多 1200 字）" };
-    try {
-      const note = await this.readingNotes().add(doc, passage, async () => {
-        const name = this.savedModel() || this.defaultModel;
-        const result = await generateText({
-          model: this.resolveModel(this.chatModel(name, { auxiliary: true, thinking: false })),
-          ...annotationContext(doc, passage),
-          maxOutputTokens: 2048,
-          maxRetries: 0,
-          abortSignal: AbortSignal.timeout(30_000),
-          onStepEnd: (step) => this.recordUsage(step, { kind: "annotation", via: "" })
-        });
-        if (result.finishReason === "length") throw new Error("模型写到一半就到了输出上限，请再试一次");
-        if (result.finishReason === "content-filter") throw new Error("模型没能完成这条批注");
-        const available = "key" in doc.file
-          ? this.media().kindOf(doc.file.key) === "file"
-          : !("error" in await this.readingFileAt(doc.file, doc.revision));
-        if (!available) throw new Error("文件已删除或更新，请重新打开");
-        return result.text;
-      });
-      return { note };
-    } catch (error) {
-      const reason = hideUrls(error instanceof Error ? error.message : String(error)).slice(0, 200);
-      return { status: 502, error: `批注没写出来，${reason}` };
-    }
-  }
-
-  /** A picture of a message, by its place among the message's pictures. Null when there is none (any more). */
-  async webPicture(id: string, n: number): Promise<{ type: string; bytes: Uint8Array } | null> {
-    const message = await this.session.getMessage(id).catch(() => null);
-    const part = message?.parts.filter(isPicturePart)[n];
-    const key = part && pictureKey(part);
-    if (key) return keptPicture(this.media(), key);
-    const found = part?.type === "file" ? part.url?.match(/^data:([^;,]+);base64,(.*)$/s) : null;
-    if (!found || !found[1].startsWith("image/") || found[1] === "image/svg+xml") return null;
-    try {
-      return { type: found[1], bytes: Uint8Array.from(atob(found[2]), (c) => c.charCodeAt(0)) };
-    } catch {
-      return null;
-    }
   }
 
   private voiceService(): VoiceService {
@@ -2893,89 +2076,6 @@ export class Resident extends Think<Env> {
   webSetAvatar(bytes: Uint8Array) { return this.configService().webSetAvatar(bytes); }
   webRemoveAvatar() { return this.configService().webRemoveAvatar(); }
   avatarFile(key: string): MediaFile | null { return this.configService().avatarFile(key); }
-
-  /** The web page's own notices, oldest first: a few weeks of them. */
-  private notices(): { id: string; at: number; text: string }[] {
-    this.sql`CREATE TABLE IF NOT EXISTS res_web_notices (at INTEGER NOT NULL, text TEXT NOT NULL)`;
-    return this.sql<{ rowid: number; at: number; text: string }>`SELECT rowid, at, text FROM res_web_notices ORDER BY at`.map((row) => ({
-      id: `notice_${row.rowid}`,
-      at: row.at,
-      text: row.text
-    }));
-  }
-
-  private addNotice(text: string): void {
-    this.notices();
-    this.sql`INSERT INTO res_web_notices (at, text) VALUES (${Date.now()}, ${text})`;
-    this.sql`DELETE FROM res_web_notices WHERE at < ${Date.now() - 30 * 86400_000} OR rowid NOT IN (SELECT rowid FROM res_web_notices ORDER BY at DESC LIMIT 50)`;
-    this.webChanged();
-  }
-
-  // ---- The web poll's version and its two cached views ----
-  // Only a stored message or sticker change invalidates the branch projection. Other writes refresh its cards,
-  // attachments and notices. Draft text is always added live. A new instance gets a fresh version and cold caches.
-
-  #webBoot = crypto.randomUUID().slice(0, 8);
-  #webRev = 0;
-  #webHistoryRead: Promise<StoredWebHistory> | null = null;
-  #webProjection: Promise<StoredWebView> | null = null;
-
-  /** Something the web page shows has changed. */
-  private webChanged(): void {
-    this.#webRev += 1;
-    this.#webProjection = null;
-  }
-
-  private webHistoryChanged(): void {
-    this.#webHistoryRead = null;
-    this.webChanged();
-  }
-
-  /**
-   * The sql tag for a store the web page shows from (tasks, voices): a write that changes a row changes the version.
-   * One that changes none does not: every look reads the waiting list, whose reads first clear out old rows, and
-   * counting those would give every look a new version, so the page would never get `same` back (webLook).
-   */
-  private sqlShownOnWeb(changed = () => this.webChanged()): Sql {
-    return (strings, ...values) => {
-      if (!/^\s*(INSERT|UPDATE|DELETE|REPLACE)\b/i.test(strings[0])) return this.sql(strings, ...(values as never[])) as never;
-      const query = strings.reduce((text, part, i) => text + part + (i < values.length ? "?" : ""), "");
-      const cursor = this.ctx.storage.sql.exec(query, ...(values as SqlStorageValue[]));
-      const rows = cursor.toArray();
-      if (cursor.rowsWritten > 0) changed();
-      return rows as never;
-    };
-  }
-
-  /**
-   * Return `same` for an unchanged version without a live draft. A draft is overlaid on the cached conversation.
-   */
-  async webLook(since: string | null): Promise<({ data: WebLine[]; rev: string } | { same: true; rev: string }) & { turn: ChatTurn | null; permissions: ReturnType<typeof chatPermissions>; waiting: ReturnType<MachineService["webWaiting"]>; voiceDesign: WebVoiceDesign | null; incomingCall: IncomingCallView | null }> {
-    const now = Date.now();
-    const calls = this.proactiveCallService();
-    calls.noteWebSeen(now);
-    await calls.expireOverdueProactiveCalls(now);
-    const waiting = this.machineService().webWaiting();
-    const permissions = chatPermissions(waiting.items);
-    const voiceDesign = this.voiceDesignService().view();
-    const incomingCall = calls.incoming(now);
-    const rev = `${this.#webBoot}.${this.#webRev}`;
-    const turn = this.#chatStop.current();
-    if (since && since === rev && !this.#drafts.size) {
-      return { same: true, rev, turn, permissions, waiting, voiceDesign, incomingCall };
-    }
-    return { data: await this.webHistory(), rev, turn, permissions, waiting, voiceDesign, incomingCall };
-  }
-
-  /** Cancels only the current chat turn; queued messages and machine jobs are untouched. */
-  webStop(requestId?: string): StopResult {
-    const result = this.#chatStop.stop(requestId, (id) => {
-      this.#webTurns.get(id)?.speech?.cancel();
-      this.cancelChat(id, "Stopped by the user.");
-    });
-    this.webChanged();
-    return result;
-  }
 
   async webChoose(taskId: string, choice: string) { return this.tasksService().webChoose(taskId, choice); }
   webSettle(taskId: string) { return this.tasksService().webSettle(taskId); }
@@ -3128,7 +2228,7 @@ export class Resident extends Think<Env> {
       media: () => this.media(),
       residentIds: () => this.residentIds(),
       webIdentity: () => this.webIdentity(),
-      webPicturePart: (picture) => this.webPicturePart(picture),
+      webPicturePart: (picture) => this.webChatService().webPicturePart(picture),
       groupSticker: (key) => this.stickerService().groupSticker(key),
       sentStickers: (parts) => this.stickerService().sentStickers(parts as never),
       prepareIncoming: (message) => this.prepareIncoming(message),

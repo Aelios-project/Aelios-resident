@@ -22,21 +22,23 @@ const compiled = await build({
     contents: `
       import { aeliosConfig } from "./src/aelios.ts";
       import { AlarmStore } from "./src/alarms.ts";
+      import { AlarmsService } from "./src/resident/alarms-service.ts";
       import { LetterStateStore } from "./src/letter-state.ts";
       // The registered OAuth renderer is not invoked in these recovery tests.
       const callbackPage = () => { throw new Error("unexpected OAuth callback"); };
       export class RecoveryHarness {
         #letterState = null;
-        #alarmStore = null;
         constructor(public sql, public cfg, public ctx, public mcp, public schedule, public cancelSchedule) {}
-        // The menu-button repair onStart starts and does not wait for (src/resident.ts repairMenuButton): it talks
+        alarms() { return new AlarmStore(this.sql); }
+       alarmsService() { return new AlarmsService({ sql: this.sql, schedule: this.schedule, cancelSchedule: this.cancelSchedule }); }
+       // The menu-button repair onStart starts and does not wait for (src/resident.ts repairMenuButton): it talks
         // to Telegram, which these recovery tests have none of. A stub keeps what they do check unchanged.
         repairMenuButton() { return Promise.resolve(); }
         recoverVoiceDesign() { return Promise.resolve(); }
         // Ringing calls that were cut off by a restart (src/resident.ts recoverProactiveCalls) are tested in
         // proactive-call.mjs; here they are a boundary like the two above.
         recoverProactiveCalls() { return Promise.resolve(); }
-        ${["onStart", "letterJob", "saveLetterJob", "letterState", "armLetterDelivery", "alarms", "armAlarm"].map(method).join("\n")}
+        ${["onStart", "letterJob", "saveLetterJob", "letterState", "armLetterDelivery"].map(method).join("\n")}
       }
     `,
     loader: "ts", resolveDir: root, sourcefile: "startup-recovery-harness.ts",

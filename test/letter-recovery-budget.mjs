@@ -108,21 +108,19 @@ const compiled = await build({
     import { buildContext } from './src/request-context.ts';
     import { taskOfNote } from './src/cloud-tasks.ts';
     import { usageLabel } from './src/usage.ts';
-    import { ChatStop } from './src/chat-stop.ts';
+    import { STAMP_PREFIX, textOf } from './src/resident/web-history-service.ts';
     import { quietAfterTools } from './src/after-tools.ts';
     export { LETTER_PREFIX, installEffectiveHistory, readAuxiliaryAnswer, removeAuxiliaryTurn };
     const promptCache = () => ({ anthropic: { cacheControl: { type: 'ephemeral', ttl: '1h' } } });
-    class WebDraft { constructor(..._args) {} }
     export class ResidentHarness {
       #letterState = null;
       #letterPromptId = null;
       // Resident fields the copied methods read; the same defaults as src/resident.ts.
       #letterReason = 'handoff';
       #letterAttempted = false;
-      #theirTurns = new Set(); #readOutside = new Set(); #drafts = new Map();
-      #draftActive = null; #chatStop = new ChatStop();
+      #theirTurns = new Set(); #readOutside = new Set();
       #turnThread = new Map();
-      #usageLabels = new Map(); #webTurns = new Map();
+      #usageLabels = new Map();
       effectiveHistories = new WeakMap();
       cfg = {}; tz = 'UTC'; liveUser = null;
       constructor(public session, public sql, public hydrationByteBudget, storage) { this.ctx = { storage }; }
@@ -137,6 +135,8 @@ const compiled = await build({
       proactiveCallService() { return { startTurn() {} }; }
       voiceDesignService() { return { markDesignTurn() {}, async isRecoveredDesignTurn() { return false; } }; }
       voiceService() { return { startTurn() {} }; }
+      webHistoryService() { return { resetTurn() {}, startDraft() {} }; }
+      webChatService() { return { startTurn() {} }; }
       // Pictures swapped for their summaries are tested in pic-summaries.mjs; none are swapped in these turns.
       async markBeforeSwapped(messages) { return messages; }
       async schedule() { throw new Error('Unexpected recovery poll'); }

@@ -40,7 +40,8 @@ SQLite 表由下列模块拥有。`default` 对象保管住户目录、群聊和
 | `Resident` 的回合 | `res_turn_flags` |
 | `resident/config-service.ts` | `res_settings`、`res_persona`、`res_pages` |
 | `Resident` 的模型与会话缓存 | `res_claude_code`、`res_cache_history`、`res_cache_window` |
-| `Resident` 的交接信与网页提示 | `res_letter_job`、`res_letters`、`res_web_notices` |
+| `Resident` 的交接信 | `res_letter_job`、`res_letters` |
+| `resident/web-history-service.ts` | `res_web_notices` |
 | `resident/push-service.ts` | `res_push_targets` |
 | `resident/registry-service.ts` | `res_residents` |
 | `resident/mcp-service.ts` | `res_mcp_tools` |
@@ -106,3 +107,4 @@ SQLite 表由下列模块拥有。`default` 对象保管住户目录、群聊和
 | 2.3 | Telegram 和 WeCom 的连接、命令归渠道模块，设置和页面缓存归配置模块。统一设置建表与读写入口，主文件减到 4,006 行。 | 类型、架构、配置、渠道、回合和恢复 |
 | 2.4 | 任务编排、GitHub Actions 与机器审批各有入口。线程列表、会话和文件读取共用一个读视图。审批测试直接调用生产模块，主文件减到 3,170 行。 | 类型、架构、75 个离线测试套件 |
 | 2.5 | 子线程沿用 SDK 的持久类名查找父对象，删除最后一处源码环和检查例外。 | 类型、架构、6 个规则用例 |
+| 3.1 | 闹钟恢复、网页历史投影和网页发送各有模块。主文件减到 2,270 行。 | 类型、架构、75 个离线测试套件 |

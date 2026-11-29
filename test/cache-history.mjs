@@ -57,7 +57,7 @@ const { historyCutoff, historyAnchor, historyForWindow, ResidentWindowHarness, t
   import { withoutOpenedPictures } from "./src/picture-summary.ts";
   import { taskOfNote } from "./src/cloud-tasks.ts";
   import { usageLabel } from "./src/usage.ts";
-  import { ChatStop } from "./src/chat-stop.ts";
+  import { STAMP_PREFIX, textOf } from "./src/resident/web-history-service.ts";
   import { quietAfterTools } from "./src/after-tools.ts";
   export { historyCutoff, historyAnchor, historyForWindow, LETTER_PREFIX };
   ${residentSource.match(/^function promptCache\([^\n]*[\s\S]*?^\}/m)[0]}
@@ -72,12 +72,8 @@ const { historyCutoff, historyAnchor, historyForWindow, ResidentWindowHarness, t
     #letterReason = "handoff";
     #letterAttempted = false;
     #short = false;
-    #drafts = new Map();
-    #draftActive = null;
-    #chatStop = new ChatStop();
     #turnThread = new Map();
     #usageLabels = new Map();
-    #webTurns = new Map();
     #theirTurns = new Set();
     #readOutside = new Set();
     ctx = { storage: { put: async () => {} } };
@@ -89,6 +85,8 @@ const { historyCutoff, historyAnchor, historyForWindow, ResidentWindowHarness, t
     proactiveCallService() { return { startTurn() {} }; }
     voiceDesignService() { return { markDesignTurn() {}, async isRecoveredDesignTurn() { return false; } }; }
     voiceService() { return { startTurn() {} }; }
+   webHistoryService() { return { resetTurn() {}, startDraft() {} }; }
+   webChatService() { return { startTurn() {} }; }
     // Pictures swapped for their summaries are tested in pic-summaries.mjs; none are swapped in these turns.
     async markBeforeSwapped(messages) { return messages; }
     async offlineBoxModel() { return {}; }
