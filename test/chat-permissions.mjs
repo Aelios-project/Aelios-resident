@@ -1,7 +1,7 @@
+import { loadAppScripts, loadPageHtml } from './support/web-page.mjs';
 // Shared approval state, chat rendering, and the permission-report push trigger.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import vm from 'node:vm';
 import { build } from 'esbuild';
@@ -71,7 +71,7 @@ await test('answering in Waiting or closing on the desktop clears the shared cha
 
 function page() {
   const context = vm.createContext({ document: { documentElement: { dataset: {} } }, localStorage: { getItem() { return ''; }, setItem() {}, removeItem() {} }, window: {}, console, Date, setTimeout, clearTimeout });
-  for (const path of ['public/app.js', 'public/waiting.js', 'public/chat-permissions.js']) vm.runInContext(readFileSync(path, 'utf8'), context);
+  loadAppScripts(context, { extra: ['/waiting.js', '/chat-permissions.js'] });
   return vm.runInContext('resident()', context);
 }
 const item = { id: 't:perm:p_0123456789', kind: 'permission', perm: 'p_0123456789', detail: '<script>unsafe</script>' };
@@ -114,7 +114,7 @@ await test('chat Allow and Deny use the shared authenticated endpoint and refres
     assert.equal(p.chatPermissions.length, 0);
     assert.equal(p.waitList.items.length, 0);
   }
-  const html = readFileSync('public/index.html', 'utf8');
+  const html = loadPageHtml();
   assert.ok(html.includes('x-text="row.permission.detail"'), 'command is rendered as text');
   assert.ok(html.includes(':disabled="Boolean(choosing)"'), 'double decisions are disabled');
 });

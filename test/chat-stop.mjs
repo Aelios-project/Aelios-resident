@@ -1,6 +1,6 @@
+import { loadAppScripts, loadPageHtml } from './support/web-page.mjs';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { build } from 'esbuild';
 
@@ -69,8 +69,7 @@ test('stop request accepts an optional exact request id and rejects invalid bodi
 function page() {
   const context = vm.createContext({ console, Date, URL, Blob, TextEncoder, TextDecoder, atob, btoa, setTimeout, clearTimeout,
     document: { documentElement: { dataset: {} } }, window: {}, localStorage: { getItem() { return ''; }, setItem() {}, removeItem() {} } });
-  vm.runInContext(readFileSync('public/chat-stop.js', 'utf8'), context);
-  vm.runInContext(readFileSync('public/app.js', 'utf8'), context);
+  loadAppScripts(context, { extra: ['/chat-stop.js'] });
   const p = vm.runInContext('resident()', context);
   p.$refs = {};
   p.$nextTick = fn => fn();
@@ -122,7 +121,7 @@ test('an aborted send is not shown as a failed message or an endless typing stat
 });
 
 test('stop button is accessible and loaded independently from the large page module', () => {
-  const html = readFileSync('public/index.html', 'utf8');
+  const html = loadPageHtml();
   assert.ok(html.includes('<script src="/chat-stop.js"></script>'));
   assert.ok(html.includes('<link rel="stylesheet" href="/chat-stop.css">'));
   assert.match(html, /x-show="chatTurn"[^>]*@click="stopReply\(\)"/);

@@ -431,7 +431,7 @@ Aelios-resident 是为 Aelios 做的，一定要接 Aelios 才能用。不打算
 
 收藏的语音默认存在住户自己的存储里。想放进 R2：建一个桶，在 `wrangler.jsonc` 里绑成 `KEPT_VOICES`（`"r2_buckets": [{ "binding": "KEPT_VOICES", "bucket_name": "你的桶名" }]`），之后收藏的语音会搬进去，取消收藏再搬回来。以后去掉这个绑定的话，已经在 R2 里的语音要等绑回去才能听，有语音在 R2 里的住户也要等绑回去才能删（不然那些语音会留在桶里）。R2 里要删的副本（取消收藏的、撤回的回复的）先记下来，R2 确认删掉才划掉，删失败的下次再删；住户要等这些都删干净才删。
 
-代码在 `src/voice.ts`，通话在 `public/app.js`（`startCall`），住户主动来电状态机与网页来电条在 `src/proactive-call.ts` 和 `public/proactive-call.js`，语音收藏在 `src/kept-voices.ts`。
+代码在 `src/voice.ts`，通话在 `public/app/voice.js`（`startCall`），住户主动来电状态机与网页来电条在 `src/proactive-call.ts` 和 `public/proactive-call.js`，语音收藏在 `src/kept-voices.ts`。
 
 ### 表情包
 

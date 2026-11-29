@@ -1,0 +1,195 @@
+function residentIntegrationsPage(getEpoch) {
+function emptySiteDraft() {
+  return { site: '', lines: [{ name: '', value: '' }] };
+}
+
+  return {
+    mcp: { servers: [] },
+    mcpDraft: { name: '', url: '', key: '' },
+    mcpBusy: '',
+    mcpError: '',
+    sites: [],
+    siteDraft: emptySiteDraft(),
+    siteBusy: '',
+    siteError: '',
+    STICKER_META: { key: 'STICKERS', label: '发表情包', def: 'on' },
+    stickers: { on: true, packs: [], left: 0 },
+    stickerBusy: '',
+    stickerError: '',
+    stickerSkipped: [],
+    stickerLink: '',
+    openPack: '',
+    // ---- other MCP servers ----
+    async loadMcp() {
+      this.mcp = await this.api('/web/mcp');
+    },
+    mcpText(server) {
+      if (server.state === 'ready') return '能用 · ' + server.tools + ' 个工具 · 每轮约 ' + server.tokens + ' token' + (server.hasKey ? ' · 带 key' : '');
+      if (server.state === 'authenticating') return '等你登录授权';
+      if (server.state === 'connecting' || server.state === 'connected' || server.state === 'discovering') return '连接中…';
+      return '没连上' + (server.hasKey ? '（带 key，重连不用再填）' : '') + '：点「重连」再试，一直不行就断开重接';
+    },
+    async addMcp() {
+      var draft = this.mcpDraft;
+      var url = draft.url.trim();
+      if (this.mcpBusy || !url) return;
+      var epoch = getEpoch();
+      this.mcpBusy = 'add';
+      this.mcpError = '';
+      try {
+        var result = await this.api('/web/mcp', { method: 'POST', body: { name: draft.name.trim(), url: url, key: draft.key.trim() } });
+        if (epoch !== getEpoch()) return;
+        this.mcp = result;
+        this.mcpDraft = { name: '', url: '', key: '' };
+        if (result.authUrl) {
+          if (this.view === 'config' && this.configSection === 'mcp') this.openAuth(result.authUrl);
+        } else {
+          this.notify('接上了，下一句开始能用');
+        }
+      } catch (error) {
+        if (!error.moved && epoch === getEpoch()) this.mcpError = error.message;
+      } finally {
+        this.mcpBusy = '';
+      }
+    },
+    // A server that dropped is tried again where it is; one waiting for a sign-in just shows how it is now.
+    async retryMcp(server) {
+      if (this.mcpBusy) return;
+      this.mcpBusy = server.id;
+      this.mcpError = '';
+      try {
+        this.mcp = server.state === 'not-connected' || server.state === 'failed' || server.state === 'authenticating'
+          ? await this.api('/web/mcp/retry', { method: 'POST', body: { id: server.id } })
+          : await this.api('/web/mcp');
+      } catch (error) {
+        this.mcpError = error.message;
+      } finally {
+        this.mcpBusy = '';
+      }
+    },
+    async removeMcp(server) {
+      if (this.mcpBusy || !confirm('断开 ' + server.name + '？要用再接。')) return;
+      this.mcpBusy = server.id;
+      try {
+        this.mcp = await this.api('/web/mcp/remove', { method: 'POST', body: { id: server.id } });
+        this.notify('断开了');
+      } catch (error) {
+        this.mcpError = error.message;
+      } finally {
+        this.mcpBusy = '';
+      }
+    },
+
+    // ---- keys for sites web_fetch reads ----
+    sitePlaceholder() {
+      return this.siteDraft.lines.some(function (line) { return line.name.trim().toLowerCase() === 'authorization'; })
+        ? '网站，比如 raw.githubusercontent.com'
+        : '网站，比如 example.com';
+    },
+    /** Fills in the names a common kind of key needs; values already typed stay. */
+    sitePreset(kind) {
+      var names = kind === 'access' ? ['CF-Access-Client-Id', 'CF-Access-Client-Secret'] : ['Authorization'];
+      var typed = this.siteDraft.lines.filter(function (line) { return line.value.trim(); }).map(function (line) { return line.value; });
+      this.siteDraft.lines = names.map(function (name, index) { return { name: name, value: typed[index] || '' }; });
+    },
+    /** The key as the resident reads it, one "Name: value" per line, or '' while a row is half filled. */
+    siteKeyText() {
+      var lines = this.siteDraft.lines
+        .map(function (line) {
+          var name = String(line.name || '').trim().replace(/\s*[:：]+$/, '');
+          // A value may be pasted with its name in front, as Cloudflare's copy button gives it.
+          var value = String(line.value || '').trim();
+          if (name && value.toLowerCase().indexOf(name.toLowerCase()) === 0) value = value.slice(name.length).replace(/^\s*[:：]\s*/, '');
+          // A bare token for Authorization goes as a bearer token.
+          if (name.toLowerCase() === 'authorization' && value && !/\s/.test(value)) value = 'Bearer ' + value;
+          return { name: name, value: value };
+        })
+        .filter(function (line) { return line.name || line.value; });
+      if (!lines.length || lines.some(function (line) { return !line.name || !line.value; })) return '';
+      return lines.map(function (line) { return line.name + ': ' + line.value; }).join('\n');
+    },
+    async loadSites() {
+      this.sites = (await this.api('/web/sites')).sites;
+    },
+    async addSite() {
+      if (this.siteBusy) return;
+      this.siteBusy = 'add';
+      this.siteError = '';
+      try {
+        this.sites = (await this.api('/web/sites', { method: 'POST', body: { site: this.siteDraft.site.trim(), key: this.siteKeyText() } })).sites;
+        this.siteDraft = emptySiteDraft();
+        this.notify('存上了，下一句开始读那个网站会带上');
+      } catch (error) {
+        this.siteError = error.message;
+      } finally {
+        this.siteBusy = '';
+      }
+    },
+    async removeSite(site) {
+      if (this.siteBusy || !confirm('拿掉 ' + site.host + ' 的钥匙？')) return;
+      this.siteBusy = site.host;
+      try {
+        this.sites = (await this.api('/web/sites/remove', { method: 'POST', body: { host: site.host } })).sites;
+        this.notify('拿掉了');
+      } catch (error) {
+        this.siteError = error.message;
+      } finally {
+        this.siteBusy = '';
+      }
+    },
+
+    // ---- stickers ----
+    async loadStickers() {
+      this.stickers = await this.api('/web/stickers');
+    },
+    packText(pack) {
+      var from = { zip: '压缩包', telegram: 'Telegram 贴纸包', own: '它自己画的' }[pack.source] || '';
+      return pack.stickers.length + ' 张 · ' + from + (pack.enabled ? ' · 每轮约 ' + pack.tokens + ' token' : '');
+    },
+    async stickerCall(busy, path, body, done) {
+      if (this.stickerBusy) return;
+      this.stickerBusy = busy;
+      this.stickerError = '';
+      try {
+        var result = await this.api(path, body);
+        this.stickers = result;
+        this.stickerSkipped = result.skipped || [];
+        if (done) this.notify(done);
+        return true;
+      } catch (error) {
+        this.stickerError = error.message;
+        return false;
+      } finally {
+        this.stickerBusy = '';
+      }
+    },
+    async importStickerLink() {
+      var link = this.stickerLink.trim();
+      if (!link) return;
+      if (await this.stickerCall('link', '/web/stickers/import', { method: 'POST', body: { url: link } }, '导进来了，下一句开始能用')) this.stickerLink = '';
+    },
+    async importStickerFile(event) {
+      var input = event.target;
+      var file = input.files && input.files[0];
+      input.value = '';
+      if (!file) return;
+      if (file.size > 16 * 1024 * 1024) { this.stickerError = '压缩包最多 16 MB'; return; }
+      await this.stickerCall('file', '/web/stickers/import?name=' + encodeURIComponent(file.name), { method: 'POST', raw: file, type: 'application/zip' }, '导进来了，下一句开始能用');
+    },
+    togglePack(pack) {
+      this.stickerCall(pack.id, '/web/stickers/pack', { method: 'POST', body: { id: pack.id, on: !pack.enabled } }, pack.enabled ? '关了，它不会再发这个包' : '开了');
+    },
+    removePack(pack) {
+      if (!confirm('删掉「' + pack.name + '」整个包？')) return;
+      this.stickerCall(pack.id, '/web/stickers/remove', { method: 'POST', body: { id: pack.id } }, '删掉了');
+    },
+    removeSticker(pack, sticker) {
+      if (!confirm('删掉 ' + pack.id + '/' + sticker.name + '？')) return;
+      this.stickerCall(sticker.key, '/web/stickers/delete', { method: 'POST', body: { key: sticker.key } }, '删掉了');
+    },
+    editSticker(sticker, when) {
+      if (when.trim() === sticker.when) return;
+      this.stickerCall(sticker.key, '/web/stickers/edit', { method: 'POST', body: { key: sticker.key, when: when } }, '改好了');
+    },
+  };
+}

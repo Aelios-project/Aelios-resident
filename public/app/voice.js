@@ -1,0 +1,524 @@
+// ---- recording a voice message: PCM from the microphone, made a 16 kHz WAV, which every speech model reads ----
+
+function encodeWav(chunks, inRate, outRate) {
+  var length = chunks.reduce(function (n, chunk) { return n + chunk.length; }, 0);
+  var input = new Float32Array(length);
+  var at = 0;
+  chunks.forEach(function (chunk) { input.set(chunk, at); at += chunk.length; });
+  var ratio = inRate / outRate;
+  var count = Math.floor(input.length / ratio);
+  var bytes = new DataView(new ArrayBuffer(44 + count * 2));
+  var text = function (offset, s) { for (var i = 0; i < s.length; i++) bytes.setUint8(offset + i, s.charCodeAt(i)); };
+  text(0, 'RIFF'); bytes.setUint32(4, 36 + count * 2, true); text(8, 'WAVE'); text(12, 'fmt ');
+  bytes.setUint32(16, 16, true); bytes.setUint16(20, 1, true); bytes.setUint16(22, 1, true); bytes.setUint32(24, outRate, true);
+  bytes.setUint32(28, outRate * 2, true); bytes.setUint16(32, 2, true); bytes.setUint16(34, 16, true); text(36, 'data'); bytes.setUint32(40, count * 2, true);
+  for (var i = 0; i < count; i++) {
+    // Each output sample is the average of the input samples it stands for.
+    var from = Math.floor(i * ratio);
+    var to = Math.min(input.length, Math.floor((i + 1) * ratio));
+    var sum = 0;
+    for (var j = from; j < to; j++) sum += input[j];
+    var value = Math.max(-1, Math.min(1, sum / Math.max(1, to - from)));
+    bytes.setInt16(44 + i * 2, value < 0 ? value * 0x8000 : value * 0x7fff, true);
+  }
+  return new Uint8Array(bytes.buffer);
+}
+
+function residentVoicePage(getEpoch) {
+  var RECORD_MAX_SECONDS = 60;
+  // A call: the microphone stays open; what she says between pauses goes out as a voice message, and the reply's voice
+  // plays as it comes. Loudness is the RMS of one 4096-sample chunk (about 85 ms).
+  var CALL_SPEECH_RMS = 0.02;
+  // While the reply plays, the speaker leaks into the microphone even with echo cancellation: talking over it has to
+  // be louder, for longer.
+  var CALL_BARGE_RMS = 0.06;
+  var CALL_START_CHUNKS = 2;
+  var CALL_BARGE_CHUNKS = 3;
+  var CALL_PREROLL_CHUNKS = 4;
+  var CALL_PAUSE_MS = 900;
+  // Less loud audio than this is a cough or a knock, not words: not sent.
+  var CALL_MIN_SECONDS = 0.4;
+  // A reply that came with no voice: back to listening after this long.
+  var CALL_NO_VOICE_MS = 4000;
+  var recorder = null;
+  // The call now on (startCall): the microphone, what she is saying, and the reply it waits for.
+  var call = null;
+  var player = null;
+  var mediaUrls = {};
+  var playback = null;
+  // Each ask for the kept voices (openKept), so only the latest one's answer is shown.
+  var keptAsk = 0;
+  // Which resident's page this is, counted up at each switch: a keep or let-go answered for an earlier one is dropped.
+  var keptTurn = 0;
+  // The keeps and let-gos under way for each resident, every one of them (keptWrite): its list waits for them all, so
+  // it never shows what was just let go, even after switching away and back, or when a later one failed.
+  var keptWriting = Object.create(null);
+
+  return {
+    hasLiveVoice() { return Boolean(playback?.live || call); },
+    resetKeptVoices() {
+      this.keptVoices = { loaded: false, busy: false, items: [] };
+      keptAsk += 1;
+      keptTurn += 1;
+      this.keeping = '';
+    },
+    playing: '',
+    audioBusy: '',
+    recording: null,
+    // A call: { phase: 'listening' | 'hearing' | 'thinking' | 'speaking' }.
+    calling: null,
+    // 语音收藏: the voice messages she kept; `keeping` is the message whose star was just pressed.
+    keptVoices: { loaded: false, busy: false, items: [] },
+    keeping: '',
+    async startRecord() {
+      if (this.recording) return;
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { this.notify('这个浏览器录不了音'); return; }
+      var stream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
+      } catch (error) {
+        this.notify('没拿到麦克风：在浏览器设置里允许这个网页用麦克风');
+        return;
+      }
+      var Context = window.AudioContext || window.webkitAudioContext;
+      var context = new Context();
+      var source = context.createMediaStreamSource(stream);
+      var node = context.createScriptProcessor(4096, 1, 1);
+      var chunks = [];
+      node.onaudioprocess = function (event) { chunks.push(new Float32Array(event.inputBuffer.getChannelData(0))); };
+      source.connect(node);
+      node.connect(context.destination);
+      var self = this;
+      recorder = { stream: stream, context: context, source: source, node: node, chunks: chunks, start: Date.now(),
+        tick: setInterval(function () {
+          if (!self.recording) return;
+          self.recording.seconds = (Date.now() - recorder.start) / 1000;
+          if (self.recording.seconds >= RECORD_MAX_SECONDS) self.stopRecord(true);
+        }, 250) };
+      this.recording = { seconds: 0 };
+    },
+    async stopRecord(send) {
+      if (!recorder) return;
+      var r = recorder;
+      recorder = null;
+      clearInterval(r.tick);
+      try { r.source.disconnect(); r.node.disconnect(); } catch (e) {}
+      r.stream.getTracks().forEach(function (track) { track.stop(); });
+      var seconds = (Date.now() - r.start) / 1000;
+      var rate = r.context.sampleRate;
+      r.context.close().catch(function () {});
+      this.recording = null;
+      if (!send) return;
+      if (seconds < 0.8 || !r.chunks.length) { this.notify('太短了，按住多说一会儿'); return; }
+      var wav = encodeWav(r.chunks, rate, 16000);
+      var url = URL.createObjectURL(new Blob([wav], { type: 'audio/wav' }));
+      var payload = { voice: { data: base64Of(wav) } };
+      if (this.quote) payload.quote = this.quote.id;
+      var shown = { voice: { url: url, seconds: seconds }, quote: this.quote };
+      this.quote = null;
+      this.send(payload, shown);
+    },
+
+    // ---- a call: voice messages back and forth, hands free ----
+    callEpoch() {
+      return getEpoch();
+    },
+    prepareCallAudio() {
+      var Context = window.AudioContext || window.webkitAudioContext;
+      if (!Context || typeof Audio !== 'function') return null;
+      var context;
+      try {
+        context = new Context();
+        if (context.state === 'suspended') context.resume().catch(function () {});
+        if (!player) player = new Audio();
+        if (!playback) {
+          player.src = 'data:audio/wav;base64,' + base64Of(encodeWav([new Float32Array(1600)], 16000, 16000));
+          player.play().catch(function () {});
+        }
+        return context;
+      } catch (error) {
+        if (context) context.close().catch(function () {});
+        return null;
+      }
+    },
+    async startCall(options) {
+      var context = options && options.context;
+      if (this.calling || this.recording || (this.incomingCallBusy && !context)) {
+        if (context) context.close().catch(function () {});
+        return false;
+      }
+      this.panel = '';
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        if (context) context.close().catch(function () {});
+        this.notify('这个浏览器录不了音');
+        return false;
+      }
+      var epoch = getEpoch();
+      var targetResident = this.resident;
+      // Both made while she is still pressing the button: the reply plays later with no tap of hers, and the
+      // microphone's audio runs (Safari holds back either otherwise).
+      context = context || this.prepareCallAudio();
+      if (!context) {
+        this.notify('这个浏览器录不了音');
+        return false;
+      }
+      var initialWait = options && options.initialWait;
+      if (!initialWait) {
+        try { this.config = await this.api('/web/config'); this.fillDrafts(); } catch (e) {}
+        if (epoch !== getEpoch() || this.resident !== targetResident) {
+          context.close().catch(function () {});
+          return false;
+        }
+        var gap = this.config.voice && this.config.voice.gap;
+        if (gap) {
+          context.close().catch(function () {});
+          this.notify(gap === 'off' ? '它还不会说话：先在 设置 → 声音 里选一家' : '它的声音还差' + this.voiceGapLabel() + '，在 设置 → 声音 里填好再打');
+          return false;
+        }
+      }
+      var stream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+      } catch (error) {
+        context.close().catch(function () {});
+        if (epoch === getEpoch()) this.notify('没拿到麦克风：在浏览器设置里允许这个网页用麦克风');
+        return false;
+      }
+      if (epoch !== getEpoch() || this.resident !== targetResident || this.calling || this.recording) {
+        stream.getTracks().forEach(function (track) { track.stop(); });
+        context.close().catch(function () {});
+        return false;
+      }
+      var source;
+      var node;
+      try {
+        if (context.state === 'suspended') context.resume().catch(function () {});
+        source = context.createMediaStreamSource(stream);
+        node = context.createScriptProcessor(4096, 1, 1);
+        source.connect(node);
+        node.connect(context.destination);
+      } catch (error) {
+        stream.getTracks().forEach(function (track) { track.stop(); });
+        context.close().catch(function () {});
+        this.notify('麦克风开了，但没能开始通话');
+        return false;
+      }
+      var self = this;
+      var initialPhase = initialWait ? 'thinking' : 'listening';
+      call = { stream: stream, context: context, source: source, node: node, rate: context.sampleRate, phase: initialPhase,
+        preroll: [], loud: 0, utterance: null,
+        known: initialWait ? initialWait.known : null,
+        expectId: initialWait ? initialWait.messageId : null,
+        played: new Set(), quietSince: 0,
+        tick: setInterval(function () { self.followCall(); }, 250) };
+      node.onaudioprocess = function (event) { self.callHeard(new Float32Array(event.inputBuffer.getChannelData(0))); };
+      this.calling = { phase: initialPhase };
+      this.poll(true);
+      return true;
+    },
+    endCall() {
+      var c = call;
+      if (!c) return;
+      call = null;
+      clearInterval(c.tick);
+      c.node.onaudioprocess = null;
+      try { c.source.disconnect(); c.node.disconnect(); } catch (e) {}
+      c.stream.getTracks().forEach(function (track) { track.stop(); });
+      c.context.close().catch(function () {});
+      if (playback) this.stopPlaying();
+      this.calling = null;
+    },
+    setCallPhase(phase) {
+      if (!call) return;
+      call.phase = phase;
+      this.calling = { phase: phase };
+    },
+    // One chunk from the microphone.
+    callHeard(chunk) {
+      var c = call;
+      if (!c || c.expectId) return;
+      var sum = 0;
+      for (var i = 0; i < chunk.length; i++) sum += chunk[i] * chunk[i];
+      var rms = Math.sqrt(sum / chunk.length);
+      if (c.utterance) {
+        c.utterance.chunks.push(chunk);
+        c.utterance.samples += chunk.length;
+        var now = Date.now();
+        if (rms >= CALL_SPEECH_RMS) { c.utterance.lastLoud = now; c.utterance.loud += 1; }
+        if (now - c.utterance.lastLoud >= CALL_PAUSE_MS || c.utterance.samples / c.rate >= RECORD_MAX_SECONDS) this.sendCallUtterance();
+        return;
+      }
+      c.preroll.push(chunk);
+      if (c.preroll.length > CALL_PREROLL_CHUNKS) c.preroll.shift();
+      // Over its voice, only talking clearly over it counts, and stops the voice. The reply itself is left to finish
+      // (stopping it would delete it), so what she says then is answered in the turn after.
+      var over = c.phase === 'speaking';
+      c.loud = rms >= (over ? CALL_BARGE_RMS : CALL_SPEECH_RMS) ? c.loud + 1 : 0;
+      var started = c.loud;
+      if (started < (over ? CALL_BARGE_CHUNKS : CALL_START_CHUNKS)) return;
+      c.loud = 0;
+      if (over) this.stopPlaying();
+      c.utterance = { chunks: c.preroll.slice(), samples: c.preroll.reduce(function (n, part) { return n + part.length; }, 0), lastLoud: Date.now(), loud: started };
+      c.preroll = [];
+      this.setCallPhase('hearing');
+    },
+    sendCallUtterance() {
+      var c = call;
+      var u = c && c.utterance;
+      if (!u) return;
+      c.utterance = null;
+      var seconds = u.samples / c.rate;
+      if ((u.loud * 4096) / c.rate < CALL_MIN_SECONDS) { this.setCallPhase(playback ? 'speaking' : c.known ? 'thinking' : 'listening'); return; }
+      var wav = encodeWav(u.chunks, c.rate, 16000);
+      var url = URL.createObjectURL(new Blob([wav], { type: 'audio/wav' }));
+      // The reply to play is one that was not there yet.
+      c.known = new Set(this.lines.map(function (line) { return line.id; }));
+      c.expectId = null;
+      c.quietSince = 0;
+      this.setCallPhase('thinking');
+      this.send({ voice: { data: base64Of(wav) }, call: true }, { voice: { url: url, seconds: seconds } });
+    },
+    // Every quarter second: whether its reply has a voice to play yet, and whether it has finished playing.
+    followCall() {
+      var c = call;
+      if (!c || c.utterance) return;
+      if (c.phase === 'speaking') {
+        if (playback) return;
+        this.setCallPhase(c.known ? 'thinking' : 'listening');
+      }
+      if (c.phase !== 'thinking' || !c.known) return;
+      var known = c.known;
+      // Its replies since she spoke, but for ones already played (the live draft and the saved reply share a key).
+      var replies = c.expectId
+        ? this.lines.filter(function (line) {
+            return line.id === c.expectId && line.role === 'assistant' && line.kind === 'chat' && !(line.voice && c.played.has(line.voice.key));
+          })
+        : this.lines.filter(function (line) {
+            return line.role === 'assistant' && line.kind === 'chat' && !known.has(line.id) && !(line.voice && c.played.has(line.voice.key));
+          });
+      var spoken = replies.find(function (line) { return line.voice && line.voice.key; });
+      if (spoken) {
+        c.played.add(spoken.voice.key);
+        if (c.expectId && spoken.id === c.expectId) {
+          c.known = null;
+        }
+        this.setCallPhase('speaking');
+        this.play(spoken.voice.key, null, spoken.voice).finally(function () { c.expectId = null; });
+        return;
+      }
+      var voicePending = replies.some(function (line) { return Boolean(line.voicePending); });
+      var done = !voicePending && !this.replying() && !this.outbox.some(function (item) { return item.state === 'sending'; });
+      if (!done) { c.quietSince = 0; return; }
+      // Its voice is made after the words: a moment more before going back to listening.
+      if (!c.quietSince) c.quietSince = Date.now();
+      if ((replies.length || c.expectId) && Date.now() - c.quietSince < CALL_NO_VOICE_MS) return;
+      if (replies.length) this.notify('这句它没念出来，回在聊天里了');
+      c.expectId = null;
+      c.known = null;
+      this.setCallPhase('listening');
+    },
+    callLabel() {
+      var phase = this.calling && this.calling.phase;
+      return { listening: '在听', hearing: '在听你说', thinking: '在想', speaking: '在说' }[phase] || '';
+    },
+
+    // ---- playing a voice ----
+    async play(key, url, voice) {
+      var id = key || url;
+      if (!id) return;
+      var wasPlaying = playback?.id === id;
+      this.stopPlaying();
+      if (wasPlaying) return;
+      if (!player) player = new Audio();
+      playback = { id: id, url: url, parts: voice?.parts || [id], segmented: Boolean(voice?.parts || voice?.live),
+        live: Boolean(voice?.live), index: 0, active: false };
+      this.playing = id;
+      await this.playNextPart(playback);
+    },
+    stopPlaying() {
+      playback = null;
+      if (player) {
+        player.onended = null;
+        player.onerror = null;
+        player.pause();
+      }
+      this.playing = '';
+      this.audioBusy = '';
+    },
+    clearVoicePlayback() {
+      if (call) this.endCall();
+      this.stopPlaying();
+      Object.values(mediaUrls).forEach(function (url) { URL.revokeObjectURL(url); });
+      mediaUrls = {};
+    },
+    syncVoicePlayback() {
+      var state = playback;
+      if (!state?.live) return;
+      // The draft and the saved reply share the first audio key.
+      var line = this.lines.find(function (line) { return line.voice?.key === state.id; });
+      if (!line) { this.stopPlaying(); return; }
+      state.parts = line.voice.parts || [state.id];
+      state.live = Boolean(line.voice.live);
+      this.playNextPart(state);
+    },
+    async playNextPart(state) {
+      if (playback !== state || state.active) return;
+      var key = state.parts[state.index];
+      if (!key) {
+        if (!state.live) this.stopPlaying();
+        return;
+      }
+      var self = this;
+      state.active = true;
+      this.audioBusy = state.id;
+      try {
+        var src = state.url || mediaUrls[key];
+        if (!src) {
+          var blob = await this.api('/web/media?key=' + encodeURIComponent(key) + (state.segmented ? '&part=1' : ''), { blob: true });
+          if (playback !== state) return;
+          src = mediaUrls[key] = URL.createObjectURL(blob);
+        }
+        player.src = src;
+        player.onended = function () {
+          if (playback !== state) return;
+          state.index += 1;
+          state.active = false;
+          self.playNextPart(state);
+        };
+        player.onerror = function () {
+          if (playback === state) self.stopPlaying();
+        };
+        await player.play();
+      } catch (error) {
+        if (playback === state) {
+          this.stopPlaying();
+          this.notify('放不出来：' + error.message);
+        }
+      } finally {
+        if (playback === state) this.audioBusy = '';
+      }
+    },
+    async speak(id) {
+      this.closeMenu();
+      this.audioBusy = 'speak:' + id;
+      try {
+        var spoken = await this.api('/web/speak', { method: 'POST', body: { id: id } });
+        await this.refresh().catch(function () {});
+        this.audioBusy = '';
+        await this.play(spoken.key, null, spoken);
+      } catch (error) {
+        this.notify(error.message);
+      } finally {
+        if (this.audioBusy === 'speak:' + id) this.audioBusy = '';
+      }
+    },
+
+    // ---- 语音收藏: voice messages she keeps, hers or its (a call's too); never cleared out to make room ----
+    // A voice that is all there: not one still being said.
+    keepable(line) {
+      return Boolean(line && line.voice && line.voice.key && !line.voice.live && !line.pending);
+    },
+    // Keeps or lets go of a voice. Its answer, or its error, only for the resident it was asked for: null when the
+    // page has switched since (even back again), so nothing of it reaches this one.
+    async keptWrite(id, on) {
+      var turn = keptTurn;
+      var resident = this.resident;
+      var write = this.api('/web/voice/keep', { method: 'POST', body: { id: id, on: on } });
+      var settled = write.then(function () {}, function () {});
+      (keptWriting[resident] = keptWriting[resident] || []).push(settled);
+      settled.then(function () {
+        var under = keptWriting[resident] || [];
+        if (under.indexOf(settled) >= 0) under.splice(under.indexOf(settled), 1);
+        if (!under.length) delete keptWriting[resident];
+      });
+      try {
+        var result = await write;
+        if (turn === keptTurn) return result;
+        // Switched away and back meanwhile: no word of it, but what is shown of this resident follows it.
+        if (resident === this.resident) this.keptSettled(id, on);
+        return null;
+      } catch (error) {
+        if (turn === keptTurn) throw error;
+        return null;
+      }
+    },
+    keptSettled(id, on) {
+      if (!on) this.keptVoices.items = this.keptVoices.items.filter(function (item) { return item.id !== id; });
+      else this.keptVoices.loaded = false;
+      this.refresh().catch(function () {});
+    },
+    async toggleKept(line) {
+      if (!this.keepable(line) || this.keeping) return;
+      var on = !line.kept;
+      var turn = keptTurn;
+      this.keeping = line.id;
+      try {
+        var result = await this.keptWrite(line.id, on);
+        if (!result) return;
+        line.kept = on || undefined;
+        this.keptVoices.loaded = false;
+        this.notify(on ? (result.memory ? '收藏好了，说的话也记进了 Aelios' : '收藏好了') : '取消收藏了');
+        this.refresh().catch(function () {});
+      } catch (error) {
+        this.notify(error.message);
+      } finally {
+        if (turn === keptTurn) this.keeping = '';
+      }
+    },
+    async openKept() {
+      this.view = 'kept';
+      // Only the answer to the latest ask counts: a switch of resident (even back to this one) or a newer ask
+      // makes an older answer, or its failure, nothing. What was listed before goes first.
+      var ask = ++keptAsk;
+      this.keptVoices = { loaded: false, busy: true, items: [] };
+      try {
+        // Asked for only once none is under way, so it is what the server has after them, failed ones included.
+        while (keptWriting[this.resident]) {
+          await Promise.all(keptWriting[this.resident].slice());
+          if (ask !== keptAsk) return;
+        }
+        var data = await this.api('/web/voice/kept');
+        if (ask === keptAsk) this.keptVoices = { loaded: true, busy: false, items: data.voices };
+      } catch (error) {
+        if (ask !== keptAsk) return;
+        this.keptVoices = { loaded: false, busy: false, items: [] };
+        this.notify(error.message);
+      }
+    },
+    async unkeepVoice(item) {
+      if (this.keeping || !confirm('取消收藏这段语音？之后它会和别的语音一样，存满了会被清掉。')) return;
+      var turn = keptTurn;
+      this.keeping = item.id;
+      try {
+        if (!(await this.keptWrite(item.id, false))) return;
+        this.keptVoices.items = this.keptVoices.items.filter(function (other) { return other.id !== item.id; });
+        var line = this.lines.find(function (line) { return line.id === item.id; });
+        if (line) line.kept = undefined;
+        this.refresh().catch(function () {});
+      } catch (error) {
+        this.notify(error.message);
+      } finally {
+        if (turn === keptTurn) this.keeping = '';
+      }
+    },
+    async downloadVoice(item) {
+      try {
+        var blob = await this.api('/web/media?key=' + encodeURIComponent(item.voice.key) + '&download=1', { blob: true });
+        var ext = { 'audio/mpeg': 'mp3', 'audio/wav': 'wav', 'audio/ogg': 'ogg', 'audio/webm': 'webm', 'audio/mp4': 'm4a', 'audio/amr': 'amr' }[blob.type] || 'bin';
+        var url = URL.createObjectURL(blob);
+        var link = document.createElement('a');
+        link.href = url;
+        var d = new Date(item.at || item.keptAt);
+        var pad = function (n) { return String(n).padStart(2, '0'); };
+        var when = d.getFullYear() + pad(d.getMonth() + 1) + pad(d.getDate()) + '-' + pad(d.getHours()) + pad(d.getMinutes());
+        link.download = ((item.role === 'assistant' ? this.identity.name : '我') + '-' + when).replace(/[\\/:*?"<>|\s]+/g, '-') + '.' + ext;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(function () { URL.revokeObjectURL(url); }, 10000);
+      } catch (error) {
+        this.notify(error.message);
+      }
+    },
+  };
+}

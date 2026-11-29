@@ -1,8 +1,8 @@
+import { loadAppScripts, loadPageHtml } from './support/web-page.mjs';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 
-const html = readFileSync('public/index.html', 'utf8');
+const html = loadPageHtml();
 for (const input of [
   "saveTextDraft('chat', resident, '', $event.target.value)",
   "saveTextDraft('group', '', group.id, $event.target.value)",
@@ -21,7 +21,7 @@ const context = vm.createContext({
   history: { replaceState() {} }, document: { documentElement: { dataset: {} } },
   window: {}, setTimeout, clearTimeout, console
 });
-for (const file of ['public/group.js', 'public/attach.js', 'public/app.js']) vm.runInContext(readFileSync(file, 'utf8'), context);
+loadAppScripts(context, { extra: ['/group.js', '/attach.js'] });
 function page() {
   const p = vm.runInContext('resident()', context);
   p.$refs = {};

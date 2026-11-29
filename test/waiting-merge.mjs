@@ -1,3 +1,4 @@
+import { loadPageHtml } from './support/web-page.mjs';
 // One card per thread on the waiting list (src/waiting-merge.ts, src/waiting-store.ts, public/waiting-reason.js):
 // a thread that holds a permission and asked a question shows one card saying why it waits, with Allow / Deny for
 // the permission and the question's options; the page shows no thread row of its own for a thread with a card.
@@ -94,7 +95,7 @@ await test("the real page filters duplicate open and completed thread rows", () 
   for (const group of ["open", "done"]) {
     assert.deepEqual(Array.from(page.waitingThreads(group), (row) => row.id), ["other"]);
   }
-  const html = readFileSync("public/index.html", "utf8");
+  const html = loadPageHtml();
   assert.ok(html.includes('x-for="item in waitingThreads(\'open\')"'));
   assert.ok(html.includes('x-for="item in waitingThreads(\'done\')"'));
   assert.ok(!html.includes('x-for="item in threadsIn('), "both thread lists use the filtered page data");

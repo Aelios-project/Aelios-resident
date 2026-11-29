@@ -1,3 +1,4 @@
+import { loadAppScripts, loadPageHtml } from './support/web-page.mjs';
 import { markdownPlain } from '../public/markdown.js';
 // The web door on the home screen: public/home-screen.js (the card and the settings row), public/sw.js (the page with
 // no network) and /manifest.webmanifest (one app per resident).
@@ -9,7 +10,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 
-const html = readFileSync("public/index.html", "utf8");
+const html = loadPageHtml();
 assert.ok(html.includes('<script src="/home-screen.js"></script>'), "the page loads home-screen.js");
 assert.ok(html.indexOf("/home-screen.js") < html.indexOf("/vendor/alpine"), "before Alpine starts, so an early prompt is kept");
 
@@ -184,7 +185,7 @@ async function openedOn(startUrl, remembered) {
   context.telegramReady = Promise.resolve(true);
   vm.createContext(context);
   context.markdownPlain = markdownPlain;
-  for (const file of ["public/machine-ask-kind.js", "public/app.js", "public/home-screen.js"]) vm.runInContext(readFileSync(file, "utf8"), context);
+  loadAppScripts(context, { extra: ["/machine-ask-kind.js", "/home-screen.js"] });
   const page = vm.runInContext("resident()", context);
   page.$nextTick = noop;
   await page.start();
