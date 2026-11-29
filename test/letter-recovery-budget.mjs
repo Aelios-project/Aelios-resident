@@ -120,8 +120,8 @@ const compiled = await build({
       #letterReason = 'handoff';
       #letterAttempted = false;
       #theirTurns = new Set(); #readOutside = new Set(); #drafts = new Map();
-#draftActive = null; #chatStop = new ChatStop();
-      #turnThread = new Map(); #turnTasks = new Map();
+      #draftActive = null; #chatStop = new ChatStop();
+      #turnThread = new Map();
       #usageLabels = new Map(); #webTurns = new Map();
       effectiveHistories = new WeakMap();
       cfg = {}; tz = 'UTC'; liveUser = null;
@@ -133,6 +133,7 @@ const compiled = await build({
       async boot() { return ''; } getTools() { return {}; } letterCache() { return null; }
       stickerList() { return ''; } async offlineBoxModel() { return {}; }
       stickerService() { return { startTurn() {} }; }
+      tasksService() { return { startTurn() {}, clearTurn() {} }; }
       proactiveCallService() { return { startTurn() {} }; }
       voiceDesignService() { return { markDesignTurn() {}, async isRecoveredDesignTurn() { return false; } }; }
       voiceService() { return { startTurn() {} }; }

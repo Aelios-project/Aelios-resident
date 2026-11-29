@@ -6,7 +6,7 @@ import { jsonSchema, dynamicTool, type ToolSet, type JSONSchema7 } from "ai";
 import type { AeliosConfig } from "./aelios";
 import type { StepLike } from "./usage";
 import { Resident } from "./resident";
-import { LOCAL_TASK_OUTPUT, LOCAL_TASK_STEPS, LOCAL_TASK_SYSTEM, extractHttpsLinks, localStepProgress } from "./cloud-tasks";
+import { LOCAL_TASK_OUTPUT, LOCAL_TASK_STEPS, LOCAL_TASK_SYSTEM, extractHttpsLinks, localStepProgress, THREAD_FILE_MAX, type ThreadFile, type ThreadLine } from "./cloud-tasks";
 import { aeliosModel } from "./via-aelios";
 import { noModel } from "./no-model";
 import { fakeModel } from "./fake-model";
@@ -21,25 +21,9 @@ type TaskParent = {
   taskWorkerFinished(id: string, code: string, body: unknown, submission?: string): Promise<void>;
 };
 
-/** A message of the thread as the web page shows it: its words, and a line for each tool it used. */
-export type ThreadLine = { id: string; role: "user" | "assistant"; text: string; steps: string[] };
-/** A file of the thread's. `at` is when it was last written. */
-export type ThreadFile = { path: string; size: number; at: number };
+export { handedPath, THREAD_FILE_MAX, type ThreadFile, type ThreadLine } from "./cloud-tasks";
 
 const FILES_MAX = 300;
-// What the web page can open or download at once.
-export const THREAD_FILE_MAX = 10 * 1024 * 1024;
-
-/**
- * Where a file a run on GitHub Actions hands back goes among the thread's files: its path in the run's workspace,
- * from the top. Null for one that is not a plain relative path (dot files, "..", control characters).
- */
-export function handedPath(raw: string): string | null {
-  const parts = raw.split("/");
-  if (!raw || raw.length > 200 || /[\\\u0000-\u001f\u007f]/.test(raw) || parts.some((part) => !part || part.startsWith(".") || part === "node_modules")) return null;
-  return `/${raw}`;
-}
-
 const LINES_MAX = 200;
 const FINISHED = ["completed", "error", "aborted", "skipped"];
 

@@ -30,7 +30,7 @@ import {
 import { toMessengerUserMessage, type MessengerConcurrency, type MessengerContext, type ThinkMessengers } from "@cloudflare/think/messengers";
 import { getAgentByName, type AgentMcpOAuthProvider } from "agents";
 import { webSearchTool } from "agents/websearch/ai-sdk";
-import { asSchema, generateText, tool, type JSONSchema7, type ModelMessage, type ToolSet, type UIMessage } from "ai";
+import { generateText, tool, type ModelMessage, type ToolSet, type UIMessage } from "ai";
 import { z } from "zod";
 import { aeliosConfig, fetchBoot, ingest, memoryTools, pin, recall, type AeliosConfig } from "./aelios";
 import { keptPrefix } from "./kept-voices";
@@ -45,7 +45,7 @@ import { EffectiveHistoryError, installEffectiveHistory } from "./effective-hist
 import { historyPathComplete } from "./history-path";
 import { readAuxiliaryAnswer, removeAuxiliaryTurn } from "./letter-auxiliary";
 import { fakeModel } from "./fake-model";
-import { TaskWorker, handedPath, type ThreadFile, type ThreadLine } from "./task-worker";
+import { TaskWorker } from "./task-worker";
 import { ALARM_PREFIX, CHAT_RULES, DEFAULT_PERSONA, HEARTBEATS, MAX_HEARTBEATS, LETTER_PREFIX, SKIP, checkinPrompt, heartbeatPrompt, isCheckin, isNote, letterPrompt, stamp } from "./prompts";
 import { isProactiveCallNote, placedProactiveCall, proactiveCallPromptHint, type IncomingCallView } from "./proactive-call";
 import { ProactiveCallService } from "./resident/proactive-call-service";
@@ -90,44 +90,14 @@ import { REFUSED_PICTURE, refusalOf, refusedNotice, withoutRefused } from "./ref
 import { chatIdOf, sendDocument, splitIntoBubbles } from "./telegram";
 import type { Sql } from "./sticker-store";
 import { canSend, userOf, wecomConfig } from "./wecom";
-import {
-  LOCAL_QUIET_MAX_MINUTES,
-  LOCAL_TASK_OUTPUT,
-  LOCAL_QUIET_MINUTES,
-  QUIET_MINUTES,
-  TASKS_PER_TURN,
-  TaskStore,
-  localBrief,
-  parseProgress,
-  parseResult,
-  payload,
-  quietNote,
-  resultNote,
-  TASK_DESCRIPTION,
-  taskOfNote,
-  carriesOnUnasked,
-  threadName,
-  type NewTask,
-  type Task,
-  type TaskCard,
-  type TaskExecution,
-  type TaskRoutes,
-  type TaskRuns,
-  type TaskStatus,
-  type ThreadCard
-} from "./cloud-tasks";
-import { WaitingStore } from "./waiting-store";
+import { taskOfNote, threadName, type TaskCard, type TaskExecution, type ThreadWorkerPort } from "./cloud-tasks";
+import { MachineService } from "./resident/machine-service";
+import { HandsService } from "./resident/hands-service";
+import { TasksService } from "./resident/tasks-service";
 import { chatPermissions } from "./chat-permissions";
-import { carryOver, markTakenOver, stillTakeable, unfinishedWithTitle } from "./takeover";
-import { MachineError, MachineStore, machineHelper, machineRecord, machineReply, type Ask, type Finished, type WorkKind } from "./machine";
-import { GRANTED_TEXT } from "./machine-grant";
-import { wakesResident } from "./machine-wake";
-import { ATTACH_MARK, ATTACH_MAX_FILES, keep, loadAll, loadFile, markedFile, type Attachment } from "./attachments";
+import { ATTACH_MARK, ATTACH_MAX_FILES, loadFile } from "./attachments";
 import { chatLine, openFileTools, summarize } from "./file-summary";
 import { toText } from "./file-text";
-import type { Step } from "./thread-steps";
-import { TOKEN_PAGE, dispatchHands, fingerprint, setUpHands, WORKFLOW, type HandsRepo } from "./hands-repo";
-import { fromOpenAI, toOpenAI } from "./openai-chat";
 import { SENT_STICKER, stickerMarks, withoutStickerMarks } from "./sticker-marks";
 import { sniff, type StickerFile } from "./stickers";
 import { StickerService, stickerInputMark, type StickerDisplay } from "./resident/stickers-service";
@@ -138,8 +108,6 @@ import type { ReplyVoice, VoicePlayback } from "./web/reply-voice";
 import { DEFAULT_COMPRESS_MODEL, type Compressor } from "./web/compress";
 import { readerFor, webFetchTool, webFetchVia, type Reader } from "./web/fetch";
 import { isShareContext, withXhsShare } from "./web/share-context";
-import { httpRequestTool } from "./web/http-request";
-import { checkWait, startWait, submissionOf, type Wait, type WaitHost } from "./thread-wait";
 import { searchSource } from "./web/search";
 import { MEMORY_HEADER, aeliosModel, onMessages, type Thinking } from "./via-aelios";
 import { effortOf } from "./thinking";
@@ -152,26 +120,13 @@ import { GROUP_HEAD, type GroupSticker } from "./group";
 import { GroupService } from "./resident/groups-service";
 import { ResidentRegistryService } from "./resident/registry-service";
 import { AROUND, SEARCH_PAGE, SEARCH_ROWS, hitIn, searchQuery, searchable, storedLike, type ChatHit, type ChatLine } from "./chat-search";
-import { findTools, type FindHost } from "./find-tools";
-import { RECOMMENDED_ROLES, ROLES_MAX, RoleStore, unknownRole, withRole, type Role } from "./task-roles";
-import { MadeFiles, fileTools, type FileHost, type MadeFile } from "./made-files";
+import { MadeFiles, type FileHost, type MadeFile } from "./made-files";
 import { USAGE_KEEP_DAYS, UsageStore, creditsEntry, entryOf, usageLabel, usageSpans, type StepLike, type UsageLabel, type UsageRow, type UsageTotals } from "./usage";
 import { learnFromSearch, searched, type Searched } from "./web/learn";
 import { type Running, type Source, type UpdateView, updateConnect, updateForget, updateStart, updateView } from "./self-update";
 import { callbackPage, hideUrls } from "./mcp-servers";
 import { McpService, wrapMcpOAuthProvider } from "./resident/mcp-service";
 
-// What threads work with until a model is picked for them: Workers AI's, even when the chat runs on a dear one.
-const DEFAULT_THREAD_MODEL = "@cf/zai-org/glm-4.7-flash";
-// Model calls one GitHub Actions run may make through the resident (hands.mjs stops at 30 steps).
-const HANDS_MODEL_CALLS = 40;
-// Files one run may hand back for them (hands.mjs, save_artifacts), and how much in all; each at most THREAD_FILE_MAX.
-const HANDS_FILES = 100;
-const HANDS_FILES_BYTES = 50 * 1024 * 1024;
-// A thread's report shows at most this many of the files its task made; the rest are in the list below it.
-const FILES_ON_REPORT = 8;
-// How long one of its steps may take: a big context on a slow model takes minutes (hands.mjs waits a little longer).
-const HANDS_MODEL_MINUTES = 5;
 // Pictures in one message from the web page, and how large one may come (the page makes them smaller first).
 const WEB_PICTURES_MAX = 4;
 const WEB_PICTURE_MAX_BYTES = 12 * 1024 * 1024;
@@ -265,46 +220,7 @@ export type { LastUsage } from "./resident/types";
 
 export type { TelegramState } from "./resident/channels-service";
 
-/** cloud_task's input. */
-type TaskInput = { title: string; job: string; repo?: string; follow_up_of?: string; execution?: TaskExecution; role?: string; files?: string[] };
-
-/**
- * A line of a thread on the web page: what was asked (the job, or their own words), the thread's own messages (for a
- * thread here), and what each task reported.
- */
-export type WebThreadLine = {
-  id: string;
-  role: "user" | "assistant" | "result";
-  text: string;
-  steps: string[];
-  task?: string;
-  direct?: boolean;
-  status?: TaskStatus;
-  links?: string[];
-  sessionUrl?: string;
-  /** On a report: the files its task made, to open from right there. */
-  files?: ThreadFile[];
-  /** On a report from the machine: what the turn left for them along the way (its NOTE: lines). */
-  note?: string;
-};
-
-/** A thread as the web page opens it. Its lines and files are there for a thread that ran here. */
-export type WebThread = {
-  id: string;
-  title: string;
-  runs: TaskRuns;
-  status: TaskStatus;
-  tasks: TaskCard[];
-  lines: WebThreadLine[];
-  files: ThreadFile[];
-  canSay: boolean;
-  /** On the machine: what the thread asks them and has not been resolved. */
-  asks?: Ask[];
-  /** On the machine: its helper and engine as the runner says now ("kiro · acpx@0.22.0"); "" before a runner that says. */
-  helper?: string;
-  /** On the machine, while it works: the last few things it did. */
-  steps?: Step[];
-};
+export type { WebThread, WebThreadLine } from "./resident/tasks-service";
 
 
 type LetterJob = {
@@ -803,10 +719,10 @@ export class Resident extends Think<Env> {
       stickersOn: () => this.stickerService().isOn(),
       stickerSummary: () => this.stickerService().summary(),
       voiceLine: () => this.voiceService().statusLine(),
-      taskMode: () => this.taskMode(),
-      cloudTasksOn: () => this.cloudTasksOn(),
-      tasksSentToday: () => this.cloudTasks().sentToday(),
-      tasksOpen: () => this.cloudTasks().open(),
+      taskMode: () => this.tasksService().mode(),
+      cloudTasksOn: () => this.tasksService().isOn(),
+      tasksSentToday: () => this.tasksService().sentToday(),
+      tasksOpen: () => this.tasksService().open(),
       webMcp: () => this.webMcp()
     });
   }
@@ -868,7 +784,7 @@ export class Resident extends Think<Env> {
       this.stickerService().tools(),
       this.voiceService().tools(),
       this.proactiveCallService().tools(),
-      this.taskTools(),
+      this.tasksService().tools(this.fileHost()),
       this.alarmTools(),
       this.configService().ownPersonaTools(),
       this.mcpService().manageTools(),
@@ -1084,197 +1000,115 @@ export class Resident extends Think<Env> {
     return this.webAlarms();
   }
 
-  // ---- the resident's threads, its hands (cloud-tasks.ts, task-worker.ts) ----
+  #machineService?: MachineService;
+  #handsService?: HandsService;
+  #tasksService?: TasksService;
 
-  #taskStore: TaskStore | null = null;
-  // Tasks each running turn has sent.
-  #turnTasks = new Map<string, number>();
+  private readonly threads: ThreadWorkerPort = {
+    has: (root) => this.dynamicAgents.has(TaskWorker, threadName(root)),
+    get: async (root) => await this.dynamicAgents.get(TaskWorker, threadName(root)),
+    delete: (root) => this.dynamicAgents.delete(TaskWorker, threadName(root))
+  };
 
-  // Not tasks(): Think's base class has its own `tasks`.
-  private cloudTasks(): TaskStore {
-    this.#taskStore ??= new TaskStore(this.sqlShownOnWeb());
-    return this.#taskStore;
+  private machineService(): MachineService {
+    return this.#machineService ??= new MachineService({
+      sql: this.sqlShownOnWeb(),
+      quietSql: (strings, ...values) => this.sql(strings, ...(values as never[])),
+      atomic: (operation) => this.ctx.storage.transactionSync(operation),
+      tasks: () => this.tasksService().store(),
+      media: () => this.media(),
+      replyActive: () => Boolean(this.activeTurn || this.#draftActive?.()),
+      scheduleNote: (id) => this.schedule(10, "machineNote", id),
+      appendHistory: (message) => this.appendMessageToHistory(message),
+      tellAboutTask: (task, note) => this.tasksService().tellAboutTask(task, note),
+      pushEnabled: () => this.pushService().pushMode() !== "off",
+      name: () => this.webIdentity().name,
+      push: (message) => this.pushService().push(message)
+    });
   }
 
-  #roleStore: RoleStore | null = null;
-  private taskRoles(): RoleStore {
-    this.#roleStore ??= new RoleStore(this.sqlShownOnWeb());
-    return this.#roleStore;
+  private handsService(): HandsService {
+    return this.#handsService ??= new HandsService({
+      storage: this.ctx.storage,
+      apiBase: this.env.CLOUD_TASK_API_BASE,
+      threads: this.threads,
+      tasks: () => this.tasksService().store(),
+      githubToken: () => this.tasksService().githubToken(),
+      noteOrigin: (origin) => this.noteOrigin(origin),
+      scheduleQuiet: (id) => this.schedule(this.tasksService().quietMinutes() * 60, "taskQuiet", { id }),
+      scheduleWait: (seconds, payload) => this.schedule(seconds, "threadWaitCheck", payload),
+      threadModel: (task) => this.tasksService().threadModelToCall(task),
+      cacheOptions: () => promptCache(this.cfg),
+      recordUsage: (step) => this.recordUsage(step, { kind: "worker", via: "" }),
+      siteKeys: () => this.configService().siteKeys(),
+      reportProgress: (id, code, line) => this.tasksService().taskReport(id, code, "progress", { line })
+    });
   }
 
-  /** The settings page's roles: saved (added or changed) or removed; the list as it now is. */
-  webSaveRole(input: { name?: unknown; template?: unknown; model?: unknown; machineModel?: unknown; family?: unknown }): { roles: Role[] } | { error: string } {
-    const saved = this.taskRoles().save(input);
-    return "error" in saved ? saved : { roles: this.taskRoles().list() };
+  private tasksService(): TasksService {
+    return this.#tasksService ??= new TasksService({
+      sql: this.sqlShownOnWeb(),
+      env: this.env,
+      cfg: () => this.cfg,
+      timeZone: () => this.tz,
+      threads: this.threads,
+      machine: () => this.machineService(),
+      hands: () => this.handsService(),
+      model: (id) => this.resolveModel(this.chatModel(id, { auxiliary: true, thinking: false })),
+      requestId: () => this.activeTurn?.requestId,
+      writingLetter: () => Boolean(this.#letterPromptId),
+      fromUser: (id) => this.#theirTurns.has(id),
+      messages: () => this.messages,
+      textOf,
+      media: () => this.media(),
+      schedule: (seconds, callback, payload) => this.schedule(seconds, callback, payload),
+      removeThreadNotes: (root) => this.readingNotes().removeThread(root),
+      webFetchOn: () => this.webFetchOn(),
+      webReader: () => this.webReader(),
+      pictureTools: () => this.pictureTools(false),
+      mcpTools: () => this.mcpService().tools(),
+      siteKeys: () => this.configService().siteKeys(),
+      recordUsage: (step) => this.recordUsage(step, { kind: "worker", via: "" }),
+      submitMessages: (messages, options) => this.submitMessages(messages, options),
+      noteOrigin: (origin) => this.noteOrigin(origin),
+      origin: () => this.ctx.storage.get<string>("origin"),
+      chatHits: (query, before, page, skip) => this.chatHits(query, before, page, skip),
+      chatAround: (id) => this.webChatAround(id),
+      webSay: (text) => this.webSay({ text })
+    });
   }
 
-  webRemoveRole(name: string): { roles: Role[] } {
-    this.taskRoles().remove(name);
-    return { roles: this.taskRoles().list() };
-  }
-
-  // Off unless they turn it on. Threads here need nothing more; a GitHub token adds GitHub Actions.
-  private cloudTasksOn(): boolean {
-    return this.cfg.CLOUD_TASKS?.trim().toLowerCase() === "on";
-  }
-
-  // http_request for threads here (web/http-request.ts): off unless they turn it on, and only with background help.
-  private threadHttpOn(): boolean {
-    return this.cloudTasksOn() && this.cfg.CLOUD_TASK_HTTP?.trim().toLowerCase() === "on";
-  }
-
-  /** Their GitHub token, for the hands on GitHub Actions (hands-repo.ts); "" without one. */
-  private githubToken(): string {
-    return this.cloudTasksOn() ? (this.cfg.CLOUD_TASK_GITHUB_TOKEN?.trim() ?? "") : "";
-  }
-
-  /** Where jobs can run besides the resident's own threads. */
-  private taskRoutes(): TaskRoutes {
-    return { linux: Boolean(this.githubToken()), machine: this.cloudTasksOn() && Boolean(this.machines().active()) };
-  }
-
-  // ---- the paired machine (machine.ts) ----
-
-  #machineStore: MachineStore | null = null;
-  private machines(): MachineStore {
-    this.#machineStore ??= new MachineStore(this.sqlShownOnWeb(), this.cloudTasks(), (operation) => this.ctx.storage.transactionSync(operation), (strings, ...values) => this.sql(strings, ...(values as never[])) as never);
-    return this.#machineStore;
-  }
-
-  webMachine() { return this.machines().status(); }
-  webMachineCode() { return machineReply(() => this.machines().code()); }
-  webMachineRevoke(runnerId?: string) { return machineReply(() => this.machines().revoke(runnerId)); }
-  machineRegister(body: unknown, trusted: boolean) { return machineReply(() => this.machines().register(body, trusted)); }
-
-  /** The runner's own calls. A final receipt starts a turn of the resident's (machine-wake.ts) or leaves a record. */
-  async machineRequest(token: string, action: "heartbeat" | "poll" | "receipt" | "progress" | "permission" | "file", body: unknown) {
-    const machines = this.machines();
-    if (action === "file") return machineReply(async () => this.machineFile(await machines.workFile(token, body)));
-    const answer = await machineReply(() => (action === "heartbeat" ? machines.heartbeat(token, body) : action === "poll" ? machines.poll(token, body) : action === "progress" ? machines.progress(token, body) : action === "permission" ? machines.permission(token, body) : machines.receipt(token, body)));
-    const finished = (answer.body as { finished?: Finished }).finished;
-    if (finished) {
-      delete (answer.body as { finished?: unknown }).finished;
-      // A turn that ended done or failed is told to them in the resident's own words, once; the rest stays a record.
-      if (wakesResident(finished)) await this.tellAboutTask(finished.task, (task) => resultNote(task));
-      else await this.machineNote(finished.task.id);
-      await this.pushWaitingAsks();
-    }
-    if (action === "permission" && answer.status === 200) await this.pushWaitingAsks();
-    return answer;
-  }
-
-  /** A file handed to a thread, as the runner fetches it: base64 in JSON (at most 4 MB of bytes). */
-  private machineFile(file: { key: string; name: string; type: string }) {
-    const kept = this.media().get(file.key);
-    if (!kept) throw new MachineError(404, "UNKNOWN_FILE", "the file is gone");
-    return { name: file.name, type: file.type, data: base64(kept.bytes) };
-  }
-
-  // ---- the waiting list (waiting.ts) ----
-  #waitingStore: WaitingStore | null = null;
-  private waiting(): WaitingStore {
-    this.#waitingStore ??= new WaitingStore(this.sqlShownOnWeb(), this.cloudTasks(), this.machines());
-    return this.#waitingStore;
-  }
-  webWaiting() { return this.waiting().list(); }
-  webWaitingRead(thread: string | null) { this.waiting().read(thread); return this.waiting().list(); }
-  webWaitingDismiss(item: string) { this.waiting().dismiss(item); return this.waiting().list(); }
-  /** The Allow / Deny button on a held permission: the only way it is answered. */
-  webWaitingPermission(perm: string, allow: boolean) {
-    return this.waiting().decide(perm, allow) ? this.waiting().list() : { error: "这条已经处理过了，或者已经过期" };
-  }
-
-  /** Each new ask is pushed once, if push is on. Nothing is written into the conversation. */
-  private async pushWaitingAsks(): Promise<void> {
-    const push = this.pushService();
-    if (push.pushMode() === "off") return;
-    const title = this.webIdentity().name;
-    for (const message of this.waiting().unpushed()) await push.push({ title, ...message }).catch(() => undefined);
-  }
-
-  /** The stop button: a thread running on the machine is told to stop. The stopped turn reports itself. */
-  webThreadStop(root: string): { ok: true } | { error: string } {
-    const latest = this.cloudTasks().latest(root);
-    if (!latest || latest.runs !== "machine" || latest.status !== "working") return { error: "这条线程现在没在机器上跑" };
-    try { this.machines().enqueue(latest, "cancel", ""); } catch (error) { return { error: error instanceof Error ? error.message : "没能叫停" }; }
-    return { ok: true };
-  }
-
-  /** Kept in the conversation without a reply; while it is replying, a moment later. */
-  async machineNote(id: string): Promise<void> {
-    const task = this.cloudTasks().get(id);
-    if (!task) return;
-    if (this.activeTurn || this.#draftActive?.()) {
-      await this.schedule(10, "machineNote", id);
-      return;
-    }
-    const at = Date.now();
-    await this.appendMessageToHistory({ id: `machine_${id}`, role: "user", parts: [{ type: "text", text: machineRecord(task) }], metadata: { at } } as UIMessage);
-  }
-
-  /** How it stands, for the settings page and /status. */
-  private taskMode(): "off" | "local" | "linux" {
-    if (!this.cloudTasksOn()) return "off";
-    return this.taskRoutes().linux ? "linux" : "local";
-  }
-
-  private quietMinutes(): number {
-    const minutes = Number(this.env.CLOUD_TASK_QUIET_MINUTES);
-    return Number.isFinite(minutes) && minutes > 0 ? minutes : QUIET_MINUTES;
-  }
-
-  /**
-   * The model threads work with, here and on GitHub Actions: the task's role's when it has one, else the one picked
-   * for threads, else Workers AI's.
-   */
-  private threadModel(task?: Task): string {
-    const own = task?.role ? this.taskRoles().get(task.role)?.model : "";
-    if (own) return own;
-    const picked = this.cfg.CLOUD_TASK_MODEL?.trim();
-    if (picked) return picked;
-    return this.env.FAKE_MODEL === "true" ? "fake" : DEFAULT_THREAD_MODEL;
-  }
-
-  /**
-   * The threads' model as something to call: through Aelios (marked auxiliary, so nothing is recorded) or a box.
-   */
-  private threadModelToCall(task?: Task) {
-    const name = this.threadModel(task);
-    if (name === "fake" && this.env.FAKE_MODEL === "true") return { name, model: fakeModel() };
-    return { name, model: this.resolveModel(this.chatModel(name, { auxiliary: true, thinking: false })) };
-  }
-
-  /**
-   * cloud_task, and find (find-tools.ts), which finds earlier work and talk again, once
-   * CLOUD_TASKS is on: a resident kept for chatting alone carries none of them. Their words and choices are the
-   * same whatever is set up, so the prompt cache holds when a place is turned on or off (TASK_DESCRIPTION); sendTask
-   * picks the place.
-   */
-  private taskTools(): ToolSet {
-    if (!this.cloudTasksOn()) return {};
-    return {
-      cloud_task: tool({
-        description: TASK_DESCRIPTION,
-        inputSchema: z.object({
-          title: z.string().describe("A few words in their language, for the task's card."),
-          job: z.string().describe("The whole job, for a thread that knows nothing else."),
-          repo: z.string().optional().describe("owner/name of the GitHub repository to work in, if there is one."),
-          execution: z.enum(["local", "linux", "machine"]).optional().describe("Where it runs, from the description. Leave it out for the usual place."),
-          files: z.array(z.string()).max(3).optional().describe("Keys (key=…) of files they attached in the chat, to hand to the thread. Only for a thread on their machine."),
-          follow_up_of: z.string().optional().describe("The id (t_…) of an earlier task or thread this one continues; find finds it."),
-          role: z.string().optional().describe("A role from their settings page (coder, reviewer, researcher, or one they added): its instructions go before your job and its threads use its model, so write only what this job needs. A follow-up keeps its thread's role.")
-        }),
-        execute: async (input) => this.sendTask(input as TaskInput)
-      }),
-      ...findTools(this.findHost()),
-      ...fileTools(this.fileHost())
-    };
-  }
-
-  /** Tasks waiting on a pull request learn from GitHub that it was merged or closed (cached, failures ignored). */
-  private async syncPrs(): Promise<void> {
-    await this.cloudTasks().syncPrs(this.githubToken(), this.env.CLOUD_TASK_API_BASE).catch(() => {});
-  }
+  webSaveRole(input: Parameters<TasksService["webSaveRole"]>[0]) { return this.tasksService().webSaveRole(input); }
+  webRemoveRole(name: string) { return this.tasksService().webRemoveRole(name); }
+  webMachine() { return this.machineService().webMachine(); }
+  webMachineCode() { return this.machineService().webMachineCode(); }
+  webMachineRevoke(runnerId?: string) { return this.machineService().webMachineRevoke(runnerId); }
+  machineRegister(body: unknown, trusted: boolean) { return this.machineService().machineRegister(body, trusted); }
+  async machineRequest(token: string, action: Parameters<MachineService["machineRequest"]>[1], body: unknown) { return this.machineService().machineRequest(token, action, body); }
+  webWaiting() { return this.machineService().webWaiting(); }
+  webWaitingRead(thread: string | null) { return this.machineService().webWaitingRead(thread); }
+  webWaitingDismiss(item: string) { return this.machineService().webWaitingDismiss(item); }
+  webWaitingPermission(perm: string, allow: boolean) { return this.machineService().webWaitingPermission(perm, allow); }
+  webThreadStop(root: string) { return this.machineService().webThreadStop(root); }
+  async machineNote(id: string) { return this.machineService().machineNote(id); }
+  async webGitHubSetup(origin: string) { return this.handsService().webGitHubSetup(origin, () => this.tasksService().webTasks()); }
+  async handsToken(id: string, code: string) { return this.handsService().handsToken(id, code); }
+  async handsModel(id: string, code: string, body: unknown) { return this.handsService().handsModel(id, code, body); }
+  async handsFile(id: string, code: string, path: string, bytes: Uint8Array) { return this.handsService().handsFile(id, code, path, bytes); }
+  async threadWaitCheck(payload: { id: string; round: number }) { return this.handsService().threadWaitCheck(payload); }
+  async taskWorkerConfig(id: string, code: string) { return this.tasksService().taskWorkerConfig(id, code); }
+  async taskWorkerTool(id: string, code: string, name: string, input: unknown) { return this.tasksService().taskWorkerTool(id, code, name, input); }
+  async taskWorkerUsage(id: string, code: string, step: StepLike) { return this.tasksService().taskWorkerUsage(id, code, step); }
+  async taskWorkerFinished(id: string, code: string, result: unknown, submission?: string) { return this.tasksService().taskWorkerFinished(id, code, result, submission); }
+  async runLocalTask(job: { id: string; code: string }) { return this.tasksService().runLocalTask(job); }
+  async taskReport(id: string, code: string, kind: "progress" | "result", body: unknown) { return this.tasksService().taskReport(id, code, kind, body); }
+  async taskQuiet(payload: { id: string }) { return this.tasksService().taskQuiet(payload); }
+  async webTasks(origin?: string) { return this.tasksService().webTasks(origin); }
+  async webTestTask(origin: string, place?: TaskExecution) { return this.tasksService().webTestTask(origin, place); }
+  async webThreads() { return this.tasksService().webThreads(); }
+  async webThread(root: string) { return this.tasksService().webThread(root); }
+  async webThreadFile(root: string, path: string) { return this.tasksService().webThreadFile(root, path); }
+  async webThreadSay(root: string, text: string, attached: { pictures?: unknown; files?: unknown } = {}, grant = "") { return this.tasksService().webThreadSay(root, text, attached, grant); }
 
   /** What make_file needs (made-files.ts): files go to the chat the turn answers, and show with its reply on the web page. */
   private fileHost(): FileHost {
@@ -1296,653 +1130,6 @@ export class Resident extends Think<Env> {
         return chat ? "Telegram" : user ? "WeCom" : null;
       }
     };
-  }
-
-  /** What find needs (find-tools.ts). */
-  private findHost(): FindHost {
-    const started = (root: string) => this.dynamicAgents.has(TaskWorker, threadName(root));
-    const thread = async (root: string) => await this.dynamicAgents.get(TaskWorker, threadName(root));
-    return {
-      store: this.cloudTasks(),
-      tz: this.tz,
-      syncPrs: () => this.syncPrs(),
-      threadStarted: started,
-      threadSteps: (root) => this.machines().steps.last(root, 5),
-      threadFiles: async (root) => (started(root) ? (await thread(root)).listFiles().catch(() => null) : null),
-      threadFile: async (root, path) => (started(root) ? (await thread(root)).fileBytes(path).catch(() => null) : null),
-      chatHits: (query, before, page, skip) => this.chatHits(query, before, page, skip),
-      chatAround: (id) => this.webChatAround(id),
-      answering: () => this.messages.findLast((message) => message.role === "user")?.id ?? ""
-    };
-  }
-
-  /** The place a job asked for in cloud_task goes to: local, or linux when it is set up. */
-  private placeFor(asked: TaskExecution | undefined): TaskExecution | undefined | { error: string } {
-    if (!asked || asked === "local" || this.taskRoutes()[asked]) return asked;
-    if (asked === "machine") return { error: "Not sent: no machine is paired with this resident (settings page → 后台帮忙). Tell them." };
-    return { error: `Not sent: ${asked} is not set up on their settings page; only local is. Send it to local if a thread without a shell can do it, or tell them.` };
-  }
-
-  /**
-   * Why no task can be sent in this turn; null when one can. Without them asking, only the thread whose report this
-   * turn answers can be carried on (carriesOnUnasked).
-   */
-  private taskRefusal(follows: Task | null): string | null {
-    const id = this.activeTurn?.requestId;
-    const reported = taskOfNote(textOf(this.messages.findLast((message) => message.role === "user")));
-    const unasked = follows !== null && reported !== null && this.cloudTasks().get(reported)?.root === follows.root && carriesOnUnasked(follows);
-    if (!id || this.#letterPromptId || !(this.#theirTurns.has(id) || unasked)) return "Not sent: a task is sent only when they ask for it in a message of theirs.";
-    if ((this.#turnTasks.get(id) ?? 0) >= TASKS_PER_TURN) return `Not sent: at most ${TASKS_PER_TURN} tasks per reply.`;
-    return null;
-  }
-
-  private async sendTask(input: TaskInput): Promise<Record<string, unknown>> {
-    const earlier = input.follow_up_of?.trim() ?? "";
-    // Any task of a thread, or the thread itself: it carries on from the thread's newest task.
-    const follows = earlier ? this.cloudTasks().continuing(earlier) : null;
-    const refused = this.taskRefusal(follows);
-    if (refused) return { error: refused };
-    if (earlier && !follows) {
-      const named = this.cloudTasks().get(earlier);
-      if (this.cloudTasks().latest(named?.root ?? earlier)?.runs === "retired") return { error: `Thread ${earlier} ran on a line that is no longer in use: it cannot be carried on. Send a new task instead.` };
-      return { error: `No task or thread ${earlier}. find with in threads finds them.` };
-    }
-    const roles = this.taskRoles();
-    const roleName = input.role?.trim().toLowerCase() || follows?.role || "";
-    const role = roleName ? roles.get(roleName) : null;
-    if (roleName && !role && input.role?.trim()) return { error: unknownRole(roleName, roles.list()) };
-    const execution = this.placeFor(input.execution);
-    if (typeof execution === "object") return execution;
-    const id = this.activeTurn!.requestId;
-    this.#turnTasks.set(id, (this.#turnTasks.get(id) ?? 0) + 1);
-    // A new thread on the machine whose title is an unfinished thread's takes that work over (takeover.ts).
-    const taken = !follows && execution === "machine" ? unfinishedWithTitle(this.cloudTasks(), input.title, (root) => this.machines().unsettled(root)) : null;
-    const sentJob = role ? withRole(role, input.job) : input.job;
-    const job = taken ? carryOver(sentJob, taken, this.cloudTasks()) : sentJob;
-    const unasked = this.#theirTurns.has(id) ? 0 : follows!.unasked + 1;
-    const files: Attachment[] = [];
-    const sent = this.messages.filter((message) => message.role === "user").map((message) => textOf(message));
-    for (const key of input.files ?? []) {
-      const kept = this.media().get(key);
-      const file = kept && markedFile(sent, key, kept.bytes.length);
-      if (!file) return { error: `No attached file with key ${key}.` };
-      files.push(file);
-    }
-    const task = await this.startTask(
-      { title: input.title, job, repo: input.repo?.trim() || follows?.repo, follows: follows?.id, execution, role: role?.name ?? "", unasked },
-      follows,
-      files
-    );
-    if ("error" in task) return { error: task.error };
-    // startTask awaits scheduling: the old thread may have changed while the new work was being sent.
-    if (taken && stillTakeable(this.cloudTasks(), taken, (root) => this.machines().unsettled(root))) {
-      markTakenOver(this.cloudTasks(), taken, task.root);
-      this.machines().answered(taken.root);
-    }
-    return { task: task.id, title: task.title, runs: task.runs, session_url: task.sessionUrl, note: `Sent. Its result comes back to you later as a note.${taken ? ` It carries over the unfinished work of thread ${taken.root}.` : ""}` };
-  }
-
-  /** Adds a task and either starts it on a thread here or on GitHub Actions; sets a quiet check too. */
-  private async startTask(input: NewTask, follows: Task | null, files: Attachment[] = [], grant = ""): Promise<Task | { error: string }> {
-    if (!this.cloudTasksOn()) return { error: "后台帮忙关着" };
-    const routes = this.taskRoutes();
-    // A follow-up stays where its thread ran, while that is still set up.
-    const stays = follows && (follows.runs === "local" || (follows.runs !== "retired" && routes[follows.runs])) ? follows.runs : null;
-    const execution: TaskExecution = input.execution ?? stays ?? "local";
-    if (execution === "linux" && !routes.linux) return { error: "还没接 GitHub Actions：设置页里填一个 GitHub token" };
-    // A thread on the machine stays there: its session is there.
-    if (follows?.runs === "machine" && execution !== "machine") return { error: "这条线程在机器上，接着做也只能在机器上；要换地方就新派一单" };
-    if (files.length && execution !== "machine") return { error: "Files and pictures only go to a thread on their machine; this one runs elsewhere." };
-    const store = this.cloudTasks();
-    const added = store.add({ ...input, execution });
-    if ("error" in added) return added;
-    if (execution === "machine") {
-      // Theirs goes in at once (the running turn stops); the resident's own follow-up waits its turn.
-      const kind: WorkKind = input.direct ? "say" : follows ? "mail" : "job";
-      try {
-        this.machines().enqueue(added.task, kind, input.job, files, this.taskRoles().get(added.task.role), grant);
-      } catch (error) {
-        store.drop(added.task.id);
-        return { error: error instanceof Error ? error.message : String(error) };
-      }
-      store.sent(added.task.id, "");
-      await this.schedule(this.quietMinutes() * 60, "taskQuiet", { id: added.task.id });
-      await this.pruneTasks();
-      return store.get(added.task.id) ?? added.task;
-    }
-    if (execution === "local") {
-      store.sent(added.task.id, "");
-      try {
-        await this.schedule(1, "runLocalTask", { id: added.task.id, code: added.code });
-      } catch (error) {
-        store.drop(added.task.id);
-        return { error: `线程没排上：${error instanceof Error ? error.message : String(error)}` };
-      }
-      await this.schedule(Math.min(this.quietMinutes(), LOCAL_QUIET_MINUTES) * 60, "taskQuiet", { id: added.task.id });
-      await this.pruneTasks();
-      return store.get(added.task.id) ?? added.task;
-    }
-    const job = payload(added.task, added.code, follows);
-    const fired = await this.fireHands(job);
-    if ("error" in fired) {
-      store.drop(added.task.id);
-      return fired;
-    }
-    store.sent(added.task.id, fired.sessionUrl);
-    await this.schedule(this.quietMinutes() * 60, "taskQuiet", { id: added.task.id });
-    await this.pruneTasks();
-    return store.get(added.task.id) ?? added.task;
-  }
-
-  /**
-   * The repository the hands run in: set up once per token and per version of the workflow, and again when GitHub
-   * no longer knows it (`again`). The last problem is kept for the settings page.
-   */
-  private async handsRepo(token: string, again = false): Promise<HandsRepo | { error: string }> {
-    const key = `${await fingerprint(token)}:${await fingerprint(WORKFLOW)}`;
-    const kept = await this.ctx.storage.get<HandsRepo & { key: string }>("hands_repo");
-    if (!again && kept?.key === key) return kept;
-    const repo = await setUpHands(token, this.env.CLOUD_TASK_API_BASE);
-    if ("error" in repo) {
-      await this.ctx.storage.delete("hands_repo");
-      await this.ctx.storage.put("hands_problem", repo.error);
-      return repo;
-    }
-    await this.ctx.storage.put("hands_repo", { ...repo, key });
-    await this.ctx.storage.delete("hands_problem");
-    return repo;
-  }
-
-  /**
-   * Starts a GitHub Actions run for a job. A workflow written a moment ago can take GitHub a few seconds to pick
-   * up, and one that is gone is set up again: either way it is tried a few times.
-   */
-  private async fireHands(job: string): Promise<{ sessionId: string; sessionUrl: string } | { error: string }> {
-    const token = this.githubToken();
-    const origin = (await this.ctx.storage.get<string>("origin")) ?? "";
-    if (!origin) return { error: "住户还不知道自己的网址：先在网页上发一句话" };
-    let repo = await this.handsRepo(token);
-    for (let attempt = 0; ; attempt++) {
-      if ("error" in repo) return repo;
-      const fired = await dispatchHands(repo, token, job, origin, this.env.CLOUD_TASK_API_BASE);
-      if (!("error" in fired) || !fired.missing || attempt >= 3) return "error" in fired ? { error: fired.error } : fired;
-      await new Promise((resolve) => setTimeout(resolve, this.env.CLOUD_TASK_API_BASE ? 50 : 2000 * (attempt + 1)));
-      if (attempt === 0) repo = await this.handsRepo(token, true);
-    }
-  }
-
-  /** The settings page, after the GitHub token is saved: sets the repository up now, so a problem shows there. */
-  async webGitHubSetup(origin: string): Promise<Awaited<ReturnType<Resident["webTasks"]>> | { error: string }> {
-    await this.noteOrigin(origin);
-    const token = this.githubToken();
-    if (!token) return { error: "先打开后台帮忙，再填 GitHub token" };
-    const repo = await this.handsRepo(token, true);
-    return "error" in repo ? repo : this.webTasks();
-  }
-
-  /** A GitHub Actions run's task, when it may still use the resident: its code is right and it is not finished. */
-  private handsTask(id: string, code: string): Task | { status: number; error: string } {
-    const task = this.cloudTasks().reporting(id, code);
-    if (!task) return { status: 403, error: "unknown task, or the wrong code" };
-    if (task === "expired") return { status: 410, error: "this task is too old" };
-    if (task.runs !== "linux") return { status: 403, error: "this task does not run on GitHub Actions" };
-    if (!["sent", "working"].includes(task.status)) return { status: 409, error: "this task is finished" };
-    return task;
-  }
-
-  /**
-   * The GitHub token, for a run of the hands to clone, push and open pull requests with. It is the first thing a
-   * run asks for, so a run that GitHub's "Re-run" started again for a task that failed or went quiet is let in here.
-   */
-  async handsToken(id: string, code: string): Promise<{ status: number; body: { github_token?: string; error?: string; finished?: boolean } }> {
-    const store = this.cloudTasks();
-    const earlier = store.reporting(id, code);
-    if (earlier && earlier !== "expired" && store.rerun(id)) {
-      await this.ctx.storage.delete([`hands_calls:${id}`, `hands_files:${id}`]);
-      await this.schedule(this.quietMinutes() * 60, "taskQuiet", { id });
-    }
-    const task = this.handsTask(id, code);
-    // Finished: done, or waiting for their answer. The run says so in its log and leaves the card as it is.
-    if ("error" in task) return { status: task.status, body: { error: task.error, ...(task.status === 409 ? { finished: true } : {}) } };
-    const token = this.githubToken();
-    return token ? { status: 200, body: { github_token: token } } : { status: 409, body: { error: "no GitHub token is set" } };
-  }
-
-  /**
-   * One model step for a run of the hands, in the OpenAI chat format they speak: on the threads' model, with the
-   * resident's own keys, so none is stored on GitHub. Counted in the usage timeline like a thread's work.
-   */
-  async handsModel(id: string, code: string, body: unknown): Promise<{ status: number; json: string }> {
-    const failed = (status: number, message: string) => ({ status, json: JSON.stringify({ error: { message } }) });
-    const task = this.handsTask(id, code);
-    if ("error" in task) return failed(task.status, task.error);
-    const calls = ((await this.ctx.storage.get<number>(`hands_calls:${id}`)) ?? 0) + 1;
-    if (calls > HANDS_MODEL_CALLS) return failed(429, `at most ${HANDS_MODEL_CALLS} model calls per task`);
-    await this.ctx.storage.put(`hands_calls:${id}`, calls);
-    const request = fromOpenAI(body);
-    if ("error" in request) return failed(400, request.error);
-    const { name, model } = this.threadModelToCall(task);
-    try {
-      const result = await generateText({
-        model,
-        instructions: request.instructions || undefined,
-        messages: request.messages,
-        tools: request.tools,
-        maxOutputTokens: LOCAL_TASK_OUTPUT,
-        providerOptions: promptCache(this.cfg),
-        abortSignal: AbortSignal.timeout(HANDS_MODEL_MINUTES * 60_000),
-        onStepEnd: (step) => this.recordUsage(step, { kind: "worker", via: "" })
-      });
-      return { status: 200, json: JSON.stringify(toOpenAI(result, name)) };
-    } catch (error) {
-      console.error("hands: model call failed", { error: String(error) });
-      const timedOut = error instanceof Error && (error.name === "TimeoutError" || /aborted due to timeout/i.test(error.message));
-      if (timedOut) return failed(504, `the model did not answer within ${HANDS_MODEL_MINUTES} minutes`);
-      return failed(502, `the model call failed: ${String(error instanceof Error ? error.message : error).slice(0, 200)}`);
-    }
-  }
-
-  /**
-   * A file a run of the hands made for them: kept with the thread's files, which its page opens and downloads, so
-   * nobody has to dig a zip out of the run's page on GitHub.
-   */
-  async handsFile(id: string, code: string, path: string, bytes: Uint8Array): Promise<{ status: number; body: { ok?: boolean; error?: string } }> {
-    const task = this.handsTask(id, code);
-    if ("error" in task) return { status: task.status, body: { error: task.error } };
-    const where = handedPath(path);
-    if (!where) return { status: 400, body: { error: "the path must be relative, without dot files or .." } };
-    if (!bytes.length) return { status: 400, body: { error: "the file is empty" } };
-    const problem = await this.keepTaskFile(task, where, bytes);
-    return problem ? { status: 429, body: { error: problem } } : { status: 200, body: { ok: true } };
-  }
-
-  /** What a thread's wait on a slow job needs (thread-wait.ts). */
-  private waitHost(): WaitHost {
-    const store = this.cloudTasks();
-    const thread = async (task: Task) => await this.dynamicAgents.get(TaskWorker, threadName(task.root));
-    return {
-      load: (id) => this.ctx.storage.get<Wait>(`thread_wait:${id}`),
-      store: (id, wait) => this.ctx.storage.put(`thread_wait:${id}`, wait),
-      later: async (id, round, seconds) => void (await this.schedule(seconds, "threadWaitCheck", { id, round })),
-      working: (id) => {
-        const task = store.get(id);
-        return task && (task.status === "sent" || task.status === "working") ? task : null;
-      },
-      keys: () => this.configService().siteKeys(),
-      save: (task, path, bytes) => this.keepTaskFile(task, path, bytes),
-      progress: async (task, line) => void (await this.taskReport(task.id, store.codeOf(task.id) ?? "", "progress", { line })),
-      wake: async (task, submission, brief) => {
-        await (await thread(task)).enqueue({ id: task.id, code: store.codeOf(task.id) ?? "", brief, submission });
-      }
-    };
-  }
-
-  /** Scheduled while a thread waits on a slow job: one more look at it (thread-wait.ts). */
-  async threadWaitCheck(payload: { id: string; round: number }): Promise<void> {
-    await checkWait(this.waitHost(), payload.id, payload.round);
-  }
-
-  /** Keeps a file a task made among its thread's files, within the task's share; why not, when it cannot. */
-  private async keepTaskFile(task: Task, path: string, bytes: Uint8Array): Promise<string | null> {
-    const sent = (await this.ctx.storage.get<{ files: number; bytes: number }>(`hands_files:${task.id}`)) ?? { files: 0, bytes: 0 };
-    if (sent.files >= HANDS_FILES || sent.bytes + bytes.length > HANDS_FILES_BYTES) {
-      return `at most ${HANDS_FILES} files and ${HANDS_FILES_BYTES / 1024 / 1024} MB per task`;
-    }
-    await this.ctx.storage.put(`hands_files:${task.id}`, { files: sent.files + 1, bytes: sent.bytes + bytes.length });
-    const thread = await this.dynamicAgents.get(TaskWorker, threadName(task.root));
-    await thread.keepFile(path, bytes);
-    // So find knows its name too.
-    this.cloudTasks().noteFiles(task.root, await thread.listFiles());
-    return null;
-  }
-
-  /** Keeps the newest tasks; a thread with no task left goes too, with its files. */
-  private async pruneTasks(): Promise<void> {
-    for (const root of this.cloudTasks().prune()) {
-      this.readingNotes().removeThread(root);
-      if (!this.dynamicAgents.has(TaskWorker, threadName(root))) continue;
-      await this.dynamicAgents.delete(TaskWorker, threadName(root)).catch((error) => console.error("task: thread not deleted", { error: String(error) }));
-    }
-  }
-
-  /** Tools a thread here may use: search, web pages, APIs when allowed, memory, notebook, MCP, and reporting. Its files are its own. */
-  private localTaskTools(task: Task, code: string): ToolSet {
-    const tools: ToolSet = {};
-    const memory = aeliosConfig(this.cfg);
-    if (memory) Object.assign(tools, memoryTools(memory));
-    const source = searchSource(this.cfg);
-    if (source) {
-      tools.web_search = webSearchTool({
-        source,
-        description: "Search the web for current information: news, facts, prices, events. Open a result with web_fetch.",
-        maxDescriptionChars: 400
-      });
-    }
-    if (this.webFetchOn()) tools.web_fetch = webFetchTool(this.webReader());
-    Object.assign(tools, this.pictureTools(false));
-    if (this.threadHttpOn()) {
-      tools.http_request = httpRequestTool(this.configService().siteKeys(), (path, bytes) => this.keepTaskFile(task, path, bytes), (request) => startWait(this.waitHost(), task, request));
-    }
-    Object.assign(tools, this.mcpService().tools());
-    tools.report_progress = tool({
-      description: "Send one short progress line in the job's language while you work.",
-      inputSchema: z.object({ line: z.string().describe("What step you are on, in one short line.") }),
-      execute: async ({ line }) => (await this.taskReport(task.id, code, "progress", { line })).body
-    });
-    tools.report_result = tool({
-      description: "Report the result once when you are done, or stuck on something only they can decide.",
-      inputSchema: z.object({
-        status: z.enum(["done", "failed", "needs_you"]),
-        summary: z.string().describe("A few sentences in the job's language: what you did, the files you made, and what they need to know or decide."),
-        links: z.array(z.string()).optional().describe("Relevant https links, at most 8."),
-        choices: z
-          .array(z.string())
-          .optional()
-          .describe("With needs_you: up to 4 short answers they can pick with one tap, a few words each, in the job's language.")
-      }),
-      execute: async (input) => (await this.taskReport(task.id, code, "result", input)).body
-    });
-    return tools;
-  }
-
-  private workerTask(id: string, code: string): Task {
-    const task = this.cloudTasks().reporting(id, code);
-    if (!task || task === "expired") throw new Error("Invalid task capability");
-    return task;
-  }
-
-  /** Host-only provider settings and JSON tool descriptors; never inserted into the thread's history. */
-  async taskWorkerConfig(id: string, code: string) {
-    const task = this.workerTask(id, code);
-    const tools = this.localTaskTools(task, code);
-    const descriptors = await Promise.all(Object.entries(tools).map(async ([name, item]) => ({
-      name, description: typeof item.description === "string" ? item.description : "", schema: await asSchema(item.inputSchema).jsonSchema as JSONSchema7
-    })));
-    const model = this.threadModel(task);
-    return {
-      model, memory: aeliosConfig(this.cfg),
-      tools: descriptors
-    };
-  }
-
-  /** Runs one of the host's tools for a thread. What goes back is what the model would see here (toModelOutput). */
-  async taskWorkerTool(id: string, code: string, name: string, input: unknown) {
-    const task = this.workerTask(id, code);
-    if (!["sent", "working"].includes(task.status)) return { error: "Task already finished" };
-    const item = this.localTaskTools(task, code)[name];
-    if (!item?.execute) throw new Error("Unknown task tool");
-    const schema = asSchema(item.inputSchema);
-    const checked = schema.validate ? await schema.validate(input) : { success: true as const, value: input };
-    if (!checked.success) throw new Error("Invalid task tool input");
-    const toolCallId = `task_${id}`;
-    const output = await item.execute(checked.value as never, { toolCallId, messages: [], context: undefined });
-    if (!item.toModelOutput) return output;
-    const shown = await item.toModelOutput({ toolCallId, input: checked.value as never, output });
-    return shown.type === "text" || shown.type === "json" ? shown.value : output;
-  }
-
-  async taskWorkerUsage(id: string, code: string, step: StepLike): Promise<void> {
-    this.workerTask(id, code);
-    this.recordUsage(step, { kind: "worker", via: "" });
-  }
-
-  async taskWorkerFinished(id: string, code: string, result: unknown, submission?: string): Promise<void> {
-    const task = this.workerTask(id, code);
-    // A turn that ended to wait on a slow job: the task is still at work, and the turn the wait wakes brings the
-    // answer (that one counts, even if it ends before the wait has noted that it woke it).
-    const wait = await this.ctx.storage.get<Wait>(`thread_wait:${id}`);
-    if (wait?.pending && submission !== submissionOf(id, wait)) return;
-    if (["sent", "working", "quiet"].includes(task.status)) await this.taskReport(id, code, "result", result);
-  }
-
-  /** Starts a task on its thread here: the thread keeps its conversation and files, and does its tasks in turn. */
-  async runLocalTask(job: { id: string; code: string }): Promise<void> {
-    const task = this.workerTask(job.id, job.code);
-    if (!["sent", "working"].includes(task.status)) return;
-    try {
-      const child = await this.dynamicAgents.get(TaskWorker, threadName(task.root));
-      // A task that follows one done elsewhere brings its report; one done here is in the thread already.
-      const follows = task.follows ? this.cloudTasks().get(task.follows) : null;
-      // The one-time reporting code belongs to host RPC, never to model-visible messages.
-      await child.enqueue({ id: task.id, code: job.code, brief: localBrief(task, follows && follows.runs !== "local" ? follows : null) });
-    } catch (error) {
-      console.error("task: thread did not start", { error: String(error) });
-      await this.taskWorkerFinished(job.id, job.code, { status: "failed", summary: "线程没能开起来。" });
-    }
-  }
-
-  /** A report from a task's session: a progress line, or its result (which the resident then tells them about). */
-  async taskReport(id: string, code: string, kind: "progress" | "result", body: unknown): Promise<{ status: number; body: { ok?: boolean; error?: string } }> {
-    const store = this.cloudTasks();
-    const task = store.reporting(id, code);
-    if (!task) return { status: 403, body: { error: "unknown task, or the wrong code" } };
-    if (task === "expired") return { status: 410, body: { error: "this task is too old to report" } };
-    if (kind === "progress") {
-      const progress = parseProgress(body);
-      if ("error" in progress) return { status: 400, body: progress };
-      return store.progress(id, progress.line) ? { status: 200, body: { ok: true } } : { status: 429, body: { error: "too many progress lines" } };
-    }
-    const result = parseResult(body);
-    if ("error" in result) return { status: 400, body: result };
-    if (store.result(id, result)) await this.tellAboutTask(store.get(id)!, (task) => resultNote(task));
-    await this.pushWaitingAsks();
-    return { status: 200, body: { ok: true } };
-  }
-
-  /**
-   * Scheduled at sending: a task that has not reported by then has gone quiet, unless progress is still coming.
-   * A thread here is asked first: its result may not have got through (Think does not retry that call).
-   */
-  async taskQuiet(payload: { id: string }): Promise<void> {
-    const store = this.cloudTasks();
-    const pending = store.get(payload.id);
-    if (pending?.runs === "local" && (pending.status === "sent" || pending.status === "working")) {
-      const code = store.codeOf(pending.id) ?? "";
-      // Waiting on a slow job is still being at work; after one, its latest turn is the one to look at.
-      const wait = await this.ctx.storage.get<Wait>(`thread_wait:${pending.id}`);
-      const report = wait?.pending
-        ? null
-        : this.dynamicAgents.has(TaskWorker, threadName(pending.root))
-          ? await (await this.dynamicAgents.get(TaskWorker, threadName(pending.root))).finishedReport(submissionOf(pending.id, wait)).catch(() => null)
-          : { status: "failed", summary: "线程没开起来。" };
-      if (report) {
-        await this.taskWorkerFinished(pending.id, code, report);
-        return;
-      }
-      // Still at work: look again in a while, up to a few hours.
-      if (Date.now() - pending.createdAt < LOCAL_QUIET_MAX_MINUTES * 60_000) {
-        await this.schedule(LOCAL_QUIET_MINUTES * 60, "taskQuiet", payload);
-        return;
-      }
-    }
-    if (pending?.runs === "machine") this.machines().expire();
-    const decided = store.quiet(payload.id);
-    if (decided === "wait") {
-      await this.schedule(60 * 60, "taskQuiet", payload);
-      return;
-    }
-    const task = decided === "quiet" ? store.get(payload.id) : null;
-    if (!task) return;
-    const minutes = task.runs === "local" ? LOCAL_QUIET_MAX_MINUTES : this.quietMinutes();
-    const n = minutes >= 60 ? Math.round(minutes / 60) : Math.max(1, Math.round(minutes));
-    await this.tellAboutTask(task, (t) => quietNote(t, `${n} ${minutes >= 60 ? "hour" : "minute"}${n === 1 ? "" : "s"}`));
-  }
-
-  /** A turn of the resident's, after any running one, in which it tells them what became of a task. */
-  private async tellAboutTask(task: Task, note: (task: Task) => string): Promise<void> {
-    const at = Date.now();
-    const message = { id: `task_${task.id}_${at}`, role: "user", parts: [{ type: "text", text: note(task) }], metadata: { at } } as UIMessage;
-    await this.submitMessages([message], { idempotencyKey: message.id }).catch((error) => console.error("task: note not queued", { error: String(error) }));
-  }
-
-  /** The current cards of the tasks a reply sent or reported on. */
-  private taskCards(ids: readonly string[]): TaskCard[] | undefined {
-    if (!ids.length) return undefined;
-    const store = this.cloudTasks();
-    const cards = ids.map((id) => store.get(id)).filter((task): task is Task => Boolean(task)).map((task) => store.card(task));
-    return cards.length ? cards : undefined;
-  }
-
-  /** The settings page's 后台帮忙: how it is set up, the scheduled task's prompt, the recent tasks. */
-  async webTasks(origin?: string): Promise<{
-    on: boolean;
-    configured: boolean;
-    mode: "off" | "local" | "linux";
-    origin: string;
-    github: { on: boolean; repo: string; url: string; problem: string; tokenPage: string };
-    today: number;
-    tasks: TaskCard[];
-    open: number;
-    roles: Role[];
-    recommendedRoles: readonly Role[];
-    rolesMax: number;
-  }> {
-    if (origin) await this.noteOrigin(origin);
-    const own = (await this.ctx.storage.get<string>("origin")) ?? "";
-    const mode = this.taskMode();
-    // The repository the hands run in, as set up for this token; or what went wrong the last time.
-    const token = this.githubToken();
-    const kept = token ? await this.ctx.storage.get<HandsRepo & { key: string }>("hands_repo") : undefined;
-    const current = kept && kept.key.startsWith(`${await fingerprint(token)}:`) ? kept : null;
-    const problem = token && !current ? ((await this.ctx.storage.get<string>("hands_problem")) ?? "") : "";
-    return {
-      on: this.cloudTasksOn(),
-      configured: mode !== "off",
-      mode,
-      github: { on: Boolean(token), repo: current ? `${current.owner}/${current.repo}` : "", url: current?.url ?? "", problem, tokenPage: TOKEN_PAGE },
-      origin: own,
-      today: this.cloudTasks().sentToday(),
-      tasks: this.cloudTasks().recent(10).map((task) => this.cloudTasks().card(task)),
-      // Threads at work or waiting for her, as 线程 lists them (tests are not threads): the count on its button.
-      open: this.cloudTasks()
-        .threads()
-        .filter((thread) => thread.status === "sent" || thread.status === "working" || thread.waiting).length,
-      roles: this.taskRoles().list(),
-      recommendedRoles: RECOMMENDED_ROLES,
-      rolesMax: ROLES_MAX
-    };
-  }
-
-  /** The settings page's 试一下: a small task that only reports back, on GitHub Actions if that is set up. */
-  async webTestTask(origin: string, place?: TaskExecution): Promise<Awaited<ReturnType<Resident["webTasks"]>> | { error: string }> {
-    await this.noteOrigin(origin);
-    const job =
-      'This is a test from the resident\'s settings page, to see that a thread starts and can report back. Do nothing else: send the progress line "收到了", then report the result with status done and the summary "接通了".';
-    const routes = this.taskRoutes();
-    const execution: TaskExecution = place ?? (routes.linux ? "linux" : "local");
-    const task = await this.startTask({ title: "接通测试", job, test: true, execution }, null);
-    return "error" in task ? task : this.webTasks();
-  }
-
-  /** The web page's 线程: the newest first. */
-  async webThreads(): Promise<{ on: boolean; threads: (ThreadCard & { steps?: Step[] })[] }> {
-    await this.syncPrs();
-    const steps = this.machines().steps;
-    // A thread at work on their machine shows what it did last (thread-steps.ts).
-    const threads = this.cloudTasks().threads().map((card) => (card.status === "working" && card.runs === "machine" ? { ...card, steps: steps.last(card.id, 3) } : card));
-    return { on: this.cloudTasksOn(), threads };
-  }
-
-  /** One thread: its tasks, and for a thread here, its conversation and its files. */
-  async webThread(root: string): Promise<WebThread | { error: string }> {
-    const tasks = this.cloudTasks().thread(root).filter((task) => !task.test);
-    const latest = tasks.at(-1);
-    if (!latest) return { error: "没有这条线程，可能太旧被清掉了" };
-    let lines: WebThreadLine[] = [];
-    let files: ThreadFile[] = [];
-    const asked = (task: Task): WebThreadLine => ({ id: `task_${task.id}`, role: "user", text: task.job, steps: [], task: task.id, direct: task.direct });
-    // A task's files are the ones written while it was the thread's newest; one written again later is the later one's.
-    const madeBy = (task: Task): ThreadFile[] => {
-      const next = tasks[tasks.indexOf(task) + 1];
-      return files.filter((file) => file.at >= task.createdAt && (!next || file.at < next.createdAt)).slice(0, FILES_ON_REPORT);
-    };
-    const reported = (task: Task): WebThreadLine => ({
-      id: `result_${task.id}`,
-      role: "result",
-      text: task.summary || task.progress,
-      steps: [],
-      task: task.id,
-      status: task.status,
-      links: task.links,
-      sessionUrl: task.sessionUrl,
-      files: madeBy(task),
-      ...(task.note ? { note: task.note } : {})
-    });
-    if (this.dynamicAgents.has(TaskWorker, threadName(root))) {
-      const child = await this.dynamicAgents.get(TaskWorker, threadName(root));
-      const [view, found] = await Promise.all([child.threadView(), child.listFiles()]);
-      files = found;
-      this.cloudTasks().noteFiles(root, found);
-      // A brief shows as what was asked, and each task's report follows its own messages.
-      const byBrief = new Map(tasks.map((task) => [`task_${task.id}`, task]));
-      let open: Task | null = null;
-      // A thread that finished without report_result reported its last words: they are not shown twice.
-      const close = () => {
-        if (!open) return;
-        const report = reported(open);
-        if (report.text && report.text === lines.at(-1)?.text) report.text = "";
-        lines.push(report);
-        open = null;
-      };
-      for (const line of view) {
-        const task = byBrief.get(line.id);
-        if (task) {
-          close();
-          open = task;
-          lines.push({ ...line, ...asked(task) });
-        } else lines.push(line);
-      }
-      close();
-      // Tasks the thread has not taken up yet, or ones of this thread that ran elsewhere.
-      const seen = new Set(view.map((line) => line.id));
-      for (const task of tasks) if (!seen.has(`task_${task.id}`)) lines.push(asked(task), reported(task));
-    } else {
-      // A thread that ran elsewhere: what was asked and what came back.
-      lines = tasks.flatMap((task) => [asked(task), reported(task)]);
-    }
-    return {
-      id: root,
-      title: tasks[0].title,
-      runs: latest.runs,
-      status: latest.status,
-      tasks: tasks.map((task) => this.cloudTasks().card(task)),
-      lines,
-      files,
-      canSay: this.cloudTasksOn() && (latest.runs === "local" || latest.runs === "machine"),
-      ...(latest.runs === "machine" ? { asks: this.machines().asks(root), helper: machineHelper(this.machines().status().machine, this.machines().models.forThread(root)) } : {}),
-      ...(latest.runs === "machine" && latest.status === "working" ? { steps: this.machines().steps.last(root, 3) } : {})
-    };
-  }
-
-  /** A file of a thread here, for the web page to show or download. */
-  async webThreadFile(root: string, path: string): Promise<Uint8Array | null> {
-    if (!this.cloudTasks().thread(root).length || !this.dynamicAgents.has(TaskWorker, threadName(root))) return null;
-    return (await this.dynamicAgents.get(TaskWorker, threadName(root))).fileBytes(path);
-  }
-
-  /**
-   * What they write to a thread here themselves: it goes to that thread as a task of its own, not to the resident.
-   * `grant` is set only by her 允许 on an approval card (webChoose): the machine allows that one action once.
-   */
-  async webThreadSay(root: string, text: string, attached: { pictures?: unknown; files?: unknown } = {}, grant = ""): Promise<WebThread | { error: string }> {
-    if (!this.cloudTasksOn()) return { error: "后台帮忙关着" };
-    const tasks = this.cloudTasks().thread(root);
-    const latest = tasks.at(-1);
-    if (!latest) return { error: "没有这条线程，可能太旧被清掉了" };
-    if (latest.runs !== "local" && latest.runs !== "machine") return { error: "这条线程不在住户这里，去它自己的会话里说" };
-    const loaded = loadAll(attached.pictures, attached.files);
-    if ("error" in loaded) return loaded;
-    if (loaded.length && latest.runs !== "machine") return { error: "图片和文件只能发给在机器上跑的线程" };
-    let job = text.trim();
-    if (!job && !loaded.length) return { error: "写点什么再发" };
-    if (loaded.length) job = `${job}${job ? "\n\n" : ""}[attached: ${loaded.map((item) => item.name).join(", ")}]`;
-    const files = loaded.length ? keep(this.media(), loaded) : [];
-    if ("error" in files) return files;
-    // On the machine their words go straight to its session, stopping a running turn (machine.ts).
-    const started = await this.startTask({ title: tasks[0].title, job, repo: latest.repo, follows: latest.id, execution: latest.runs, direct: true }, latest, files, grant);
-    if ("error" in started) for (const file of files) this.media().remove(file.key);
-    else if (latest.runs === "machine") this.machines().answered(root); // their words answer what the thread asked
-    return "error" in started ? started : this.webThread(root);
   }
 
   // The messenger thread each running turn answers, also used for file delivery.
@@ -2144,7 +1331,7 @@ export class Resident extends Think<Env> {
       const asked = this.userMessageBefore("")?.text ?? "";
       this.proactiveCallService().startTurn(ctx.requestId, !voiceDesign && !this.#letterPromptId && proactiveCallTurn);
       // Cleared as a turn starts, never during one: a turn's count of tasks cannot be reset under it.
-      if (this.#turnTasks.size > 20) this.#turnTasks.clear();
+      this.tasksService().startTurn();
       if (!voiceDesign && !proactive && !this.#letterPromptId && asked && !isNote(asked)) {
         this.markTurn(ctx.requestId, "their");
         // When they last wrote, from the start of their turn: a heartbeat due while it runs sees it and passes.
@@ -2905,7 +2092,7 @@ export class Resident extends Think<Env> {
         this.#readOutside.delete(result.requestId);
         this.clearTurn(result.requestId);
         this.#turnThread.delete(result.requestId);
-        this.#turnTasks.delete(result.requestId);
+        this.tasksService().clearTurn(result.requestId);
         this.#usageLabels.delete(result.requestId);
         this.proactiveCallService().clearTurn(result.requestId);
       }
@@ -3187,7 +2374,7 @@ export class Resident extends Think<Env> {
     const spoken = media.spokenOf(replies);
     const kept = media.keptAmong(lines.filter((line) => line.voice?.key).map((line) => line.id).concat([...spoken.keys()]));
     const files = this.madeFiles().ofReplies(replies);
-    const cards = new Map(this.taskCards([...new Set([...taskIds.values()].flat())])?.map((card) => [card.id, card]));
+    const cards = new Map(this.tasksService().cards([...new Set([...taskIds.values()].flat())])?.map((card) => [card.id, card]));
     const decorated = lines.map((line) => {
       const voice = spoken.get(line.id);
       const finishing = voice ? undefined : this.voiceService().getFinishingVoice(line.id);
@@ -3234,7 +2421,7 @@ export class Resident extends Think<Env> {
       const activity = activityOf(draft.parts);
       const text = withoutStickerMarks(textOf({ parts: draft.parts }), true);
       const stickers = this.stickerService().sentStickers(draft.parts);
-      const tasks = this.taskCards(taskIdsOf(draft.parts, null));
+      const tasks = this.tasksService().cards(taskIdsOf(draft.parts, null));
       if (partialIndex >= 0) {
         const partial = { ...lines[partialIndex], pending: true };
         if (activity.length) partial.activity = activity;
@@ -3763,12 +2950,12 @@ export class Resident extends Think<Env> {
   /**
    * Return `same` for an unchanged version without a live draft. A draft is overlaid on the cached conversation.
    */
-  async webLook(since: string | null): Promise<({ data: WebLine[]; rev: string } | { same: true; rev: string }) & { turn: ChatTurn | null; permissions: ReturnType<typeof chatPermissions>; waiting: ReturnType<WaitingStore["list"]>; voiceDesign: WebVoiceDesign | null; incomingCall: IncomingCallView | null }> {
+  async webLook(since: string | null): Promise<({ data: WebLine[]; rev: string } | { same: true; rev: string }) & { turn: ChatTurn | null; permissions: ReturnType<typeof chatPermissions>; waiting: ReturnType<MachineService["webWaiting"]>; voiceDesign: WebVoiceDesign | null; incomingCall: IncomingCallView | null }> {
     const now = Date.now();
     const calls = this.proactiveCallService();
     calls.noteWebSeen(now);
     await calls.expireOverdueProactiveCalls(now);
-    const waiting = this.waiting().list();
+    const waiting = this.machineService().webWaiting();
     const permissions = chatPermissions(waiting.items);
     const voiceDesign = this.voiceDesignService().view();
     const incomingCall = calls.incoming(now);
@@ -3790,31 +2977,8 @@ export class Resident extends Think<Env> {
     return result;
   }
 
-  /** An answer picked on a thread's card that waits for their decision: to the thread, or else to the resident. */
-  async webChoose(taskId: string, choice: string): Promise<{ ok: true } | { error: string }> {
-    const store = this.cloudTasks();
-    const task = store.get(taskId);
-    // A machine ask can still be open when its task is no longer the thread's newest, or when it lists no options.
-    const open = task?.runs === "machine" && this.machines().asked(task.root, taskId);
-    if (!task || (!store.choose(taskId, choice) && !open)) return { error: "这张卡已经不等你选了" };
-    // 允许 on an approval that ran out of time: the machine allows that same action once, without asking again.
-    const grant = open && choice === "允许" ? this.machines().grantFor(task.root, taskId) : "";
-    if (task.runs === "local" || task.runs === "machine") {
-      const said = await this.webThreadSay(task.root, grant ? GRANTED_TEXT : choice, {}, grant);
-      if (!("error" in said)) return { ok: true };
-    }
-    const sent = await this.webSay({ text: `关于「${task.title}」：${choice}` });
-    if ("error" in sent) return sent;
-    if (task.runs === "machine") this.machines().answered(task.root, taskId);
-    return { ok: true };
-  }
-  /** She says a task that waits for her needs nothing more: its card stops asking. The resident is not told. */
-  webSettle(taskId: string): { ok: true } | { error: string } {
-    const task = this.cloudTasks().get(taskId);
-    const cleared = task?.runs === "machine" && this.machines().answered(task.root, taskId);
-    return this.cloudTasks().settle(taskId) || cleared ? { ok: true } : { error: "这张卡已经不等你了" };
-  }
-
+  async webChoose(taskId: string, choice: string) { return this.tasksService().webChoose(taskId, choice); }
+  webSettle(taskId: string) { return this.tasksService().webSettle(taskId); }
 
   // ---- browser and native push to the devices that turned it on ----
 

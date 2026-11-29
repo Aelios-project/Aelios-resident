@@ -76,7 +76,6 @@ const { historyCutoff, historyAnchor, historyForWindow, ResidentWindowHarness, t
     #draftActive = null;
     #chatStop = new ChatStop();
     #turnThread = new Map();
-    #turnTasks = new Map();
     #usageLabels = new Map();
     #webTurns = new Map();
     #theirTurns = new Set();
@@ -86,6 +85,7 @@ const { historyCutoff, historyAnchor, historyForWindow, ResidentWindowHarness, t
     // The sticker list and a disconnected box are boundaries here, not what this file tests.
     stickerList() { return ""; }
     stickerService() { return { startTurn() {} }; }
+    tasksService() { return { startTurn() {}, clearTurn() {} }; }
     proactiveCallService() { return { startTurn() {} }; }
     voiceDesignService() { return { markDesignTurn() {}, async isRecoveredDesignTurn() { return false; } }; }
     voiceService() { return { startTurn() {} }; }

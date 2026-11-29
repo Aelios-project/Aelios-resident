@@ -59,7 +59,6 @@ const built = await build({
         #theirTurns = new Set();
         #readOutside = new Set();
         #turnThread = new Map();
-        #turnTasks = new Map();
         #usageLabels = new Map();
         #webTurns = new Map();
         #short = false;
@@ -96,6 +95,7 @@ const built = await build({
         async swapPictures() {}
         // Calls she can be rung on are tested in proactive-call.mjs; this harness never offers one.
         canOfferProactiveCall() { return false; }
+        tasksService() { return { startTurn() {}, clearTurn() {} }; }
         proactiveCallService() { return { clearTurn() {}, isWebAway: () => true }; }
         voiceService() { return { consumeTurnVoice: () => null, clearTurnVoice() {}, dropWebVoice() {} }; }
         async noteOpenedPictures() {} // pic-summaries.mjs
