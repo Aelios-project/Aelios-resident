@@ -362,7 +362,9 @@ await test("read_attached_picture shows Claude the original; another model gets 
     assert.match(looked.text, /慢行/);
     assert.deepEqual(asked.map(([b, q]) => [b, q]), [[bytes, "路牌写着什么？"], [bytes, "路牌写着什么？"]]);
     assert.deepEqual(await other.toModelOutput({ toolCallId: "x", input: { key }, output: looked }), { type: "text", value: looked.text });
-    const broken = { model: flaky.model, read: async () => { throw new Error("secret upstream detail"); } };
+    const broken = { model: flaky.model, read: async () => {
+      throw Object.assign(new Error("model not found: dots key sk-abcdefghijklmnopqrstuvwxyz0123 at https://up.example/v1 data:image/png;base64,AAAA"), { statusCode: 404 });
+    } };
     assert.match((await pictures.pictureTools(() => media, { sees: () => false, reader: () => broken }).read_attached_picture.execute({ key }, options)).text, /send it again/);
     assert.match((await pictures.pictureTools(() => media, { sees: () => false }).read_attached_picture.execute({ key }, options)).text, /WEB_FETCH_MODEL/);
   } finally {
@@ -370,7 +372,47 @@ await test("read_attached_picture shows Claude the original; another model gets 
   }
   const summaryLogs = logged.filter((line) => line.startsWith("picture-summary:"));
   assert.equal(summaryLogs.length, 3);
-  assert.ok(summaryLogs.every((line) => !line.includes("secret upstream detail") && line.includes('"failure":"error"')));
+  assert.ok(summaryLogs.every((line) => line.includes('"failure":"error"') && line.includes(flaky.model)));
+  const said = summaryLogs.filter((line) => line.includes('"status":404'));
+  assert.equal(said.length, 2, "the upstream's status is logged");
+  assert.ok(said.every((line) => line.includes("model not found") && !/sk-abcdef|up\.example|AAAA/.test(line)), "its words, with keys, links and data masked");
+});
+
+await test("another model that sees pictures gets the original in a message right after the result, in that turn only", async () => {
+  const media = mediaStore();
+  const bytes = png(7);
+  const { key } = media.put("picture", "image/png", bytes);
+  const tools = pictures.pictureTools(() => media, { sees: () => false, follows: () => true, reader: () => { throw new Error("no reader needed"); } });
+  const options = { abortSignal: signal(), toolCallId: "open-3", messages: [] };
+  const follows = await tools.read_attached_picture.execute({ key }, options);
+  assert.deepEqual(follows, { key, follows: true });
+  const output = await tools.read_attached_picture.toModelOutput({ toolCallId: "open-3", input: { key }, output: follows });
+  assert.equal(output.type, "text");
+  assert.match(output.value, new RegExp(`^\\[picture follows key=${key}\\]`));
+  assert.equal(describe.seesPictures("chatgpt/gpt-6.2-astra"), true);
+  assert.equal(describe.seesPictures("@cf/zai-org/glm-4.7-flash"), false);
+
+  const opened = { type: "tool-read_attached_picture", toolCallId: "open-3", state: "output-available", input: { key }, output: follows };
+  const turn = [
+    message("那张图上写了什么？"),
+    { id: "reply", role: "assistant", parts: [{ type: "step-start" }, opened, { type: "text", text: "写着「慢行」。" }] }
+  ];
+  const during = await convertToModelMessages(turn, { tools });
+  const step = pictures.withFollowingPictures(during, media);
+  assert.ok(step, "the picture is added in the turn that opened it");
+  const at = step.findIndex((m) => m.role === "tool");
+  assert.equal(step[at + 1].role, "user", "right after the tool's result");
+  assert.equal(step[at + 1].content[0].text, `[opened picture key=${key}] (from read_attached_picture)`);
+  assert.deepEqual([step[at + 1].content[1].type, step[at + 1].content[1].mediaType, step[at + 1].content[1].data], ["file", "image/png", bytes]);
+  assert.equal(step.length, during.length + 1);
+  assert.equal(pictures.withFollowingPictures(step.slice(0, at + 1).concat(step.slice(at + 2)), media)?.length, step.length, "the same on every step");
+
+  const later = await convertToModelMessages([...turn, { ...message("好的"), id: "next" }], { tools });
+  assert.equal(pictures.withFollowingPictures(later, media), null, "a later turn does not carry the picture");
+  const first = pictures.withoutOpenedPictures(later);
+  assert.deepEqual(first.rewritten, ["open-3"]);
+  assert.ok(JSON.stringify(first.messages).includes(JSON.stringify(pictures.openedPlaceholder(key))));
+  assert.equal(pictures.withFollowingPictures([message("hi")].map((m) => ({ role: "user", content: m.parts[0].text })), media), null);
 });
 
 await test("an opened picture is carried in its own turn only; later requests carry a fixed line with its key", async () => {
