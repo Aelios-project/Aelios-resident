@@ -3,7 +3,7 @@
 这份说明是写给 AI 看的。你用 Claude Code、Codex、Cursor 这类能跑命令的 AI，把下面这段话发给它就行：
 
 ```text
-帮我装好、配好 Aelios-resident（住在我 Cloudflare 账号里的 AI 伴侣）。先读 https://raw.githubusercontent.com/wusaki0723/Aelios-resident/main/docs/setup-with-ai.md ，照着做。需要我在浏览器里点、或者需要我自己填 key 的时候，停下来告诉我去哪儿填。
+帮我装好、配好 Aelios-resident（住在我 Cloudflare 账号里的 AI 伴侣）。先读 https://git.dan9.si/Aelios-project/Aelios-resident/raw/branch/main/docs/setup-with-ai.md ，照着做。需要我在浏览器里点、或者需要我自己填 key 的时候，停下来告诉我去哪儿填。
 ```
 
 从零开始也行，已经装过、只想配好的也行。装完你会有：
@@ -40,10 +40,10 @@
 1. **以前装过住户吗？**
    - 没装过：从第 1 步往下全做。
    - 装过：要住户的地址和网页钥匙。用 `curl -s <住户地址>/web/check -H "x-web-key: <网页钥匙>"` 试一下，返回 `"ok":true` 就跳过第 2、3 步；要 Telegram 又还没设的从第 4 步做，其余的从第 5 步做。用户忘了网页钥匙：先说清楚换了以后旧的就进不去，用户同意了再照第 3 步生成一把新的。
-2. **有 Cloudflare 账号吗？** 没有就请用户先去 <https://dash.cloudflare.com/sign-up> 注册。有 GitHub 账号更好，用来 fork，以后更新点一下就行；没有也能装。
+2. **有 Cloudflare 账号吗？** 没有就请用户先去 <https://dash.cloudflare.com/sign-up> 注册。有 GitHub 账号更好：把住户放进自己的 GitHub 仓库，以后在 Actions 里点一下就能更新；没有也能装。
 3. **要不要长期记忆（Aelios）？**
    - 已经有 Aelios：要 Aelios 地址，钥匙第 6 步再说。
-   - 想要但还没装：先照 Aelios 的说明 <https://raw.githubusercontent.com/wusaki0723/Aelios/main/docs/setup-with-ai.md> 装好、配好（它的第 4 步会让用户存模型的 key），再回到这里。两边可以是同一个 Cloudflare 账号。
+   - 想要但还没装：先照 Aelios 的说明 <https://git.dan9.si/Aelios-project/Aelios/raw/branch/main/docs/setup-with-ai.md> 装好、配好（它的第 4 步会让用户存模型的 key），再回到这里。两边可以是同一个 Cloudflare 账号。
    - 不要：跳过第 6 步。住户照样能聊，只是不记得以前的事。
 4. **用什么模型聊？** 按回答选路线：
 
@@ -86,13 +86,14 @@ npx wrangler login
 ## 2. 部署（没装过才做）
 
 ```bash
-gh repo fork wusaki0723/Aelios-resident --clone --default-branch-only
+git clone https://git.dan9.si/Aelios-project/Aelios-resident.git
 cd Aelios-resident
+git remote rename origin dan9
 npm ci
 npm run deploy
 ```
 
-没有 gh：请用户打开 <https://github.com/wusaki0723/Aelios-resident> 点右上角 **Fork**，把 fork 的地址告诉你，你再 `git clone` 那个地址、`npm ci`、`npm run deploy`。用户没有 GitHub 账号就直接 `git clone https://github.com/wusaki0723/Aelios-resident`，只是以后更新要手动拉。
+用户有 GitHub 账号：请用户在 GitHub 新建一个空仓库（私有也行，别勾 README），把地址告诉你，你再 `git remote add origin <地址>` 和 `git push -u origin main`。有 gh 的话 `gh repo create <名字> --private --source . --remote origin --push` 一步做完。没有 GitHub 账号也能用，只是以后更新要在这个目录里手动拉（见第 12 步）。
 
 输出最后的 `https://aelios-resident.<子域>.workers.dev` 就是住户地址，记下来。Worker 的名字是 `aelios-resident`，同一个账号里已经有叫这个名字的 Worker 的话，先停下来问用户：那多半是用户以前装的住户，再部署会覆盖它的代码（聊天记录不会丢，但用户可能改过代码）。
 
@@ -420,13 +421,15 @@ Telegram：@<bot 的用户名>，私聊它就行（接了才写）
 
 ## 12. 以后点一下就更新（推荐）
 
-第 2 步是从这台机器部署的。让 Cloudflare 改从用户的 fork 构建，以后在 GitHub 上点 **Sync fork** 就自动更新。这一步只能用户在后台点：
+第 2 步是从这台机器部署的。让 Cloudflare 改从用户自己的 GitHub 仓库构建，以后在仓库的 **Actions** 页运行 **Sync from dan9**，就会从 git.dan9.si 拉新版、推到 main，Cloudflare 跟着自动部署。连接这一步只能用户在后台点：
 
 1. **Workers & Pages** → `aelios-resident` → **Settings → Build** → **Connect**。
-2. 选 GitHub 上的 fork。第一次会让装 Cloudflare 的 GitHub App，照提示装。
+2. 选用户的 GitHub 仓库。第一次会让装 Cloudflare 的 GitHub App，照提示装。
 3. 构建命令留空，部署命令用默认的 `npx wrangler deploy`，保存。
 
-连好以后，有 gh 的话可以替用户同步：`gh repo sync <用户的 fork>`。不连也能用，只是以后更新要 `git pull` 再 `npm run deploy`。Secret 和设置页里的设置，重新部署都不会丢。
+连好以后告诉用户：Actions 页要是显示工作流被关着，先点启用；想每周自动同步，在仓库变量里加 `AELIOS_AUTO_SYNC=true`。有 gh 的话可以替用户跑一次：`gh workflow run sync-from-dan9.yml -R <用户的仓库>`。
+
+不连也能用，以后在第 2 步的目录里 `git pull --no-rebase dan9 main`、`npm ci`、`npm run deploy` 就是更新（有自己的 GitHub 仓库的再 `git push`）。Secret 和设置页里的设置，重新部署都不会丢。
 
 ## 附：其它
 

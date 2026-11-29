@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Aelios-resident is an AI companion that runs as one Cloudflare Worker (`aelios-resident`) with one Durable Object, built on Cloudflare's Think. People talk to it on its web door, and optionally on Telegram and WeCom (企业微信; replies to WeCom go through the small relay in `relay/wecom/`, which runs on a machine with a fixed IP behind a Cloudflare Tunnel). It requires [Aelios](https://github.com/Aelios-project/Aelios): it chats through Aelios and remembers there.
+Aelios-resident is an AI companion that runs as one Cloudflare Worker (`aelios-resident`) with one Durable Object, built on Cloudflare's Think. People talk to it on its web door, and optionally on Telegram and WeCom (企业微信; replies to WeCom go through the small relay in `relay/wecom/`, which runs on a machine with a fixed IP behind a Cloudflare Tunnel). It requires [Aelios](https://git.dan9.si/Aelios-project/Aelios): it chats through Aelios and remembers there.
 
 ## If the user wants the resident set up
 

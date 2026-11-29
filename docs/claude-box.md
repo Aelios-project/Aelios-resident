@@ -38,7 +38,7 @@
 ### 在自己的电脑或任何机器上直接跑
 
 ```sh
-git clone --depth 1 https://github.com/wusaki0723/Aelios-resident.git
+git clone --depth 1 https://git.dan9.si/Aelios-project/Aelios-resident.git
 cd Aelios-resident/acp-box
 npm ci                         # 只用 kiro 的话 npm ci --omit=optional，不下载 Claude 的 SDK
 node main.mjs --resident https://<你的 Worker 地址> --code ABCD-EFGH

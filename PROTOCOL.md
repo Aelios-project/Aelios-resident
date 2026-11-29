@@ -1,7 +1,7 @@
 # Resident runner protocol: `aelios-runner/1`
 
 The resident implements the cloud side in `src/machine.ts`. The runner lives in
-[Aelios-desktop](https://github.com/Aelios-project/Aelios-desktop/blob/main/packages/runner/PROTOCOL.md).
+[Aelios-desktop](https://git.dan9.si/Aelios-project/Aelios-desktop/src/branch/main/packages/runner/PROTOCOL.md).
 This document records resident extensions. It does not change the runner.
 
 ## Capability negotiation

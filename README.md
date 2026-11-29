@@ -39,7 +39,7 @@ No server to rent and no code to write: send one message to an AI that can run c
 
 ### It remembers you
 
-- It is built on [Aelios](https://github.com/Aelios-project/Aelios), a memory service you deploy yourself: everything you say brings up what is related from before, and every turn is kept. The name of the cat you mentioned months ago, what you are working toward, what you can't stand eating: it knows.
+- It is built on [Aelios](https://git.dan9.si/Aelios-project/Aelios), a memory service you deploy yourself: everything you say brings up what is related from before, and every turn is kept. The name of the cat you mentioned months ago, what you are working toward, what you can't stand eating: it knows.
 - After a long talk it writes a handoff letter to its later self and puts the older chat away, keeping only the most recent part word for word. Tomorrow picks up where today left off.
 - Each resident's memories are its own: in Aelios every resident has its own identity and remembers for itself.
 
@@ -86,15 +86,15 @@ Whichever door you use, it is one conversation, and all of it shows on the web p
 If you use an AI that can run commands, such as Claude Code or Codex, send it the message below. It deploys the resident, connects Aelios (and Telegram, if you want it) and picks a model; you only click a few things in the browser, and create a bot if you want Telegram. The guide it reads is in Chinese, which these assistants follow fine.
 
 ```text
-Set up and configure Aelios-resident for me (an AI companion that lives in my Cloudflare account). First read https://raw.githubusercontent.com/wusaki0723/Aelios-resident/main/docs/setup-with-ai.md and follow it. Whenever I need to click something in the browser or enter a key myself, stop and tell me where. Talk to me in English.
+Set up and configure Aelios-resident for me (an AI companion that lives in my Cloudflare account). First read https://git.dan9.si/Aelios-project/Aelios-resident/raw/branch/main/docs/setup-with-ai.md and follow it. Whenever I need to click something in the browser or enter a key myself, stop and tell me where. Talk to me in English.
 ```
 
 ### Set it up yourself in the dashboard
 
-You need a Cloudflare account (the free plan is enough) and an [Aelios](https://github.com/Aelios-project/Aelios) already deployed. The resident does not work without Aelios; if you have none yet, set one up first with its own guide. Telegram and WeCom are both optional and both set up on the settings page: without Telegram, skip step 1; WeCom is set up afterwards, see [WeCom (WeChat)](#wecom-wechat).
+You need a Cloudflare account (the free plan is enough) and an [Aelios](https://git.dan9.si/Aelios-project/Aelios) already deployed. The resident does not work without Aelios; if you have none yet, set one up first with its own guide. Telegram and WeCom are both optional and both set up on the settings page: without Telegram, skip step 1; WeCom is set up afterwards, see [WeCom (WeChat)](#wecom-wechat).
 
 1. **Create the bot** (Telegram only): in Telegram, message @BotFather, send `/newbot`, choose a name and note the token.
-2. **Deploy**: Cloudflare dashboard → Workers & Pages → Create → Import a repository, and pick this repository (or your fork). Name the project `aelios-resident`, the same as `name` in `wrangler.jsonc`, and keep the other defaults. From then on, every push to main updates it.
+2. **Deploy**: first copy the resident into a GitHub repository of your own: open <https://github.com/new/import>, enter `https://git.dan9.si/Aelios-project/Aelios-resident.git` as the source and pick a name (private is fine). Then Cloudflare dashboard → Workers & Pages → Create → Import a repository, and pick that repository. Name the project `aelios-resident`, the same as `name` in `wrangler.jsonc`, and keep the other defaults. From then on, every push to main updates it; after that, **Update** on the settings page installs new versions (see [One-click update](#one-click-update)).
 3. **Add the secret**: Worker → Settings → Variables and Secrets. Only `WEB_KEY` goes here; everything else, the bot token included, is set on the web.
    - `WEB_KEY`: the key to the web door, a long string you make up. Whoever has it can read the whole conversation and change every setting, so don't screenshot or share it; if you think it leaked, replace it here. Without it, an ordinary browser cannot get in; only the Telegram Mini App can.
 4. **Fill in the settings on the web**: open `https://aelios-resident.<your-subdomain>.workers.dev/`, enter `WEB_KEY`, and tap **···** (settings) at the top right:
@@ -108,6 +108,21 @@ Set up before the bot token moved to the settings page, with `TG_BOT_TOKEN` and 
 ### One-click update
 
 **Update** at the bottom of the settings page installs a newer release with one tap; conversations and settings stay. The first time it asks for a Cloudflare token (its button opens the right page: click Create, copy, paste back). It only installs releases signed by Aelios. The button exists from the version that brings it; a resident installed earlier updates the old way once.
+
+### Updating a deployment built from GitHub
+
+The resident's code lives at [git.dan9.si/Aelios-project/Aelios-resident](https://git.dan9.si/Aelios-project/Aelios-resident). Your repository stays at the version you copied until you pull the upstream. Both ways below merge the upstream `main` into yours; after the push, Cloudflare redeploys. Conversations, settings and secrets live in your Cloudflare account and are not touched.
+
+- **One click on GitHub**: your repository's **Actions** tab → **Sync from dan9** → **Run workflow**. It fast-forwards when it can and merges otherwise; on a conflict it pushes nothing and the run summary lists the files and the fix. If Actions is disabled (new forks start that way), enable it first. For a weekly sync, add the repository variable `AELIOS_AUTO_SYNC` with the value `true` under **Settings → Secrets and variables → Actions → Variables**. When the upstream changes files in `.github/workflows/`, GitHub's default token cannot push them; the run stops and asks for an `AELIOS_SYNC_TOKEN` secret (a token with the workflow permission).
+- **By hand**: in a local clone of your repository, run
+
+  ```bash
+  git remote add dan9 https://git.dan9.si/Aelios-project/Aelios-resident.git   # first time only
+  git pull --no-rebase dan9 main
+  git push
+  ```
+
+Forked from `wusaki0723/Aelios-resident` on GitHub? That repository is gone, so **Sync fork** no longer works. Run the manual steps once; that brings in the sync workflow, and from then on the Actions button works.
 
 ## How it fits together
 
@@ -376,7 +391,7 @@ Changing the persona, switching models, deleting or branching messages, deployin
 ### Web search and web pages
 
 - **Search** (`web_search`): with your own search keys on the settings page (Tavily, Brave, Perplexity — any of them), it uses them in that order and moves on when one fails or runs out; with none, it uses Cloudflare's Web Search, which takes a little AI Gateway credit per search.
-- **Reading pages** (`web_fetch`): reads a page as Markdown; it can open search results and links you send. It follows the approach of [web-fetch](https://github.com/sakisakisa-design/web-fetch), built into the resident, so there is nothing else to deploy.
+- **Reading pages** (`web_fetch`): reads a page as Markdown; it can open search results and links you send. It follows the approach of [web-fetch](https://git.dan9.si/saki/web-fetch), built into the resident, so there is nothing else to deploy.
   - Local and private-network addresses are never read, and every redirect is checked before it is followed.
   - Pages that need JavaScript to show anything are read with Cloudflare's browser.
   - With `XAI_API_KEY` set, X / Twitter links go straight to xAI's Grok API (`x_search` with image and video understanding), skipping the headless browser and verifying that the returned citations match the requested post ID.
@@ -484,7 +499,7 @@ A thread can run in two places:
 
 - **On the resident itself** (nothing else to set up, no Claude subscription needed): each thread has its own conversation and files. It can search the web, read pages, use long-term memory, the notebook, connected MCP tools, and read and write its own files. It has no shell, so it cannot install or run anything.
 - **GitHub Actions** (for running commands, tests and opening pull requests): a full Linux machine, in a private repository the resident makes on your GitHub account. All it takes is one token.
-- **Your own machine** (a computer or a server): pair one with [`aelios-runner`](https://github.com/Aelios-project/Aelios-desktop/tree/main/packages/runner) (in the Aelios-desktop repository) (Background help → Machine → make a pairing code). It runs each thread as a session of an ACP helper there (Kiro, DeepSeek Harness, or another), in one fixed folder, with the helper and permissions the machine itself is set to. What you write in such a thread goes straight to its session (a running turn stops and starts over with your words); the thread's answer is shown as it wrote it, and the resident only keeps a record, without retelling it. A thread that needs your decision ends with an `ASK:` line and waits for you. A job sent while the machine is offline is refused at once, not queued.
+- **Your own machine** (a computer or a server): pair one with [`aelios-runner`](https://git.dan9.si/Aelios-project/Aelios-desktop/src/branch/main/packages/runner) (in the Aelios-desktop repository) (Background help → Machine → make a pairing code). It runs each thread as a session of an ACP helper there (Kiro, DeepSeek Harness, or another), in one fixed folder, with the helper and permissions the machine itself is set to. What you write in such a thread goes straight to its session (a running turn stops and starts over with your words); the thread's answer is shown as it wrote it, and the resident only keeps a record, without retelling it. A thread that needs your decision ends with an `ASK:` line and waits for you. A job sent while the machine is offline is refused at once, not queued.
 Threads on the resident and on GitHub Actions work on **the threads' model**: Workers AI's `@cf/zai-org/glm-4.7-flash` (within its daily free allowance) unless you pick another under 「线程用哪个模型」 (`CLOUD_TASK_MODEL`). They never use the chat's model on their own, so a costly chat model is not spent on legwork.
 
 **Calling APIs** (「线程能调 API」, `CLOUD_TASK_HTTP`, off by default): threads on the resident also get `http_request`, a GET or a POST with a body, for APIs that make pictures, speech or video. Put each API's key under **Sites with keys** (for example `generativelanguage.googleapis.com` with a line `x-goog-api-key: …`, or `api.openai.com` with a bare token): it goes to that site only and is wiped from what comes back. A picture, sound or video that comes back, and a long base64 string in a JSON answer, are saved as the thread's files (at most 10 MB each), which its page shows and plays; Gemini's bare PCM speech is saved as a WAV. For a job that takes minutes (a video), the thread GETs its status URL with `wait_until` (`done=true`, `status=completed|failed`): its turn ends, the resident asks again every 20 seconds without calling the model, up to 15 minutes, and wakes the thread in a new turn with the answer (four waits per job at most). The chat itself does not get this tool.
@@ -670,10 +685,10 @@ Most likely the GitHub Actions run could not reach the resident, or it stopped. 
 **Third-party code** (in `public/vendor/` and `src/web/`, each keeping its MIT license):
 
 - [Alpine.js](https://github.com/alpinejs/alpine) 3.14.9: the web page (`alpine-LICENSE.txt`)
-- [web-fetch](https://github.com/sakisakisa-design/web-fetch): HTML-to-Markdown conversion, address checks and long-page condensing for reading pages (`web-fetch-LICENSE.txt`)
+- [web-fetch](https://git.dan9.si/saki/web-fetch): HTML-to-Markdown conversion, address checks and long-page condensing for reading pages (`web-fetch-LICENSE.txt`)
 
 The ordinary web door loads nothing from outside CDNs; only when opened as a Telegram Mini App does it load Telegram's official `telegram-web-app.js`.
 
 ## License
 
-AGPL-3.0, the same as [Aelios](https://github.com/wusaki0723/Aelios) (`LICENSE`): use it and change it freely; if you offer a modified version to others as a network service, you must publish your changes under the same license. The third-party files listed above keep their MIT licenses.
+AGPL-3.0, the same as [Aelios](https://git.dan9.si/Aelios-project/Aelios) (`LICENSE`): use it and change it freely; if you offer a modified version to others as a network service, you must publish your changes under the same license. The third-party files listed above keep their MIT licenses.
