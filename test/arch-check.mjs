@@ -1,0 +1,86 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { analyzeFiles, collectSpecifiers } from '../scripts/arch-check.mjs';
+
+test('the parser reads compact declarations, comments and nested import expressions', () => {
+  const code = `
+    import{Resident}from'../resident';
+    export*from'./runtime';
+    import type { /* } */ Contract } from './contract';
+    type Shape = import('../resident').Resident;
+    const load = () => import('./loaded');
+    const example = "export * from './example'";
+    // import './comment';
+  `;
+  assert.deepEqual(collectSpecifiers(code), [
+    { specifier: '../resident', runtime: true },
+    { specifier: './runtime', runtime: true },
+    { specifier: './contract', runtime: false },
+    { specifier: '../resident', runtime: false },
+    { specifier: './loaded', runtime: true },
+  ]);
+});
+
+test('type-only bindings and runtime re-exports are distinguished', () => {
+  const code = `
+    import './side-effects';
+    import { type Config, resolve } from './mixed';
+    import { type Result } from './types';
+    export { type Contract } from './contract';
+    export type * from './public-types';
+    export * as values from './values';
+    import { parse } from '@babel/parser';
+  `;
+  assert.deepEqual(collectSpecifiers(code), [
+    { specifier: './side-effects', runtime: true },
+    { specifier: './mixed', runtime: true },
+    { specifier: './types', runtime: false },
+    { specifier: './contract', runtime: false },
+    { specifier: './public-types', runtime: false },
+    { specifier: './values', runtime: true },
+  ]);
+});
+
+test('both domain directories reject any form of back-import to Resident', () => {
+  const files = new Map([
+    ['src/resident.ts', 'export class Resident {}'],
+    ['src/resident/push.ts', "import{Resident}from'../resident';"],
+    ['src/resident/stickers.ts', "type Owner = import('../resident.js').Resident;"],
+    ['src/routes/chat.ts', "export*from'../resident';"],
+    ['src/routes/config.ts', "const lazy = () => import('../resident');"],
+  ]);
+  const { errors } = analyzeFiles(files);
+  assert.deepEqual(errors, [...files.keys()].slice(1).map((file) => `${file} imports the Resident Durable Object`));
+});
+
+test('cycles through types are reported even when runtime dependencies are acyclic', () => {
+  const files = new Map([
+    ['src/a.ts', "import{B}from'./b';"],
+    ['src/b.ts', "export type Owner = import('./a').A;"],
+  ]);
+  const report = analyzeFiles(files);
+  assert.deepEqual(report.cycles, [['src/a.ts', 'src/b.ts']]);
+  assert.deepEqual(report.runtimeCycles, []);
+  assert.deepEqual(report.errors, ['Circular dependency among src/a.ts, src/b.ts']);
+});
+
+test('the existing two-file exception does not allow a larger cycle', () => {
+  const files = new Map([
+    ['src/resident.ts', "import './task-worker';"],
+    ['src/task-worker.ts', "import './resident';"],
+    ['src/events.ts', "import './resident';"],
+  ]);
+  assert.deepEqual(analyzeFiles(files).errors, []);
+  files.set('src/task-worker.ts', "import './resident'; import './events';");
+  assert.deepEqual(analyzeFiles(files).errors, ['Circular dependency among src/events.ts, src/resident.ts, src/task-worker.ts']);
+});
+
+test('the shell and routes can use leaf modules without a dependency cycle', () => {
+  const files = new Map([
+    ['src/resident.ts', "export { serve } from './resident/serve';"],
+    ['src/resident/serve.ts', "import '../format';"],
+    ['src/routes/chat.ts', "type Contract = import('../resident/serve').Contract;"],
+    ['src/format/index.ts', 'export const format = String;'],
+  ]);
+  assert.deepEqual(analyzeFiles(files), { cycles: [], runtimeCycles: [], errors: [] });
+});

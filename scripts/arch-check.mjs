@@ -1,6 +1,7 @@
 import { readFileSync, readdirSync } from 'node:fs';
-import { dirname, join, relative, resolve, sep } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join, posix, relative, sep } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { parse } from '@babel/parser';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const fileCeilings = {
@@ -12,26 +13,52 @@ const moduleCeiling = 700;
 const knownCycle = ['src/resident.ts', 'src/task-worker.ts'];
 const domainDirectories = ['src/resident/', 'src/routes/'];
 
-// Match static ESM declarations and skip comments and quoted literals in between them.
-// Include type-only imports and re-exports in the full dependency graph.
-const comment = String.raw`//[^\r\n]*|/\*[\s\S]*?\*/`;
-const space = String.raw`(?:\s|${comment})`;
-const named = String.raw`\{[^}]*\}|\*(?:${space}+as${space}+[\w$]+)?`;
-const bindings = String.raw`(?:${named}|[\w$]+(?:${space}*,${space}*(?:${named}))?)`;
-const declaration = String.raw`(?<![\w$.])(import|export)${space}+(?:(type)${space}+)?(?:(${bindings})${space}+from${space}+)?(?:"([^"\r\n]+)"|'([^'\r\n]+)')`;
-const quoted = String.raw`"(?:\\[\s\S]|[^"\\\r\n])*"|'(?:\\[\s\S]|[^'\\\r\n])*'`;
-const template = '`(?:\\\\[\\s\\S]|[^`\\\\])*`';
-const moduleTokens = new RegExp([declaration, comment, quoted, template].join('|'), 'g');
+function runtimeDeclaration(kind, specifiers = [], kindKey) {
+  return kind !== 'type' && (specifiers.length === 0 || specifiers.some((part) => part[kindKey] !== 'type'));
+}
 
-function onlyTypeBindings(clause) {
-  if (!clause?.startsWith('{')) return false;
-  const names = clause.slice(1, -1).replace(new RegExp(comment, 'g'), '').split(',').map((name) => name.trim()).filter(Boolean);
-  return names.length > 0 && names.every((name) => /^type\s+(?!as\b)/.test(name));
+export function collectSpecifiers(code) {
+  const specifiers = [];
+  function add(source, runtime) {
+    if (source?.type === 'StringLiteral' && source.value.startsWith('.')) {
+      specifiers.push({ specifier: source.value, runtime });
+    }
+  }
+  function visit(node) {
+    switch (node.type) {
+      case 'ImportDeclaration':
+        add(node.source, runtimeDeclaration(node.importKind, node.specifiers, 'importKind'));
+        return;
+      case 'ExportAllDeclaration':
+        add(node.source, node.exportKind !== 'type');
+        return;
+      case 'ExportNamedDeclaration':
+        add(node.source, runtimeDeclaration(node.exportKind, node.specifiers, 'exportKind'));
+        break;
+      case 'TSImportType':
+        add(node.source ?? node.argument, false);
+        break;
+      case 'ImportExpression':
+        add(node.source, true);
+        break;
+      case 'CallExpression':
+        if (node.callee.type === 'Import') add(node.arguments[0], true);
+        break;
+    }
+    for (const child of Object.values(node)) {
+      if (Array.isArray(child)) {
+        for (const item of child) if (typeof item?.type === 'string') visit(item);
+      } else if (typeof child?.type === 'string') {
+        visit(child);
+      }
+    }
+  }
+  visit(parse(code, { sourceType: 'module', plugins: ['typescript'], attachComment: false }).program);
+  return specifiers;
 }
 
 function resolveModule(file, specifier, sources) {
-  const target = resolve(root, dirname(file), specifier);
-  const candidate = relative(root, target).split(sep).join('/');
+  const candidate = posix.join(posix.dirname(file), specifier);
   return [candidate, `${candidate}.ts`, `${candidate}/index.ts`, candidate.replace(/\.js$/, '.ts')].find((path) => sources.has(path));
 }
 
@@ -41,13 +68,17 @@ function dependencyGraphs(sources) {
   for (const [file, text] of sources) {
     const edges = new Set();
     const valueEdges = new Set();
-    for (const [, kind, type, clause, doubleQuoted, singleQuoted] of text.matchAll(moduleTokens)) {
-      const specifier = doubleQuoted ?? singleQuoted;
-      if (!specifier?.startsWith('.') || (kind === 'export' && !clause)) continue;
+    let specifiers;
+    try {
+      specifiers = collectSpecifiers(text);
+    } catch (error) {
+      throw new Error(`Cannot parse ${file}: ${error.message}`, { cause: error });
+    }
+    for (const { specifier, runtime: valueEdge } of specifiers) {
       const target = resolveModule(file, specifier, sources);
       if (!target) continue;
       edges.add(target);
-      if (!type && !onlyTypeBindings(clause)) valueEdges.add(target);
+      if (valueEdge) valueEdges.add(target);
     }
     all.set(file, edges);
     runtime.set(file, valueEdges);
@@ -88,36 +119,47 @@ function cyclesIn(graph) {
   return cycles;
 }
 
-const files = readdirSync(join(root, 'src'), { recursive: true, withFileTypes: true })
-  .filter((entry) => entry.isFile() && entry.name.endsWith('.ts'))
-  .map((entry) => relative(root, join(entry.parentPath, entry.name)).split(sep).join('/')).sort();
-const sources = new Map(files.map((file) => [file, readFileSync(join(root, file), 'utf8')]));
-const { all, runtime } = dependencyGraphs(sources);
-const errors = [];
-const cycles = cyclesIn(all);
-for (const cycle of cycles) {
-  const approved = cycle.length === knownCycle.length && cycle.every((file, i) => file === knownCycle[i] && !all.get(file).has(file));
-  if (!approved) errors.push(`Circular dependency among ${cycle.join(', ')}`);
+function isDomainFile(file) {
+  return domainDirectories.some((dir) => file.startsWith(dir));
 }
 
-const domainFiles = files.filter((file) => domainDirectories.some((dir) => file.startsWith(dir)));
-for (const file of domainFiles) {
-  if (all.get(file).has('src/resident.ts')) errors.push(`${file} imports the Resident Durable Object`);
+export function analyzeFiles(sources) {
+  const { all, runtime } = dependencyGraphs(sources);
+  const errors = [];
+  const cycles = cyclesIn(all);
+  for (const cycle of cycles) {
+    const approved = cycle.length === knownCycle.length && cycle.every((file, i) => file === knownCycle[i] && !all.get(file).has(file));
+    if (!approved) errors.push(`Circular dependency among ${cycle.join(', ')}`);
+  }
+  for (const [file, edges] of all) {
+    if (isDomainFile(file) && edges.has('src/resident.ts')) errors.push(`${file} imports the Resident Durable Object`);
+  }
+  return { cycles, runtimeCycles: cyclesIn(runtime), errors };
 }
 
-function checkLines(file, ceiling) {
-  const text = sources.get(file) ?? readFileSync(join(root, file), 'utf8');
-  const lines = text.length ? text.split('\n').length - Number(text.endsWith('\n')) : 0;
-  if (lines > ceiling) errors.push(`${file} has ${lines} lines (ceiling ${ceiling})`);
-  return `${file} ${lines}/${ceiling}`;
+function main() {
+  const files = readdirSync(join(root, 'src'), { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile() && entry.name.endsWith('.ts'))
+    .map((entry) => relative(root, join(entry.parentPath, entry.name)).split(sep).join('/')).sort();
+  const sources = new Map(files.map((file) => [file, readFileSync(join(root, file), 'utf8')]));
+  const { cycles, runtimeCycles, errors } = analyzeFiles(sources);
+
+  function checkLines(file, ceiling) {
+    const text = sources.get(file) ?? readFileSync(join(root, file), 'utf8');
+    const lines = text.length ? text.split('\n').length - Number(text.endsWith('\n')) : 0;
+    if (lines > ceiling) errors.push(`${file} has ${lines} lines (ceiling ${ceiling})`);
+    return `${file} ${lines}/${ceiling}`;
+  }
+
+  const sizes = Object.entries(fileCeilings).map(([file, ceiling]) => checkLines(file, ceiling));
+  for (const file of files.filter(isDomainFile)) checkLines(file, moduleCeiling);
+  if (errors.length) {
+    for (const error of errors) console.error(`arch: ${error}`);
+    process.exitCode = 1;
+  } else {
+    console.log(`arch: ${files.length} TypeScript files, ${cycles.length} dependency cycles (${runtimeCycles.length} at runtime)`);
+    console.log(`arch: ${sizes.join(', ')}`);
+  }
 }
 
-const sizes = Object.entries(fileCeilings).map(([file, ceiling]) => checkLines(file, ceiling));
-for (const file of domainFiles) checkLines(file, moduleCeiling);
-if (errors.length) {
-  for (const error of errors) console.error(`arch: ${error}`);
-  process.exitCode = 1;
-} else {
-  console.log(`arch: ${files.length} TypeScript files, ${cycles.length} dependency cycles (${cyclesIn(runtime).length} at runtime)`);
-  console.log(`arch: ${sizes.join(', ')}`);
-}
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main();
