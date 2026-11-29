@@ -53,7 +53,8 @@ const { historyCutoff, historyAnchor, historyForWindow, ResidentWindowHarness, t
   import { historyCutoff, historyAnchor, historyForWindow } from "./src/cache-history.ts";
   import { opensWindow, cacheTtlMs } from "./src/cache-window.ts";
   import { buildContext } from "./src/request-context.ts";
-  import { LETTER_PREFIX } from "./src/prompts.ts";
+  import { LETTER_PREFIX, isCheckin } from "./src/prompts.ts";
+  import { withoutOpenedPictures } from "./src/picture-summary.ts";
   import { taskOfNote } from "./src/cloud-tasks.ts";
   import { usageLabel } from "./src/usage.ts";
   import { ChatStop } from "./src/chat-stop.ts";
@@ -67,6 +68,11 @@ const { historyCutoff, historyAnchor, historyForWindow, ResidentWindowHarness, t
   export const SDK_STEP = MODEL_TRUNCATION_STEP;
   export class ResidentWindowHarness {
     #letterPromptId: string | null = null;
+    // Resident fields the copied methods read; the same defaults as src/resident.ts.
+    #voiceDesignTurn: string | null = null;
+    #proactiveTurns = new Set<string>();
+    #turnCall = new Set<string>();
+    #finishingVoices = new Map();
     #letterReason = "handoff";
     #letterAttempted = false;
     #short = false;
@@ -89,6 +95,8 @@ const { historyCutoff, historyAnchor, historyForWindow, ResidentWindowHarness, t
     messages = []; // Think's live UI messages: no web/group metadata in these turns
     // The sticker list and a disconnected box are boundaries here, not what this file tests.
     stickerList() { return ""; }
+    // Pictures swapped for their summaries are tested in pic-summaries.mjs; none are swapped in these turns.
+    async markBeforeSwapped(messages) { return messages; }
     async offlineBoxModel() { return {}; }
     failed = null;
     failLetter(error) { this.failed = error; }

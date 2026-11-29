@@ -103,7 +103,8 @@ const compiled = await build({
     import { readAuxiliaryAnswer, removeAuxiliaryTurn } from './src/letter-auxiliary.ts';
     import { resumeLetterCompaction } from './src/letter-recovery.ts';
     import { LetterStateStore } from './src/letter-state.ts';
-    import { LETTER_PREFIX, isNote, letterPrompt, stamp } from './src/prompts.ts';
+    import { LETTER_PREFIX, isCheckin, isNote, letterPrompt, stamp } from './src/prompts.ts';
+    import { withoutOpenedPictures } from './src/picture-summary.ts';
     import { buildContext } from './src/request-context.ts';
     import { taskOfNote } from './src/cloud-tasks.ts';
     import { usageLabel } from './src/usage.ts';
@@ -115,6 +116,8 @@ const compiled = await build({
     export class ResidentHarness {
       #letterState = null;
       #letterPromptId = null;
+      // Resident fields the copied methods read; the same defaults as src/resident.ts.
+      #voiceDesignTurn = null; #proactiveTurns = new Set(); #turnCall = new Set(); #finishingVoices = new Map();
       #letterReason = 'handoff';
       #letterAttempted = false;
       #theirTurns = new Set(); #readOutside = new Set(); #drafts = new Map();
@@ -130,6 +133,8 @@ const compiled = await build({
       windowHistory(messages) { return messages; }
       async boot() { return ''; } getTools() { return {}; } letterCache() { return null; }
       stickerList() { return ''; } async offlineBoxModel() { return {}; }
+      // Pictures swapped for their summaries are tested in pic-summaries.mjs; none are swapped in these turns.
+      async markBeforeSwapped(messages) { return messages; }
       async schedule() { throw new Error('Unexpected recovery poll'); }
       async saveMessages() { throw new Error('Model must not run'); }
       ${["historyControl", "letterState", "letterJob", "saveLetterJob", "deleteLetterJob", "failLetter", "setWindow", "performResumeLetter", "answerAfter", "takeOut", "beforeTurn", "letterTurn"].map(method).join("\n")}
