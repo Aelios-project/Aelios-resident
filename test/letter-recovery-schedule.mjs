@@ -17,7 +17,11 @@ assert.equal(sdkPackage.version, "0.30.1", "re-review the real SDK fixture befor
 // import, not Scheduler, Lifecycle, JobQueue, callback dispatch, or alarm policy.
 const compiled = await build({
   stdin: {
-    contents: 'export { Lifecycle } from "agents/lifecycle"; export { Scheduler } from "agents/schedules";',
+    contents: `
+      export { Lifecycle } from "agents/lifecycle";
+      export { Scheduler } from "agents/schedules";
+      export { LettersService } from "./src/resident/letters-service.ts";
+    `,
     resolveDir: root,
     sourcefile: "letter-recovery-schedule-sdk.mjs",
   },
@@ -34,28 +38,14 @@ const compiled = await build({
     },
   }],
 });
-const { Lifecycle, Scheduler } = await import(
+const { Lifecycle, Scheduler, LettersService } = await import(
   `data:text/javascript;base64,${Buffer.from(compiled.outputFiles[0].contents).toString("base64")}`
 );
 
-// Extract only the awaited schedule expression in performResumeLetter's
-// no-summary/retry branch, never another resumeLetter schedule (e.g. onStart).
-// These regexes locate source; the regression assertions below execute it
-// against real SDK storage/dispatch rather than comparing a source snapshot.
-const source = await readFile(new URL("../src/resident.ts", import.meta.url), "utf8");
-const methods = [...source.matchAll(/private\s+async\s+performResumeLetter\(\)\s*:\s*Promise<void>\s*\{([\s\S]*?)\n  \}/g)];
-assert.equal(methods.length, 1, "locate exactly one performResumeLetter implementation");
-const noSummary = methods[0][1].match(/if\s*\(!job\.summary\)\s*\{([\s\S]*?)\n\s*\}\s*else\s*\{/);
-assert.ok(noSummary, "locate the no-summary branch before its timeout else");
-const expressions = [...noSummary[1].matchAll(/await\s+this\.schedule\([\s\S]*?\);/g)];
-assert.equal(expressions.length, 1, "extract exactly one no-summary schedule expression");
-const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
-const actualRetry = new AsyncFunction("job", expressions[0][0]);
-const legacyRetry = new AsyncFunction("job", 'await this.schedule(5, "resumeLetter", {}, { idempotent: true });');
 const START = Date.UTC(2026, 0, 1);
 
 /** Adapt only DO storage/context; the SDK creates and drives its own job table. */
-async function fixture(t, retry) {
+async function fixture(t, legacy = false) {
   t.mock.timers.enable({ apis: ["Date"], now: START });
   const db = new DatabaseSync(":memory:");
   t.after(() => db.close());
@@ -78,7 +68,10 @@ async function fixture(t, retry) {
     },
   };
   const rows = () => db.prepare("SELECT * FROM cf_agents_jobs ORDER BY time, id").all();
-  const job = { promptId: "unfinished-letter-prompt", createdAt: START - 30_000 };
+  const job = {
+    promptId: "unfinished-letter-prompt", reason: "handoff", fromMessageId: "before", toMessageId: "after",
+    summary: null, createdAt: START - 30_000,
+  };
   const calls = [];
   const requests = [];
   const host = {
@@ -95,14 +88,19 @@ async function fixture(t, retry) {
       return result;
     },
   };
+  const letters = new LettersService({
+    sql: (strings, ...values) => storage.sql.exec(strings.join("?"), ...values),
+    schedule: (...args) => host.schedule(...args),
+  });
+  letters.saveLetterJob(job);
   const scheduler = new Scheduler({
     callbacks: {
       async resumeLetter(payload, schedule) {
         const call = { at: Date.now(), payload, schedule, before: rows() };
         calls.push(call);
-        // Only the expression runs: job is deliberately missing its summary
-        // and is still within the ten-minute recovery window in every cycle.
-        await retry.call(host, job);
+        // The job has no saved summary and is still within the ten-minute recovery window.
+        if (legacy) await host.schedule(5, "resumeLetter", {}, { idempotent: true });
+        else await letters.resumeLetter();
         call.after = rows();
       },
     },
@@ -118,7 +116,7 @@ async function fixture(t, retry) {
 }
 
 test("legacy {} retry deduplicates onto the running one-shot and recovery stops after one call", async (t) => {
-  const f = await fixture(t, legacyRetry);
+  const f = await fixture(t, true);
   assert.equal(await f.storage.getAlarm(), START + 1_000);
   t.mock.timers.tick(1_000);
   await f.lifecycle.alarm();
@@ -143,8 +141,8 @@ test("legacy {} retry deduplicates onto the running one-shot and recovery stops 
   assert.equal(await f.storage.getAlarm(), null);
 });
 
-test("actual no-summary source expression resumes repeatedly and preserves the next job AND alarm", async (t) => {
-  const f = await fixture(t, actualRetry);
+test("the actual no-summary recovery callback resumes repeatedly and preserves the next job AND alarm", async (t) => {
+  const f = await fixture(t);
   let previous = f.initial;
   const seenIds = new Set([previous.id]);
 
@@ -155,7 +153,7 @@ test("actual no-summary source expression resumes repeatedly and preserves the n
     assert.equal(wake, previous.time * 1_000);
     assert.ok(wake > Date.now());
     t.mock.timers.tick(wake - Date.now());
-    assert.equal(f.job.summary, undefined);
+    assert.equal(f.job.summary, null);
     assert.ok(Date.now() - f.job.createdAt < 10 * 60_000);
     await f.lifecycle.alarm();
 

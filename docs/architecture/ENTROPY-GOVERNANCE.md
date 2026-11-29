@@ -39,8 +39,9 @@ SQLite 表由下列模块拥有。`default` 对象保管住户目录、群聊和
 | --- | --- |
 | `Resident` 的回合 | `res_turn_flags` |
 | `resident/config-service.ts` | `res_settings`、`res_persona`、`res_pages` |
-| `Resident` 的模型与会话缓存 | `res_claude_code`、`res_cache_history`、`res_cache_window` |
-| `Resident` 的交接信 | `res_letter_job`、`res_letters` |
+| `resident/model-service.ts` | `res_claude_code`，用量通过 `usage.ts` 存取 |
+| `Resident` 的会话缓存 | `res_cache_history`、`res_cache_window` |
+| `resident/letters-service.ts` | `res_letter_job`、`res_letters` |
 | `resident/web-history-service.ts` | `res_web_notices` |
 | `resident/push-service.ts` | `res_push_targets` |
 | `resident/registry-service.ts` | `res_residents` |
@@ -86,7 +87,7 @@ SQLite 表由下列模块拥有。`default` 对象保管住户目录、群聊和
 | --- | --- | --- |
 | 第一批 | 推送、贴纸、群聊、住户目录和 MCP 的生命周期逻辑在 `Resident` 内，已有存储和协议模块散在其周围。 | 将各能力揽住自己的规则和状态。对外入口维持兼容，分别验证跨住户推送、贴纸走各渠道、群聊顺序、目录删除流程和 MCP 授权恢复。 |
 | 第二批 | 主动通话、语音、闹钟、交接信和消息通道同时参与回合启动、恢复与发出消息。 | 顺着现有调度和持久恢复路径拆分。把源码截取测试在相应迁移中改为直接调用能力或明确的 Worker 测试。 |
-| 第三批 | 原有 `Resident` 与 `TaskWorker` 的源码环已清除，`res_settings` 建表已统一。需继续核对 `res_turn_flags`、`res_cache_window` 与 `res_claude_code` 的所有权。`Sql` 类型被多个业务从 `sticker-store.ts` 引入。线程和聊天都有附件、记录与页面投影。 | 选定 schema 和 SQL 类型所有者。共享输入机制前比较线程和主聊的真实约束，保留有业务原因的差异。 |
+| 第三批 | 原有 `Resident` 与 `TaskWorker` 的源码环已清除，`res_settings` 建表已统一。`res_turn_flags`、`res_cache_window` 与 `res_claude_code` 各只有一个建表入口。`Sql` 类型被多个业务从 `sticker-store.ts` 引入。线程和聊天都有附件、记录与页面投影。 | 选定 schema 和 SQL 类型所有者。共享输入机制前比较线程和主聊的真实约束，保留有业务原因的差异。 |
 | 第四批 | Worker 的网页路由共用跨业务请求类型，大量分支存于同一函数；网页层依赖脚本加载次序和一个 Alpine 对象。回传文件和下载的头、请求体大小检查有重复。 | 逐个迁移路由与页面能力，验证已有状态码、认证、媒体缓存策略和脚本加载。以协议和页面行为测试防回归，接入仓库适用的 CI。 |
 | 持续 | 配置定义、浏览器取值和环境默认值在多层出现；重试、缓存和日志来自不同场景。 | 按配置项或场景核对真实使用方。只有行为相同的校验、转换和重试规则才归并。 |
 
@@ -108,3 +109,4 @@ SQLite 表由下列模块拥有。`default` 对象保管住户目录、群聊和
 | 2.4 | 任务编排、GitHub Actions 与机器审批各有入口。线程列表、会话和文件读取共用一个读视图。审批测试直接调用生产模块，主文件减到 3,170 行。 | 类型、架构、75 个离线测试套件 |
 | 2.5 | 子线程沿用 SDK 的持久类名查找父对象，删除最后一处源码环和检查例外。 | 类型、架构、6 个规则用例 |
 | 3.1 | 闹钟恢复、网页历史投影和网页发送各有模块。主文件减到 2,270 行。 | 类型、架构、75 个离线测试套件 |
+| 3.2 | 模型选择、媒体收尾和交接信各有所有者。恢复与调度测试直接执行交接信模块，主文件减到 1,447 行。 | 类型、架构、98 个恢复与生命周期断言及全量离线回归 |

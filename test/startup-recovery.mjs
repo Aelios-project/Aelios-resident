@@ -20,17 +20,20 @@ function method(name) {
 const compiled = await build({
   stdin: {
     contents: `
-      import { aeliosConfig } from "./src/aelios.ts";
       import { AlarmStore } from "./src/alarms.ts";
       import { AlarmsService } from "./src/resident/alarms-service.ts";
-      import { LetterStateStore } from "./src/letter-state.ts";
+      import { LettersService } from "./src/resident/letters-service.ts";
       // The registered OAuth renderer is not invoked in these recovery tests.
       const callbackPage = () => { throw new Error("unexpected OAuth callback"); };
       export class RecoveryHarness {
-        #letterState = null;
-        constructor(public sql, public cfg, public ctx, public mcp, public schedule, public cancelSchedule) {}
+        constructor(public sql, public cfg, public ctx, public mcp, public schedule, public cancelSchedule) {
+          this.letters = new LettersService({
+            sql, cfg: () => cfg, storage: ctx.storage, schedule, cancelSchedule
+          });
+        }
         alarms() { return new AlarmStore(this.sql); }
-       alarmsService() { return new AlarmsService({ sql: this.sql, schedule: this.schedule, cancelSchedule: this.cancelSchedule }); }
+        alarmsService() { return new AlarmsService({ sql: this.sql, schedule: this.schedule, cancelSchedule: this.cancelSchedule }); }
+        lettersService() { return this.letters; }
        // The menu-button repair onStart starts and does not wait for (src/resident.ts repairMenuButton): it talks
         // to Telegram, which these recovery tests have none of. A stub keeps what they do check unchanged.
         repairMenuButton() { return Promise.resolve(); }
@@ -38,7 +41,7 @@ const compiled = await build({
         // Ringing calls that were cut off by a restart (src/resident.ts recoverProactiveCalls) are tested in
         // proactive-call.mjs; here they are a boundary like the two above.
         recoverProactiveCalls() { return Promise.resolve(); }
-        ${["onStart", "letterJob", "saveLetterJob", "letterState", "armLetterDelivery"].map(method).join("\n")}
+        ${method("onStart")}
       }
     `,
     loader: "ts", resolveDir: root, sourcefile: "startup-recovery-harness.ts",
@@ -95,21 +98,21 @@ function fixture(t) {
   };
   t.after(() => { db?.close(); rmSync(dir, { recursive: true, force: true }); });
   reopen();
-  resident.saveLetterJob({ promptId: "unfinished-prompt", reason: "handoff", fromMessageId: "from", toMessageId: "to", summary: "private-letter-text", createdAt: NOW - 1000 });
-  resident.letterState().write({ state: "recovering", at: NOW - 1000 });
+  resident.lettersService().saveLetterJob({ promptId: "unfinished-prompt", reason: "handoff", fromMessageId: "from", toMessageId: "to", summary: "private-letter-text", createdAt: NOW - 1000 });
+  resident.lettersService().letterState().write({ state: "recovering", at: NOW - 1000 });
   const target = { url: cfg.AELIOS_URL, namespace: cfg.AELIOS_NAMESPACE };
-  resident.letterState().enqueue({ id: "pending", at: NOW - 1000, text: "private-letter-text", target });
-  resident.letterState().claim("pending", NOW - 1000);
-  resident.letterState().attemptFailed("pending", "安全重试提示", NOW - 500);
-  resident.letterState().enqueue({ id: "blocked", at: NOW - 1000, text: "private-letter-text", target });
-  resident.letterState().block("blocked", "暂停投递");
+  resident.lettersService().letterState().enqueue({ id: "pending", at: NOW - 1000, text: "private-letter-text", target });
+  resident.lettersService().letterState().claim("pending", NOW - 1000);
+  resident.lettersService().letterState().attemptFailed("pending", "安全重试提示", NOW - 500);
+  resident.lettersService().letterState().enqueue({ id: "blocked", at: NOW - 1000, text: "private-letter-text", target });
+  resident.lettersService().letterState().block("blocked", "暂停投递");
   const alarms = [1, 2, 3].map((n) => {
     const alarm = resident.alarms().add(`private-alarm-note ${n}`, NOW + n * 60000, "", NOW - 1000);
     assert.ok(!("error" in alarm));
     resident.alarms().armed(alarm.id, alarm.next, `old-${alarm.id}`);
     return resident.alarms().get(alarm.id);
   });
-  return Object.assign(f, { reopen, alarms, mcp, job: resident.letterJob(), pending: resident.letterState().get("pending"), write: resident.letterState().readWrite() });
+  return Object.assign(f, { reopen, alarms, mcp, job: resident.lettersService().letterJob(), pending: resident.lettersService().letterState().get("pending"), write: resident.lettersService().letterState().readWrite() });
 }
 
 function assertSafeLogs(f) {
@@ -122,9 +125,9 @@ function assertSafeLogs(f) {
   assert.match(logged, /"error":"\w+"/, "the error's kind is logged for diagnosis");
 }
 function assertDurable(f) {
-  assert.deepEqual(f.resident.letterJob(), f.job);
-  assert.deepEqual(f.resident.letterState().get("pending"), f.pending, "no attempt consumed or delivery discarded");
-  assert.deepEqual(f.resident.letterState().readWrite(), f.write);
+  assert.deepEqual(f.resident.lettersService().letterJob(), f.job);
+  assert.deepEqual(f.resident.lettersService().letterState().get("pending"), f.pending, "no attempt consumed or delivery discarded");
+  assert.deepEqual(f.resident.lettersService().letterState().readWrite(), f.write);
   assert.equal(f.resident.alarms().all().length, 3, "failed alarms are never removed");
 }
 
@@ -140,7 +143,7 @@ for (const failure of ["resumeLetter", "deliverLetters", "first-alarm", "middle-
     assert.equal(f.mcp.configureOAuthCallback.mock.callCount(), 1);
     assert.deepEqual(f.calls.map((c) => c.key), keys, "all remaining recovery steps/alarms are attempted");
     assert.deepEqual(f.calls[0], { key: "resumeLetter", when: 1, callback: "resumeLetter", payload: {}, options: { idempotent: true } });
-    assert.equal(f.resident.letterState().get("blocked").status, "pending");
+    assert.equal(f.resident.lettersService().letterState().get("blocked").status, "pending");
     assertDurable(f);
     for (const alarm of f.alarms) {
       const stored = f.resident.alarms().get(alarm.id);
@@ -188,11 +191,11 @@ for (const [name, query, skipped] of [
     f.queryFailure = null;
     assertDurable(f);
     if (name === "blocked delivery restoration") {
-      assert.equal(f.resident.letterState().get("blocked").status, "blocked", "failed restoration is not marked successful");
-      assert.equal(f.resident.letterState().summary().blocked, 1, "retry remains visible in status");
+      assert.equal(f.resident.lettersService().letterState().get("blocked").status, "blocked", "failed restoration is not marked successful");
+      assert.equal(f.resident.lettersService().letterState().summary().blocked, 1, "retry remains visible in status");
     }
     await f.resident.onStart();
-    assert.equal(f.resident.letterState().get("blocked").status, "pending");
+    assert.equal(f.resident.lettersService().letterState().get("blocked").status, "pending");
     assertDurable(f);
   });
 }

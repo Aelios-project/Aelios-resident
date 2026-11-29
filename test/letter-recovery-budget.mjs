@@ -98,11 +98,11 @@ function method(name) {
 const compiled = await build({
   stdin: { contents: `
     import { AsyncLocalStorage } from 'node:async_hooks';
-    import { EffectiveHistoryError, installEffectiveHistory } from './src/effective-history.ts';
+    import { installEffectiveHistory } from './src/effective-history.ts';
     import { historyPathComplete } from './src/history-path.ts';
+    import { userMessageBefore } from './src/resident/media-lifecycle-service.ts';
+    import { LettersService } from "./src/resident/letters-service.ts";
     import { readAuxiliaryAnswer, removeAuxiliaryTurn } from './src/letter-auxiliary.ts';
-    import { resumeLetterCompaction } from './src/letter-recovery.ts';
-    import { LetterStateStore } from './src/letter-state.ts';
     import { LETTER_PREFIX, isCheckin, isNote, letterPrompt, stamp } from './src/prompts.ts';
     import { withoutOpenedPictures } from './src/picture-summary.ts';
     import { buildContext } from './src/request-context.ts';
@@ -113,23 +113,34 @@ const compiled = await build({
     export { LETTER_PREFIX, installEffectiveHistory, readAuxiliaryAnswer, removeAuxiliaryTurn };
     const promptCache = () => ({ anthropic: { cacheControl: { type: 'ephemeral', ttl: '1h' } } });
     export class ResidentHarness {
-      #letterState = null;
-      #letterPromptId = null;
-      // Resident fields the copied methods read; the same defaults as src/resident.ts.
-      #letterReason = 'handoff';
-      #letterAttempted = false;
       #theirTurns = new Set(); #readOutside = new Set();
       #turnThread = new Map();
-      #usageLabels = new Map();
       effectiveHistories = new WeakMap();
       cfg = {}; tz = 'UTC'; liveUser = null;
-      constructor(public session, public sql, public hydrationByteBudget, storage) { this.ctx = { storage }; }
+      constructor(public session, public sql, public hydrationByteBudget, storage) {
+        this.ctx = { storage };
+        this.letters = new LettersService({
+          sql,
+          storage,
+          cfg: () => this.cfg,
+          timeZone: () => this.tz,
+          activeTurn: () => Boolean(this.activeTurn),
+          historyControl: (session) => this.historyControl(session),
+          session: () => this.session,
+          hydrationByteBudget: () => this.hydrationByteBudget,
+          markFolded: () => this.setWindow("folded", 1),
+          saveMessages: (messages) => this.saveMessages(messages),
+          schedule: (...args) => this.schedule(...args),
+        });
+      }
+      lettersService() { return this.letters; }
+      modelService() { return { labelTurn() {}, offlineBoxModel: async () => ({}) }; }
+      mediaLifecycle() { return { markBeforeSwapped: async (messages) => messages }; }
       restoreTurn() {} markTurn() {} async stopHeartbeats() {}
-      userMessageBefore() { return this.liveUser; }
       get messages() { return this.liveUser ? [this.liveUser] : []; } // Think's live UI messages
       windowHistory(messages) { return messages; }
       async boot() { return ''; } getTools() { return {}; } letterCache() { return null; }
-      stickerList() { return ''; } async offlineBoxModel() { return {}; }
+      stickerList() { return ''; }
       stickerService() { return { startTurn() {} }; }
       tasksService() { return { startTurn() {}, clearTurn() {} }; }
       proactiveCallService() { return { startTurn() {} }; }
@@ -138,10 +149,9 @@ const compiled = await build({
       webHistoryService() { return { resetTurn() {}, startDraft() {} }; }
       webChatService() { return { startTurn() {} }; }
       // Pictures swapped for their summaries are tested in pic-summaries.mjs; none are swapped in these turns.
-      async markBeforeSwapped(messages) { return messages; }
       async schedule() { throw new Error('Unexpected recovery poll'); }
       async saveMessages() { throw new Error('Model must not run'); }
-      ${["historyControl", "letterState", "letterJob", "saveLetterJob", "deleteLetterJob", "failLetter", "setWindow", "performResumeLetter", "answerAfter", "takeOut", "beforeTurn", "letterTurn"].map(method).join("\n")}
+      ${["historyControl", "ensureWindowTable", "setWindow", "beforeTurn"].map(method).join("\n")}
     }
   `, loader: "ts", resolveDir: root },
   bundle: true, platform: "node", format: "esm", write: false, logLevel: "error",
@@ -156,15 +166,15 @@ test("65536 reserve admits, persisted expired job cleans up after oversized appe
   await seed(s);
   const control = r.historyControl();
   assert.equal(await control.admission(65536), "fits");
-  r.saveLetterJob(job()); // actual SQLite-backed Resident job persistence
+  r.lettersService().saveLetterJob(job()); // actual SQLite-backed Resident job persistence
   await auxiliary(s);
   await oversizedTail(s);
   assert.equal(await control.admission(), "budget");
   f.forbid();
   await assert.rejects(s.getHistory(), errorCode("budget"));
-  await r.performResumeLetter();
-  assert.equal(r.letterJob(), null, "expired failed job is durably retired");
-  assert.equal(r.letterState().readWrite().state, "failed");
+  await r.lettersService().resumeLetter();
+  assert.equal(r.lettersService().letterJob(), null, "expired failed job is durably retired");
+  assert.equal(r.lettersService().letterState().readWrite().state, "failed");
   assert.deepEqual(f.rawIds(), ["m0", "m1", "m2", "m3", "new_user", "new_reply"]);
   assert.deepEqual(f.state.deletions, [["letter_prompt", "letter_answer"]]);
   assert.deepEqual(f.state.messageReads, []);
@@ -184,7 +194,7 @@ test("actual letterTurn failure cleanup escapes guarded answerAfter trap and pre
   await seed(s);
   assert.equal(await r.historyControl().admission(65536), "fits");
   r.saveMessages = async ([prompt]) => {
-    assert.equal(r.letterJob().promptId, prompt.id, "job persisted BEFORE prompt/model boundary");
+    assert.equal(r.lettersService().letterJob().promptId, prompt.id, "job persisted BEFORE prompt/model boundary");
     await s.appendMessage(prompt);
     await s.appendMessage(msg("partial", "assistant", "x".repeat(B * 2)));
     await s.appendMessage(msg("concurrent_original"));
@@ -192,9 +202,9 @@ test("actual letterTurn failure cleanup escapes guarded answerAfter trap and pre
     f.forbid();
     throw new Error("synthetic model boundary failure");
   };
-  await assert.rejects(r.letterTurn({ fromMessageId: "m0", toMessageId: "m1" }), /letter generation failed/);
-  assert.equal(r.letterJob(), null);
-  assert.equal(r.letterState().readWrite().state, "failed");
+  await assert.rejects(r.lettersService().letterTurn({ fromMessageId: "m0", toMessageId: "m1" }), /letter generation failed/);
+  assert.equal(r.lettersService().letterJob(), null);
+  assert.equal(r.lettersService().letterState().readWrite().state, "failed");
   assert.deepEqual(f.rawIds(), ["m0", "m1", "m2", "m3", "concurrent_original", "concurrent_reply"]);
   assert.deepEqual(f.state.payloads, []);
 });
@@ -204,7 +214,7 @@ test("beforeTurn guards actual model letter input, not latest live UI user, and 
   const { session: s, resident: r } = f;
   await seed(s);
   r.historyControl();
-  r.saveLetterJob(job(null, Date.now()));
+  r.lettersService().saveLetterJob(job(null, Date.now()));
   await auxiliary(s);
   await oversizedTail(s);
   f.forbid();
@@ -215,7 +225,7 @@ test("beforeTurn guards actual model letter input, not latest live UI user, and 
   r.liveUser = { id: "letter_prompt", text: LETTER_PREFIX };
   const messages = [{ role: "user", content: "ordinary model turn despite pending UI prompt" }];
   assert.deepEqual((await r.beforeTurn(turn(messages))).messages, messages);
-  assert.ok(r.letterJob(), "ordinary turn does not discard the pending job");
+  assert.ok(r.lettersService().letterJob(), "ordinary turn does not discard the pending job");
   assert.deepEqual(f.state.payloads, []);
 });
 
@@ -227,14 +237,14 @@ test("saved summary recovery folds metadata-only while concurrent tail remains o
   const control = r.historyControl();
   assert.equal(await control.admission(65536), "fits");
   const saved = { ...job("saved dated new letter"), fromMessageId: "m2", toMessageId: "m3" };
-  r.saveLetterJob(saved);
+  r.lettersService().saveLetterJob(saved);
   await auxiliary(s);
   await oversizedTail(s);
   f.forbid();
   assert.equal(await control.admission(), "budget");
-  await r.performResumeLetter();
-  assert.equal(r.letterJob(), null);
-  assert.equal(r.letterState().readWrite().state, "written");
+  await r.lettersService().resumeLetter();
+  assert.equal(r.lettersService().letterJob(), null);
+  assert.equal(r.lettersService().letterState().readWrite().state, "written");
   const records = await s.getCompactions();
   assert.equal(records.length, 2);
   assert.equal(records[1].fromMessageId, "m0", "existing letter folded into replacement prefix");
@@ -245,9 +255,9 @@ test("saved summary recovery folds metadata-only while concurrent tail remains o
   assert.deepEqual(f.state.payloads, []);
   assert.deepEqual(f.rawIds(), ["m0", "m1", "m2", "m3", "new_user", "new_reply"]);
   const reopened = new ResidentHarness(await f.open(), f.sql, B, f.storage);
-  reopened.saveLetterJob(saved); // simulate interruption after add before job deletion
-  await reopened.performResumeLetter();
-  assert.equal(reopened.letterJob(), null);
+  reopened.lettersService().saveLetterJob(saved); // simulate interruption after add before job deletion
+  await reopened.lettersService().resumeLetter();
+  assert.equal(reopened.lettersService().letterJob(), null);
   assert.deepEqual(await reopened.session.getCompactions(), records);
   assert.deepEqual(f.state.payloads, []);
 });
@@ -261,10 +271,10 @@ test("readAuxiliaryAnswer uses raw answer IDs behind an overlay and never reads 
   await oversizedTail(s);
   await s.addCompaction("overlay hiding auxiliary answer", "letter_prompt", "answer2");
   f.resident.historyControl();
-  assert.deepEqual(ids(await f.resident.answerAfter("letter_prompt")), ["letter_answer", "answer2"]);
+  assert.deepEqual(ids(await f.resident.lettersService().answerAfter("letter_prompt")), ["letter_answer", "answer2"]);
   assert.deepEqual(f.state.messageReads, ["letter_answer", "answer2"]);
   f.forbid();
-  await f.resident.takeOut("letter_prompt");
+  await f.resident.lettersService().takeOut("letter_prompt");
   assert.deepEqual(f.rawIds(), ["old_huge", "new_user", "new_reply"]);
   assert.deepEqual(f.state.payloads, []);
 });
@@ -370,11 +380,11 @@ test("a saved letter on a branch past the SDK depth is retired with its own reas
   const s = await f.open("deep");
   const r = new ResidentHarness(s, f.sql, B, f.storage);
   await auxiliary(s);
-  r.saveLetterJob({ ...job("[Handoff letter]\nsaved"), fromMessageId: "d9000", toMessageId: "d9990" });
+  r.lettersService().saveLetterJob({ ...job("[Handoff letter]\nsaved"), fromMessageId: "d9000", toMessageId: "d9990" });
   f.forbid();
-  await r.performResumeLetter(); // does not throw: a retry could never verify this branch either
-  assert.equal(r.letterJob(), null, "the job no longer blocks later letters");
-  const write = r.letterState().readWrite();
+  await r.lettersService().resumeLetter(); // does not throw: a retry could never verify this branch either
+  assert.equal(r.lettersService().letterJob(), null, "the job no longer blocks later letters");
+  const write = r.lettersService().letterState().readWrite();
   assert.equal(write.state, "failed");
   assert.match(write.error, /1 万条/);
   assert.deepEqual(await s.getCompactions(), [], "nothing is folded on an unverified branch");
@@ -452,10 +462,10 @@ test("actual saved-summary callback refuses a missing/reversed/off-branch range 
     { fromMessageId: "missing", toMessageId: "m3" },
     { fromMessageId: "m0", toMessageId: "off_branch" },
   ]) {
-    r.saveLetterJob({ ...job("saved"), ...endpoints });
+    r.lettersService().saveLetterJob({ ...job("saved"), ...endpoints });
     f.forbid();
-    await assert.rejects(r.performResumeLetter(), /selected branch/);
-    assert.ok(r.letterJob(), "invalid range remains retryable, never falsely written");
+    await assert.rejects(r.lettersService().resumeLetter(), /selected branch/);
+    assert.ok(r.lettersService().letterJob(), "invalid range remains retryable, never falsely written");
     assert.deepEqual(await s.getCompactions(), []);
   }
   assert.deepEqual(f.state.payloads, []);
@@ -465,7 +475,7 @@ test("actual saved-summary callback checks snapshot currency immediately before 
   const f = await fixture(t);
   const { session: s, resident: r } = f;
   await seed(s);
-  r.saveLetterJob(job("saved summary"));
+  r.lettersService().saveLetterJob(job("saved summary"));
   const c = r.historyControl();
   const recovery = c.recovery.bind(c);
   c.recovery = async () => {
@@ -474,8 +484,8 @@ test("actual saved-summary callback checks snapshot currency immediately before 
     return view;
   };
   f.forbid();
-  await assert.rejects(r.performResumeLetter(), errorCode("changed"));
-  assert.ok(r.letterJob(), "failed commit guard leaves saved letter retryable");
+  await assert.rejects(r.lettersService().resumeLetter(), errorCode("changed"));
+  assert.ok(r.lettersService().letterJob(), "failed commit guard leaves saved letter retryable");
   assert.deepEqual(await s.getCompactions(), []);
   assert.deepEqual(f.state.payloads, []);
 });

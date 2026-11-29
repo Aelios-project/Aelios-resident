@@ -4,7 +4,7 @@
 // no Worker, real transcript, network, model, or paid calls. Compaction itself is a boundary stub.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { test } from "node:test";
+import { after, mock, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 
@@ -15,106 +15,102 @@ function method(name) {
   assert.ok(match, `cannot extract actual Resident method ${name}`);
   return match[0].replace("override ", "");
 }
-function fn(name) {
-  const match = source.match(new RegExp(`^function ${name}\\([^\\n]*[\\s\\S]*?^\\}`, "m"));
-  assert.ok(match, `cannot extract actual Resident function ${name}`);
-  return match[0];
-}
 const built = await build({
   stdin: {
     resolveDir: root, loader: "ts", sourcefile: "alarm-activity-harness.ts",
     contents: `
-      import { ALARM_PREFIX, HEARTBEATS, MAX_HEARTBEATS, SKIP, isNote, isCheckin, heartbeatPrompt, stamp } from "./src/prompts.ts";
+      import { ALARM_PREFIX, SKIP, isNote, isCheckin } from "./src/prompts.ts";
       import { taskOfNote } from "./src/cloud-tasks.ts";
-      import { onMessages } from "./src/via-aelios.ts";
-      import { reachesLetterThreshold, letterTokenThreshold } from "./src/fold.ts";
-      import { inQuietHours, quietHoursInWords, quietHoursOf } from "./src/quiet-hours.ts";
       import { ChatStop } from "./src/chat-stop.ts";
-     import { STAMP_PREFIX, textOf } from "./src/resident/web-history-service.ts";
+      import { STAMP_PREFIX, textOf } from "./src/resident/web-history-service.ts";
+      import { userMessageBefore } from "./src/resident/media-lifecycle-service.ts";
+      import { LettersService } from "./src/resident/letters-service.ts";
       import { stickerMarks } from "./src/sticker-marks.ts";
-      import { placedProactiveCall, proactiveCallPromptHint } from "./src/proactive-call.ts";
+      import { placedProactiveCall } from "./src/proactive-call.ts";
       export { ALARM_PREFIX, SKIP };
       export { checkinPrompt, heartbeatPrompt, letterPrompt } from "./src/prompts.ts";
       export { alarmNote } from "./src/alarms.ts";
       let now = 0;
       export function setNow(at) { now = at; }
-      const NativeDate = globalThis.Date;
-      class Date extends NativeDate {
-        constructor(value = now) { super(value); }
-        static now() { return now; }
-      }
+      export function getNow() { return now; }
       // External delivery/memory boundaries only. Never call actual ingest or Telegram.
       export const ingested = [];
       const aeliosConfig = (cfg) => cfg.memory ? { synthetic: true } : null;
       const ingest = async (...args) => { ingested.push(args); };
       const splitIntoBubbles = (text) => [text];
       const chatIdOf = (thread) => thread;
-      const resumeLetterCompaction = async () => { throw new Error("unexpected recovery boundary"); };
       const VOICE_DESIGN_PREFIX = "voice_design_"; // as in src/resident.ts
-      ${["idleMinutes", "promptCache"].map(fn).join("\n")}
       export class ActivityHarness {
         #chatStop = new ChatStop();
         #searches = new Map();
         #theirTurns = new Set();
         #readOutside = new Set();
         #turnThread = new Map();
-        #usageLabels = new Map();
-        #short = false;
-        // Resident fields the copied methods read; the same defaults as src/resident.ts.
-        #letterPromise = null;
-        #letterReason = "handoff";
-        #letterAttempted = false;
         activeTurn = null;
         cfg = {};
         tz = "UTC";
         messages = [];
         defaultModel = "fake";
-        hydrationByteBudget = 32 * 1024 * 1024;
         // Admission/compaction are boundaries here; effective-history.mjs tests the real planner.
         historyControl() { return { admission: async () => "fits" }; }
         job = null;
+        connectLetters() {
+          this.letters = new LettersService({
+            cfg: () => this.cfg,
+            storage: this.ctx.storage,
+            timeZone: () => this.tz,
+            currentModel: () => this.savedModel() || this.defaultModel,
+            cacheTtl: () => this.cfg.CACHE_TTL?.trim() === "5m" ? "5m" : "1h",
+            activeTurn: () => Boolean(this.activeTurn),
+            canOfferProactiveCall: () => false,
+            session: () => this.session,
+            historyControl: () => this.historyControl(),
+            markFolded: () => this.windows.push(["folded", 1]),
+            schedule: (...args) => this.schedule(...args),
+            cancelSchedule: (id) => this.cancelSchedule(id),
+            submitMessages: (...args) => this.submitMessages(...args),
+          });
+          // Letter persistence and the model's writer are covered by the recovery suites.
+          this.letters.letterJob = () => this.job;
+          this.letters.letterState = () => ({ write: (value) => this.writes.push(value) });
+          this.letters.finishLetter = async (...args) => { this.finished.push(args); };
+        }
+        lettersService() { return this.letters; }
+        modelService() { return { clearTurn() {} }; }
+        mediaLifecycle() { return { swapPictures: async () => {}, noteOpenedPictures: async () => {}, learn: (...args) => this.learned.push(args) }; }
+        async idleLetter() { return this.letters.idleLetter(); }
+        async heartbeatAgain(payload) { return this.letters.heartbeatAgain(payload); }
         finished = [];
         learned = [];
         writes = [];
         windows = [];
-        letterJob() { return this.job; }
-        async finishLetter(...args) { this.finished.push(args); }
         clearTurn() {}
         // make_file's store is a boundary here; made-files.mjs tests it.
         madeFiles() { return { withReply() {} }; }
-       webHistoryService() { return { clearDraft() {}, webTurn() {}, clearWebTurn() {} }; }
-       webChatService() { return { finishTurn: (result) => this.#chatStop.finish(result, (id) => this.session.deleteMessages([id])) }; }
+        webHistoryService() { return { clearDraft() {}, webTurn() {}, clearWebTurn() {} }; }
+        webChatService() { return { finishTurn: (result) => this.#chatStop.finish(result, (id) => this.session.deleteMessages([id])) }; }
         stickerService() { return { discardRequest() {}, async finishProactive() {} }; }
         savedModel() { return "fake"; }
-        alarmsOn() { return true; }
         async checkinAsVoice() { return false; }
         pushed = [];
         async pushOut(...args) { this.pushed.push(args); }
-        async speakOnWeb() {}
         // Pictures swapped for their summaries are tested in pic-summaries.mjs; these replies carry none.
-        async swapPictures() {}
         // Calls she can be rung on are tested in proactive-call.mjs; this harness never offers one.
-        canOfferProactiveCall() { return false; }
         tasksService() { return { startTurn() {}, clearTurn() {} }; }
         proactiveCallService() { return { clearTurn() {}, isWebAway: () => true }; }
         voiceService() { return { consumeTurnVoice: () => null, clearTurnVoice() {}, dropWebVoice() {} }; }
-        async noteOpenedPictures() {} // pic-summaries.mjs
-        learn(...args) { this.learned.push(args); }
-        letterState() { return { write: (value) => this.writes.push(value) }; }
-        failLetter(error) { this.writes.push({ state: "failed", error }); }
-        setWindow(...args) { this.windows.push(args); }
-        letterThreshold() { return letterTokenThreshold(this.cfg.LETTER_TOKEN_THRESHOLD); }
         seedSearch(requestId) { this.#searches.set(requestId, [{ synthetic: "search result" }]); }
-        ${["onChatResponse", "userMessageBefore", "planIdleLetter", "stopHeartbeats", "idleLetter",
-          "heartbeatTimes", "heartbeatOn", "heartbeat", "heartbeatAgain", "writeLetter", "letterExclusive", "performWriteLetter",
-          "postProactiveReply"].map(method).join("\n")}
+        ${["onChatResponse", "postProactiveReply"].map(method).join("\n")}
       }
     `,
   },
   bundle: true, platform: "node", target: "node22", format: "esm", write: false, logLevel: "error",
 });
-const { ActivityHarness, ALARM_PREFIX, SKIP, alarmNote, checkinPrompt, heartbeatPrompt, letterPrompt, setNow, ingested } =
+const { ActivityHarness, ALARM_PREFIX, SKIP, alarmNote, checkinPrompt, heartbeatPrompt, letterPrompt, setNow, getNow, ingested } =
   await import(`data:text/javascript;base64,${Buffer.from(built.outputFiles[0].text).toString("base64")}`);
+
+mock.method(Date, "now", getNow);
+after(() => mock.restoreAll());
 
 const MIN = 60_000;
 const START = Date.parse("2026-10-24T12:00:00Z");
@@ -163,6 +159,7 @@ function fixture(cfg = {}) {
     // Heartbeat 2 passes silently; all three completions must leave the count alone.
     await complete(h, { reply: h.submitted.length === 2 ? SKIP : "synthetic heartbeat", trigger: "submission" });
   };
+  h.connectLetters();
   h.runTo = async (target) => {
     for (let n = 0; ; n++) {
       assert.ok(n < 20, "unexpected unbounded scheduling loop");
@@ -290,8 +287,8 @@ for (const status of ["completed", "error"]) test(`letter response (${status}) t
   const prompt = ui("synthetic-letter", "user", letterPrompt("now", true));
   h.job = { promptId: prompt.id };
   h.messages.push(prompt);
-  const result = await complete(h, { status });
-  assert.deepEqual(h.finished, [[h.job, status, result.message.id]]);
+  await complete(h, { status });
+  assert.deepEqual(h.finished, [[h.job, status]]);
   idleAt(h, idle.at);
   assert.deepEqual(h.schedules.get(beat.id), beat);
   assert.deepEqual(h.storage.mutations, []);
@@ -377,7 +374,7 @@ test("alarm activity arriving during a letter is not overwritten when compaction
   let finish;
   const pending = new Promise((resolve) => { finish = resolve; });
   h.session.compact = async () => { entered(); return pending; };
-  const writing = h.writeLetter("handoff");
+  const writing = h.lettersService().writeLetter("handoff");
   await entering; // real performWriteLetter has cleared wrote_since_letter before compaction
   assert.equal(h.storage.values.get("wrote_since_letter"), false);
   await respond(h, alarm(), { reply: SKIP });
