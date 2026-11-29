@@ -11,7 +11,13 @@ FAILED=()
 
 want() { [ "$ONLY" = "  " ] || [[ "$ONLY" == *" $1 "* ]]; }
 note() { if [ "$1" = 0 ]; then echo "ok    $2"; else echo "FAIL  $2  ($DIR/$2.log)"; FAILED+=("$2"); fi; }
-check() { local name=$1; shift; timeout 900 "$@" > "$DIR/$name.log" 2>&1; note $? "$name"; }
+TIMEOUT=()
+if command -v timeout >/dev/null 2>&1; then
+  TIMEOUT=(timeout 900)
+elif command -v gtimeout >/dev/null 2>&1; then
+  TIMEOUT=(gtimeout 900)
+fi
+check() { local name=$1; shift; "${TIMEOUT[@]}" "$@" > "$DIR/$name.log" 2>&1; note $? "$name"; }
 # Started as jobs of their own (set -m), so stopping one stops what it started and nothing else on the machine.
 MOCK= WRANGLER=
 mock() { stop_mock; set -m; node test/mock-server.mjs > "$DIR/mock-$1.log" 2>&1 & MOCK=$!; set +m; sleep 1; }

@@ -1,16 +1,20 @@
+import { execFileSync } from 'node:child_process';
 import { readFileSync, readdirSync } from 'node:fs';
-import { join, posix, relative, sep } from 'node:path';
+import { basename, join, posix, relative, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parse } from '@babel/parser';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
+const lineCeiling = 1499;
 const fileCeilings = {
   'src/resident.ts': 1470,
   'src/index.ts': 150,
-  'public/app.js': 3800,
+  'public/app.js': 650,
+  'public/index.html': 1250,
 };
 const moduleCeiling = 700;
 const domainDirectories = ['src/resident/', 'src/routes/'];
+const pageModule = /^public\/(app|views)\/.+\.js$/;
 
 function runtimeDeclaration(kind, specifiers = [], kindKey) {
   return kind !== 'type' && (specifiers.length === 0 || specifiers.some((part) => part[kindKey] !== 'type'));
@@ -133,28 +137,77 @@ export function analyzeFiles(sources) {
   return { cycles, runtimeCycles: cyclesIn(runtime), errors };
 }
 
-function main() {
-  const files = readdirSync(join(root, 'src'), { recursive: true, withFileTypes: true })
-    .filter((entry) => entry.isFile() && entry.name.endsWith('.ts'))
+function walk(directory) {
+  return readdirSync(join(root, directory), { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile())
     .map((entry) => relative(root, join(entry.parentPath, entry.name)).split(sep).join('/')).sort();
+}
+
+function lineCount(text) {
+  return text.length ? text.split('\n').length - Number(text.endsWith('\n')) : 0;
+}
+
+export function checkFileSize(file, bytes) {
+  if (file.startsWith('public/vendor/') || ['package-lock.json', 'npm-shrinkwrap.json'].includes(basename(file)) || bytes.includes(0)) return null;
+  const ceiling = fileCeilings[file] ?? (isDomainFile(file) || pageModule.test(file) ? moduleCeiling : lineCeiling);
+  const lines = lineCount(bytes.toString('utf8'));
+  return lines > ceiling ? `${file} has ${lines} lines (ceiling ${ceiling})` : null;
+}
+
+export function checkPageScripts(html, files) {
+  const errors = [];
+  const scripts = [...html.matchAll(/<script\b([^>]*)>/gi)].flatMap(([, attributes]) => {
+    const src = attributes.match(/\bsrc\s*=\s*(["'])(\/[^"']+)\1/i)?.[2];
+    if (!src) return [];
+    return [{ src, ordered: !/\s(?:async|defer)(?:[\s=]|$)|\btype\s*=\s*["']module["']/i.test(attributes) }];
+  });
+  const boot = scripts.findIndex(({ src }) => src === '/app.js');
+  if (scripts.filter(({ src }) => src === '/app.js').length !== 1 || !scripts[boot]?.ordered) {
+    errors.push('/app.js must load once as an ordered classic script');
+  }
+  const known = new Set(files.filter((file) => pageModule.test(file)).map((file) => file.slice('public'.length)));
+  for (const path of known) {
+    const positions = scripts.flatMap(({ src }, index) => src === path ? [index] : []);
+    if (positions.length !== 1 || !scripts[positions[0]].ordered || (path.startsWith('/app/') && positions[0] >= boot)) {
+      errors.push(`${path} must load once as an ordered classic script${path.startsWith('/app/') ? ' before /app.js' : ''}`);
+    }
+  }
+  for (const { src } of scripts) {
+    if (pageModule.test(`public${src}`) && !known.has(src)) errors.push(`${src} is loaded by the page but its file is missing`);
+  }
+  return errors;
+}
+
+function main() {
+  const files = walk('src').filter((file) => file.endsWith('.ts'));
   const sources = new Map(files.map((file) => [file, readFileSync(join(root, file), 'utf8')]));
   const { cycles, runtimeCycles, errors } = analyzeFiles(sources);
-
-  function checkLines(file, ceiling) {
-    const text = sources.get(file) ?? readFileSync(join(root, file), 'utf8');
-    const lines = text.length ? text.split('\n').length - Number(text.endsWith('\n')) : 0;
-    if (lines > ceiling) errors.push(`${file} has ${lines} lines (ceiling ${ceiling})`);
-    return `${file} ${lines}/${ceiling}`;
+  const tracked = execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], { cwd: root, encoding: 'utf8' }).split('\0').filter(Boolean);
+  const pageFiles = walk('public').filter((file) => pageModule.test(file));
+  // Discover staged files and non-ignored new files, as well as the source and page modules used by the checks.
+  for (const file of new Set([...tracked, ...files, ...pageFiles])) {
+    let bytes;
+    try {
+      bytes = readFileSync(join(root, file));
+    } catch (error) {
+      if (error.code === 'ENOENT') continue; // A deletion not staged yet.
+      throw error;
+    }
+    const error = checkFileSize(file, bytes);
+    if (error) errors.push(error);
   }
-
-  const sizes = Object.entries(fileCeilings).map(([file, ceiling]) => checkLines(file, ceiling));
-  for (const file of files.filter(isDomainFile)) checkLines(file, moduleCeiling);
+  errors.push(...checkPageScripts(readFileSync(join(root, 'public/index.html'), 'utf8'), pageFiles));
+  const sizes = Object.entries(fileCeilings).map(([file, ceiling]) => {
+    const text = sources.get(file) ?? readFileSync(join(root, file), 'utf8');
+    return `${file} ${lineCount(text)}/${ceiling}`;
+  });
   if (errors.length) {
     for (const error of errors) console.error(`arch: ${error}`);
     process.exitCode = 1;
   } else {
     console.log(`arch: ${files.length} TypeScript files, ${cycles.length} dependency cycles (${runtimeCycles.length} at runtime)`);
     console.log(`arch: ${sizes.join(', ')}`);
+    console.log(`arch: repository text files are below ${lineCeiling + 1} lines (lockfiles and vendor files excluded)`);
   }
 }
 

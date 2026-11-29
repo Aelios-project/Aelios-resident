@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { analyzeFiles, collectSpecifiers } from '../scripts/arch-check.mjs';
+import { analyzeFiles, checkFileSize, checkPageScripts, collectSpecifiers } from '../scripts/arch-check.mjs';
 
 test('the parser reads compact declarations, comments and nested import expressions', () => {
   const code = `
@@ -83,4 +83,30 @@ test('the shell and routes can use leaf modules without a dependency cycle', () 
     ['src/format/index.ts', 'export const format = String;'],
   ]);
   assert.deepEqual(analyzeFiles(files), { cycles: [], runtimeCycles: [], errors: [] });
+});
+
+test('the repository limit counts lines with or without a final newline', () => {
+  const allowed = 'line\n'.repeat(1499);
+  assert.equal(checkFileSize('relay/script.py', Buffer.from(allowed)), null);
+  assert.equal(checkFileSize('relay/script.py', Buffer.from(`${allowed}line`)), 'relay/script.py has 1500 lines (ceiling 1499)');
+  assert.equal(checkFileSize('test/nested/suite.mjs', Buffer.from('line\n'.repeat(1500))), 'test/nested/suite.mjs has 1500 lines (ceiling 1499)');
+  assert.equal(checkFileSize('public/app/chat.js', Buffer.from('line\n'.repeat(701))), 'public/app/chat.js has 701 lines (ceiling 700)');
+  assert.equal(checkFileSize('public/views/settings.js', Buffer.from('line\n'.repeat(701))), 'public/views/settings.js has 701 lines (ceiling 700)');
+  assert.equal(checkFileSize('acp-box/package-lock.json', Buffer.from(allowed.repeat(2))), null);
+  assert.equal(checkFileSize('public/vendor/framework.js', Buffer.from(allowed.repeat(2))), null);
+  assert.equal(checkFileSize('public/icon.png', Buffer.from(`\0${allowed.repeat(2)}`)), null);
+});
+
+test('the page registers each feature and view exactly once in usable order', () => {
+  const files = ['public/app/chat.js', 'public/views/settings.js'];
+  const view = '<script src="/views/settings.js"></script>';
+  const boot = '<script src="/app.js"></script>';
+  const chat = '<script src="/app/chat.js"></script>';
+  const error = '/app/chat.js must load once as an ordered classic script before /app.js';
+  assert.deepEqual(checkPageScripts(chat + boot + view, files), []);
+  assert.deepEqual(checkPageScripts(boot + chat + view, files), [error]);
+  assert.deepEqual(checkPageScripts(chat + chat + boot + view, files), [error]);
+  assert.deepEqual(checkPageScripts('<script src="/app/chat.js" defer></script>' + boot + view, files), [error]);
+  assert.deepEqual(checkPageScripts(chat + boot, files), ['/views/settings.js must load once as an ordered classic script']);
+  assert.deepEqual(checkPageScripts(chat + boot + view, files.slice(0, 1)), ['/views/settings.js is loaded by the page but its file is missing']);
 });
