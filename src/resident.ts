@@ -111,8 +111,10 @@ import { capturePicture, isPicturePart, keptPicture, pictureKey, pictureTools, s
 import { PIC_SUMMARY, UNCLOSED_PIC_SUMMARY } from "./pic-summaries";
 import { pictureReader, seesPictures, videoDescriber } from "./media-describe";
 import { MEDIA_MAX_BYTES, MediaStore, type KeptVoice, type MediaFile } from "./media-store";
-import { makePushKeys, pushTargetOf, sendPush, type PushKeys, type PushTarget } from "./web-push";
-import { FcmClient, fcmTokenOf } from "./fcm";
+import type { PushTarget } from "./web-push";
+import { FcmClient } from "./fcm";
+import { PushService } from "./resident/push-service";
+import type { WebIdentity } from "./resident/types";
 import { REFUSED_PICTURE, refusalOf, refusedNotice, withoutRefused } from "./refused-pictures";
 import {
   TELEGRAM_WEBHOOK_PATH,
@@ -310,7 +312,6 @@ const AVATAR_MAX_BYTES = 512 * 1024;
 // The page asks for the conversation every few seconds while it is open: longer without, and it has been left.
 const WEB_AWAY_MS = 20_000;
 // Devices that can get notifications at once.
-const PUSH_DEVICES_MAX = 10;
 // The deepest a search walks back along the conversation's branch, as the session's own path reads do.
 const PATH_MAX = 10_000;
 // How long a group waits for a member's answer (group.ts); a round that has not moved for longer than that is taken
@@ -678,8 +679,7 @@ export class Resident extends Think<Env> {
   #usageStore: UsageStore | null = null;
   #groupStore: GroupStore | null = null;
 
-  // Completed OAuth credentials are cached only for this object lifetime.
-  private fcmClient = new FcmClient();
+  #pushService?: PushService;
 
   // Lazily created once per object lifetime; mark ready only after the DDL succeeds.
   private turnTableReady = false;
@@ -1619,9 +1619,10 @@ export class Resident extends Think<Env> {
 
   /** Each new ask is pushed once, if push is on. Nothing is written into the conversation. */
   private async pushWaitingAsks(): Promise<void> {
-    if (this.pushMode() === "off") return;
+    const push = this.pushService();
+    if (push.pushMode() === "off") return;
     const title = this.webIdentity().name;
-    for (const message of this.waiting().unpushed()) await this.push({ title, ...message }).catch(() => undefined);
+    for (const message of this.waiting().unpushed()) await push.push({ title, ...message }).catch(() => undefined);
   }
 
   /** The stop button: a thread running on the machine is told to stop. The stopped turn reports itself. */
@@ -5258,7 +5259,7 @@ export class Resident extends Think<Env> {
   }
 
   /** The name the web page shows (RESIDENT_NAME), and its avatar's address, if one was put up. */
-  webIdentity(): { id: string; name: string; avatar: string | null } {
+  webIdentity(): WebIdentity {
     const key = this.settings("avatar")?.value;
     return { id: this.residentId, name: this.cfg.RESIDENT_NAME?.trim() || DEFAULT_NAME, avatar: key ? `${residentPrefix(this.residentId)}/avatar/${key}` : null };
   }
@@ -5408,167 +5409,34 @@ export class Resident extends Think<Env> {
   // ---- browser and native push to the devices that turned it on ----
 
   /** The VAPID key pair this resident signs pushes with: made once, kept in storage. */
-  private async pushKeys(): Promise<PushKeys> {
-    // One key pair for the whole site, the default resident's: a device's one subscription then takes every
-    // resident's pushes (residents.ts).
-    if (this.residentId !== DEFAULT_RESIDENT) return (await this.pushHome()).pushKeysForAll();
-    const kept = await this.ctx.storage.get<PushKeys>("push_keys");
-    if (kept) return kept;
-    const made = await makePushKeys();
-    await this.ctx.storage.put("push_keys", made);
-    return made;
+  private pushService(): PushService {
+    return this.#pushService ??= new PushService({
+      sql: (strings, ...values) => this.sql(strings, ...values),
+      residentId: this.residentId,
+      cfg: () => this.cfg,
+      env: this.env,
+      storage: this.ctx.storage,
+      fcmClient: new FcmClient(),
+      webIdentity: () => this.webIdentity(),
+      pushHome: () => getAgentByName(this.env.RESIDENT, DEFAULT_RESIDENT)
+    });
   }
 
-  /** The default resident's key pair, for the other residents to sign their pushes with. */
-  async pushKeysForAll(): Promise<PushKeys> {
-    if (this.residentId !== DEFAULT_RESIDENT) throw new Error("only the default resident keeps the push keys");
-    return this.pushKeys();
-  }
+  async pushKeysForAll() { return this.pushService().pushKeysForAll(); }
+  async webPush() { return this.pushService().webPush(); }
+  async webPushSubscribe(value: unknown) { return this.pushService().webPushSubscribe(value); }
+  async webPushUnsubscribe(endpoint: string) { return this.pushService().webPushUnsubscribe(endpoint); }
+  async nativePushSubscribe(value: unknown, previous?: unknown) { return this.pushService().nativePushSubscribe(value, previous); }
+  async nativePushUnsubscribe(value: unknown) { return this.pushService().nativePushUnsubscribe(value); }
+  nativePushDeviceAdd(token: string, previous?: string): void { this.pushService().nativePushDeviceAdd(token, previous); }
+  pushDevices(): number { return this.pushService().pushDevices(); }
+  pushDeviceAdd(target: PushTarget): void { this.pushService().pushDeviceAdd(target); }
+  pushDeviceDrop(endpoint: string): void { this.pushService().pushDeviceDrop(endpoint); }
+  async webPushTest() { return this.pushService().webPushTest(); }
+  async pushToDevices(payload: string, options: { urgency: "high" | "normal"; topic: string }) { return this.pushService().pushToDevices(payload, options); }
 
-  /**
-   * The devices that turned notifications on. A browser has one subscription for the whole site, so the default
-   * resident keeps the list for every resident (residents.ts): another one reads, adds and pushes through it.
-   */
-  private pushTargets(): (PushTarget & { at: number })[] {
-    this.sql`CREATE TABLE IF NOT EXISTS res_push_targets (endpoint TEXT PRIMARY KEY, p256dh TEXT NOT NULL, auth TEXT NOT NULL, at INTEGER NOT NULL)`;
-    return this.sql<{ endpoint: string; p256dh: string; auth: string; at: number }>`SELECT endpoint, p256dh, auth, at FROM res_push_targets
-      ORDER BY at DESC`.map((row) => ({ endpoint: row.endpoint, keys: { p256dh: row.p256dh, auth: row.auth }, at: row.at }));
-  }
-
-  private pushHome() {
-    return getAgentByName(this.env.RESIDENT, DEFAULT_RESIDENT);
-  }
-
-  private pushMode(): "on" | "always" | "off" {
-    const mode = this.cfg.WEB_PUSH?.trim().toLowerCase();
-    return mode === "off" || mode === "always" ? mode : "on";
-  }
-
-  /** The settings page's 通知: the key a device subscribes with, and how many devices have. */
-  async webPush(): Promise<{ publicKey: string; devices: number; mode: "on" | "always" | "off"; native: boolean }> {
-    const devices = this.residentId === DEFAULT_RESIDENT ? this.pushTargets().length : await (await this.pushHome()).pushDevices();
-    // native: the Worker can send to the Android app (FCM_SERVICE_ACCOUNT is set).
-    return { publicKey: (await this.pushKeys()).publicKey, devices, mode: this.pushMode(), native: Boolean(this.env.FCM_SERVICE_ACCOUNT?.trim()) };
-  }
-
-  /** A device that turned notifications on (its PushSubscription). The oldest goes when there are too many. */
-  async webPushSubscribe(value: unknown): Promise<Awaited<ReturnType<Resident["webPush"]>> | { error: string }> {
-    const target = pushTargetOf(value);
-    if (!target) return { error: "这台设备给的推送地址不对" };
-    if (this.residentId === DEFAULT_RESIDENT) this.pushDeviceAdd(target);
-    else await (await this.pushHome()).pushDeviceAdd(target);
-    return this.webPush();
-  }
-
-  async webPushUnsubscribe(endpoint: string): Promise<Awaited<ReturnType<Resident["webPush"]>>> {
-    if (this.residentId === DEFAULT_RESIDENT) this.pushDeviceDrop(endpoint);
-    else await (await this.pushHome()).pushDeviceDrop(endpoint);
-    return this.webPush();
-  }
-
-  /** Native tokens share the site's existing device table and limit with browser subscriptions.
-   * The fcm: prefix cannot be a validated HTTPS Web Push endpoint; its key columns stay empty.
-   */
-  async nativePushSubscribe(value: unknown, previous?: unknown): Promise<Awaited<ReturnType<Resident["webPush"]>> | { error: string }> {
-    const token = fcmTokenOf(value);
-    const old = previous === undefined ? null : fcmTokenOf(previous);
-    if (!token || (previous !== undefined && !old)) return { error: "这台设备给的推送令牌不对" };
-    // Without the secret nothing would reach it: do not let it look turned on or take a device's place.
-    if (!this.env.FCM_SERVICE_ACCOUNT?.trim()) return { error: "服务器还没配安卓通知（FCM_SERVICE_ACCOUNT）" };
-    if (this.residentId === DEFAULT_RESIDENT) this.nativePushDeviceAdd(token, old ?? undefined);
-    else await (await this.pushHome()).nativePushDeviceAdd(token, old ?? undefined);
-    return this.webPush();
-  }
-
-  async nativePushUnsubscribe(value: unknown): Promise<Awaited<ReturnType<Resident["webPush"]>> | { error: string }> {
-    const token = fcmTokenOf(value);
-    if (!token) return { error: "这台设备给的推送令牌不对" };
-    if (this.residentId === DEFAULT_RESIDENT) this.pushDeviceDrop(`fcm:${token}`);
-    else await (await this.pushHome()).pushDeviceDrop(`fcm:${token}`);
-    return this.webPush();
-  }
-
-  nativePushDeviceAdd(token: string, previous?: string): void {
-    if (this.residentId !== DEFAULT_RESIDENT) throw new Error("only the default resident keeps the devices");
-    if (previous && previous !== token) this.pushDeviceDrop(`fcm:${previous}`);
-    this.pushDeviceAdd({ endpoint: `fcm:${token}`, keys: { p256dh: "", auth: "" } });
-  }
-
-  /** The default resident's device list, for the others. */
-  pushDevices(): number {
-    if (this.residentId !== DEFAULT_RESIDENT) throw new Error("only the default resident keeps the devices");
-    return this.pushTargets().length;
-  }
-
-  pushDeviceAdd(target: PushTarget): void {
-    if (this.residentId !== DEFAULT_RESIDENT) throw new Error("only the default resident keeps the devices");
-    this.pushTargets();
-    this.sql`INSERT INTO res_push_targets (endpoint, p256dh, auth, at) VALUES (${target.endpoint}, ${target.keys.p256dh}, ${target.keys.auth}, ${Date.now()})
-      ON CONFLICT (endpoint) DO UPDATE SET p256dh = excluded.p256dh, auth = excluded.auth, at = excluded.at`;
-    this.sql`DELETE FROM res_push_targets WHERE endpoint NOT IN (SELECT endpoint FROM res_push_targets ORDER BY at DESC LIMIT ${PUSH_DEVICES_MAX})`;
-  }
-
-  pushDeviceDrop(endpoint: string): void {
-    if (this.residentId !== DEFAULT_RESIDENT) throw new Error("only the default resident keeps the devices");
-    this.pushTargets();
-    this.sql`DELETE FROM res_push_targets WHERE endpoint = ${endpoint}`;
-  }
-
-  /** 「试一下」: one notification to every device. */
-  async webPushTest(): Promise<{ sent: number; failed: string[] }> {
-    return this.push({ title: this.webIdentity().name, body: "通知开好了，之后它找你会出现在这里。", tag: "test" });
-  }
-
-  /**
-   * A message of the resident's pushed to her devices: a proactive one that Telegram and WeCom did not get (or got,
-   * with WEB_PUSH=always), and a reply on the web page that came after she left the page.
-   */
   private async pushOut(text: string, why: "proactive" | "delivered" | "reply"): Promise<void> {
-    const mode = this.pushMode();
-    if (mode === "off" || (why === "delivered" && mode !== "always")) return;
-    const first = unmarked(text, dialectOf(this.cfg)).replace(/\s+/g, " ").trim();
-    if (!first) return;
-    await this.push({ title: this.webIdentity().name, body: first.length > 160 ? `${first.slice(0, 160)}…` : first, tag: "chat" });
-  }
-
-  /**
-   * One notification of this resident's. It opens this resident's page, the default one's too (the page would
-   * otherwise open on whichever resident was open last), and another resident's does not take the default one's
-   * place on the device.
-   */
-  private async push(message: { title: string; body: string; tag: string }): Promise<{ sent: number; failed: string[] }> {
-    const own = this.residentId !== DEFAULT_RESIDENT;
-    const tag = own ? `${this.residentId}-${message.tag}` : message.tag;
-    const icon = this.webIdentity().avatar ?? "/icon-192.png";
-    const payload = JSON.stringify({ ...message, tag, icon, url: `/?r=${this.residentId}` });
-    const options = { urgency: message.tag === "chat" ? "high" : "normal", topic: tag.length <= 32 ? tag : message.tag } as const;
-    return own ? (await this.pushHome()).pushToDevices(payload, options) : this.pushToDevices(payload, options);
-  }
-
-  /** Sends a resident's notification to every device, signed with the site's key pair; the default resident only. */
-  async pushToDevices(payload: string, options: { urgency: "high" | "normal"; topic: string }): Promise<{ sent: number; failed: string[] }> {
-    if (this.residentId !== DEFAULT_RESIDENT) throw new Error("only the default resident keeps the devices");
-    const targets = this.pushTargets();
-    if (!targets.length) return { sent: 0, failed: [] };
-    const keys = await this.pushKeys();
-    const origin = (await this.ctx.storage.get<string>("origin")) ?? "";
-    // The push services want a way to reach whoever sends: the site's own address.
-    const subject = origin.startsWith("https://") ? origin : "mailto:resident@localhost";
-    let sent = 0;
-    const failed: string[] = [];
-    for (const target of targets) {
-      const result = target.endpoint.startsWith("fcm:")
-        ? await this.fcmClient.send(this.env.FCM_SERVICE_ACCOUNT, target.endpoint.slice(4), payload, options)
-        : await sendPush(target, payload, keys, subject, options);
-      if ("skipped" in result) continue;
-      if ("ok" in result) sent += 1;
-      else if ("gone" in result) this.sql`DELETE FROM res_push_targets WHERE endpoint = ${target.endpoint}`;
-      else {
-        console.error("push: not sent", { error: result.error });
-        failed.push(result.error);
-      }
-    }
-    return { sent, failed };
+    return this.pushService().pushOut(text, why);
   }
 
   async webModel(): Promise<WebModel> {

@@ -39,7 +39,8 @@ SQLite 表由下列模块拥有。`default` 对象保管住户目录、群聊和
 | --- | --- |
 | `Resident` 的回合、配置与人设 | `res_turn_flags`、`res_settings`、`res_persona` |
 | `Resident` 的模型、网页缓存与 MCP | `res_claude_code`、`res_cache_history`、`res_cache_window`、`res_pages`、`res_mcp_tools` |
-| `Resident` 的交接信、网页提示和站点服务 | `res_letter_job`、`res_letters`、`res_web_notices`、`res_push_targets`、`res_residents` |
+| `Resident` 的交接信、网页提示和站点服务 | `res_letter_job`、`res_letters`、`res_web_notices`、`res_residents` |
+| `resident/push-service.ts` | `res_push_targets` |
 | `alarms.ts` | `res_alarms`、`res_alarm_rings`、`res_alarm_ring_jobs` |
 | `letter-state.ts` | `res_letter_write_state`、`res_letter_deliveries` |
 | `group.ts` | `grp_groups`、`grp_said` |
@@ -90,3 +91,4 @@ SQLite 表由下列模块拥有。`default` 对象保管住户目录、群聊和
 | 批次 | 改进 | 验证 |
 | --- | --- | --- |
 | 1.1 | 建立隔离分支、记录架构基线，加入依赖和文件边界检查。 | `npm run typecheck`、`npm run arch:check` |
+| 1.2 | 推送策略、全站设备表和发送归入 `PushService`。原生推送测试直接执行生产模块，主文件减到 6,358 行。 | 类型、架构、原生推送、Web Push、FCM |
