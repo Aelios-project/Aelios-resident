@@ -92,7 +92,7 @@ Aelios-resident 是一个家，你的每一个 AI 都是住在里面的住户。
 要准备：一个 Cloudflare 账号（免费档就行），和一个已经部署好的 [Aelios](https://git.dan9.si/Aelios-project/Aelios)。住户一定要接 Aelios 才能用，还没有的话先照 Aelios 的说明装一个。Telegram 和企业微信都是选装的，都在设置页里接：不要 Telegram 就跳过第 1 步；企业微信装好以后再接，见「企业微信」。
 
 1. **建 bot**（只有 Telegram 要）：在 Telegram 里找 @BotFather，发 `/newbot`，起好名字，记下 token。
-2. **部署**：先把住户搬到你自己的 GitHub 仓库：打开 <https://github.com/new/import>，源地址填 `https://git.dan9.si/Aelios-project/Aelios-resident.git`，起个名字（设成私有也行）。再到 Cloudflare 后台 → Workers & Pages → Create → Import a repository，选这个仓库。项目名填 `aelios-resident`，要跟 `wrangler.jsonc` 里的 `name` 一样，其余用默认。以后推到 main 就自动更新，以后在设置页点「更新」就行（见下面「一键更新」）。
+2. **部署**：先把住户搬到你自己的 GitHub 仓库：打开 <https://github.com/new/import>，源地址填 `https://git.dan9.si/Aelios-project/Aelios-resident.git`，起个名字（设成私有也行）。再到 Cloudflare 后台 → Workers & Pages → Create → Import a repository，选这个仓库。项目名填 `aelios-resident`，要跟 `wrangler.jsonc` 里的 `name` 一样，其余用默认。以后推到 main 就自动更新；更省事的是在设置页点「更新」（见下面「一键更新」）。
 3. **填 Secret**：Worker → Settings → Variables and Secrets。只有 `WEB_KEY` 在这里填，别的（连 bot token 在内）都在网页上填。
    - `WEB_KEY`：网页门的钥匙，自己编一串长的。拿到它的人能看全部对话、改所有设置，别截图、别外发；怀疑漏了就在这里换一个。不填的话，普通浏览器进不去，只能从 Telegram 的 Mini App 进。
 4. **在网页上填设置**：打开 `https://aelios-resident.<你的子域>.workers.dev/`，填 `WEB_KEY` 进门，点右上角的「···」（设置）：
