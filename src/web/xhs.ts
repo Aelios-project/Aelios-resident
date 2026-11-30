@@ -200,7 +200,8 @@ async function get(
   throw new Unavailable(UNREADABLE);
 }
 
-async function notePage(start: URL, browser: BrowserRun | undefined, keys: readonly SiteKey[], signal: AbortSignal): Promise<{ url: URL; note: XhsNote }> {
+async function notePage(start: URL, browser: BrowserRun | undefined, keys: readonly SiteKey[], signal: AbortSignal,
+  sent: { cookie: boolean } = { cookie: false }): Promise<{ url: URL; note: XhsNote }> {
   const requested = noteId(start);
   let url = start;
   let preview: { url: URL; note: XhsNote } | undefined;
@@ -210,6 +211,7 @@ async function notePage(start: URL, browser: BrowserRun | undefined, keys: reado
   try {
     const page = await get(start, xhsUrl, (target) => {
       const cookie = cookieFor(keys, target);
+      if (cookie) sent.cookie = true;
       return { accept: "text/html,application/xhtml+xml", "user-agent": WEB_USER_AGENT, ...(cookie ? { cookie } : {}) };
     }, AbortSignal.any([signal, AbortSignal.timeout(NOTE_FETCH_TIMEOUT_MS)]), (hop) => trace("hop", hop));
     url = page.url;
@@ -395,10 +397,27 @@ async function videoOf(note: XhsNote, describe: DescribeMedia | undefined, signa
   return null;
 }
 
+// A read that failed before any request carried the cookie is tried once more after a short pause. On 2026-11-30 the
+// share host left two requests and the browser hanging; the same link read in full a minute later. A signed-in request
+// is never sent twice, and a restriction (FinalUnavailable) stays a failure.
+const READ_RETRY_PAUSE_MS = 1_500;
+
+async function notePageOrRetry(url: URL, browser: BrowserRun | undefined, keys: readonly SiteKey[], signal: AbortSignal) {
+  const sent = { cookie: false };
+  try {
+    return await notePage(url, browser, keys, signal, sent);
+  } catch (error) {
+    if (signal.aborted || sent.cookie || error instanceof FinalUnavailable) throw error;
+    trace("retry", { after: error instanceof Unavailable ? "unavailable" : error instanceof Error ? error.name : "failed" });
+    await pause(READ_RETRY_PAUSE_MS, signal);
+    return notePage(url, browser, keys, signal);
+  }
+}
+
 export async function readXhs(
   url: URL, browser: BrowserRun | undefined, keys: readonly SiteKey[], media: XhsMedia, signal: AbortSignal
 ): Promise<{ url: string; title?: string; content: string; cacheable: boolean; untruncated: boolean }> {
-  const { note, url: source } = await notePage(url, browser, keys, signal);
+  const { note, url: source } = await notePageOrRetry(url, browser, keys, signal);
   const mediaSignal = AbortSignal.any([signal, AbortSignal.timeout(75_000)]);
   const [pictures, video] = await Promise.all([picturesOf(note, media.picture, mediaSignal), videoOf(note, media.video?.read, mediaSignal)]);
   const summarized = pictures.filter(({ captured }) => captured?.summarized).length;

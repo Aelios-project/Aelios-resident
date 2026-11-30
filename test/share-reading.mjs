@@ -721,4 +721,27 @@ await test("Gemini on Google's own route gets the video as an image_url part; Op
   assert.equal(parts["openrouter/google/gemini-3.8-flash"].type, "video_url");
 });
 
+await test("a share link that hangs before any signed-in request is read again after a short pause", async () => {
+  // 2026-11-30: xhslink left both of the first read's requests unanswered; a read a minute later got everything.
+  let asked = 0;
+  const shell = network({
+    [SHORT]: ({ options }) => ++asked <= 2
+      ? new Promise((_, reject) => options.signal.addEventListener("abort", () => reject(options.signal.reason), { once: true }))
+      : redirect(LINK),
+    [LINK]: () => html(fixture({ title: "重试", desc: "第二次读到的正文" }))
+  });
+  const logged = [];
+  const log = console.log;
+  console.log = (...args) => logged.push(args.map(String).join(" "));
+  const awake = setInterval(() => {}, 1000);
+  try {
+    assert.match(await read({ compressor: null, keys, xhs: {} }, SHORT), /第二次读到的正文/);
+  } finally {
+    clearInterval(awake);
+    console.log = log;
+  }
+  assert.ok(logged.some((line) => line.startsWith("xhs: retry")));
+  assert.equal(shell.filter((call) => call.url === LINK).length, 1, "the signed-in request still goes out once");
+});
+
 globalThis.fetch = originalFetch;
