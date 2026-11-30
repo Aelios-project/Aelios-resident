@@ -8,7 +8,8 @@ import type { Compressor } from "./web/compress";
 import { ATTACH_MARK, TEXT_INLINE_CHARS, readsPdf, type Loaded } from "./attachments";
 import type { MediaStore } from "./media-store";
 
-const SUMMARY_TOKENS = 400;
+// Room for a reasoning reader to think first; the summary is still cut to SUMMARY_CHARS.
+const SUMMARY_TOKENS = 2_000;
 const SUMMARY_CHARS = 700;
 const CALL_TIMEOUT_MS = 30_000;
 /** What read_attached_file returns per page, and the most pages it will give: 120k characters in all. */
