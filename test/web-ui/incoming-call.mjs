@@ -135,10 +135,12 @@ import { html, context } from "./harness.mjs";
       assert.equal(opts.body.residentId, 'default');
       return { status: 'answered', id: 'c_ok', residentId: 'default', messageId: 'call_ans_a_c_ok', opening: '喂，说件具体的事。' };
     }
+    if (path === '/web/config') return { fields: [], voice: { callBargeIn: true, realtimeStt: false } };
     if (path.startsWith('/web/media')) return new Blob([new Uint8Array([1, 2, 3])], { type: 'audio/mpeg' });
     return {};
   };
   await incomingPage.answerIncomingCall();
+  assert.equal(incomingPage.config.voice.callBargeIn, true, 'incoming calls use the current voice settings');
   assert.equal(micOpens, 1, 'mic opens once after server confirms answer');
   assert.equal(incomingPage.view, 'chat', 'answering returns to main chat');
   assert.equal(incomingPage.incomingCall, null);

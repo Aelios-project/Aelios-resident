@@ -300,7 +300,7 @@ export function boxFetch(turn: ClaudeCodeTurn, thinking?: Thinking): typeof fetc
     const request = {
       model,
       system: systemText(body.system),
-      effort: thinking?.effort ?? null,
+      effort: typeof thinking?.effort === "function" ? thinking.effort() : thinking?.effort ?? null,
       thinking: thinking && thinksUnasked(model) ? "summarized" : null,
       tools: ownTools(body.tools),
       history,

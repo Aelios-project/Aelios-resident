@@ -111,11 +111,12 @@ export class MediaStore {
   }
 
   /** Keeps a file and returns its key (32 hex characters), or why it was not kept. */
-  put(kind: MediaKind, type: string, bytes: Uint8Array, seconds: number | null = null): { key: string } | { error: string } {
+  put(kind: MediaKind, type: string, bytes: Uint8Array, seconds: number | null = null, fixedKey?: string): { key: string } | { error: string } {
     if (!bytes.length) return { error: "空的文件" };
     const limit = kind === "file" || kind === "picture" ? FILE_MAX_BYTES : MEDIA_MAX_BYTES;
     if (bytes.length > limit) return { error: `文件太大了，最多 ${limit / 1024 / 1024} MB` };
-    const key = newKey();
+    if (fixedKey !== undefined && (!/^[0-9a-f]{32}$/.test(fixedKey) || this.kindOf(fixedKey))) return { error: "文件编号不可用" };
+    const key = fixedKey ?? newKey();
     const now = Date.now();
     for (let at = 0, n = 0; at < bytes.length; at += PIECE_BYTES, n += 1) {
       this.sql`INSERT INTO res_media_pieces (key, n, bytes) VALUES (${key}, ${n}, ${buffer(bytes.subarray(at, at + PIECE_BYTES))})`;

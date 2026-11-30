@@ -94,6 +94,8 @@ export const FIELDS: readonly Field[] = [
   { key: "VOICE_ID", kind: "text" },
   { key: "VOICE_REPLY", kind: "choice", choices: VOICE_REPLIES },
   { key: "VOICE_BASE_URL", kind: "text", check: address },
+  { key: "CALL_BARGE_IN", kind: "choice", choices: ["off", "on"] },
+  { key: "CALL_THINKING_EFFORT", kind: "choice", choices: ["same", "auto", "low", "medium", "high", "xhigh", "max"] },
   { key: "CLOUD_TASKS", kind: "choice", choices: ["on", "off"] },
   // A GitHub token with repo and workflow: the resident sets up a private repository and runs jobs there on Actions.
   { key: "CLOUD_TASK_GITHUB_TOKEN", kind: "secret" },

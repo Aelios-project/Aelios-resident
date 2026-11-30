@@ -210,6 +210,124 @@ export async function webSuite() {
     assert.deepEqual((await json("/web/voice/keep", { id: its.id, on: false })).data, { kept: false });
   });
 
+  await step("calls transcribe live or fall back, filter playback echo and respect the separate Claude effort", async () => {
+    const callId = crypto.randomUUID();
+    const timing = (overlapped = false) => {
+      const now = Date.now();
+      return { callId, turnId: crypto.randomUUID(), lastSpeechAt: now - 980, vadEndAt: now - 80, sttDoneAt: now - 30, overlapped };
+    };
+    await set({ VOICE_BASE_URL: "http://127.0.0.1:9999/voice", VOICE_API_KEY: "test-voice-key", VOICE_PROVIDER: "elevenlabs", VOICE_ID: "voice-123", VOICE_REPLY: "tool" });
+    try {
+      const call = async (transcript, callTiming) => say({ voice: { data: wav(1), transcript, sttMode: transcript ? "realtime" : "batch" }, call: true, callTiming });
+      const speechCalls = async () => (await log()).filter((item) => item.kind === "voice" && item.endpoint === "v1/speech-to-text").length;
+      assert.equal((await web("/web/voice/realtime-token", "wrong", {})).status, 401);
+      assert.equal((await web("/web/call/turn", "wrong", { data: wav(1) })).status, 401);
+      assert.deepEqual(await json("/web/call/turn", { data: wav(1) }), { status: 200, data: { fallback: true } });
+      const token = await web("/web/voice/realtime-token", KEY, {});
+      assert.equal(token.headers.get("cache-control"), "no-store");
+      assert.deepEqual(await token.json(), { token: "stub-realtime-token", wsUrl: "ws://127.0.0.1:9999/voice/v1/speech-to-text/realtime" });
+      assert.deepEqual((await json("/web/config")).data.voice, { hears: "scribe", gap: null, keyFrom: null, callBargeIn: false, realtimeStt: true, smartTurn: false });
+      const first = timing();
+      const sttBefore = await speechCalls();
+      await call("实时识别保留的句子", first);
+      assert.equal(await speechCalls(), sttBefore, "browser transcript skips the batch endpoint");
+      const user = (await lines()).findLast((line) => line.role === "user");
+      assert.deepEqual([user.text, user.callTurnId], ["实时识别保留的句子", first.turnId]);
+      const play = async (turn) => {
+        let answer;
+        for (const until = Date.now() + 15_000; Date.now() < until;) {
+          answer = (await lines()).findLast((line) => line.role === "assistant" && line.callTurnId === turn.turnId && line.voice?.key);
+          if (answer) break;
+          await sleep(50);
+        }
+        assert.ok(answer?.text && answer.voice?.key, "call reply has its turn ID and a playable key");
+        for (const key of answer.voice.parts ?? [answer.voice.key]) {
+          const played = await json("/web/call/timing", { callId, turnId: turn.turnId, key, playStartAt: Date.now() });
+          assert.deepEqual(played, { status: 200, data: { ok: true } });
+        }
+        return answer;
+      };
+      const answer = await play(first);
+      assert.deepEqual(await call(answer.text, timing(true)), { status: "completed" }, "half duplex never filters a transcript");
+      await set({ CALL_BARGE_IN: "on" });
+      assert.deepEqual(await call(answer.text, timing()), { status: "completed" }, "no playback overlap, no echo filter");
+      const beforeEcho = (await lines()).length;
+      assert.deepEqual(await call("实时识别保留的句子", timing(true)), { status: "echo_dropped" });
+      assert.equal((await lines()).length, beforeEcho, "echo adds no user or assistant line");
+      const farewell = timing();
+      await call("晚安，早点睡", farewell);
+      assert.match((await play(farewell)).text, /晚安，早点睡/);
+      assert.deepEqual(await call("晚安", timing(true)), { status: "completed" }, "a short goodnight stays in chat");
+      assert.equal((await lines()).findLast((line) => line.role === "user").text, "晚安");
+      await call(null, timing());
+      assert.equal(await speechCalls(), sttBefore + 1);
+      assert.equal((await lines()).findLast((line) => line.role === "user").text, "网页上说的话");
+
+      await set({ THINKING_EFFORT: "xhigh" });
+      assert.equal((await json("/web/model", { text: "anthropic/claude-opus-5-5" })).status, 200);
+      const effort = async () => (await log()).findLast((item) => item.kind === "aelios.messages").body.output_config?.effort;
+      await call("请读一下今天的天气", timing());
+      assert.equal(await effort(), "xhigh", "the call defaults to the global effort");
+      await set({ CALL_THINKING_EFFORT: "low" });
+      await call("今天去公园走走", timing());
+      assert.equal(await effort(), "low");
+      await say({ text: "网页打字问候" });
+      assert.equal(await effort(), "xhigh", "ordinary chat keeps the global effort");
+    } finally {
+      await json("/web/model", { text: "fake" });
+      await set({ VOICE_PROVIDER: "", VOICE_ID: "", VOICE_API_KEY: "", VOICE_BASE_URL: "", VOICE_REPLY: "", THINKING_EFFORT: "", CALL_THINKING_EFFORT: "", CALL_BARGE_IN: "" });
+    }
+  });
+
+  await step("a call streams the first MP3 bytes before the provider finishes and saves the complete clip", async () => {
+    const faults = (delay) => fetch(`${MOCK}/__faults`, { method: "POST", body: JSON.stringify({ voiceStreamDelayMs: delay }), headers: { "content-type": "application/json" } });
+    const callId = crypto.randomUUID();
+    const turnId = crypto.randomUUID();
+    const now = Date.now();
+    const timing = { callId, turnId, lastSpeechAt: now - 980, vadEndAt: now - 80, sttDoneAt: now - 30 };
+    await set({ VOICE_BASE_URL: "http://127.0.0.1:9999/voice", VOICE_API_KEY: "test-voice-key", VOICE_PROVIDER: "elevenlabs", VOICE_ID: "voice-123", VOICE_REPLY: "tool" });
+    await faults(350);
+    try {
+      const started = say({ voice: { data: wav(1), transcript: "请慢慢说一段话", sttMode: "realtime" }, call: true, callTiming: timing });
+      const waitForVoice = async (find) => {
+        for (const until = Date.now() + 15_000; Date.now() < until;) {
+          const match = find(await lines());
+          if (match) return match;
+          await sleep(10);
+        }
+        assert.fail("the call reply did not publish its audio");
+      };
+      const forTurn = (line) => line.role === "assistant" && line.callTurnId === turnId;
+      const key = await waitForVoice(all => all.find(line => forTurn(line) && line.liveVoice?.key)?.liveVoice.key);
+      const part = `/web/media?key=${key}&part=1`;
+      assert.equal((await web(part, "wrong")).status, 401);
+      const response = await web(part, KEY);
+      assert.equal(response.status, 200);
+      assert.equal(response.headers.get("cache-control"), "no-store");
+      const reader = response.body.getReader();
+      const first = await reader.read();
+      const playStartAt = Date.now();
+      assert.equal(first.done, false);
+      assert.equal(Buffer.from(first.value.subarray(0, 3)).toString(), "ID3");
+      assert.equal((await log()).some(item => item.kind === "voice.stream.end"), false, "the first audio bytes precede provider EOF");
+      assert.equal((await json("/web/call/timing", { callId, turnId, key, playStartAt })).status, 200);
+      const parts = [Buffer.from(first.value)];
+      for (let next = await reader.read(); !next.done; next = await reader.read()) parts.push(Buffer.from(next.value));
+      const wholeClipAt = Date.now();
+      const audio = Buffer.concat(parts);
+      assert.ok(audio.length > first.value.length);
+      assert.deepEqual(await started, { status: "completed" });
+      await waitForVoice(all => all.find(line => forTurn(line) && line.voice?.key === key)?.voice);
+      const saved = await web(part, KEY);
+      assert.deepEqual(Buffer.from(await saved.arrayBuffer()), audio);
+      assert.equal((await web(`/web/media?key=${key}`, KEY)).status, 200);
+      console.log("call-stream-fixture:", JSON.stringify({ turnId, beforeWholeClipMs: wholeClipAt - playStartAt }));
+    } finally {
+      await faults(0);
+      await set({ VOICE_PROVIDER: "", VOICE_ID: "", VOICE_API_KEY: "", VOICE_BASE_URL: "", VOICE_REPLY: "" });
+    }
+  });
+
   await step("live speech starts while the web reply is still being written, replays, and is cancelled with its turn", async () => {
     await set({ VOICE_BASE_URL: "http://127.0.0.1:9999/voice", VOICE_API_KEY: "test-voice-key",
       VOICE_PROVIDER: "elevenlabs", VOICE_ID: "voice-123", VOICE_REPLY: "always" });

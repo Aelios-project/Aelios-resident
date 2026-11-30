@@ -122,7 +122,10 @@ assert.equal(voicePage.playing, '', 'a cancelled request cannot start playing la
   context.clearInterval = () => {};
   let processor;
   const stopped = [];
-  context.navigator = { mediaDevices: { async getUserMedia(wanted) { assert.equal(wanted.audio.echoCancellation, true); return { getTracks: () => [{ stop() { stopped.push('track'); } }] }; } } };
+  context.navigator = { mediaDevices: { async getUserMedia(wanted) {
+    for (const name of ['echoCancellation', 'noiseSuppression', 'autoGainControl']) assert.equal(wanted.audio[name], true);
+    return { getTracks: () => [{ stop() { stopped.push('track'); } }] };
+  } } };
   context.window.AudioContext = class {
     constructor() { this.sampleRate = 48000; this.state = 'running'; this.destination = {}; }
     createMediaStreamSource() { return { connect() {}, disconnect() {} }; }
@@ -130,10 +133,16 @@ assert.equal(voicePage.playing, '', 'a cancelled request cannot start playing la
     async close() { stopped.push('context'); }
   };
   const callPage = vm.runInContext('resident()', context);
+  const nextTick = () => new Promise(resolve => setTimeout(resolve, 0));
   const notes = [];
   callPage.notify = (text) => notes.push(text);
   let config = { voice: { gap: 'off' } };
-  callPage.api = async (path) => {
+  const checks = [];
+  callPage.api = async (path, options) => {
+    if (path === '/web/call/turn') return new Promise((resolve, reject) => {
+      assert.equal(atob(options.body.data).slice(0, 4), 'RIFF');
+      checks.push({ resolve, reject, signal: options.signal });
+    });
     if (path === '/web/config') return config;
     if (path.startsWith('/web/media')) return new Blob(['sound']);
     return { data: callPage.lines };
@@ -157,9 +166,9 @@ assert.equal(voicePage.playing, '', 'a cancelled request cannot start playing la
   hear(0.03, 2);
   assert.equal(callPage.calling.phase, 'hearing');
   hear(0.03, 12);
-  hear(0.001, 9);
-  assert.equal(sent.length, 0, 'a short breath is not the end');
-  hear(0.001, 3);
+  hear(0.001, 10);
+  assert.equal(sent.length, 0, 'an 850 ms pause leaves a thought open');
+  hear(0.001, 1);
   assert.equal(sent.length, 1, 'the pause sends what she said');
   assert.equal(sent[0].payload.call, true);
   assert.equal(atob(sent[0].payload.voice.data).slice(0, 4), 'RIFF');
@@ -171,33 +180,159 @@ assert.equal(voicePage.playing, '', 'a cancelled request cannot start playing la
   assert.equal(sent.length, 1, 'too short to be words');
   assert.equal(callPage.calling.phase, 'thinking');
   // Its reply's voice plays as soon as it has one.
-  callPage.lines = [{ id: 'live_1', role: 'assistant', kind: 'chat', pending: true, text: '嗯' }];
+  const turnId = sent[0].payload.callTiming.turnId;
+  callPage.lines = [{ id: 'live_1', role: 'assistant', kind: 'chat', pending: true, text: '嗯', callTurnId: turnId }];
   ticks[0]();
   assert.equal(callPage.calling.phase, 'thinking', 'no voice yet');
-  callPage.lines = [{ id: 'live_1', role: 'assistant', kind: 'chat', pending: true, text: '嗯', voice: { key: 'r1', live: true } }];
+  callPage.lines = [{ id: 'live_1', role: 'assistant', kind: 'chat', pending: true, text: '嗯', callTurnId: turnId, voice: { key: 'r1' } }];
   ticks[0]();
   assert.equal(callPage.calling.phase, 'speaking');
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert.equal(callPage.playing, 'r1');
-  // Quiet talk under its voice is the speaker's echo; talking clearly over it stops it.
-  hear(0.04, 5);
+  // Default half duplex blocks even loud speaker leakage during playback and for 400 ms afterwards.
+  hear(0.1, 8);
   assert.equal(callPage.calling.phase, 'speaking');
-  hear(0.1, 3);
-  assert.equal(callPage.calling.phase, 'hearing');
-  assert.equal(callPage.playing, '', 'stopped for her');
-  hear(0.1, 12);
-  hear(0.001, 12);
-  assert.equal(sent.length, 2);
-  // The saved reply shares the played voice's key: not played again, and the call listens once the turn is done.
-  callPage.lines = [{ id: 'saved_1', role: 'assistant', kind: 'chat', text: '嗯', voice: { key: 'r1' } }];
-  callPage.chatTurn = null;
-  callPage.sending = 0;
+  assert.equal(callPage.playing, 'r1');
+  audio.onended();
   ticks[0]();
-  assert.equal(callPage.calling.phase, 'listening');
-  assert.equal(callPage.playing, '');
+  hear(0.1, 4);
+  assert.notEqual(callPage.calling.phase, 'hearing', 'the playback tail does not start an utterance');
+  hear(0.1, 2);
+  assert.equal(callPage.calling.phase, 'hearing');
+  hear(0.1, 8);
+  hear(0.001, 11);
+  assert.equal(sent.length, 2);
   callPage.endCall();
   assert.equal(callPage.calling, null);
-  assert.deepEqual(stopped, ['track', 'context'], 'the microphone is let go');
+
+  // The opt-in restores loud interruption while leaving quiet echo below that threshold.
+  config = { voice: { gap: null, callBargeIn: true } };
+  await callPage.startCall();
+  hear(0.06, 10);
+  hear(0.001, 11);
+  const other = sent.at(-1).payload.callTiming.turnId;
+  callPage.lines = [{ id: 'live_2', role: 'assistant', kind: 'chat', callTurnId: other, voice: { key: 'r2', live: true } }];
+  ticks.at(-1)();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  hear(0.025, 5);
+  assert.equal(callPage.calling.phase, 'speaking', 'quiet leakage cannot interrupt');
+  hear(0.04, 2);
+  assert.equal(callPage.calling.phase, 'speaking', 'a brief sound cannot interrupt');
+  hear(0.025, 1);
+  hear(0.04, 3);
+  assert.equal(callPage.calling.phase, 'speaking', 'the loud samples must be consecutive');
+  hear(0.04, 1);
+  assert.equal(callPage.calling.phase, 'hearing');
+  assert.equal(callPage.playing, '', 'about 340 ms of softer speech interrupts');
+  hear(0.04, 6);
+  hear(0.001, 11);
+  assert.equal(sent.length, 4);
+  assert.equal(sent.at(-1).payload.callTiming.overlapped, true);
+  callPage.endCall();
+  assert.deepEqual(stopped, ['track', 'context', 'track', 'context'], 'each call lets go of its microphone');
+
+  config = { voice: { gap: null, smartTurn: true } };
+  await callPage.startCall();
+  hear(0.04, 8);
+  hear(0.001, 5);
+  assert.equal(checks.length, 0);
+  hear(0.001, 1);
+  assert.equal(checks.length, 1, 'probe near 500 ms without submitting');
+  assert.equal(sent.length, 4);
+  checks[0].resolve({ complete: false });
+  await nextTick();
+  hear(0.001, 25);
+  assert.equal(sent.length, 4, 'an unfinished thought is held past 900 ms');
+  hear(0.04, 3);
+  hear(0.001, 6);
+  checks[1].resolve({ complete: false });
+  await nextTick();
+  hear(0.001, 29);
+  assert.equal(sent.length, 4, 'the new pause gets its own deadline');
+  hear(0.001, 1);
+  assert.equal(sent.length, 5, 'the 3 second cap submits the utterance');
+  hear(0.04, 8);
+  hear(0.001, 6);
+  const stale = checks[2];
+  hear(0.035, 3);
+  stale.resolve({ complete: true });
+  await nextTick();
+  assert.equal(stale.signal.aborted, true);
+  assert.equal(sent.length, 5, 'a stale positive result cannot cut off resumed speech');
+  hear(0.001, 6);
+  checks[3].resolve({ complete: true });
+  await nextTick();
+  assert.equal(sent.length, 6, 'confirmed completion submits without waiting for the fallback');
+  for (const [fail, count] of [[check => check.resolve({ fallback: true }), 6], [check => check.reject(new Error('unavailable')), 7]]) {
+    hear(0.04, 8);
+    hear(0.001, 6);
+    fail(checks.at(-1));
+    await nextTick();
+    hear(0.001, 4);
+    assert.equal(sent.length, count);
+    hear(0.001, 1);
+    assert.equal(sent.length, count + 1, 'missing decision uses the 900 ms pause');
+  }
+  assert.equal(sent.at(-1).payload.callTiming.overlapped, false);
+
+  const BrowserURL = context.URL;
+  const appended = [];
+  let media;
+  let source;
+  let providerFinished = false;
+  let plays = 0;
+  const streamedKey = 'b'.repeat(32);
+  const played = [];
+  context.window.ManagedMediaSource = class extends EventTarget {
+    static isTypeSupported(type) { return type === 'audio/mpeg'; }
+    constructor() { super(); media = this; }
+    addSourceBuffer(type) {
+      assert.equal(type, 'audio/mpeg');
+      const buffer = new EventTarget();
+      buffer.appendBuffer = bytes => {
+        appended.push([...bytes]);
+        queueMicrotask(() => buffer.dispatchEvent(new Event('updateend')));
+      };
+      return buffer;
+    }
+    endOfStream() { this.ended = true; }
+  };
+  context.URL = class extends BrowserURL {
+    static createObjectURL(value) { return value === media ? 'blob:live' : BrowserURL.createObjectURL(value); }
+  };
+  Object.defineProperty(audio, 'src', { configurable: true, set(url) {
+    if (url === 'blob:live') queueMicrotask(() => media.dispatchEvent(new Event('sourceopen')));
+  } });
+  audio.play = async () => {
+    assert.equal(audio.disableRemotePlayback, true);
+    assert.equal(providerFinished, false, 'play is called while the provider still has audio to send');
+    plays++;
+  };
+  callPage.api = async (path, options) => {
+    if (path === '/web/call/timing') { played.push(options.body); return { ok: true }; }
+    assert.equal(path, `/web/media?key=${streamedKey}&part=1`);
+    assert.equal(options.stream, true);
+    return { body: new ReadableStream({ start(controller) { source = controller; } }) };
+  };
+  const streaming = callPage.play(streamedKey, null, { key: streamedKey, live: true }, 'streamed-turn');
+  await nextTick();
+  source.enqueue(Uint8Array.of(73, 68, 51, 4));
+  await nextTick();
+  assert.deepEqual(appended, [[73, 68, 51, 4]]);
+  assert.equal(plays, 1);
+  assert.equal(played[0].key, streamedKey);
+  assert.equal(played[0].turnId, 'streamed-turn');
+  assert.equal(media.ended, undefined);
+  providerFinished = true;
+  source.enqueue(Uint8Array.of(5, 6));
+  source.close();
+  await streaming;
+  assert.deepEqual(appended, [[73, 68, 51, 4], [5, 6]]);
+  assert.equal(media.ended, true);
+  callPage.endCall();
+  delete audio.src;
+  delete context.window.ManagedMediaSource;
+  context.URL = BrowserURL;
   Date.now = realNow;
   delete context.navigator;
   delete context.window.AudioContext;

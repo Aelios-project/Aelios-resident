@@ -1,5 +1,6 @@
-import { audioTypeOf, SPEAK_MAX_CHARS, speakable, type Speak, type Spoken } from "../voice";
+import { audioTypeOf, mp3Seconds, SPEAK_MAX_CHARS, speakable, type Speak, type SpeakStream, type Spoken } from "../voice";
 import { PicSummaryFilter } from "../pic-summaries";
+import { LiveAudioStream } from "./live-audio";
 
 export type VoiceClip = { key: string; seconds: number | null };
 export type VoicePlayback = VoiceClip & { parts?: string[]; live?: true };
@@ -20,9 +21,9 @@ const MAX_SEGMENTS = 12;
 // Treat URLs, Markdown links and voice/sticker marks as units, even if a delta ended inside one.
 const BOUNDARY = /\[[^\]\n]*(?:\](?:\(https?:\/\/[^\s)]*(?:\)|$))?|$)|<[^>\n]*(?:>|$)|https?:\/\/[^\s]*|([。！？!?；;…]+[”’」』）)]*|\.+(?=\s)|\n+)|([，、,]|\s+)/gu;
 
-function splitAt(text: string, first: boolean): number {
-  const minimum = first ? 16 : 55;
-  const target = first ? 55 : 140;
+function splitAt(text: string, first: boolean, call: boolean): number {
+  const minimum = first ? (call ? 8 : 16) : 55;
+  const target = first ? (call ? 14 : 55) : 140;
   let soft = 0;
   for (const match of text.matchAll(BOUNDARY)) {
     const end = match.index + match[0].length;
@@ -35,14 +36,19 @@ function splitAt(text: string, first: boolean): number {
 
 type Host = {
   speak: Speak;
+  speakStream?: SpeakStream;
+  call?: boolean;
+  liveAudio?: { register(key: string, stream: LiveAudioStream): void; release(key: string): void };
   maxBytes: number;
-  keep: (spoken: Spoken) => string | null;
+  keep: (spoken: Spoken, key?: string) => string | null;
   release: (key: string) => void;
   changed: () => void;
   waitUntil: (work: Promise<void>) => void;
+  firstAudio?: () => void;
+  clipReady?: (key: string, text: string) => void;
 };
 
-type Segment = { text: string; clip?: VoiceClip };
+type Segment = { text: string; clip?: VoiceClip; stream?: LiveAudioStream };
 
 /** One web reply. Synthesis can finish out of order, but only the contiguous prefix is playable. */
 export class ReplyVoice {
@@ -114,14 +120,20 @@ export class ReplyVoice {
   cancel(): void {
     if (this.abort.signal.aborted) return;
     this.abort.abort();
-    for (const { clip } of this.segments) if (clip) this.host.release(clip.key);
+    for (const { clip, stream } of this.segments) {
+      stream?.fail(this.abort.signal.reason);
+      if (clip) {
+        if (stream) this.host.liveAudio?.release(clip.key);
+        else this.host.release(clip.key);
+      }
+    }
     this.host.changed();
     if (!this.running) this.settle();
   }
 
   private segment(flush: boolean): void {
     while (this.tail) {
-      const at = this.segments.length < MAX_SEGMENTS - 1 ? splitAt(this.tail, !this.segments.length) : 0;
+      const at = this.segments.length < MAX_SEGMENTS - 1 ? splitAt(this.tail, !this.segments.length, this.host.call === true) : 0;
       if (!at && !flush) break;
       const text = speakable(this.tail.slice(0, at || this.tail.length));
       this.tail = this.tail.slice(at || this.tail.length);
@@ -151,7 +163,12 @@ export class ReplyVoice {
 
   private async make(segment: Segment): Promise<void> {
     try {
-      const audio = await this.host.speak(segment.text, { signal: this.abort.signal });
+      const first = segment === this.segments[0] ? this.host.firstAudio : undefined;
+      if (this.host.speakStream && this.host.liveAudio) {
+        await this.makeStream(segment, this.host.speakStream, this.host.liveAudio, first);
+        return;
+      }
+      const audio = await this.host.speak(segment.text, { signal: this.abort.signal, onFirstAudio: first });
       if (this.abort.signal.aborted) return;
       if (audioTypeOf(audio.audio) !== "audio/mpeg") throw new Error("the voice provider returned audio in a format other than MP3");
       this.bytes += audio.audio.length;
@@ -159,6 +176,7 @@ export class ReplyVoice {
       const key = this.host.keep(audio);
       if (!key) throw new Error("could not store a voice segment");
       segment.clip = { key, seconds: audio.seconds || null };
+      this.host.clipReady?.(key, segment.text);
       this.host.changed();
     } catch (error) {
       if (!this.abort.signal.aborted) {
@@ -168,6 +186,57 @@ export class ReplyVoice {
     } finally {
       this.running--;
       this.pump();
+    }
+  }
+
+  private async makeStream(segment: Segment, speak: SpeakStream, registry: NonNullable<Host["liveAudio"]>, first?: () => void): Promise<void> {
+    const signal = this.abort.signal;
+    const reader = (await speak(segment.text, { signal })).getReader();
+    const live = new LiveAudioStream();
+    const key = crypto.randomUUID().replace(/-/g, "");
+    const header = new Uint8Array(4);
+    let headerBytes = 0;
+    let ready = false;
+    const cancel = () => { void reader.cancel(signal.reason).catch(() => {}); };
+    signal.addEventListener("abort", cancel, { once: true });
+    try {
+      signal.throwIfAborted();
+      for (;;) {
+        const { done, value } = await reader.read();
+        signal.throwIfAborted();
+        if (done) break;
+        this.bytes += value.byteLength;
+        if (this.bytes > this.host.maxBytes) throw new Error("the spoken reply is too large");
+        live.push(value);
+        if (ready) continue;
+        const part = value.subarray(0, header.length - headerBytes);
+        header.set(part, headerBytes);
+        headerBytes += part.byteLength;
+        if (headerBytes < header.length) continue;
+        if (audioTypeOf(header) !== "audio/mpeg") throw new Error("the voice provider returned audio in a format other than MP3");
+        ready = true;
+        segment.stream = live;
+        segment.clip = { key, seconds: null };
+        registry.register(key, live);
+        first?.();
+        this.host.clipReady?.(key, segment.text);
+        this.host.changed();
+      }
+      if (!ready) throw new Error("the voice provider sent back no MP3 audio");
+      const audio = live.bytes();
+      const seconds = mp3Seconds(audio);
+      if (!this.host.keep({ audio, seconds }, key)) throw new Error("could not store a voice segment");
+      segment.clip = { key, seconds: seconds || null };
+      segment.stream = undefined;
+      live.finish();
+      this.host.changed();
+    } catch (error) {
+      live.fail(error);
+      throw error;
+    } finally {
+      signal.removeEventListener("abort", cancel);
+      void reader.cancel().catch(() => {});
+      registry.release(key);
     }
   }
 }

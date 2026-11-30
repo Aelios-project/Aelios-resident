@@ -136,7 +136,7 @@ export function isAuxiliary(body: Record<string, unknown>): boolean {
 export type MemoryReport = (status: string) => void;
 
 /** How the conversation's calls think (thinking.ts); left out for work outside it, such as shrinking a web page. */
-export type Thinking = { effort: Effort | null };
+export type Thinking = { effort: Effort | null | (() => Effort | null) };
 
 /** The id a reply asked for again goes out with (REQUEST_ID_HEADER), or null. */
 export type Redo = () => string | null;
@@ -155,7 +155,7 @@ function sender(messages: boolean, auxiliary: boolean, report?: MemoryReport, th
     if (sessionId) headers.set(SESSION_ID_HEADER, sessionId);
     // Claude's earlier thinking goes back without its blocks, for the reason in claude-run.ts.
     if (messages) body = withoutOldThinkingIn(body);
-    if (messages && thinking) body = withThinking(body, thinking.effort);
+    if (messages && thinking) body = withThinking(body, typeof thinking.effort === "function" ? thinking.effort() : thinking.effort);
     if (completionTokens && body.max_tokens !== undefined) {
       const { max_tokens, ...rest } = body;
       body = { ...rest, max_completion_tokens: rest.max_completion_tokens ?? max_tokens };

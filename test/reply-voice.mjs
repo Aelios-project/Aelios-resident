@@ -7,7 +7,7 @@ const { outputFiles: [bundle] } = await build({
 });
 const { ReplyVoice } = await import("data:text/javascript;base64," + Buffer.from(bundle.contents).toString("base64"));
 
-function fixture() {
+function fixture(overrides = {}) {
   const calls = [];
   const kept = [];
   const removed = [];
@@ -24,7 +24,8 @@ function fixture() {
     },
     release: (key) => removed.push(key),
     changed: () => {},
-    waitUntil: (task) => tasks.push(task)
+    waitUntil: (task) => tasks.push(task),
+    ...overrides
   });
   return { job, calls, kept, removed, tasks };
 }
@@ -55,6 +56,54 @@ test("first audio can arrive before the model finishes, out-of-order clips stay 
   assert.deepEqual(await done, [
     { key: "1", seconds: 1 }, { key: "2", seconds: 2 }, { key: "3", seconds: 3 }
   ]);
+});
+
+test("a call starts with a short complete clause when it has a natural boundary", async () => {
+  const { job, calls } = fixture({ call: true });
+  const opening = "你刚才说的话我听见了。";
+  job.push(opening);
+  assert.equal(calls[0].text, opening);
+  assert.ok(opening.length >= 8 && opening.length <= 12);
+  const done = job.finish(opening);
+  calls[0].resolve(1);
+  assert.equal((await done).length, 1);
+});
+
+test("a streamed clip is playable before it is complete and keeps the same key", async () => {
+  let provider;
+  let register;
+  const available = new Promise(resolve => { register = resolve; });
+  const stored = [];
+  const released = [];
+  let first = 0;
+  const { job } = fixture({
+    call: true,
+    speakStream: async () => new ReadableStream({ start(controller) { provider = controller; } }),
+    liveAudio: { register: (key, live) => register({ key, live }), release: (key) => released.push(key) },
+    keep: (spoken, key) => { stored.push({ spoken, key }); return key; },
+    firstAudio: () => { first++; }
+  });
+  const opening = "你刚才说的话我听见了。";
+  job.push(opening);
+  assert.equal(job.live(), null);
+  provider.enqueue(Uint8Array.of(0x49, 0x44));
+  provider.enqueue(Uint8Array.of(0x33, 4));
+  const { key, live } = await available;
+  const done = job.finish(opening);
+  assert.equal(first, 1);
+  assert.deepEqual(job.live(), { key, seconds: null, live: true });
+  const reader = live.open().getReader();
+  assert.deepEqual((await reader.read()).value, Uint8Array.of(0x49, 0x44));
+  assert.deepEqual((await reader.read()).value, Uint8Array.of(0x33, 4));
+  assert.equal(stored.length, 0);
+  const rest = reader.read();
+  provider.enqueue(Uint8Array.of(3, 2, 1));
+  provider.close();
+  assert.deepEqual((await rest).value, Uint8Array.of(3, 2, 1));
+  assert.equal((await reader.read()).done, true);
+  assert.deepEqual(await done, [{ key, seconds: null }]);
+  assert.deepEqual(stored, [{ key, spoken: { audio: Uint8Array.of(0x49, 0x44, 0x33, 4, 3, 2, 1), seconds: 0 } }]);
+  assert.deepEqual(released, [key]);
 });
 
 test("a long reply keeps its live clips and fills only the remaining character budget", async () => {

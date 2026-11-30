@@ -8,7 +8,7 @@ const html = loadPageHtml();
 const markdown = readFileSync('public/markdown.js', 'utf8');
 assert.ok(html.includes('<script src="/app.js"></script>'), 'the page loads its script from /app.js');
 const resized = [];
-const context = vm.createContext({ addEventListener() {}, document: { documentElement: { dataset: { theme: 'dark' } } }, localStorage: { getItem() { return ''; }, setItem() {}, removeItem() {} }, setTimeout, clearTimeout, console, Date, URL, Blob, TextDecoder, TextEncoder, atob, btoa, confirm: () => true, window: {}, ResizeObserver: class { constructor(fn) { resized.push(fn); } observe() {} } });
+const context = vm.createContext({ addEventListener() {}, document: { documentElement: { dataset: { theme: 'dark' } } }, localStorage: { getItem() { return ''; }, setItem() {}, removeItem() {} }, setTimeout, clearTimeout, console, Date, URL, Blob, AbortController, TextDecoder, TextEncoder, atob, btoa, crypto, confirm: () => true, window: {}, ResizeObserver: class { constructor(fn) { resized.push(fn); } observe() {} } });
 Object.assign(context, { markdownPlain, parseMarkdown, renderMarkdown });
 const code = loadAppScripts(context, { extra: 'all' });
 

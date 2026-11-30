@@ -2,6 +2,7 @@ import type { ChatResponseResult, ThinkSession } from "@cloudflare/think";
 import { generateText, type LanguageModel, type UIMessage } from "ai";
 import { ATTACH_MAX_FILES, attachedFileOf, loadFile } from "../attachments";
 import { base64 } from "../base64";
+import { callInputTiming } from "../call-guard";
 import { ChatStop, type StopResult } from "../chat-stop";
 import { chatLine } from "../file-summary";
 import { extractAndSummarizeFile } from "../pdf-fallback";
@@ -38,7 +39,8 @@ export type WebSay = {
   /** Files (PDF, text, code, office documents), base64, each with the name it had (attachments.ts). */
   files?: { name?: string; data?: string }[];
   /** A voice message recorded there (WAV, WebM or MP4), base64. */
-  voice?: { data?: string };
+  voice?: { data?: string; transcript?: unknown; sttMode?: unknown };
+  callTiming?: unknown;
   /** The voice message was said on a call: answered at once, and spoken back whatever VOICE_REPLY says. */
   call?: boolean;
   /** A sticker's key, from a pack that is on. */
@@ -59,7 +61,7 @@ type WebChatHost = {
   saveMessages(messages: UIMessage[] | (() => Promise<UIMessage[]>)): Promise<{ status: string }>;
   prepareIncoming(message: UIMessage, signal: AbortSignal): Promise<UIMessage>;
   stickers(): Pick<StickerService, "byKey">;
-  voice(): Pick<VoiceService, "hearWebVoice" | "dropWebVoice">;
+  voice(): Pick<VoiceService, "hearWebVoice" | "dropWebVoice" | "admitCall">;
   media(): MediaStore;
   fileCompressor(): Compressor | null;
   activeDraft(): boolean;
@@ -117,8 +119,14 @@ export class WebChatService {
     if (input.sticker && !sticker) return { error: "这张表情包不在开着的包里了" };
     const stored: string[] = [];
     if (input.voice) {
-      const heardIt = await this.host.voice().hearWebVoice(input.voice, Boolean(input.call));
+      const voice = this.host.voice();
+      const timing = input.call ? callInputTiming(input.callTiming) : undefined;
+      const heardIt = await voice.hearWebVoice(input.voice, Boolean(input.call));
       if ("error" in heardIt) return heardIt;
+      if (timing) {
+        if (!voice.admitCall(timing, heardIt)) return { status: "echo_dropped" };
+        metadata.callTurnId = timing.turnId;
+      }
       stored.push(heardIt.key);
       said = said ? `${said}\n${heardIt.line}` : heardIt.line;
       metadata.voice = { key: heardIt.key, seconds: heardIt.seconds };

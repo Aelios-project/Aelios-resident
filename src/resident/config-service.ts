@@ -361,7 +361,7 @@ export class ConfigService {
   /** The settings page: each setting, what is saved there and what the Worker has. Secrets only say whether they are set. */
   async webConfig(): Promise<{
     fields: ConfigField[];
-    voice: { hears: "scribe" | "whisper" | null; gap: string | null; keyFrom: string | null };
+    voice: { hears: "scribe" | "whisper" | null; gap: string | null; keyFrom: string | null; callBargeIn: boolean; realtimeStt: boolean; smartTurn: boolean };
     telegram: TelegramState;
     wecom: WecomState;
   }> {
@@ -369,9 +369,12 @@ export class ConfigService {
     // the AI Gateway whose stored key voice relies on; how Telegram and WeCom stand.
     const [telegram, wecom] = await Promise.all([this.host.telegramState(), this.host.wecomState()]);
     const saved = this.savedConfig();
+    const cfg = this.cfg;
+    const hears = hearsBy(cfg);
     return {
       fields: describe(residentEnv(this.host.env, this.host.residentId(), saved), saved),
-      voice: { hears: hearsBy(this.cfg), gap: speakingGap(this.cfg), keyFrom: keyFromGateway(this.cfg) },
+      voice: { hears, gap: speakingGap(cfg), keyFrom: keyFromGateway(cfg),
+        callBargeIn: cfg.CALL_BARGE_IN?.trim().toLowerCase() === "on", realtimeStt: hears === "scribe", smartTurn: Boolean(cfg.AI) },
       telegram,
       wecom
     };

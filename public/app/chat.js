@@ -1,5 +1,6 @@
 function residentChatPage(getEpoch, pollMs) {
   var FAST_MS = 900;
+  var CALL_FAST_MS = 250;
   // A tool call in a few words (its name when it is none of these).
   var TOOL_WORDS = {
     memory_recall: '翻了记忆', memory_remember: '记下了', memory_notebook: '翻了小本本', memory_forget: '忘掉了', memory_keep_moment: '存了一刻',
@@ -275,7 +276,7 @@ function residentChatPage(getEpoch, pollMs) {
       pollTimer = setTimeout(async function () {
         if (self.authed && (!document.hidden || self.hasLiveVoice())) await self.refresh().catch(function () {});
         if (self.authed) self.poll(self.replying());
-      }, fast || self.hasLiveVoice() || self.voiceDesignActive() || self.incomingCall ? FAST_MS : pollMs);
+      }, self.calling ? CALL_FAST_MS : fast || self.hasLiveVoice() || self.voiceDesignActive() || self.incomingCall ? FAST_MS : pollMs);
     },
     // What /web/messages gave: the lines, or null when nothing has changed since the version the page has.
     took(data, sequence) {
@@ -319,7 +320,8 @@ function residentChatPage(getEpoch, pollMs) {
       this.outbox = this.outbox.filter(function (item) {
         if (item.state !== 'sending') return true;
         var match = self.lines.find(function (line) {
-          return line.role === 'user' && line.via === 'web' && item.known.indexOf(line.id) < 0 && !settled[line.id];
+          var turnId = item.payload?.callTiming?.turnId;
+          return line.role === 'user' && line.via === 'web' && item.known.indexOf(line.id) < 0 && !settled[line.id] && (!turnId || line.callTurnId === turnId);
         });
         if (!match) return true;
         settled[match.id] = true;
@@ -390,8 +392,10 @@ function residentChatPage(getEpoch, pollMs) {
       this.poll(true);
       try {
         var result = await this.api('/web/say', { method: 'POST', body: payload });
-        if (result.status === 'empty' || result.status === 'aborted') this.dropLocal(item.tid);
+        if (result.status === 'empty' || result.status === 'aborted' || result.status === 'echo_dropped') this.dropLocal(item.tid);
         else if (result.status !== 'completed') throw new Error('这句没回出来（' + result.status + '），再发一次试试');
+        if (result.status === 'echo_dropped' && item.voice?.url) URL.revokeObjectURL(item.voice.url);
+        return result;
       } catch (error) {
         var still = this.outbox.find(function (o) { return o.tid === item.tid; });
         if (still) { still.state = 'failed'; still.error = error.message; }
