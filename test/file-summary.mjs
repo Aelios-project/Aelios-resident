@@ -148,9 +148,28 @@ await test("when the conversion fails the file is not summarized and its key sti
   assert.ok(summary.chatLine(pdf, key, null).text.includes("Not summarized."));
 });
 
+await test("a readable English PDF keeps its text layer even with CID or XeTeX markers", async () => {
+  const text = [
+    "This report describes the work completed during the third quarter and the decisions made by the review committee.",
+    "The team confirmed that all seven sites had met the published requirements by the end of September.",
+    "Each section includes the results for one region, with supporting figures and notes on the remaining work."
+  ].join("\n\n");
+  for (const marker of ["/Subtype /CIDFontType2", "/Creator (XeTeX)"]) {
+    const pdf = attachments.loadFile({ name: "Annual report.pdf", data: b64(`%PDF-1.7\n${marker}`) });
+    assert.equal(pdfFallback.needsVisualPdfRead(pdf, text), false);
+    assert.equal(pdfFallback.needsVisualPdfRead(pdf, `${text}\uFFFD`), true);
+    assert.equal(pdfFallback.needsVisualPdfRead(pdf, `${text}${"\uE000".repeat(4)}`), true);
+    const seen = [];
+    const result = await pdfFallback.extractAndSummarizeFile({ ai: ai(ok(text)), aux: aux(model("Quarterly results.", seen), "openrouter/meta/muse-ember") }, pdf);
+    assert.deepEqual(result, { text, summary: "Quarterly results." });
+    assert.equal(seen.length, 1);
+    assert.ok(!JSON.stringify(seen[0]).includes("application/pdf"));
+  }
+});
+
 await test("a bad CJK PDF text layer gives way to visual reading and pages of recovered text", async () => {
   const pdf = attachments.loadFile({ name: "中文报告.pdf", data: b64("%PDF-1.7\n/Creator (tectonic / xdvipdfmx)") });
-  const ascii = "config.json Redis 3 passed\n" + "f".repeat(64);
+  const ascii = "config.json Redis 3 passed\n" + Array.from({ length: 8 }, (_, i) => `SHA-256: ${i.toString(16).repeat(64)}`).join("\n");
   const visual = "报告记录了缓存验证。\n<pdf-pages>\n第 1 页\n中文原文和关键数字 123。\n第 2 页\n完整的第二页。";
   const seen = [];
   assert.equal(pdfFallback.needsVisualPdfRead(pdf, ascii), true);

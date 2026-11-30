@@ -14,12 +14,15 @@ export function needsVisualPdfRead(file: Loaded, extracted: string | null): bool
   if (file.kind !== "pdf") return false;
   const text = extracted?.trim() ?? "";
   if (!text) return true;
+  if (text.includes("\uFFFD") || (text.match(/\p{Co}/gu)?.length ?? 0) > 3) return true;
   const han = text.match(HAN)?.length ?? 0;
   if (han >= 20 || (han >= 5 && (text.length <= 400 || han / text.length >= 0.02))) return false;
+  // A damaged CJK text layer can keep a long hex checksum on every page while losing the body.
+  const readableAlnum = text.replace(/\b[0-9a-f]{32,}\b/gi, "").match(/[\p{Script=Latin}0-9]/gu)?.length ?? 0;
+  if (readableAlnum >= 200) return false;
   const decoder = new TextDecoder("latin1");
   return Boolean(file.name.match(HAN)) || PDF_CUES.test(decoder.decode(file.bytes.subarray(0, 65_536)))
-    || PDF_CUES.test(decoder.decode(file.bytes.subarray(-32_768)))
-    || text.includes("\uFFFD") || (text.match(/[\uE000-\uF8FF]/g)?.length ?? 0) > 3;
+    || PDF_CUES.test(decoder.decode(file.bytes.subarray(-32_768)));
 }
 
 export async function readPdfVisually(aux: Compressor | null, file: Loaded): Promise<{ text: string; summary: string } | null> {
