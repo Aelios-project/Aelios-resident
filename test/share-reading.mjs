@@ -675,4 +675,33 @@ await test("a note sent on to rednote.com, as visits from outside China are, sti
   assert.equal(shell[2].headers.get("cookie"), COOKIE);
 });
 
+await test("note media is fetched as a browser on the site would, and the original upload is the last resort for a video", async () => {
+  // 2026-11-30: the CDN refused the resident's own user agent with no referer, and videos only ever showed their cover.
+  const chosen = "custom-test/MuSe-vl";
+  const BACKUP = "https://sns-video-hw.example.xhscdn.com/backup.mp4";
+  const ORIGIN = "https://sns-video-bd.xhscdn.com/spectrum/origin-key";
+  const seen = network({
+    [NOTE]: () => html(fixture({ desc: "看海", type: "video", imageList: [{ urlDefault: IMG }],
+      video: { consumer: { originVideoKey: "spectrum/origin-key" }, media: { stream: { h264: [{ masterUrl: VIDEO, backupUrls: [BACKUP] }] } } } })),
+    [IMG]: () => new Response(png(1)),
+    [BACKUP]: () => new Response("no", { status: 403 }),
+    [VIDEO]: () => new Response("no", { status: 403 }),
+    [ORIGIN]: () => new Response(mp4),
+    [CHAT]: (call) => { videoCall(call, chosen); return modelAnswer(chosen, "海浪拍在礁石上。"); }
+  });
+  const selected = compressor(chosen);
+  const looker = { model: chosen, read: async () => "一片海。" };
+  const media = mediaStore();
+  const reader = { compressor: selected, xhs: { picture: (image, stop) => pictures.capturePicture(media, looker, image, stop), pictureModel: chosen,
+    video: describe.videoDescriber(selected, { memory }) } };
+  assert.match(await read(reader, NOTE), /海浪拍在礁石上/);
+  const tried = seen.filter((call) => call.url.includes("xhscdn.com")).map((call) => call.url);
+  assert.deepEqual(tried.filter((url) => url !== IMG), [BACKUP, VIDEO, ORIGIN], "backups first, then the stream, then the original upload");
+  for (const call of seen.filter((item) => item.url.includes("xhscdn.com"))) {
+    assert.equal(call.headers.get("referer"), "https://www.xiaohongshu.com/");
+    assert.match(call.headers.get("user-agent") ?? "", /Mozilla/);
+    assert.equal(call.headers.get("cookie"), null, "the CDN never gets the cookie");
+  }
+});
+
 globalThis.fetch = originalFetch;
