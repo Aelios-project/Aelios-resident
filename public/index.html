@@ -402,7 +402,7 @@ document.addEventListener('alpine:init', function () {
                 <div class="said" x-text="(row.line.voice.missed ? '（没听清）' : row.line.text) + (row.line.at ? ' · ' + clock(row.line.at) : '')"></div>
               </template>
               <template x-for="(f, i) in row.line.attached || []" :key="i">
-                <div class="page-card mine"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4M9 12h6M9 16h6"/></svg></span><span class="txt"><b x-text="f.name"></b><span x-text="sizeText(f.size)"></span></span></div>
+                <button class="page-card mine" type="button" @click="openChatFile(f, true)" :disabled="!f.key"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4M9 12h6M9 16h6"/></svg></span><span class="txt"><b x-text="f.name"></b><span x-text="sizeText(f.size)"></span></span></button>
               </template>
               <template x-for="(s, i) in stickersOf(row.line)" :key="i">
                 <div class="sticker">
@@ -701,6 +701,10 @@ document.addEventListener('alpine:init', function () {
     <template x-if="fileView.kind === 'html' && view === 'file'">
       <iframe class="file-page" sandbox="allow-scripts" referrerpolicy="no-referrer" :srcdoc="fileView.text" title="页面预览"></iframe>
     </template>
+    <template x-if="fileView.kind === 'pdf' && view === 'file'">
+      <div><iframe class="file-page" :src="fileView.url" referrerpolicy="no-referrer" title="PDF 预览"></iframe>
+        <a class="btn small" :href="fileView.url" target="_blank" rel="noopener noreferrer">新标签页打开</a></div>
+    </template>
     <p class="hint" x-show="fileView.kind === 'other'">这个文件不能直接看，点右上角下载。</p>
   </section>
   <!-- ===== a group chat (group.js, src/group.ts) ===== -->
@@ -937,6 +941,10 @@ document.addEventListener('alpine:init', function () {
         <iframe class="file-page" sandbox="allow-scripts" referrerpolicy="no-referrer" :srcdoc="fileView.text" title="页面预览"></iframe>
       </template>
       <p class="hint" x-show="fileView.kind === 'html'">这是预览，页面里的脚本碰不到住户的网页和登录。</p>
+      <template x-if="fileView.kind === 'pdf' && view === 'thread'">
+        <div><iframe class="file-page" :src="fileView.url" referrerpolicy="no-referrer" title="PDF 预览"></iframe>
+          <a class="btn small" :href="fileView.url" target="_blank" rel="noopener noreferrer">新标签页打开</a></div>
+      </template>
       <p class="hint" x-show="fileView.kind === 'other'">这个文件不能直接看，点下载。</p>
     </div>
     <div class="card" x-show="thread.files.length">

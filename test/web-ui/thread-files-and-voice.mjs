@@ -224,6 +224,26 @@ page.closeFile();
 assert.equal(page.fileView.path, '');
 assert.equal(page.backText(), '回到聊天');
 
+// The same native PDF preview opens a user's attachment and a PDF from the resident.
+assert.match(html, /@click="openChatFile\(f, true\)" :disabled="!f.key"/);
+assert.match(html, /<iframe class="file-page" :src="fileView.url"[^>]+title="PDF 预览"/);
+const pdf = new TextEncoder().encode('%PDF-1.7');
+page.api = async (path, options) => { fetched.push(path); assert.ok(options.bytes); return pdf; };
+for (const attached of [true, false]) {
+  await page.openChatFile({ key: 'b'.repeat(32), name: '报告.pdf', size: pdf.length }, attached);
+  assert.equal(page.fileView.kind, 'pdf');
+  assert.equal(fetched.at(-1), '/web/file?key=' + 'b'.repeat(32));
+  assert.equal((await (await fetch(page.fileView.url)).blob()).type, 'application/pdf');
+  page.goBack();
+}
+const downloads = [];
+const saveFile = page.saveFile;
+page.saveFile = (file) => downloads.push(file);
+for (const name of ['报告.docx', '笔记.txt']) await page.openChatFile({ key: 'c'.repeat(32), name, size: 10 }, true);
+assert.deepEqual(downloads.map((file) => file.path), ['报告.docx', '笔记.txt']);
+assert.equal(page.view, 'chat');
+page.saveFile = saveFile;
+
 // Inline Markdown contributes its displayed characters to a reading anchor.
 const { markdownText } = await import('../../public/markdown.js');
 assert.equal(markdownText('这段有**斜线**和[链接](https://r.example)。'), '这段有斜线和链接。');

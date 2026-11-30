@@ -202,10 +202,11 @@ function residentThreadsPage(FAVORITES, pollMs) {
         var kind = 'other';
         var text = '';
         var url = '';
-        var media = IMAGE_TYPES[ext] ? 'image' : AUDIO_TYPES[ext] ? 'audio' : VIDEO_TYPES[ext] ? 'video' : '';
+        var media = ext === 'pdf' ? 'pdf' : IMAGE_TYPES[ext] ? 'image' : AUDIO_TYPES[ext] ? 'audio' : VIDEO_TYPES[ext] ? 'video' : '';
         if (media) {
           kind = media;
-          url = URL.createObjectURL(new Blob([bytes], { type: IMAGE_TYPES[ext] || AUDIO_TYPES[ext] || VIDEO_TYPES[ext] }));
+          var type = media === 'pdf' ? 'application/pdf' : IMAGE_TYPES[ext] || AUDIO_TYPES[ext] || VIDEO_TYPES[ext];
+          url = URL.createObjectURL(new Blob([bytes], { type: type }));
         } else {
           try {
             text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
@@ -229,10 +230,14 @@ function residentThreadsPage(FAVORITES, pollMs) {
       if (this.fileView.url) URL.revokeObjectURL(this.fileView.url);
       this.fileView = emptyFileView();
     },
-    // A file a reply handed over opens on a page of its own; back goes to the chat.
-    openChatFile(file) {
+    // Open PDFs in the browser, and download other user attachments. Replies keep their text and page previews.
+    openChatFile(file, attached) {
+      var ref = { path: file.name, key: file.key, size: file.size };
+      var ext = extOf(file.name);
+      if (!file.key) return;
+      if (ext !== 'pdf' && (attached || /^(docx?|xlsx?|pptx?|odt|ods|odp|rtf)$/.test(ext))) return this.saveFile(ref);
       this.view = 'file';
-      this.viewFile({ path: file.name, key: file.key, size: file.size });
+      return this.viewFile(ref);
     },
     async saveFile(file) {
       try {

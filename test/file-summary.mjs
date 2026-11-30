@@ -11,11 +11,11 @@ import { MockLanguageModelV4 } from "ai/test";
 
 mkdirSync("node_modules/.cache", { recursive: true });
 const dir = mkdtempSync(join(realpathSync("node_modules/.cache"), "file-summary-"));
-let summary, fileText, attachments, media;
+let summary, fileText, attachments, media, pdfFallback;
 try {
-  await build({ entryPoints: ["src/file-summary.ts", "src/file-text.ts", "src/attachments.ts", "src/media-store.ts"], bundle: true, platform: "node", format: "esm", outdir: dir, outExtension: { ".js": ".mjs" }, logLevel: "error", external: ["ai", "zod"] });
+  await build({ entryPoints: ["src/file-summary.ts", "src/file-text.ts", "src/attachments.ts", "src/media-store.ts", "src/pdf-fallback.ts"], bundle: true, platform: "node", format: "esm", outdir: dir, outExtension: { ".js": ".mjs" }, logLevel: "error", external: ["ai", "zod"] });
   const load = (name) => import(pathToFileURL(join(dir, `${name}.mjs`)).href);
-  [summary, fileText, attachments, media] = await Promise.all([load("file-summary"), load("file-text"), load("attachments"), load("media-store")]);
+  [summary, fileText, attachments, media, pdfFallback] = await Promise.all([load("file-summary"), load("file-text"), load("attachments"), load("media-store"), load("pdf-fallback")]);
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }
@@ -146,4 +146,35 @@ await test("when the conversion fails the file is not summarized and its key sti
   const { key } = m.put("file", pdf.type, pdf.bytes);
   assert.match(summary.readPage(m, key, 1).error, /No text could be made/);
   assert.ok(summary.chatLine(pdf, key, null).text.includes("Not summarized."));
+});
+
+await test("a bad CJK PDF text layer gives way to visual reading and pages of recovered text", async () => {
+  const pdf = attachments.loadFile({ name: "中文报告.pdf", data: b64("%PDF-1.7\n/Creator (tectonic / xdvipdfmx)") });
+  const ascii = "config.json Redis 3 passed\n" + "f".repeat(64);
+  const visual = "报告记录了缓存验证。\n<pdf-pages>\n第 1 页\n中文原文和关键数字 123。\n第 2 页\n完整的第二页。";
+  const seen = [];
+  assert.equal(pdfFallback.needsVisualPdfRead(pdf, ascii), true);
+  const result = await pdfFallback.extractAndSummarizeFile({ ai: ai(ok(ascii)), aux: aux(model(visual, seen), "openrouter/meta/muse-ember") }, pdf);
+  assert.equal(seen.length, 1);
+  assert.ok(JSON.stringify(seen[0]).includes("application/pdf"));
+  assert.match(result.summary, /^文字层不可读，以下内容由看图得出\n/);
+  const m = store();
+  const { key } = m.put("file", pdf.type, pdf.bytes);
+  m.putText(key, result.text);
+  assert.match(summary.chatLine(pdf, key, result.summary).text, /Summary: 文字层不可读，以下内容由看图得出\n/);
+  assert.match(summary.readPage(m, key, 1).text, /中文原文和关键数字 123。\n第 2 页/);
+});
+
+await test("a PDF with a usable CJK text layer uses that text, and a failed visual read labels partial text", async () => {
+  const pdf = attachments.loadFile({ name: "中文报告.pdf", data: b64("%PDF-1.7\n/Producer (Skia/PDF)") });
+  const text = "这一份中文报告保留了正常的文字层，所有段落都可以搜索和选择。";
+  const seen = [];
+  const good = await pdfFallback.extractAndSummarizeFile({ ai: ai(ok(text)), aux: aux(model("报告摘要。", seen), "openrouter/meta/muse-ember") }, pdf);
+  assert.equal(good.text, text);
+  assert.equal(good.summary, "报告摘要。");
+  assert.ok(JSON.stringify(seen[0]).includes(text));
+  assert.ok(!JSON.stringify(seen[0]).includes("application/pdf"));
+  const failed = await pdfFallback.extractAndSummarizeFile({ ai: ai(ok("config.json")), aux: aux(model("PDF_PAGES_UNAVAILABLE"), "openrouter/meta/muse-ember") }, pdf);
+  assert.match(failed.summary, /未能从页面图像恢复文字/);
+  assert.match(failed.text, /config.json/);
 });

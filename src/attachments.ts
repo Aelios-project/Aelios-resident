@@ -61,13 +61,30 @@ function decode(data: unknown): Uint8Array | { error: string } {
 
 /** A file that is not a picture: a PDF, text or code, or an office document. Anything else is refused. */
 export function loadFile(input: AttachInput): Loaded | { error: string } {
-  const name = safeName(input.name);
   const bytes = decode(input.data);
-  if ("error" in bytes) return bytes;
-  const ext = extOf(name);
+  return "error" in bytes ? bytes : loadFileBytes(input.name, bytes);
+}
+
+/** Telegram may give a generic filename. The MIME type suggests an extension, and the bytes still have to match. */
+export function loadFileBytes(
+  filename: unknown, bytes: Uint8Array, { maxBytes = ATTACH_MAX_BYTES, mediaType }: { maxBytes?: number; mediaType?: string } = {}
+): Loaded | { error: string } {
+  if (!bytes.length) return { error: "空的文件" };
+  if (bytes.length > maxBytes) return { error: `文件太大，没收下（最多 ${maxBytes / 1024 / 1024} MB）` };
+  let name = safeName(filename);
+  let ext = extOf(name);
+  const pdfHeader = () => new TextDecoder("latin1").decode(bytes.subarray(0, 1024)).includes("%PDF-");
+  if (mediaType !== undefined && (!name.includes(".") || ext === "bin" || ext === "dat")) {
+    const type = mediaType.split(";", 1)[0].trim().toLowerCase();
+    const suggested = type === "application/pdf" || pdfHeader() ? "pdf" : type === "text/plain" ? "txt"
+      : Object.keys(OFFICE_EXT).find((key) => OFFICE_EXT[key].type === type);
+    if (suggested) {
+      name = safeName(`${name.replace(/\.(bin|dat)$/i, "")}.${suggested}`);
+      ext = suggested;
+    }
+  }
   if (ext === "pdf") {
-    const head = new TextDecoder("latin1").decode(bytes.subarray(0, 1024));
-    return head.includes("%PDF-") ? { name, type: "application/pdf", bytes, kind: "pdf" } : { error: `「${name}」不是有效的 PDF` };
+    return pdfHeader() ? { name, type: "application/pdf", bytes, kind: "pdf" } : { error: `「${name}」不是有效的 PDF` };
   }
   const office = OFFICE_EXT[ext];
   if (office) {
@@ -131,6 +148,12 @@ export function loadAll(pictures: unknown, files: unknown): Loaded[] | { error: 
 
 /** Whether a model takes a PDF as a file part. The gateway's big models do; Workers AI, a custom relay and the Claude box are not assumed to. */
 export const readsPdf = (model: string) => !/^(@cf\/|custom\/|claude-code\/|kiro\/|fake$)/.test(model);
+
+/** An attachment marker has its own part, separate from the user's own words. Older marks only kept rounded size. */
+export function attachedFileOf(text: string): Attachment | null {
+  const found = /^\[attached file "([^"\n]{1,80})" \(([^,)]{1,120}), (\d+) KB\) key=([0-9a-f]{32})\](?:\n|$)/.exec(text);
+  return found ? { key: found[4], name: found[1], type: found[2], size: Number(found[3]) * 1024 } : null;
+}
 
 /** A file the user attached in the chat, found by its key in the messages' text: its name and type come from the mark written then, never from the model. */
 export function markedFile(texts: readonly string[], key: string, size: number): Attachment | null {

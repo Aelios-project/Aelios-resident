@@ -51,14 +51,21 @@ export function shrinkWith(images: ImagesBinding | undefined): Shrink | null {
   };
 }
 
-/**
- * Her message with the pictures she sent in it, after her words. What did not come down (too large, a
- * failed download, not a picture) stays listed as text, as Think lists it.
- */
-export async function withPictures(message: UIMessage, context: MessengerContext, download: Download, shrink: Shrink | null = null): Promise<UIMessage> {
+export function withoutMessengerAttachments(context: MessengerContext, shown: ReadonlySet<MessengerAttachment>): MessengerContext {
+  const rest = (entry: MessengerMessage): MessengerMessage => ({ ...entry, attachments: entry.attachments.filter((a) => !shown.has(a)) });
+  return { ...context, message: context.message && rest(context.message), skipped: context.skipped?.map(rest) };
+}
+
+/** Put pictures the model can see after her words, leaving other attachments for their own reader. */
+export async function takePictures(message: UIMessage, context: MessengerContext, download: Download, shrink: Shrink | null = null): Promise<{
+  message: UIMessage;
+  remainingContext: MessengerContext;
+  failedDownloads: ReadonlyMap<MessengerAttachment, unknown>;
+}> {
   const sent = [...(context.skipped ?? []), ...(context.message ? [context.message] : [])];
   const pictures: UIMessage["parts"] = [];
   const shown = new Set<MessengerAttachment>();
+  const failedDownloads = new Map<MessengerAttachment, unknown>();
   for (const attachment of sent.flatMap((entry) => entry.attachments).filter(isPicture)) {
     try {
       const data = await download(attachment.fetchMetadata!.fileId);
@@ -76,11 +83,15 @@ export async function withPictures(message: UIMessage, context: MessengerContext
       pictures.push({ type: "file", mediaType, url: `data:${mediaType};base64,${base64(bytes)}` });
       shown.add(attachment);
     } catch (error) {
-      console.error("tg: could not download a picture", { error: String(error) });
+      failedDownloads.set(attachment, error);
     }
   }
-  if (!pictures.length) return message;
-  const rest = (entry: MessengerMessage): MessengerMessage => ({ ...entry, attachments: entry.attachments.filter((a) => !shown.has(a)) });
-  const listed = toMessengerUserMessage({ ...context, message: context.message && rest(context.message), skipped: context.skipped?.map(rest) });
-  return { ...message, parts: [...listed.parts, ...pictures] };
+  if (!pictures.length) return { message, remainingContext: context, failedDownloads };
+  const remainingContext = withoutMessengerAttachments(context, shown);
+  const listed = toMessengerUserMessage(remainingContext);
+  return { message: { ...message, parts: [...listed.parts, ...pictures] }, remainingContext, failedDownloads };
+}
+
+export async function withPictures(message: UIMessage, context: MessengerContext, download: Download, shrink: Shrink | null = null): Promise<UIMessage> {
+  return (await takePictures(message, context, download, shrink)).message;
 }
