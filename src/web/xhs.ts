@@ -42,9 +42,13 @@ class FinalUnavailable extends Unavailable {
 const onSite = (host: string) => /(?:^|\.)(?:xiaohongshu|rednote)\.com$|^xhslink\.(?:com|cn)$|\.xhscdn\.com$/.test(host);
 
 // A note's cookie, saved for www.xiaohongshu.com or xiaohongshu.com: the two are one site to the person who saves it.
+// rednote.com is the same site under its overseas name: a visit from outside China (the Worker's, Browser Run's) is
+// sent on from xiaohongshu.com to rednote.com, so a cookie saved for either name is used for both.
 function noteCookie(keys: readonly SiteKey[], host: string): string | undefined {
   const bare = host.replace(/^www\./, "");
-  for (const candidate of [host, `www.${bare}`, bare]) {
+  const sibling = bare === "rednote.com" ? "xiaohongshu.com" : bare === "xiaohongshu.com" ? "rednote.com" : null;
+  const names = sibling ? [host, `www.${bare}`, bare, `www.${sibling}`, sibling] : [host, `www.${bare}`, bare];
+  for (const candidate of names) {
     const headers = headersFor(keys, `https://${candidate}/`);
     const cookie = headers ? new Headers(headers).get("cookie") : null;
     if (cookie) return cookie;

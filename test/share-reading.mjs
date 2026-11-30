@@ -661,4 +661,18 @@ await test("the share and web_fetch both keep the last words of a long video des
   assert.ok((await read(reader, NOTE)).endsWith(full));
 });
 
+await test("a note sent on to rednote.com, as visits from outside China are, still gets the cookie saved for xiaohongshu.com", async () => {
+  const REDNOTE = `https://www.rednote.com/discovery/item/${ID}?xsec_token=sample%3D`;
+  const shell = network({
+    [SHORT]: () => redirect(LINK),
+    [LINK]: () => redirect(REDNOTE),
+    [REDNOTE]: ({ headers }) => headers.get("cookie") === COOKIE ? html(fixture({ title: "国际站", desc: "换了域名也读得到" })) : redirect("https://www.rednote.com/login")
+  });
+  const content = await read({ compressor: null, keys, xhs: {} }, SHORT);
+  assert.match(content, /换了域名也读得到/);
+  assert.deepEqual(shell.map((call) => call.url), [SHORT, LINK, REDNOTE]);
+  assert.equal(shell[0].headers.get("cookie"), null, "the share host never gets a cookie");
+  assert.equal(shell[2].headers.get("cookie"), COOKIE);
+});
+
 globalThis.fetch = originalFetch;
