@@ -185,6 +185,7 @@ export class ResidentServices {
       isVoiceDesignTurn: () => this.voiceDesign().isVoiceDesignTurn(this.host.activeTurn?.requestId),
       redoId: () => this.webChat().redoId(),
       requestId: () => this.host.activeTurn?.requestId,
+      isStopped: (id) => this.webChat().isStopped(id),
       cacheOptions: () => promptCache(this.cfg),
       resolveModel: (model) => this.host.resolveModel(model),
       getGateway: (model) => this.host.getGateway(model),
@@ -457,6 +458,8 @@ export class ResidentServices {
       media: () => this.media(),
       fileCompressor: () => this.models().compressor("file"),
       activeDraft: () => this.webHistory().activeDraft(),
+      canSupersedeCallTurn: (id, callId) => this.webHistory().canSupersedeCallTurn(id, callId),
+      clearDraft: (id) => this.webHistory().clearDraft(id),
       letterPending: () => Boolean(this.letters().letterJob()),
       threadFile: (id, path) => this.tasks().webThreadFile(id, path),
       annotationModel: () => this.host.resolveModel(this.models().chatModel(this.savedModel() || this.defaultModel, { auxiliary: true, thinking: false })),
@@ -534,6 +537,8 @@ export class ResidentServices {
       message: (id) => this.host.session.getMessage(id),
       textOf,
       userVoiceText: (message) => withoutFiles(message).replace(STAMP_PREFIX, "").replace(QUOTE_MARK, "").replace(VOICE_MARK, "").trim(),
+      onCallAudioExposed: (turnId) => this.webHistory().markCallTurnExposed(turnId),
+      onCallSpeaking: (callId, speaking) => this.webChat().holdCallBurst(callId, speaking),
       webChanged: () => this.webHistory().webChanged(),
       waitUntil: (work) => this.host.ctx.waitUntil(work)
     });

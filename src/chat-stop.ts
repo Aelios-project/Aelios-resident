@@ -15,6 +15,8 @@ export class ChatStop {
     return this.#turn?.active() ? { requestId: this.#turn.requestId, stopping: this.#turn.stopping } : null;
   }
 
+  isStopped(requestId: string): boolean { return this.#stopped.has(requestId); }
+
   stop(expected: string | undefined, cancel: (requestId: string) => void): StopResult {
     const turn = this.current();
     if (!turn) return { status: "idle" };
