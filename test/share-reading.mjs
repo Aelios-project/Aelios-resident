@@ -704,4 +704,21 @@ await test("note media is fetched as a browser on the site would, and the origin
   }
 });
 
+await test("Gemini on Google's own route gets the video as an image_url part; OpenRouter keeps video_url", async () => {
+  // 2026-11-30: AI Studio answered 400 "Invalid content part type: video_url"; it reads a video sent as image_url.
+  const parts = {};
+  for (const chosen of ["google-ai-studio/gemini-3.1-flash-lite", "openrouter/google/gemini-3.8-flash"]) {
+    network({ [CHAT]: (call) => {
+      const input = JSON.parse(call.options.body);
+      parts[chosen] = input.messages.find((part) => part.role === "user").content.find((part) => part.type !== "text");
+      return modelAnswer(chosen, "画面里有一座桥。");
+    } });
+    const video = describe.videoDescriber(compressor(chosen), { memory });
+    assert.equal(await video.read({ bytes: mp4, type: "video/mp4" }, signal()), "画面里有一座桥。");
+  }
+  const url = `data:video/mp4;base64,${Buffer.from(mp4).toString("base64")}`;
+  assert.deepEqual(parts["google-ai-studio/gemini-3.1-flash-lite"], { type: "image_url", image_url: { url } });
+  assert.equal(parts["openrouter/google/gemini-3.8-flash"].type, "video_url");
+});
+
 globalThis.fetch = originalFetch;
