@@ -51,6 +51,7 @@ export type Page = {
   readId?: string;
   note?: string;
   cacheable?: boolean;
+  untruncated?: boolean;
 };
 
 /** Pages read in the last hour, by the URL that was asked for. */
@@ -100,6 +101,7 @@ export function webFetchTool(reader: Reader) {
       const signal = abortSignal ? AbortSignal.any([abortSignal, timeout]) : timeout;
       try {
         const page = await readCachedPage(reader, url, signal);
+        if (page.untruncated && !query?.trim()) return render(page, page.content, page.note, true);
         // What the model made of this page for this question is kept too, so asking it again costs nothing.
         const asked = `${pageCacheKey(reader, url)}\n${query?.trim() ?? ""}`;
         const done = canCache(page) ? cached(reader, asked) : null;
@@ -160,10 +162,10 @@ function pageCacheKey(reader: Reader, url: string): string {
   // One note is one entry whatever its address carries (xsec_token, xsec_source, a share source).
   const id = noteId(note);
   // A text-only result does not stand in for a read with newly enabled video input.
-  return `xhs:${JSON.stringify([reader.xhs?.video?.model ?? null, reader.xhs?.pictureModel ?? null, id ? `note:${id}` : note.href])}`;
+  return `xhs:media-v2:${JSON.stringify([reader.xhs?.video?.model ?? null, reader.xhs?.pictureModel ?? null, id ? `note:${id}` : note.href])}`;
 }
 
-function render(page: Page, content: string, note?: string): string {
+function render(page: Page, content: string, note?: string, untruncated = false): string {
   const head = [
     page.title ? `# ${page.title}` : "",
     page.url,
@@ -174,7 +176,7 @@ function render(page: Page, content: string, note?: string): string {
     .filter(Boolean)
     .join("\n");
   const body = content.trim();
-  const clipped = body.length > MAX_CHARS ? `${body.slice(0, MAX_CHARS)}\n\n[cut off here, the page goes on]` : body;
+  const clipped = !untruncated && body.length > MAX_CHARS ? `${body.slice(0, MAX_CHARS)}\n\n[cut off here, the page goes on]` : body;
   return `${head}\n\n${clipped || "(no readable text on this page)"}`;
 }
 

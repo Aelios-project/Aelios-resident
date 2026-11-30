@@ -95,50 +95,67 @@ function failureOf(error: unknown, signal: AbortSignal): string {
   return name === "TimeoutError" || name === "AbortError" ? "timeout" : "error";
 }
 
-/** An upstream error's status and the start of its message, with long tokens, links and data masked. */
+/** An upstream error's status and a brief, scrubbed diagnostic for the Worker's logs. */
 export function failureDetail(error: unknown): { status?: number; detail?: string } {
   if (!(error instanceof Error)) return {};
-  const status = (error as { statusCode?: unknown }).statusCode;
-  const detail = error.message.replace(/data:[^\s"']+/g, "data:…").replace(/https?:\/\/\S+/g, "<url>")
-    .replace(/[A-Za-z0-9_\-+/=]{24,}/g, "…").slice(0, 160);
+  const info = error as { statusCode?: unknown; status?: unknown };
+  const status = info.statusCode ?? info.status;
+  const detail = error.message.replace(/data:[^\s"']+/g, "data:…").replace(/https?:\/\/\S+/gi, "<url>")
+    .replace(/\b(Bearer|Basic)\s+[^\s"',;]+/gi, "$1 …")
+    .replace(/\b(api[-_ ]?key|token|secret|authorization)\s*[:=]\s*["']?[^\s"',;]+/gi, "$1=…")
+    .replace(/[A-Za-z0-9_\-+/=]{24,}/g, "…").replace(/\s+/g, " ").slice(0, 160);
   return { ...(typeof status === "number" ? { status } : {}), ...(detail ? { detail } : {}) };
 }
 
-/** Describe a picture, and say in the Worker's logs why it failed, with its size and how long it took. */
-async function described(reader: PictureReader, picture: MediaInput, signal: AbortSignal, question?: string): Promise<string | null> {
+type Description = { summary: string; error?: never } | { summary: null; error: string };
+
+function pictureFailure(failure: string, status?: number): string {
+  if (failure === "empty") return "看图模型返回为空";
+  if (failure === "timeout") return "看图超时";
+  if (failure === "turn-budget") return "本轮读取超时";
+  switch (status) {
+    case 401: return "看图服务未通过认证（HTTP 401）";
+    case 402: return "看图服务要求付费或余额不足（HTTP 402）";
+    case 403: return "看图服务拒绝了请求（HTTP 403）";
+    case 404: return "看图模型或接口找不到（HTTP 404）";
+    case 429: return "看图服务达到调用限制（HTTP 429）";
+    default: return status ? `看图模型调用失败（HTTP ${status}）` : "看图模型调用失败";
+  }
+}
+
+/** Keep a safe reason in the summary and the upstream diagnostic in the Worker's logs. */
+async function described(reader: PictureReader, picture: MediaInput, signal: AbortSignal, question?: string): Promise<Description> {
   const started = Date.now();
-  const log = (failure: string, error?: unknown) =>
-    console.log("picture-summary:", JSON.stringify({ failure, ...failureDetail(error), model: reader.model, ms: Date.now() - started, type: picture.type, bytes: picture.bytes.length }));
+  const failed = (failure: string, error?: unknown): Description => {
+    const detail = failureDetail(error);
+    console.log("picture-summary:", JSON.stringify({ failure, ...detail, model: reader.model, ms: Date.now() - started, type: picture.type, bytes: picture.bytes.length }));
+    return { summary: null, error: pictureFailure(failure, detail.status) };
+  };
   try {
-    const summary = await reader.read(picture, signal, question);
-    if (!summary) log("empty");
-    return summary;
+    signal.throwIfAborted();
+    const summary = (await reader.read(picture, signal, question))?.trim();
+    return summary ? { summary } : failed("empty");
   } catch (error) {
-    log(failureOf(error, signal), error);
-    return null;
+    return failed(failureOf(error, signal), error);
   }
 }
 
 /** Twice at most: the reader sometimes times out or is briefly busy. */
-async function describedAgain(reader: PictureReader, picture: MediaInput, signal: AbortSignal, question?: string): Promise<string | null> {
-  return await described(reader, picture, signal, question) ?? (signal.aborted ? null : await described(reader, picture, signal, question));
+async function describedAgain(reader: PictureReader, picture: MediaInput, signal: AbortSignal, question?: string): Promise<Description> {
+  const first = await described(reader, picture, signal, question);
+  return first.summary || signal.aborted ? first : described(reader, picture, signal, question);
 }
 
-/** A picture of a shared page, kept in the media store, with what the web reader made of it if it read it. */
-export type CapturedPicture = { text: string; summarized: boolean };
+/** A picture described for a page, and its key when the original was stored. */
+export type CapturedPicture = { key?: string; text: string; summarized: boolean };
 
-/**
- * A picture read from a shared page (web/xhs.ts): its key in the media store, so the resident can open it and look
- * itself, and the web reader's summary when there is a reader that takes pictures. Null when it could not be kept.
- */
-export async function capturePicture(media: MediaStore, reader: PictureReader | undefined, picture: MediaInput, signal: AbortSignal): Promise<CapturedPicture | null> {
-  const summary = reader ? await describedAgain(reader, picture, signal) : null;
+export async function capturePicture(media: MediaStore, reader: PictureReader | undefined, picture: MediaInput, signal: AbortSignal): Promise<CapturedPicture> {
+  const result = reader ? await describedAgain(reader, picture, signal) : { summary: null, error: "未配置看图模型 WEB_FETCH_MODEL" };
   const saved = media.put("picture", picture.type, picture.bytes);
-  if ("error" in saved) return summary ? { text: `图片内容摘要：${summary}`, summarized: true } : null;
-  const opens = "想亲自看可以用 read_attached_picture 打开原图。";
-  return summary
-    ? { text: `${PICTURE_MARK}${saved.key}]\n图片内容摘要：${summary}\n${opens}`, summarized: true }
-    : { text: `${PICTURE_MARK}${saved.key}]\n这张图没有摘要。${opens}`, summarized: false };
+  const summary = result.summary ? `图片内容摘要：${result.summary}` : `图片内容摘要：未能读取，${result.error}。`;
+  return "error" in saved
+    ? { text: `${summary}\n原图未能保存。`, summarized: Boolean(result.summary) }
+    : { key: saved.key, text: `${PICTURE_MARK}${saved.key}]\n${summary}\n想亲自看可以用 read_attached_picture 打开原图。`, summarized: Boolean(result.summary) };
 }
 
 const OPENED_MARK = "[opened picture key=";
@@ -173,8 +190,8 @@ export function pictureTools(media: () => MediaStore, options: { sees: () => boo
         if (options.follows?.()) return { key, follows: true };
         const reader = options.reader?.();
         if (!reader) return { key, text: "The original picture cannot be opened with this model, and no picture reader is set (WEB_FETCH_MODEL)." };
-        const summary = await describedAgain(reader, picture, abortSignal ?? AbortSignal.timeout(45_000), question);
-        return { key, text: summary ?? "The original picture could not be read this time. Ask her to send it again if you need the detail." };
+        const result = await describedAgain(reader, picture, abortSignal ?? AbortSignal.timeout(45_000), question);
+        return { key, text: result.summary ?? `The original picture could not be read this time (${result.error}). Ask her to send it again if you need the detail.` };
       },
       toModelOutput: ({ output }) => {
         const opened = output as Opened;
