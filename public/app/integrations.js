@@ -111,14 +111,26 @@ function emptySiteDraft() {
     async loadSites() {
       this.sites = (await this.api('/web/sites')).sites;
     },
+    // A saved key cannot be read back, only replaced: the form gets its site and header names, and the new values go in.
+    editSite(site) {
+      if (this.siteBusy) return;
+      this.siteError = '';
+      var names = site.names && site.names.length ? site.names : [''];
+      this.siteDraft = { site: site.host, lines: names.map(function (name) { return { name: name, value: '' }; }) };
+    },
+    siteReplacing() {
+      var host = this.siteDraft.site.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '');
+      return Boolean(host) && this.sites.some(function (site) { return site.host === host; });
+    },
     async addSite() {
       if (this.siteBusy) return;
+      var replacing = this.siteReplacing();
       this.siteBusy = 'add';
       this.siteError = '';
       try {
         this.sites = (await this.api('/web/sites', { method: 'POST', body: { site: this.siteDraft.site.trim(), key: this.siteKeyText() } })).sites;
         this.siteDraft = emptySiteDraft();
-        this.notify('存上了，下一句开始读那个网站会带上');
+        this.notify(replacing ? '换好了，下一句开始用新钥匙' : '存上了，下一句开始读那个网站会带上');
       } catch (error) {
         this.siteError = error.message;
       } finally {

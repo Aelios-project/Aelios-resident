@@ -214,6 +214,7 @@
 左边名字、右边值，不够就点 ＋ 加一行。Cloudflare 门禁：点「Cloudflare 门禁」，服务令牌的 Client ID 和 Client Secret 各粘一格，还要在那个应用里加一条动作是 Service Auth 的策略。GitHub 私库：网站填 raw.githubusercontent.com，点「一串 token」，粘一个 Contents 只读的 fine-grained token。别在聊天里发钥匙。</p>
             <template x-for="site in sites" :key="site.host">
               <div class="inline"><span style="font-size: 14px; overflow-wrap: anywhere" x-text="site.host"></span><span class="pill" x-text="site.names.join('、')"></span><span class="spacer"></span>
+                <button class="icon-btn sm" type="button" :disabled="Boolean(siteBusy)" @click="editSite(site)" title="换钥匙" aria-label="换钥匙"><i class="i i-pencil" aria-hidden="true"></i></button>
                 <button class="icon-btn sm" type="button" :disabled="Boolean(siteBusy)" @click="removeSite(site)" title="拿掉" aria-label="拿掉"><i class="i i-trash" aria-hidden="true"></i></button></div>
             </template>
             <div class="inline"><input x-model="siteDraft.site" type="text" :placeholder="sitePlaceholder()" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="网站"></div>
@@ -226,7 +227,7 @@
               </div>
             </template>
             <div class="inline"><button class="line-btn" type="button" x-show="siteDraft.lines.length < 6" @click="siteDraft.lines.push({ name: '', value: '' })" aria-label="加一行">＋</button><span class="spacer"></span>
-              <button class="icon-btn sm primary" type="button" :disabled="Boolean(siteBusy) || !siteDraft.site.trim() || !siteKeyText()" @click="addSite()" :title="siteBusy === 'add' ? '存…' : '存上'" :aria-label="siteBusy === 'add' ? '存…' : '存上'" :aria-busy="String(siteBusy === 'add')"><i class="i i-check" aria-hidden="true"></i></button></div>
+              <button class="icon-btn sm primary" type="button" :disabled="Boolean(siteBusy) || !siteDraft.site.trim() || !siteKeyText()" @click="addSite()" :title="siteBusy === 'add' ? '存…' : siteReplacing() ? '换上' : '存上'" :aria-label="siteBusy === 'add' ? '存…' : siteReplacing() ? '换上' : '存上'" :aria-busy="String(siteBusy === 'add')"><i class="i i-check" aria-hidden="true"></i></button></div>
             <p class="error" x-show="siteError" x-text="siteError"></p>
           </div>
         </template>
