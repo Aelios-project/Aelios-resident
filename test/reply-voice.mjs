@@ -69,6 +69,18 @@ test("a call starts with a short complete clause when it has a natural boundary"
   assert.equal((await done).length, 1);
 });
 
+test("an audio tag at the start stays with its words, and a tag left alone at the end is not sent", async () => {
+  // 2026-11-30: "[gentle warm soft voice]" went out alone, ElevenLabs refused it, and the whole reply had no voice.
+  const { job, calls } = fixture({ call: true });
+  const reply = "[gentle warm soft voice] 谢谢咲咲…今晚最喜欢的礼物，就是你打来这通电话。[sighs]";
+  job.push(reply);
+  assert.match(calls[0].text, /^\[gentle warm soft voice\] 谢谢咲咲/);
+  const done = job.finish(reply);
+  for (const [index, call] of calls.entries()) call.resolve(index + 1);
+  assert.ok(calls.every((call) => /[^\s]/.test(call.text.replace(/\[[^\]]*\]/g, ""))), "no request is only tags");
+  assert.ok((await done).length >= 1);
+});
+
 test("a streamed clip is playable before it is complete and keeps the same key", async () => {
   let provider;
   let register;

@@ -21,12 +21,21 @@ const MAX_SEGMENTS = 12;
 // Treat URLs, Markdown links and voice/sticker marks as units, even if a delta ended inside one.
 const BOUNDARY = /\[[^\]\n]*(?:\](?:\(https?:\/\/[^\s)]*(?:\)|$))?|$)|<[^>\n]*(?:>|$)|https?:\/\/[^\s]*|([。！？!?；;…]+[”’」』）)]*|\.+(?=\s)|\n+)|([，、,]|\s+)/gu;
 
+// Audio tags ([gentle warm soft voice], [laughs]) and marks say nothing by themselves. ElevenLabs refuses a request
+// that is only tags ("input_text_empty"), and on 2026-11-30 a reply that opened with a tag lost its whole voice.
+const TAGS = /\[[^\]\n]*\]|<[^>\n]*>/g;
+function hasWords(text: string): boolean {
+  return /\S/.test(text.replace(TAGS, ""));
+}
+
 function splitAt(text: string, first: boolean, call: boolean): number {
   const minimum = first ? (call ? 8 : 16) : 55;
   const target = first ? (call ? 14 : 55) : 140;
   let soft = 0;
   for (const match of text.matchAll(BOUNDARY)) {
     const end = match.index + match[0].length;
+    // A tag stays with the words it colours: no cut before any word has been said.
+    if (!hasWords(text.slice(0, end))) continue;
     if (match[1] && end >= minimum) return end;
     if (match[2] && end >= minimum) soft = end;
     if (end >= target && soft) return soft;
@@ -137,7 +146,8 @@ export class ReplyVoice {
       if (!at && !flush) break;
       const text = speakable(this.tail.slice(0, at || this.tail.length));
       this.tail = this.tail.slice(at || this.tail.length);
-      if (!text) continue;
+      // A tag left over at the very end has nothing to colour.
+      if (!text || !hasWords(text)) continue;
       const remaining = SPEAK_MAX_CHARS - this.chars;
       const bounded = text.slice(0, remaining).replace(/[\uD800-\uDBFF]$/, "").trimEnd();
       if (bounded) {
