@@ -44,6 +44,23 @@ assert.equal(page.siteKeyText(), 'Authorization: Bearer github_pat_1');
 page.siteDraft.lines[0].value = 'token abc';
 assert.equal(page.siteKeyText(), 'Authorization: token abc', 'a value with its own scheme is left alone');
 console.log('PASS keys for sites: name : value rows become the key, presets fill the names, pasted names are dropped');
+// A saved key is replaced in place: the pencil fills in its site and header names, and saving says it was swapped.
+assert.match(html, /@click="editSite\(site\)" title="换钥匙"/);
+page.sites = [{ host: 'www.xiaohongshu.com', names: ['Cookie'] }];
+page.editSite(page.sites[0]);
+assert.deepEqual(JSON.parse(JSON.stringify(page.siteDraft)), { site: 'www.xiaohongshu.com', lines: [{ name: 'Cookie', value: '' }] });
+assert.equal(page.siteReplacing(), true);
+page.siteDraft.lines[0].value = 'web_session=new';
+const siteCalls = [];
+const siteNotes = [];
+page.api = async (path, options) => { siteCalls.push([path, options && options.body]); return { sites: page.sites }; };
+page.notify = (text) => siteNotes.push(text);
+await page.addSite();
+assert.deepEqual(JSON.parse(JSON.stringify(siteCalls)), [['/web/sites', { site: 'www.xiaohongshu.com', key: 'Cookie: web_session=new' }]]);
+assert.match(siteNotes[0], /换好了/);
+page.siteDraft = { site: 'new.example', lines: [{ name: '', value: '' }] };
+assert.equal(page.siteReplacing(), false, 'a site not saved yet is added, not replaced');
+console.log('PASS keys for sites: a saved key is swapped from its own row');
 // The heartbeat is on unless turned off, alarms off unless turned on; the 心跳和闹钟 row counts the alarms while they are on.
 const chatGroup = page.CONFIG_GROUPS.find((group) => group.id === 'heartbeat');
 const chatMeta = (key) => chatGroup.fields.find((meta) => meta.key === key);
