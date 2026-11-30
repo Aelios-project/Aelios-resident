@@ -86,10 +86,10 @@ test('the shell and routes can use leaf modules without a dependency cycle', () 
 });
 
 test('the repository limit counts lines with or without a final newline', () => {
-  const allowed = 'line\n'.repeat(1499);
+  const allowed = 'line\n'.repeat(800);
   assert.equal(checkFileSize('relay/script.py', Buffer.from(allowed)), null);
-  assert.equal(checkFileSize('relay/script.py', Buffer.from(`${allowed}line`)), 'relay/script.py has 1500 lines (ceiling 1499)');
-  assert.equal(checkFileSize('test/nested/suite.mjs', Buffer.from('line\n'.repeat(1500))), 'test/nested/suite.mjs has 1500 lines (ceiling 1499)');
+  assert.equal(checkFileSize('relay/script.py', Buffer.from(`${allowed}line`)), 'relay/script.py has 801 lines (ceiling 800)');
+  assert.equal(checkFileSize('test/nested/suite.mjs', Buffer.from('line\n'.repeat(801))), 'test/nested/suite.mjs has 801 lines (ceiling 800)');
   assert.equal(checkFileSize('public/app/chat.js', Buffer.from('line\n'.repeat(701))), 'public/app/chat.js has 701 lines (ceiling 700)');
   assert.equal(checkFileSize('public/views/settings.js', Buffer.from('line\n'.repeat(701))), 'public/views/settings.js has 701 lines (ceiling 700)');
   assert.equal(checkFileSize('acp-box/package-lock.json', Buffer.from(allowed.repeat(2))), null);

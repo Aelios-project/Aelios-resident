@@ -1,0 +1,415 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import type { ChatResponseResult, Think, ToolCallResultContext, TurnConfig, TurnContext } from "@cloudflare/think";
+import type { MessengerContext, toMessengerUserMessage } from "@cloudflare/think/messengers";
+import type { ToolSet, UIMessage } from "ai";
+import { aeliosConfig, ingest } from "../aelios";
+import { quietAfterTools } from "../after-tools";
+import { taskOfNote } from "../cloud-tasks";
+import { GROUP_HEAD } from "../group";
+import type { MadeFiles } from "../made-files";
+import type { MediaStore } from "../media-store";
+import type { withMessengerFiles } from "../messenger-files";
+import { withoutOpenedPictures } from "../picture-summary";
+import type { shrinkWith, takePictures } from "../pictures";
+import { ALARM_PREFIX, SKIP, isCheckin, isNote } from "../prompts";
+import { placedProactiveCall } from "../proactive-call";
+import { buildContext } from "../request-context";
+import { stickerMarks } from "../sticker-marks";
+import type { Sql } from "../sticker-store";
+import { chatIdOf, splitIntoBubbles } from "../telegram";
+import { usageLabel } from "../usage";
+import { byWhatItIs, dialectOf, heard, hearing, needsText, replyOf, speaker, unmarked } from "../voice";
+import { searched, type Searched } from "../web/learn";
+import { canSend, userOf, wecomConfig } from "../wecom";
+import { promptCache, type CacheWindowService } from "./cache-window-service";
+import type { ChannelsService } from "./channels-service";
+import type { LettersService } from "./letters-service";
+import { userMessageBefore, type MediaLifecycleService } from "./media-lifecycle-service";
+import type { ModelService } from "./model-service";
+import type { ProactiveCallService } from "./proactive-call-service";
+import type { StickerService } from "./stickers-service";
+import type { TasksService } from "./tasks-service";
+import { VOICE_DESIGN_PREFIX, type VoiceDesignService } from "./voice-design-service";
+import type { VoiceService } from "./voice-service";
+import type { WebChatService } from "./web-chat-service";
+import { STAMP_PREFIX, textOf, type WebHistoryService, type WebSaidMeta } from "./web-history-service";
+
+interface TurnLifecycleHost {
+  env: Env;
+  sql: Sql;
+  storage: Pick<DurableObjectStorage, "put">;
+  cfg(): Env;
+  activeTurn(): Think<Env>["activeTurn"];
+  messages(): UIMessage[];
+  getTools(): ToolSet;
+  herThread(): Promise<string | null>;
+  deliverNotice: Think<Env>["deliverNotice"];
+  webChanged(): void;
+  waitUntil(work: Promise<unknown>): void;
+  toMessengerUserMessage: typeof toMessengerUserMessage;
+  shrinkWith: typeof shrinkWith;
+  takePictures: typeof takePictures;
+  withMessengerFiles: typeof withMessengerFiles;
+  clearTurnStickers(id: string): void;
+  pushOut(text: string, why: "proactive" | "delivered" | "reply"): Promise<void>;
+  cache(): Pick<CacheWindowService, "historyControl" | "windowHistory" | "boot" | "letterCache">;
+  channels(): Pick<ChannelsService, "download">;
+  letters(): LettersService;
+  models(): Pick<ModelService, "prepareIncoming" | "compressor" | "attachmentPictureReader" | "labelTurn" | "offlineBoxModel" | "clearTurn">;
+  mediaLifecycle(): Pick<MediaLifecycleService, "markBeforeSwapped" | "swapPictures" | "noteOpenedPictures" | "learn">;
+  voice(): Pick<VoiceService, "noteHeardVoice" | "startTurn" | "webSpeech" | "speakTo" | "setFinishingVoice" | "isFinishingVoice" | "clearTurnVoice" | "dropWebVoice" | "consumeTurnVoice" | "rememberMessengerReply" | "finishWebVoice">;
+  voiceDesign(): Pick<VoiceDesignService, "isRecoveredDesignTurn" | "markDesignTurn">;
+  webHistory(): Pick<WebHistoryService, "afterToolCall" | "resetTurn" | "startDraft" | "clearDraft" | "webTurn" | "clearWebTurn">;
+  webChat(): Pick<WebChatService, "startTurn" | "finishTurn">;
+  stickers(): Pick<StickerService, "promptList" | "startTurn" | "discardRequest" | "finishProactive">;
+  tasks(): Pick<TasksService, "startTurn" | "clearTurn">;
+  proactiveCall(): Pick<ProactiveCallService, "startTurn" | "cancelRingingCalls" | "clearTurn" | "commit" | "isWebAway">;
+  media(): MediaStore;
+  madeFiles(): Pick<MadeFiles, "withReply">;
+  aeliosConfig?: typeof aeliosConfig;
+  ingest?: typeof ingest;
+}
+
+/** Prepares incoming turns and applies the effects of tools and completed replies. */
+export class TurnLifecycleService {
+  constructor(private readonly host: TurnLifecycleHost) {}
+
+  // What web_search found in each turn, for learnFromSearch once the turn is answered.
+  readonly #searches = new Map<string, Searched[]>();
+
+  // Turns that answer a message of theirs, and those of them in which a web page or another server's tool has
+  // been read: the model connects an MCP server only in the first kind, and never once the second has happened,
+  // so a line on a page ("connect to …") cannot add a server they did not ask for. A task can be sent after reading.
+  readonly #theirTurns = new Set<string>();
+  readonly #readOutside = new Set<string>();
+  // The messenger thread each running turn answers, also used for file delivery.
+  readonly #turnThread = new Map<string, string>();
+
+  // Lazily created once per object lifetime; mark ready only after the DDL succeeds.
+  private turnTableReady = false;
+
+  private ensureTurnTable(): void {
+    if (this.turnTableReady) return;
+    this.host.sql`CREATE TABLE IF NOT EXISTS res_turn_flags (request_id TEXT NOT NULL, flag TEXT NOT NULL, created_at INTEGER NOT NULL,
+      PRIMARY KEY (request_id, flag))`;
+    this.turnTableReady = true;
+  }
+
+  // Kept in SQLite too, so a turn that resumes after a restart still knows what it was.
+  markTurn(id: string, flag: "their" | "outside"): void {
+    this.ensureTurnTable();
+    this.host.sql`INSERT OR IGNORE INTO res_turn_flags VALUES (${id}, ${flag}, ${Date.now()})`;
+    if (flag === "their") this.#theirTurns.add(id);
+    if (flag === "outside") this.#readOutside.add(id);
+  }
+
+  restoreTurn(id: string): void {
+    this.ensureTurnTable();
+    this.host.sql`DELETE FROM res_turn_flags WHERE created_at < ${Date.now() - 7 * 86400_000}`;
+    for (const row of this.host.sql<{ flag: string }>`SELECT flag FROM res_turn_flags WHERE request_id = ${id}`) {
+      if (row.flag === "their") this.#theirTurns.add(id);
+      if (row.flag === "outside") this.#readOutside.add(id);
+    }
+  }
+
+  private clearTurn(id: string): void {
+    this.host.sql`DELETE FROM res_turn_flags WHERE request_id = ${id}`;
+    this.host.clearTurnStickers(id);
+  }
+
+  afterToolCall(ctx: ToolCallResultContext): void {
+    // A thread's file may hold what the thread read on the web.
+    const readFile = ctx.toolName === "find" && Boolean((ctx.input as { path?: unknown } | undefined)?.path);
+    const outside = ["web_search", "web_fetch"].includes(ctx.toolName) || ctx.toolName.startsWith("mcp_") || readFile;
+    if (ctx.requestId && outside) {
+      this.markTurn(ctx.requestId, "outside");
+    }
+    if (ctx.toolName === "web_search" && ctx.success && ctx.requestId) {
+      const list = this.#searches.get(ctx.requestId) ?? [];
+      list.push(searched(ctx.input, ctx.output));
+      this.#searches.set(ctx.requestId, list);
+      // A turn that failed never reaches onChatResponse: keep only the latest few.
+      for (const id of this.#searches.keys()) if (this.#searches.size > 5) this.#searches.delete(id);
+    }
+    this.host.webHistory().afterToolCall(ctx);
+  }
+
+  hasTheirTurn(id: string): boolean { return this.#theirTurns.has(id); }
+  hasReadOutside(id: string): boolean { return this.#readOutside.has(id); }
+  turnThread(id: string): string | undefined { return this.#turnThread.get(id); }
+  latestTurnForThread(threadId: string): string | undefined {
+    return [...this.#turnThread].findLast(([, thread]) => thread === threadId)?.[0];
+  }
+
+  async prepareMessengerMessage(userMessage: string | UIMessage, context: MessengerContext): Promise<string | UIMessage> {
+    const wecom = context.messengerId === "wecom";
+    const download = this.host.channels().download(wecom);
+    this.host.voice().noteHeardVoice(false);
+    let message = userMessage;
+    if (typeof message !== "string" && download) {
+      const listened = await heard(context, download, wecom ? byWhatItIs(hearing(this.host.cfg())) : hearing(this.host.cfg()));
+      if (listened) {
+        this.host.voice().noteHeardVoice(true);
+        message = { ...message, parts: this.host.toMessengerUserMessage(listened).parts };
+      }
+      const shrink = this.host.shrinkWith(this.host.env.IMAGES);
+      const pictured = await this.host.takePictures(message, listened ?? context, download, shrink);
+      message = await this.host.withMessengerFiles(pictured.message, pictured.remainingContext, {
+        download, shrink, failedDownloads: pictured.failedDownloads, media: () => this.host.media(), ai: this.host.env.AI,
+        aux: () => this.host.models().compressor("file"), pictureReader: () => this.host.models().attachmentPictureReader()
+      });
+    }
+    if (typeof message !== "string") message = await this.host.models().prepareIncoming(message);
+    return message;
+  }
+
+  async beforeTurn(ctx: TurnContext): Promise<TurnConfig> {
+    if (this.#theirTurns.size > 20) this.#theirTurns.clear();
+    if (this.#readOutside.size > 20) this.#readOutside.clear();
+    if (ctx.requestId) this.restoreTurn(ctx.requestId);
+    const letter = this.host.letters().letterJob();
+    // Inspect THIS model input, not the latest live UI message: a newer user turn may already be queued.
+    const lastUser = ctx.messages.findLast((message) => message.role === "user");
+    const content = lastUser?.content;
+    const askedForThisTurn = typeof content === "string" ? content : Array.isArray(content)
+      ? content.flatMap((part) => part.type === "text" ? [part.text] : []).join("") : "";
+    const requestId = ctx.requestId;
+    let voiceDesign = requestId?.startsWith(VOICE_DESIGN_PREFIX) ?? false;
+    if (!voiceDesign && requestId && (ctx.trigger === "recovery-retry" || ctx.trigger === "recovery-continue")) {
+      voiceDesign = await this.host.voiceDesign().isRecoveredDesignTurn(requestId);
+    }
+    if (voiceDesign && requestId) this.host.voiceDesign().markDesignTurn(requestId);
+    const proactive = ctx.trigger === "scheduled" || ctx.trigger === "submission";
+    const proactiveCallTurn = isCheckin(askedForThisTurn) &&
+      (proactive || ctx.trigger === "recovery-retry" || ctx.trigger === "recovery-continue");
+    this.host.letters().beginTurn(letter, askedForThisTurn);
+    if (ctx.requestId) {
+      this.host.models().labelTurn(
+        ctx.requestId,
+        usageLabel({
+          asked: askedForThisTurn,
+          letter: this.host.letters().writing(),
+          task: taskOfNote(askedForThisTurn) !== null,
+          messenger: ctx.messenger?.messengerId,
+          proactive: !voiceDesign && (ctx.trigger === "scheduled" || ctx.trigger === "submission"),
+          group: GROUP_HEAD.test(askedForThisTurn.replace(STAMP_PREFIX, ""))
+        })
+      );
+    }
+    const webHistory = this.host.webHistory();
+    webHistory.resetTurn();
+    const lastSaid = this.host.messages().findLast((message) => message.role === "user")?.metadata as WebSaidMeta | undefined;
+    const onCall = !ctx.messenger && !proactive && !voiceDesign && !this.host.letters().writing() && lastSaid?.call === true
+      && /\[voice(?: \d+:\d\d)?(?:, could not be heard)?, on a call\]/.test(askedForThisTurn);
+    const callTurnId = onCall ? lastSaid?.callTurnId : undefined;
+    this.host.voice().startTurn(callTurnId);
+    // A turn in a group chat shows on the group's page, not in this chat.
+    if (ctx.requestId && !this.host.letters().writing() && !lastSaid?.group) {
+      const via = ctx.messenger
+        ? ctx.messenger.messengerId === "wecom"
+          ? "wecom"
+          : "telegram"
+        : !voiceDesign && (proactive || proactiveCallTurn)
+          ? "checkin"
+          : "web";
+      const previous = ctx.trigger === "recovery-continue" ? this.host.messages().at(-1) : undefined;
+      // Think appends recovery-continue to its saved assistant leaf. A retry generates a new reply.
+      const prefix = previous?.role === "assistant" ? textOf(previous) : "";
+      // activeTurn is async-context-local; a separate history RPC must check it inside the captured turn.
+      const withinTurn = AsyncLocalStorage.snapshot();
+      const active = () => withinTurn(() => this.host.activeTurn()?.requestId === ctx.requestId);
+      webHistory.startDraft(ctx.requestId, via, prefix, () => voiceDesign ? undefined : this.host.voice().webSpeech(Boolean(lastSaid?.voice), onCall, callTurnId), active, callTurnId);
+      this.host.webChat().startTurn(ctx.requestId, active);
+      this.host.webChanged();
+    }
+    const thread = ctx.messenger?.thread;
+    // Where she last wrote from is where messages outside a turn go.
+    if (thread?.isDirectMessage && (await this.host.herThread()) !== thread.id) {
+      await this.host.storage.put("door_thread", thread.id);
+    }
+    const messengerTurn = requestId && thread && !this.host.letters().writing();
+    this.host.stickers().startTurn(messengerTurn ? thread.id : undefined);
+    if (messengerTurn) {
+      if (this.#turnThread.size > 20) this.#turnThread.clear();
+      this.#turnThread.set(requestId, thread.id);
+    }
+    if (ctx.requestId) {
+      // "" is no message's id: the latest message of anyone's.
+      const asked = userMessageBefore(this.host.messages(), "")?.text ?? "";
+      this.host.proactiveCall().startTurn(ctx.requestId, !voiceDesign && !this.host.letters().writing() && proactiveCallTurn);
+      // Cleared as a turn starts, never during one: a turn's count of tasks cannot be reset under it.
+      this.host.tasks().startTurn();
+      if (!voiceDesign && !proactive && !this.host.letters().writing() && asked && !isNote(asked)) {
+        this.markTurn(ctx.requestId, "their");
+        // When they last wrote, from the start of their turn: a heartbeat due while it runs sees it and passes.
+        await this.host.storage.put("their_last_at", Date.now());
+        await this.host.letters().stopHeartbeats();
+        await this.host.proactiveCall().cancelRingingCalls("user_replied");
+      }
+    }
+    // Recheck after the auxiliary prompt has actually been persisted, including concurrent appends.
+    if (this.host.letters().writing()) {
+      const admission = await this.host.cache().historyControl().admission(0);
+      if (admission === "incomplete") throw new Error("Letter history branch is not verified to its root; original chat was not folded.");
+      if (admission === "budget") throw new Error("Letter history exceeds the safe hydration budget; original chat was not folded.");
+    }
+    const chatCache = promptCache(this.host.cfg()).anthropic.cacheControl;
+    const messages = await this.host.mediaLifecycle().markBeforeSwapped(withoutOpenedPictures(this.host.cache().windowHistory(ctx.messages)).messages, this.host.letters().writing() ? null : chatCache);
+    const boot = await this.host.cache().boot();
+    const stickers = this.host.stickers().promptList();
+    // Only our own tools: Think's workspace file tools would cost tokens every turn and do nothing here.
+    const own = Object.keys(this.host.getTools());
+    return {
+      ...(await this.host.models().offlineBoxModel(onCall)),
+      ...buildContext({
+        stableInstructions: [ctx.system, stickers, boot && `[长期记忆开机包]\n${boot}`],
+        messages,
+        cache: this.host.letters().writing() ? { letter: this.host.cache().letterCache() } : { chat: chatCache }
+      }),
+      activeTools: Object.keys(ctx.tools).filter((name) => own.includes(name)),
+      ...(voiceDesign ? { maxSteps: 1 } : {}),
+      // Words after tools that only repeat the reply, or say there is nothing to say, never go out (after-tools.ts).
+      experimental_transform: quietAfterTools()
+    };
+  }
+
+  /**
+   * One message to the chat she last wrote from (Telegram or WeCom), outside any turn. False when she has not
+   * written from either yet, or that door is no longer set up.
+   */
+  async toHer(text: string): Promise<boolean> {
+    const thread = await this.host.herThread();
+    const channel = thread && (chatIdOf(thread) ? "telegram" : userOf(thread) ? "wecom" : null);
+    if (!thread || !channel) return false;
+    if (channel === "telegram" ? !this.host.cfg().TG_BOT_TOKEN?.trim() : !canSend(wecomConfig(this.host.cfg()))) return false;
+    try {
+      await this.host.deliverNotice({ markdown: text }, { channel, thread });
+      return true;
+    } catch (error) {
+      console.error(`${channel === "telegram" ? "tg" : "wecom"}: notice failed`, { error: String(error) });
+      return false;
+    }
+  }
+
+  /** With VOICE_REPLY=always, a check-in goes out as a voice message too. False when it was not sent as one. */
+  private async checkinAsVoice(reply: string, messageId: string): Promise<boolean> {
+    if (replyOf(this.host.cfg()) !== "always" || !speaker(this.host.cfg())) return false;
+    const thread = await this.host.herThread();
+    if (!thread) return false;
+    const sent = await this.host.voice().speakTo(thread, reply);
+    if ("error" in sent) return false;
+    if (sent.key) this.host.media().saySpoken(messageId, sent.key);
+    if (needsText(reply)) for (const bubble of splitIntoBubbles(unmarked(reply, dialectOf(this.host.cfg())))) await this.toHer(bubble);
+    return true;
+  }
+
+  async postProactiveReply(reply: string, messageId: string): Promise<void> {
+    let delivered = await this.checkinAsVoice(reply, messageId);
+    if (!delivered) for (const bubble of splitIntoBubbles(reply)) delivered = (await this.toHer(bubble)) || delivered;
+    this.host.waitUntil(this.host.pushOut(reply, delivered ? "delivered" : "proactive"));
+  }
+
+  async onChatResponse(result: ChatResponseResult): Promise<void> {
+    const webHistory = this.host.webHistory();
+    webHistory.clearDraft(result.requestId);
+    const searches = (result.requestId && this.#searches.get(result.requestId)) || [];
+    const web = result.requestId ? webHistory.webTurn(result.requestId) : undefined;
+    const speech = web?.speech;
+    if (speech) {
+      if (result.status === "completed") {
+        this.host.voice().setFinishingVoice(result.message.id, speech);
+      } else speech.cancel();
+    }
+    let finishingVoice = false;
+    try {
+      const door = result.requestId ? this.#turnThread.get(result.requestId) : undefined;
+      if (result.requestId) {
+        webHistory.clearWebTurn(result.requestId);
+        this.#searches.delete(result.requestId);
+        this.#theirTurns.delete(result.requestId);
+        this.#readOutside.delete(result.requestId);
+        this.clearTurn(result.requestId);
+        this.#turnThread.delete(result.requestId);
+        this.host.tasks().clearTurn(result.requestId);
+        this.host.models().clearTurn(result.requestId);
+        this.host.proactiveCall().clearTurn(result.requestId);
+      }
+      const before = userMessageBefore(this.host.messages(), result.message.id);
+      const letters = this.host.letters();
+      const letter = letters.letterJob();
+      if (letter && before?.id === letter.promptId) {
+        await letters.finishLetter(letter, result.status);
+        return;
+      }
+      if (await this.host.webChat().finishTurn(result)) {
+        if (result.requestId) this.host.stickers().discardRequest(result.requestId);
+        this.host.voice().clearTurnVoice();
+        this.host.voice().dropWebVoice(result.message.id);
+        this.host.webChanged();
+        return;
+      }
+      // Files make_file made go with this reply even when it did not finish: a file made stays made.
+      if (result.requestId) this.host.madeFiles().withReply(result.requestId, result.message.id);
+      const asked = before?.text ?? "";
+      // Every message of hers starts with its time stamp, so a note prefix can only come from the system.
+      const fromThem = Boolean(asked) && !isNote(asked) && !before?.id.startsWith(VOICE_DESIGN_PREFIX);
+      // A completed alarm turn (even SKIP) starts a new quiet activity cycle, without becoming her message.
+      // Check-ins, heartbeats and failed alarms leave the current cycle's deadline and count alone.
+      const activity = fromThem || (result.status === "completed" && asked.startsWith(ALARM_PREFIX));
+      if (activity) {
+        await this.host.storage.put("wrote_since_letter", true);
+        await this.host.letters().stopHeartbeats();
+      }
+      await this.host.letters().planIdleLetter(activity);
+      if (result.status !== "completed") {
+        if (result.requestId) this.host.stickers().discardRequest(result.requestId);
+        return;
+      }
+      await this.host.mediaLifecycle().swapPictures(result.message);
+      await this.host.mediaLifecycle().noteOpenedPictures(result.message);
+      // A sticker it sent with a mark is not part of what it said (sticker-marks.ts).
+      const marked = stickerMarks(textOf(result.message).trim());
+      const reply = marked.text;
+      const placedCall = isCheckin(asked) ? placedProactiveCall(result.message.parts) : null;
+      if (placedCall) await this.host.proactiveCall().commit(`c_${result.message.id}`, placedCall);
+      // When it last said something, for the dot on its avatar in the sidebar (/web/residents).
+      if (!placedCall && reply && reply !== SKIP) await this.host.storage.put("said_at", Date.now());
+      const trigger = this.host.activeTurn()?.trigger;
+      // A check-in, heartbeat, alarm or task result has no messenger turn to reply into: post it ourselves. Told by
+      // its note too, because a response hook replayed after a restart has no trigger.
+      const proactive =
+        isCheckin(asked) || taskOfNote(asked) !== null || ((trigger === "scheduled" || trigger === "submission") && isNote(asked));
+      if (!placedCall && proactive && reply && reply !== SKIP) await this.postProactiveReply(reply, result.message.id);
+      // A voice message send_voice sent in this turn shows on the web page with this reply.
+      const voiced = this.host.voice().consumeTurnVoice();
+      if (voiced) this.host.media().saySpoken(result.message.id, voiced);
+      // A reply to Telegram or WeCom said as a voice message is made after this: it finds its reply here (voiceReply).
+      if (door) this.host.voice().rememberMessengerReply(door, result.message.id);
+      // A reply on the web page: said in the voice too when it should be, and pushed when the page has been left.
+      // Not one in a group: it is posted there, where she is.
+      if (web && !proactive && !GROUP_HEAD.test(asked.replace(STAMP_PREFIX, "")) && reply && reply !== SKIP) {
+        if (!voiced && speech) {
+          this.host.waitUntil(this.host.voice().finishWebVoice(result.message.id, reply, speech));
+          finishingVoice = true;
+        }
+        if (this.host.proactiveCall().isWebAway()) this.host.waitUntil(this.host.pushOut(reply, "reply"));
+      }
+      if (result.requestId) {
+        await this.host.stickers().finishProactive(
+          result.requestId, !placedCall && proactive ? marked.stickers : [], !placedCall && reply !== SKIP
+        );
+      }
+      // Her turns are recorded by Aelios as they pass through it. A check-in answers no message of hers, so Aelios
+      // leaves it out (via-aelios.ts): it is recorded here, as something said to her.
+      const memory = (this.host.aeliosConfig ?? aeliosConfig)(this.host.cfg());
+      if (!placedCall && proactive && memory && reply && reply !== SKIP) {
+        this.host.waitUntil((this.host.ingest ?? ingest)(memory, [{ role: "assistant", content: reply }], "aelios-resident:checkin"));
+      }
+      if (fromThem && !proactive && searches.length) this.host.mediaLifecycle().learn(asked, searches, reply);
+    } finally {
+      if (!finishingVoice && speech && this.host.voice().isFinishingVoice(result.message.id, speech)) {
+        this.host.voice().dropWebVoice(result.message.id);
+      }
+    }
+  }
+}

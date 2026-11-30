@@ -22,17 +22,18 @@ export function loadAppScripts(context, { extra = [] } = {}) {
 
 /** Exercise the production markup mount for tests that inspect the complete page. */
 export function loadPageHtml() {
-  const placeholder = /<template id="view-settings"><\/template><script src="(\/views\/[^"\s]+)"><\/script>/;
-  const view = index.match(placeholder);
-  if (!view) throw new Error('The settings mount is missing');
-  let fragment;
-  const marker = { replaceWith(markup) { fragment = markup; } };
-  vm.runInNewContext(sourceOf(view[1]), {
-    document: {
-      currentScript: { previousElementSibling: marker },
-      createRange: () => ({ selectNode() {}, createContextualFragment: (markup) => markup }),
-    },
-  }, { filename: view[1] });
-  if (typeof fragment !== 'string') throw new Error('The settings mount did not render');
-  return index.replace(view[0], () => fragment.trim());
+  const placeholder = /<template id="view-[^"]+"><\/template><script src="(\/views\/[^"\s]+)"><\/script>/g;
+  if (![...index.matchAll(placeholder)].length) throw new Error('The page has no view mounts');
+  return index.replace(placeholder, (_, path) => {
+    let fragment;
+    const marker = { replaceWith(markup) { fragment = markup; } };
+    vm.runInNewContext(sourceOf(path), {
+      document: {
+        currentScript: { previousElementSibling: marker },
+        createRange: () => ({ selectNode() {}, createContextualFragment: (markup) => markup }),
+      },
+    }, { filename: path });
+    if (typeof fragment !== 'string') throw new Error(`The view ${path} did not render`);
+    return fragment.trim();
+  });
 }
