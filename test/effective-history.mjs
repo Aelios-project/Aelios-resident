@@ -2,7 +2,7 @@
 // Node 22+: node test/effective-history.mjs
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
-import { mkdtempSync, rmSync, readFileSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -10,34 +10,15 @@ import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { Sessions } from "agents/sessions";
 
-const compiled = await build({
-  entryPoints: [fileURLToPath(new URL("../src/effective-history.ts", import.meta.url))],
-  bundle: true, platform: "node", format: "esm", write: false, logLevel: "error",
-});
-const { installEffectiveHistory, EffectiveHistoryError } = await import(
-  `data:text/javascript;base64,${Buffer.from(compiled.outputFiles[0].contents).toString("base64")}`
-);
-// Execute the actual installation hook too: a correct planner not installed before Think's reads is insufficient.
-const residentSource = readFileSync(new URL("../src/resident.ts", import.meta.url), "utf8");
-const glue = ["historyControl", "configureSession"].map(name => {
-  const method = residentSource.match(new RegExp(`^  (?:private |override )*(?:async )?${name}\\([^\\n]*[\\s\\S]*?^  \\}`, "m"));
-  assert.ok(method, `actual Resident ${name} installation must exist`);
-  return method[0].replace("override ", "");
-}).join("\n");
-const glued = await build({ stdin: {
-  contents: `import { installEffectiveHistory } from './src/effective-history.ts';
-    import { historyPathComplete } from './src/history-path.ts';
-    import { LettersService } from './src/resident/letters-service.ts';
-    export class ResidentHistoryHarness {
-      effectiveHistories = new WeakMap();
-      letters = new LettersService({});
-      lettersService() { return this.letters; }
-      constructor(public session, public sql, public hydrationByteBudget) {}
-      ${glue}
-    }`,
+const compiled = await build({ stdin: {
+  contents: `export { installEffectiveHistory, EffectiveHistoryError } from './src/effective-history.ts';
+    export { CacheWindowService } from './src/resident/cache-window-service.ts';
+    export { LettersService } from './src/resident/letters-service.ts';`,
   resolveDir: fileURLToPath(new URL("../", import.meta.url)), loader: "ts"
 }, bundle: true, platform: "node", format: "esm", write: false, logLevel: "error" });
-const { ResidentHistoryHarness } = await import(`data:text/javascript;base64,${Buffer.from(glued.outputFiles[0].text).toString("base64")}`);
+const { installEffectiveHistory, EffectiveHistoryError, CacheWindowService, LettersService } = await import(
+  `data:text/javascript;base64,${Buffer.from(compiled.outputFiles[0].contents).toString("base64")}`
+);
 const byteLength = (value) => Buffer.byteLength(JSON.stringify(value), "utf8");
 const ids = (messages) => messages.map((message) => message.id);
 const msg = (id, text = `text:${id}`) => ({ id, role: "user", parts: [{ type: "text", text }] });
@@ -187,7 +168,10 @@ test(">32 MiB raw single media leaf is covered by a small letter and NEVER hydra
   // onCompactionError is the thin Think-session extension over the real Sessions handle.
   s.onCompactionError = () => s;
   const sql = (strings, ...values) => f.db.prepare(strings.join("?")).all(...values);
-  const resident = new ResidentHistoryHarness(s, sql, B);
+  const letters = new LettersService({});
+  const resident = new CacheWindowService({
+    sql, session: () => s, hydrationByteBudget: () => B, configureLetters: (session) => letters.configureSession(session)
+  });
   resident.configureSession(s);
   resident.configureSession(s); // repeated configuration must reuse the same instance adapter
   const c = resident.historyControl(s);

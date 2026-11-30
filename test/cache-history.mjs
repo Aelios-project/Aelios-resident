@@ -38,11 +38,6 @@ function sdkConstant(name) {
   assert.ok(match, `cannot extract actual Think constant ${name}`);
   return match[0];
 }
-function residentMethod(name) {
-  const match = residentSource.match(new RegExp(`^  (?:private |override )*(?:async )?${name}\\([^\\n]*[\\s\\S]*?^  \\}`, "m"));
-  assert.ok(match, `cannot extract actual Resident method ${name}`);
-  return match[0];
-}
 function residentField(name) {
   const match = residentSource.match(new RegExp(`^  override ${name} = [^;]+;`, "m"));
   assert.ok(match, `cannot extract actual Resident field ${name}`);
@@ -51,60 +46,70 @@ function residentField(name) {
 
 const { historyCutoff, historyAnchor, historyForWindow, ResidentWindowHarness, truncationKeepRecent, SDK_STEP, LETTER_PREFIX } = await compile(`
   import { historyCutoff, historyAnchor, historyForWindow } from "./src/cache-history.ts";
-  import { opensWindow, cacheTtlMs } from "./src/cache-window.ts";
-  import { buildContext } from "./src/request-context.ts";
-  import { LETTER_PREFIX, isCheckin } from "./src/prompts.ts";
-  import { withoutOpenedPictures } from "./src/picture-summary.ts";
-  import { taskOfNote } from "./src/cloud-tasks.ts";
-  import { usageLabel } from "./src/usage.ts";
-  import { STAMP_PREFIX, textOf } from "./src/resident/web-history-service.ts";
-  import { userMessageBefore } from "./src/resident/media-lifecycle-service.ts";
+  import { LETTER_PREFIX } from "./src/prompts.ts";
   import { LettersService } from "./src/resident/letters-service.ts";
-  import { quietAfterTools } from "./src/after-tools.ts";
+  import { CacheWindowService } from "./src/resident/cache-window-service.ts";
+  import { TurnLifecycleService } from "./src/resident/turn-lifecycle-service.ts";
   export { historyCutoff, historyAnchor, historyForWindow, LETTER_PREFIX };
-  ${residentSource.match(/^function promptCache\([^\n]*[\s\S]*?^\}/m)[0]}
   ${sdkConstant("MODEL_RECENT_WINDOW")}
   ${sdkConstant("MODEL_TRUNCATION_STEP")}
   ${sdkFunction("truncationStepSize")}
   export ${sdkFunction("truncationKeepRecent")}
   export const SDK_STEP = MODEL_TRUNCATION_STEP;
   export class ResidentWindowHarness {
-    #turnThread = new Map();
-    #theirTurns = new Set();
-    #readOutside = new Set();
-    ctx = { storage: { put: async () => {} } };
     messages = []; // Think's live UI messages: no web/group metadata in these turns
-    // The sticker list and a disconnected box are boundaries here, not what this file tests.
-    stickerList() { return ""; }
-    stickerService() { return { startTurn() {} }; }
-    tasksService() { return { startTurn() {}, clearTurn() {} }; }
-    proactiveCallService() { return { startTurn() {} }; }
-    voiceDesignService() { return { markDesignTurn() {}, async isRecoveredDesignTurn() { return false; } }; }
-    voiceService() { return { startTurn() {} }; }
-    webHistoryService() { return { resetTurn() {}, startDraft() {} }; }
-    webChatService() { return { startTurn() {} }; }
-    // Pictures swapped for their summaries are tested in pic-summaries.mjs; none are swapped in these turns.
-    // The shared effective planner is tested with real Sessions in effective-history.mjs.
-    // Here isolate the actual Resident admission boundaries, not a copy of that planner.
-    historyControl() { return { admission: async (reserve) => this.admit ? this.admit(reserve) : "fits" }; }
-    constructor(public sql: any, public cfg: { CACHE_TTL?: string } = {}) {
+    storage = { put: async () => {} };
+
+    constructor(public sql, public cfg = {}) {
       this.letters = new LettersService({
         sql,
         cfg: () => this.cfg,
-        storage: this.ctx.storage,
+        storage: this.storage,
         session: () => this.session,
         historyControl: () => this.historyControl(),
       });
+      this.cache = new CacheWindowService({
+        sql,
+        cfg: () => this.cfg,
+        storage: this.storage,
+        writingLetter: () => this.letters.writing(),
+        hasLetterJob: () => Boolean(this.letters.letterJob()),
+      });
+      this.turn = new TurnLifecycleService({
+        sql,
+        cfg: () => this.cfg,
+        storage: this.storage,
+        messages: () => this.messages,
+        letters: () => this.letters,
+        cache: () => ({
+          historyControl: () => this.historyControl(),
+          windowHistory: (messages) => this.cache.windowHistory(messages),
+          letterCache: () => this.cache.letterCache(),
+          boot: () => this.boot(),
+        }),
+        getTools: () => this.getTools(),
+        models: () => ({ labelTurn() {}, offlineBoxModel: async () => ({}) }),
+        mediaLifecycle: () => ({ markBeforeSwapped: async (messages) => messages }),
+        stickers: () => ({ startTurn() {}, promptList: () => this.stickerList() }),
+        voiceDesign: () => ({ markDesignTurn() {}, async isRecoveredDesignTurn() { return false; } }),
+        voice: () => ({ startTurn() {} }),
+        webHistory: () => ({ resetTurn() {}, startDraft() {} }),
+        webChat: () => ({ startTurn() {} }),
+        tasks: () => ({ startTurn() {} }),
+        proactiveCall: () => ({ startTurn() {} }),
+      });
     }
+    // Admission is a boundary here; effective-history.mjs uses real Sessions.
+    historyControl() { return { admission: async (reserve) => this.admit ? this.admit(reserve) : "fits" }; }
     lettersService() { return this.letters; }
     setLetter(active: boolean) {
       this.letters.beginTurn(active ? { promptId: "synthetic-letter-prompt", reason: "handoff" } : null, LETTER_PREFIX);
     }
-    modelService() { return { labelTurn() {}, offlineBoxModel: async () => ({}) }; }
-    mediaLifecycle() { return { markBeforeSwapped: async (messages) => messages }; }
+    boot() { return this.cache.boot(); }
+    stickerList() { return ""; }
+    beforeTurn(ctx) { return this.turn.beforeTurn(ctx); }
     ${residentField("truncationStep")}
     ${residentField("mediaEviction")}
-    ${["windowHistory", "ensureWindowTable", "windowState", "setWindow", "cacheWindow", "letterCache", "beforeTurn"].map(residentMethod).join("\n")}
   }
 `, "cache-history-harness.ts");
 
@@ -466,15 +471,15 @@ function sqliteFixture(t, ttl = "1h") {
 test("actual Resident windowHistory persists only its boundary and retains it after database close/reopen", (t) => {
   const f = sqliteFixture(t);
   const original = freeze(historyFixture());
-  const first = f.resident.windowHistory(original);
+  const first = f.resident.cache.windowHistory(original);
   const row = f.row();
   assert.deepEqual(f.columns(), ["id", "opened_at", "cutoff", "anchor"], "boundary plus digest, no second copy of transcript/media");
   assert.deepEqual(row, { id: 1, opened_at: f.now, cutoff: historyCutoff(original), anchor: historyAnchor(original, historyCutoff(original)) });
   assert.match(row.anchor, /^[a-f0-9]{64}$/);
   const growing = freeze([...original, ...turn(8), ...turn(9), ...turn(10)]);
-  assert.deepEqual(bytes(f.resident.windowHistory(growing).slice(0, original.length)), bytes(first));
+  assert.deepEqual(bytes(f.resident.cache.windowHistory(growing).slice(0, original.length)), bytes(first));
   const reopened = f.reopen();
-  const view = reopened.windowHistory(growing);
+  const view = reopened.cache.windowHistory(growing);
   assert.deepEqual(f.row(), row);
   assert.deepEqual(view, historyForWindow(growing, row.cutoff));
   assert.deepEqual(bytes(view.slice(0, original.length)), bytes(first));
@@ -484,13 +489,13 @@ test("actual Resident windowHistory persists only its boundary and retains it af
 test("warm ongoing use can span hours without reselecting the persisted boundary", (t) => {
   const f = sqliteFixture(t);
   const original = freeze(historyFixture());
-  const prefix = bytes(f.resident.windowHistory(original));
+  const prefix = bytes(f.resident.cache.windowHistory(original));
   const row = f.row();
   for (let i = 0; i < 12; i++) {
     f.advance(30 * 60_000);
-    f.resident.setWindow("used_at", f.now); // onStepFinish's storage boundary
+    f.resident.cache.setWindow("used_at", f.now); // onStepFinish's storage boundary
     const growing = freeze([...original, ...turn(8 + i)]);
-    assert.deepEqual(bytes(f.resident.windowHistory(growing).slice(0, original.length)), prefix);
+    assert.deepEqual(bytes(f.resident.cache.windowHistory(growing).slice(0, original.length)), prefix);
     assert.deepEqual(f.row(), row);
   }
   assert.ok(f.now - row.opened_at > 60 * 60_000);
@@ -500,14 +505,14 @@ for (const [ttl, ttlMs] of [["1h", 60 * 60_000], ["5m", 5 * 60_000]]) {
   test(`actual Resident reselects cutoff after ${ttl} expiry, not while the old window is valid`, (t) => {
     const f = sqliteFixture(t, ttl);
     const original = freeze(historyFixture());
-    f.resident.windowHistory(original);
+    f.resident.cache.windowHistory(original);
     const row = f.row();
     const growing = freeze([...original, ...turn(8), ...turn(9), ...turn(10)]);
     f.advance(ttlMs);
-    assert.equal(outputOf(f.resident.windowHistory(growing), "call-6").value.length, 3261);
+    assert.equal(outputOf(f.resident.cache.windowHistory(growing), "call-6").value.length, 3261);
     assert.deepEqual(f.row(), row);
     f.advance(1);
-    const view = f.resident.windowHistory(growing);
+    const view = f.resident.cache.windowHistory(growing);
     assert.deepEqual(f.row(), { id: 1, opened_at: f.now, cutoff: historyCutoff(growing), anchor: historyAnchor(growing, historyCutoff(growing)) });
     assert.deepEqual(view, historyForWindow(growing, historyCutoff(growing)));
     assert.equal(outputOf(view, "call-6").value.length, 500);
@@ -518,14 +523,14 @@ for (const [ttl, ttlMs] of [["1h", 60 * 60_000], ["5m", 5 * 60_000]]) {
 test("letter retains the previous view even after expiry and reopening; fold opens a new window on shortened history", (t) => {
   const f = sqliteFixture(t);
   const original = freeze(historyFixture());
-  const first = f.resident.windowHistory(original);
+  const first = f.resident.cache.windowHistory(original);
   const row = f.row();
   const growing = freeze([...original, ...turn(8), ...turn(9), ...turn(10)]);
   f.advance(61 * 60_000);
   const resident = f.reopen();
   resident.setLetter(true);
   const letterHistory = freeze([...growing, { role: "user", content: "Synthetic instruction to write a handoff letter." }]);
-  const letterView = resident.windowHistory(letterHistory);
+  const letterView = resident.cache.windowHistory(letterHistory);
   assert.deepEqual(f.row(), row, "expired letter must not open/reselect a window");
   assert.deepEqual(bytes(letterView.slice(0, original.length)), bytes(first));
   assert.deepEqual(letterView, historyForWindow(letterHistory, row.cutoff));
@@ -535,35 +540,35 @@ test("letter retains the previous view even after expiry and reopening; fold ope
   // Model actual post-compaction inputs/flag, not the Sessions compaction engine.
   // performWriteLetter/performResumeLetter set this same persisted folded flag.
   resident.setLetter(false);
-  resident.setWindow("used_at", f.now); // keep it warm, so fold (not expiry) causes the new window
-  resident.setWindow("folded", 1);
+  resident.cache.setWindow("used_at", f.now); // keep it warm, so fold (not expiry) causes the new window
+  resident.cache.setWindow("folded", 1);
   f.advance(1);
   const folded = freeze([{ role: "user", content: "Synthetic handoff summary." }, ...growing.slice(-16)]);
-  const view = resident.windowHistory(folded);
+  const view = resident.cache.windowHistory(folded);
   assert.notEqual(historyCutoff(folded), row.cutoff, "shortened input needs a fresh model-message index");
   assert.deepEqual(f.row(), { id: 1, opened_at: f.now, cutoff: historyCutoff(folded), anchor: historyAnchor(folded, historyCutoff(folded)) });
-  assert.equal(resident.windowState().get("folded"), 0);
+  assert.equal(resident.cache.windowState().get("folded"), 0);
   assert.deepEqual(view, historyForWindow(folded, historyCutoff(folded)));
   unchangedTail(view, folded, historyCutoff(folded));
   assert.equal(outputOf(view, "call-8").value.length, 500);
   assert.equal(outputOf(view, "call-10").value.length, 3261);
   const reopened = f.reopen();
-  assert.deepEqual(reopened.windowHistory(folded), view);
+  assert.deepEqual(reopened.cache.windowHistory(folded), view);
 });
 
 test("a persisted zero cutoff stays zero as an initially empty window grows beyond eight messages", (t) => {
   const f = sqliteFixture(t);
-  assert.deepEqual(f.resident.windowHistory([]), []);
+  assert.deepEqual(f.resident.cache.windowHistory([]), []);
   const row = f.row();
   assert.equal(row.cutoff, 0);
   const growing = freeze(historyFixture());
   const resident = f.reopen();
-  const view = resident.windowHistory(growing);
+  const view = resident.cache.windowHistory(growing);
   assert.deepEqual(f.row(), row);
   unchangedTail(view, growing, 0);
   assert.deepEqual(view, growing);
   f.advance(60 * 60_000 + 1);
-  assert.equal(outputOf(resident.windowHistory(growing), "call-0").value.length, 500);
+  assert.equal(outputOf(resident.cache.windowHistory(growing), "call-0").value.length, 500);
 });
 
 test("anchor hashes only the retained prefix, detects byte/text changes, and does not store payloads", () => {
@@ -588,12 +593,12 @@ test("anchor hashes only the retained prefix, detects byte/text changes, and doe
 test("non-append history changes invalidate saved coordinates without pretending the old prefix is reusable", (t) => {
   const f = sqliteFixture(t);
   const original = freeze(historyFixture());
-  f.resident.windowHistory(original);
+  f.resident.cache.windowHistory(original);
   const row = f.row();
   const branch = structuredClone([...original, ...turn(8), ...turn(9), ...turn(10)]);
   branch[0].content = "Synthetic different branch head.";
   freeze(branch);
-  const branchView = f.resident.windowHistory(branch);
+  const branchView = f.resident.cache.windowHistory(branch);
   assert.equal(f.row().opened_at, row.opened_at, "underlying cache window is still warm");
   assert.notEqual(f.row().anchor, row.anchor);
   assert.equal(f.row().cutoff, historyCutoff(branch));
@@ -601,7 +606,7 @@ test("non-append history changes invalidate saved coordinates without pretending
 
   const sliding = freeze(branch.slice(-12));
   assert.ok(sliding.length < f.row().cutoff, "old model-message coordinate is out of range");
-  const view = f.resident.windowHistory(sliding);
+  const view = f.resident.cache.windowHistory(sliding);
   assert.equal(f.row().cutoff, historyCutoff(sliding));
   assert.equal(f.row().anchor, historyAnchor(sliding, historyCutoff(sliding)));
   assert.deepEqual(view, historyForWindow(sliding, historyCutoff(sliding)));
@@ -611,7 +616,7 @@ test("non-append history changes invalidate saved coordinates without pretending
 test("a persisted in-flight letter keeps cacheWindow old even before beforeTurn restores the letter flag", (t) => {
   const f = sqliteFixture(t);
   const history = freeze(historyFixture());
-  const first = f.resident.windowHistory(history);
+  const first = f.resident.cache.windowHistory(history);
   const row = f.row();
   f.resident.lettersService().saveLetterJob({
     promptId: "synthetic-recovery-prompt", reason: "handoff", fromMessageId: "synthetic-start",
@@ -619,11 +624,11 @@ test("a persisted in-flight letter keeps cacheWindow old even before beforeTurn 
   });
   f.advance(61 * 60_000);
   const recovered = f.reopen(); // #letterPromptId is null, but the job is durable
-  assert.equal(recovered.cacheWindow(), row.opened_at, "getTools/boot must not preemptively open a new window");
-  assert.deepEqual(recovered.windowHistory(history), first);
+  assert.equal(recovered.cache.cacheWindow(), row.opened_at, "getTools/boot must not preemptively open a new window");
+  assert.deepEqual(recovered.cache.windowHistory(history), first);
   assert.deepEqual(f.row(), row);
   recovered.lettersService().deleteLetterJob("synthetic-recovery-prompt");
-  assert.equal(recovered.cacheWindow(), f.now, "ordinary turn can open a window once no letter remains");
+  assert.equal(recovered.cache.cacheWindow(), f.now, "ordinary turn can open a window once no letter remains");
 });
 
 test("provider-executed tool results retain their native output schema", () => {
@@ -701,6 +706,6 @@ test("a letter without any preceding saved view can initialize a window", (t) =>
   const f = sqliteFixture(t);
   f.resident.setLetter(true);
   const history = freeze(historyFixture());
-  assert.deepEqual(f.resident.windowHistory(history), historyForWindow(history, historyCutoff(history)));
+  assert.deepEqual(f.resident.cache.windowHistory(history), historyForWindow(history, historyCutoff(history)));
   assert.deepEqual(f.row(), { id: 1, opened_at: f.now, cutoff: historyCutoff(history), anchor: historyAnchor(history, historyCutoff(history)) });
 });
