@@ -112,7 +112,7 @@ export async function wecom() {
   });
 
   await step("filled in, the relay is asked what it can do and she is let in (her UserID in any case)", async () => {
-    await set({ WECOM_AGENT_ID: AGENT, WECOM_SECRET: "wecom-secret", WECOM_RELAY_URL: "http://127.0.0.1:9999/wecom-relay", WECOM_RELAY_KEY: RELAY_KEY, WECOM_ALLOWED: "heruser" });
+    await set({ WECOM_AGENT_ID: AGENT, WECOM_SECRET: "wecom-secret", WECOM_RELAY_URL: `${MOCK}/wecom-relay`, WECOM_RELAY_KEY: RELAY_KEY, WECOM_ALLOWED: "heruser" });
     const now = await state();
     assert.equal(now.gap, null);
     assert.deepEqual(now.relay, { amr: true, mp3: true, gif: true, png: true });
@@ -221,7 +221,7 @@ export async function wecom() {
   });
 
   await step("with a voice set up, her voice message (AMR) is made MP3 by the relay, heard, and answered with a WeCom voice message (AMR)", async () => {
-    await set({ VOICE_BASE_URL: "http://127.0.0.1:9999/voice", VOICE_API_KEY: "test-voice-key", VOICE_PROVIDER: "elevenlabs", VOICE_ID: "voice-123" });
+    await set({ VOICE_BASE_URL: `${MOCK}/voice`, VOICE_API_KEY: "test-voice-key", VOICE_PROVIDER: "elevenlabs", VOICE_ID: "voice-123" });
     const before = (await wecomSent()).length;
     await push({ MsgType: "voice", MediaId: "voice-1", Format: "amr" });
     const out = await waitFor(wecomSent, before, 1);
@@ -249,7 +249,7 @@ export async function wecom() {
   await step("a relay installed without --media: voice replies go out as text, the settings page says why, a GIF sticker still goes", async () => {
     await fetch(`${MOCK}/__faults`, { method: "POST", body: JSON.stringify({ wecomMedia: false }) });
     // Saving a WeCom setting asks the relay again.
-    await set({ WECOM_RELAY_URL: "http://127.0.0.1:9999/wecom-relay/" });
+    await set({ WECOM_RELAY_URL: `${MOCK}/wecom-relay/` });
     assert.equal((await state()).relay.amr, false);
     const before = (await wecomSent()).length;
     await push({ MsgType: "voice", MediaId: "voice-2", Format: "amr" });

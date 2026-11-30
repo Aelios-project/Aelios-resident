@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { runLink } from "../acp-box/link.mjs";
 
-const WORKER = "http://127.0.0.1:8787";
+const WORKER = process.env.WORKER_URL || "http://127.0.0.1:8787";
 const KEY = "test-web-key";
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const web = (path, body) =>

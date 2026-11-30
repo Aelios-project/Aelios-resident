@@ -69,7 +69,9 @@ export class ModelService {
    * `thinking: false` for work outside the conversation, which keeps the model's own way of thinking.
    */
   chatModel(id: string, { auxiliary = false, thinking: asked = true, call = false } = {}): ThinkModel {
-    if (id === "fake" && this.host.env.FAKE_MODEL === "true") return fakeModel();
+    if (id === "fake" && this.host.env.FAKE_MODEL === "true") {
+      return fakeModel(this.host.env.TG_API_BASE?.trim() || this.host.env.AELIOS_URL?.trim() || undefined);
+    }
     const thinking: Thinking | undefined = asked ? { effort: () => this.thinkingEffort(call) } : undefined;
     // Claude on her own subscription goes to the Claude box, with or without Aelios (claude-code.ts).
     if (isClaudeCode(id)) return this.claudeCode(id, { auxiliary, thinking });

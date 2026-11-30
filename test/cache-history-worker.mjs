@@ -3,8 +3,8 @@
 // node test/cache-history-worker.mjs first|restart
 import assert from "node:assert/strict";
 
-const WORKER = "http://127.0.0.1:8787";
-const MOCK = "http://127.0.0.1:9999";
+const WORKER = process.env.WORKER_URL || "http://127.0.0.1:8787";
+const MOCK = process.env.MOCK_URL || "http://127.0.0.1:9999";
 const phase = process.argv[2] ?? "first";
 const headers = { "x-web-key": "test-web-key", "content-type": "application/json" };
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));

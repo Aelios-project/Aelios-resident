@@ -28,7 +28,7 @@ export async function voice() {
       await sleep(200);
     }
   };
-  await set({ VOICE_BASE_URL: "http://127.0.0.1:9999/voice", VOICE_API_KEY: "test-voice-key" });
+  await set({ VOICE_BASE_URL: `${MOCK}/voice`, VOICE_API_KEY: "test-voice-key" });
   // Every voice message it sends shows on the web page too, with the reply it says, playable from /web/media.
   const webVoiceOfLastReply = async () => {
     for (let i = 0; i < 40; i += 1) {

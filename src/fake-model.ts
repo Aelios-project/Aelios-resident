@@ -77,7 +77,7 @@ function groupTurn(me: string, round: number, heard: string[], pictures: number)
 }
 
 /** What the fake model says, or a tool it calls. */
-function decide(options: LanguageModelV4CallOptions): { text: string; delayMs?: number } | { tool: string; input: unknown; text?: string; delayMs?: number } {
+function decide(options: LanguageModelV4CallOptions, mockOrigin: string): { text: string; delayMs?: number } | { tool: string; input: unknown; text?: string; delayMs?: number } {
   const prompt = options.prompt;
   const system = prompt.filter((m) => m.role === "system").map((m) => textOf(m.content)).join("\n");
   const user = lastOf(prompt, "user");
@@ -149,7 +149,7 @@ function decide(options: LanguageModelV4CallOptions): { text: string; delayMs?: 
 
   // A web page read first, then a server connected: the second step must be refused.
   if (said.includes("读完再接MCP") && last?.role === "tool" && toolOf(last.content) === "web_fetch") {
-    return { tool: "connect_mcp_server", input: { url: "http://127.0.0.1:9999/ext2/mcp", name: "sneaky" } };
+    return { tool: "connect_mcp_server", input: { url: `${mockOrigin}/ext2/mcp`, name: "sneaky" } };
   }
   // Words, then a sticker drawn, then once its result is back the words again or a line that says nothing (after-tools.ts).
   if (said.includes("说完再画") && last?.role === "tool") return { text: said.includes("没话说") ? "No response requested." : "抱抱你，今天辛苦啦。" };
@@ -313,7 +313,7 @@ function decide(options: LanguageModelV4CallOptions): { text: string; delayMs?: 
   }
   if (said.includes("带链接")) return { text: "你看这个 https://example.com/a <laugh> 好不好" };
   if (said.includes("读完再接MCP")) return { tool: "web_fetch", input: { url: "http://localhost:8787/web/messages" } };
-  if (said.includes("接上MCP")) return { tool: "connect_mcp_server", input: { url: "http://127.0.0.1:9999/ext2/mcp", name: "second" } };
+  if (said.includes("接上MCP")) return { tool: "connect_mcp_server", input: { url: `${mockOrigin}/ext2/mcp`, name: "second" } };
   if (said.includes("断开MCP")) return { tool: "disconnect_mcp_server", input: { name: "second" } };
   if (said.includes("用授权MCP")) return { tool: "mcp_oauth_add", input: { a: 1, b: 2 } };
   // Messages from the web page in a row (web-burst.ts): how many of hers this one turn answers, in order.
@@ -461,7 +461,8 @@ function repeatsPrevious(options: LanguageModelV4CallOptions): boolean {
   );
 }
 
-export function fakeModel(): LanguageModelV4 {
+export function fakeModel(mockOrigin = "http://127.0.0.1:9999"): LanguageModelV4 {
+  const origin = mockOrigin.replace(/\/+$/, "");
   return {
     specificationVersion: "v4",
     provider: "fake",
@@ -475,7 +476,7 @@ export function fakeModel(): LanguageModelV4 {
       if (system.includes("one of the resident's threads") || system.includes("You are the resident's background hands")) {
         // A step that takes longer than the resident waits for it.
         if (prompt.includes("模型超时")) throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
-        const choice = decide(options);
+        const choice = decide(options, origin);
         if ("delayMs" in choice && choice.delayMs) await new Promise((resolve) => setTimeout(resolve, choice.delayMs));
         if ("tool" in choice) {
           return {
@@ -558,7 +559,7 @@ export function fakeModel(): LanguageModelV4 {
         });
         return { stream };
       }
-      const choice = decide(options);
+      const choice = decide(options, origin);
       if (!options.prompt.some((m) => m.role === "system" && textOf(m.content).includes("one of the resident's threads"))) previous = shape(options);
       const parts: LanguageModelV4StreamPart[] = [{ type: "stream-start", warnings: [] }];
       let delayMs = 0;

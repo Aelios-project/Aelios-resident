@@ -113,7 +113,7 @@ export async function webSuite() {
   });
 
   await step("with a voice set up, her web voice message is heard, the reply comes with its voice, and any reply can be read out", async () => {
-    await set({ VOICE_BASE_URL: "http://127.0.0.1:9999/voice", VOICE_API_KEY: "test-voice-key", VOICE_PROVIDER: "elevenlabs", VOICE_ID: "voice-123" });
+    await set({ VOICE_BASE_URL: `${MOCK}/voice`, VOICE_API_KEY: "test-voice-key", VOICE_PROVIDER: "elevenlabs", VOICE_ID: "voice-123" });
     await say({ voice: { data: wav(1) } });
     let all = await lines();
     const mine = all.findLast((line) => line.role === "user");
@@ -216,7 +216,7 @@ export async function webSuite() {
       const now = Date.now();
       return { callId, turnId: crypto.randomUUID(), lastSpeechAt: now - 980, vadEndAt: now - 80, sttDoneAt: now - 30, overlapped };
     };
-    await set({ VOICE_BASE_URL: "http://127.0.0.1:9999/voice", VOICE_API_KEY: "test-voice-key", VOICE_PROVIDER: "elevenlabs", VOICE_ID: "voice-123", VOICE_REPLY: "tool" });
+    await set({ VOICE_BASE_URL: `${MOCK}/voice`, VOICE_API_KEY: "test-voice-key", VOICE_PROVIDER: "elevenlabs", VOICE_ID: "voice-123", VOICE_REPLY: "tool" });
     try {
       const call = async (transcript, callTiming) => say({ voice: { data: wav(1), transcript, sttMode: transcript ? "realtime" : "batch" }, call: true, callTiming });
       const speechCalls = async () => (await log()).filter((item) => item.kind === "voice" && item.endpoint === "v1/speech-to-text").length;
@@ -225,7 +225,7 @@ export async function webSuite() {
       assert.deepEqual(await json("/web/call/turn", { data: wav(1) }), { status: 200, data: { fallback: true } });
       const token = await web("/web/voice/realtime-token", KEY, {});
       assert.equal(token.headers.get("cache-control"), "no-store");
-      assert.deepEqual(await token.json(), { token: "stub-realtime-token", wsUrl: "ws://127.0.0.1:9999/voice/v1/speech-to-text/realtime" });
+      assert.deepEqual(await token.json(), { token: "stub-realtime-token", wsUrl: `${MOCK.replace(/^http/, "ws")}/voice/v1/speech-to-text/realtime` });
       assert.deepEqual((await json("/web/config")).data.voice, { hears: "scribe", gap: null, keyFrom: null, callBargeIn: false, realtimeStt: true, smartTurn: false });
       const first = timing();
       const sttBefore = await speechCalls();
@@ -285,7 +285,7 @@ export async function webSuite() {
     const turnId = crypto.randomUUID();
     const now = Date.now();
     const timing = { callId, turnId, lastSpeechAt: now - 980, vadEndAt: now - 80, sttDoneAt: now - 30 };
-    await set({ VOICE_BASE_URL: "http://127.0.0.1:9999/voice", VOICE_API_KEY: "test-voice-key", VOICE_PROVIDER: "elevenlabs", VOICE_ID: "voice-123", VOICE_REPLY: "tool" });
+    await set({ VOICE_BASE_URL: `${MOCK}/voice`, VOICE_API_KEY: "test-voice-key", VOICE_PROVIDER: "elevenlabs", VOICE_ID: "voice-123", VOICE_REPLY: "tool" });
     await faults(350);
     try {
       const started = say({ voice: { data: wav(1), transcript: "请慢慢说一段话", sttMode: "realtime" }, call: true, callTiming: timing });
@@ -329,7 +329,7 @@ export async function webSuite() {
   });
 
   await step("live speech starts while the web reply is still being written, replays, and is cancelled with its turn", async () => {
-    await set({ VOICE_BASE_URL: "http://127.0.0.1:9999/voice", VOICE_API_KEY: "test-voice-key",
+    await set({ VOICE_BASE_URL: `${MOCK}/voice`, VOICE_API_KEY: "test-voice-key",
       VOICE_PROVIDER: "elevenlabs", VOICE_ID: "voice-123", VOICE_REPLY: "always" });
     const start = () => web("/web/say", KEY, { text: "流式语音测试" });
     const wait = async (find) => {

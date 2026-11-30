@@ -2,7 +2,8 @@
 // Start a FRESH wrangler.test.jsonc Worker with --var ALARM_MINUTE_SECONDS:0.5.
 // Uses fake model/services only. Idle initially off; never send to production.
 import assert from "node:assert/strict";
-const BASE = "http://127.0.0.1:8787";
+const BASE = process.env.WORKER_URL || "http://127.0.0.1:8787";
+const MOCK = process.env.MOCK_URL || "http://127.0.0.1:9999";
 const HEADERS = { "x-web-key": "test-web-key", "content-type": "application/json" };
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function web(path, body) {
@@ -16,7 +17,7 @@ async function until(check, timeout = 40_000) {
   while (Date.now() < end) { const result = await check(); if (result) return result; await sleep(150); }
   throw new Error("timed out waiting for local alarm/activity cycle");
 }
-await fetch("http://127.0.0.1:9999/__reset");
+await fetch(`${MOCK}/__reset`);
 for (let n = 0; n < 3; n++) await say(`交接信测试材料 ${n}：${"文".repeat(3850)}`);
 await web("/web/config", { key: "ALARMS", text: "on" });
 await say("等会儿提醒我喝水");

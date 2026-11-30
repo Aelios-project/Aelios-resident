@@ -11,7 +11,9 @@ NO_PROXY=127.0.0.1 npx wrangler dev --config wrangler.test.jsonc --port 8787 &
 NO_PROXY=127.0.0.1 node test/run.mjs main
 ```
 
-全部跑一遍用 `bash test/all.sh`（先 `npm ci`，8787 和 9999 两个端口要空着）：类型检查、不用起 Worker 的每个测试，以及下面每个阶段和要起 Worker 的测试，每个都起一个全新的 Worker、带上它要的变量，要重启的两段中间重启一次。每个测试一行结果，挂了的给出日志在哪；后面跟名字只跑那几个，比如 `bash test/all.sh main web chat-search`。`crash-1`、`crash-2` 要人看着，`machine-e2e.mjs` 要 desktop 的 runner，都不在里面。
+先跑 `npm ci`，再用 `bash test/all.sh` 跑全部测试。类型检查和离线测试先跑，Worker 阶段默认同时跑 4 个。用 `TEST_JOBS=1 bash test/all.sh` 按顺序跑，或用 `TEST_JOBS` 指定并发数。每个阶段有自己的 Worker、调试器和假服务端口，也有独立的状态目录和日志。需要重启的阶段在两段之间保留同一份状态。每个测试输出一行结果，失败时附上日志路径。可按名字选跑，例如 `bash test/all.sh main web chat-search`。`crash-1`、`crash-2` 要人看着，`machine-e2e.mjs` 要 desktop 的 runner，都不在里面。
+
+端口从 `18787`（Worker）、`19229`（调试器）和 `19999`（假服务）分别递增。端口被占用时，可用 `WORKER_PORT_BASE`、`INSPECTOR_PORT_BASE` 和 `MOCK_PORT_BASE` 选三段互不重叠的空闲端口。手动启动测试服务仍可用上面的默认端口。手动运行测试脚本时，用 `WORKER_URL` 和 `MOCK_URL` 指向其他端口。
 
 `wrangler.test.jsonc` 用脚本模型（`FAKE_MODEL=true`），回什么由 `src/fake-model.ts` 按你发的话决定。测试什么钟点都可能跑，所以它把 `QUIET_HOURS` 设成 `off`，要测夜里别问的阶段自己在设置页填一段包住当前时间的时段。
 

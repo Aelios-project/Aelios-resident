@@ -1,7 +1,7 @@
 // Local Worker + mock-server integration. Usage: node test/letter-failures.mjs [main|restart-1|restart-2]
 // restart-1 and restart-2 share the same Worker state and running mock, with the Worker restarted between them.
 import assert from "node:assert/strict";
-const WORKER = "http://127.0.0.1:8787", MOCK = "http://127.0.0.1:9999", KEY = "test-web-key";
+const WORKER = process.env.WORKER_URL || "http://127.0.0.1:8787", MOCK = process.env.MOCK_URL || "http://127.0.0.1:9999", KEY = "test-web-key";
 const phase = process.argv[2] ?? "main";
 let id = 7000;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));

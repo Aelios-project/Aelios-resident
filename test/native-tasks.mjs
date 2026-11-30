@@ -1,8 +1,8 @@
 // Real local Worker/Think facets, fake model only. Start mock-server and a fresh wrangler.test worker.
 // Run `node test/native-tasks.mjs first`, restart the Worker with the same state, then run `... restart`.
 import assert from 'node:assert/strict';
-const base = 'http://127.0.0.1:8787';
-const mock = 'http://127.0.0.1:9999';
+const base = process.env.WORKER_URL || 'http://127.0.0.1:8787';
+const mock = process.env.MOCK_URL || 'http://127.0.0.1:9999';
 const headers = { 'x-web-key': 'test-web-key', 'content-type': 'application/json' };
 async function api(path, body) {
   const response = await fetch(base + path, { headers, method: body === undefined ? 'GET' : 'POST', body: body === undefined ? undefined : JSON.stringify(body) });

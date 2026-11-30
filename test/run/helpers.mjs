@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 
-const WORKER = process.env.TEST_WORKER ?? "http://127.0.0.1:8787";
-const MOCK = "http://127.0.0.1:9999";
+const WORKER = process.env.TEST_WORKER || process.env.WORKER_URL || `http://127.0.0.1:${process.env.WORKER_PORT || 8787}`;
+const MOCK = process.env.MOCK_URL || `http://127.0.0.1:${process.env.MOCK_PORT || 9999}`;
 const SECRET = "test-secret";
 export const phase = process.argv[2] ?? "main";
 
