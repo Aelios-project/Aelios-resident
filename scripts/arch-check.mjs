@@ -5,12 +5,12 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parse } from '@babel/parser';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
-const lineCeiling = 1499;
+const lineCeiling = 800;
 const fileCeilings = {
-  'src/resident.ts': 1470,
+  'src/resident.ts': 800,
   'src/index.ts': 150,
   'public/app.js': 650,
-  'public/index.html': 1250,
+  'public/index.html': 800,
 };
 const moduleCeiling = 700;
 const domainDirectories = ['src/resident/', 'src/routes/'];
