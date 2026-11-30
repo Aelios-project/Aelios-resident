@@ -14,7 +14,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import os from "node:os";
 import path from "node:path";
 
-const WORKER = "http://127.0.0.1:8787";
+const WORKER = process.env.WORKER_URL || "http://127.0.0.1:8787";
 const KEY = "test-web-key";
 const RUNNER_REPO = "https://github.com/Aelios-project/Aelios-desktop.git";
 // Pinned to Aelios-desktop main after acpx became the runner's only engine (#44). A normal merge keeps this commit in main's history, so the pin stays valid.

@@ -147,8 +147,8 @@ await step("setWebhook sets the menu button to the Mini App only when given its 
 });
 
 if (process.argv[2] === "worker") {
-  const WORKER = "http://127.0.0.1:8787";
-  const MOCK = "http://127.0.0.1:9999";
+  const WORKER = process.env.WORKER_URL || "http://127.0.0.1:8787";
+  const MOCK = process.env.MOCK_URL || "http://127.0.0.1:9999";
   const call = (path, headers = {}, method = "GET") => fetch(`${WORKER}${path}`, { method, headers });
 
   await step("worker: WEB_KEY still opens the door, and gets no Mini App session", async () => {

@@ -8,7 +8,8 @@ const log = [];
 const ghRepos = new Map();
 let nextMessageId = 1000;
 let faults = { ingestFailures: 0, letterModel: "ok", preciousLost: 0, preciousHidden: 0, preciousKeyless: 0 };
-const ORIGIN = "http://127.0.0.1:9999";
+const PORT = Number(process.env.MOCK_PORT) || 9999;
+const ORIGIN = `http://127.0.0.1:${PORT}`;
 // The WeCom relay's key, and the app the fake WeCom knows.
 const WECOM_RELAY_KEY = "relay-key-for-tests-0123456789abcdef";
 const WECOM_CORP_ID = "wwtest0001";
@@ -296,7 +297,7 @@ const server = http.createServer(async (req, res) => {
     return reply({ errcode: 404, errmsg: "not found" }, 404);
   }
 
-  // Voice providers, reached through VOICE_BASE_URL=http://127.0.0.1:9999/voice: ElevenLabs Scribe and text to
+  // Voice providers, reached through VOICE_BASE_URL pointing to /voice on this server: ElevenLabs Scribe and text to
   // speech, Cartesia, and OpenRouter's speech endpoint. A text with 炸 in it fails, so the reply goes out as text.
   const voice = url.pathname.match(/^\/voice\/(v1\/speech-to-text|v1\/single-use-token\/realtime_scribe|v1\/text-to-speech\/[^/]+(?:\/stream)?|v1\/text-to-voice(?:\/design)?|tts\/bytes|v1\/audio\/speech)$/);
   if (voice) {
@@ -581,4 +582,4 @@ const server = http.createServer(async (req, res) => {
   res.writeHead(404);
   res.end();
 });
-server.listen(9999, "127.0.0.1", () => console.log("mock on 9999"));
+server.listen(PORT, "127.0.0.1", () => console.log(`mock on ${PORT}`));

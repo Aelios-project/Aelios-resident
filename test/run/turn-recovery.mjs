@@ -22,7 +22,7 @@ export async function stall() {
     const key = "test-web-key";
     for (const [name, text] of Object.entries({
       VOICE_PROVIDER: "elevenlabs", VOICE_API_KEY: "test-voice-key", VOICE_ID: "voice-123",
-      VOICE_BASE_URL: "http://127.0.0.1:9999/voice", VOICE_REPLY: "always"
+      VOICE_BASE_URL: `${MOCK}/voice`, VOICE_REPLY: "always"
     })) {
       const config = await web("/web/config", key, { key: name, text });
       assert.equal(config.status, 200, await config.text());

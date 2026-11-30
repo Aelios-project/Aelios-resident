@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 
 const worker = process.env.WORKER_URL ?? "http://127.0.0.1:8787";
-const mock = "http://127.0.0.1:9999";
+const mock = process.env.MOCK_URL || "http://127.0.0.1:9999";
 const headers = { "x-web-key": "test-web-key", "content-type": "application/json" };
 const model = "chatgpt/gpt-5";
 
