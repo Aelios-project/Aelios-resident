@@ -10,7 +10,8 @@ import { noteId, parseXhsNote, xhsMediaUrl, xhsStateIssue, xhsUrl, type XhsNote 
 const HTML_BYTES = 4 * 1024 * 1024;
 const IMAGE_BYTES = 3 * 1024 * 1024;
 const VIDEO_BYTES = 12 * 1024 * 1024;
-const MAX_IMAGES = 4;
+export const XHS_MAX_IMAGES = 18;
+const IMAGE_CONCURRENCY = 3;
 const MAX_REDIRECTS = 5;
 const NOTE_FETCH_TIMEOUT_MS = 30_000;
 /** One request of the plain fetch: a short link that hangs is asked once more, well inside the read's time. */
@@ -315,18 +316,32 @@ async function mediaAt(link: string, kind: "image" | "video", signal: AbortSigna
     ? { type: "video/webm", bytes } : null;
 }
 
-async function picturesOf(note: XhsNote, capture: XhsMedia["picture"], signal: AbortSignal): Promise<CapturedPicture[]> {
+type NotePicture = { line: string; captured?: CapturedPicture };
+
+async function picturesOf(note: XhsNote, capture: XhsMedia["picture"], signal: AbortSignal): Promise<NotePicture[]> {
   if (!capture) return [];
-  const pictures: CapturedPicture[] = [];
-  for (const [index, link] of note.images.slice(0, MAX_IMAGES).entries()) {
-    if (signal.aborted) break;
-    if (!link) continue;
-    const image = await mediaAt(link, "image", signal).catch(() => null);
-    if (!image) trace("image-unread", { n: index + 1 });
-    const captured = image && await capture(image, signal).catch(() => null);
-    if (captured) pictures.push({ ...captured, text: `第 ${index + 1} 张图\n${captured.text}` });
+  const keep = capture;
+  const links = note.images.slice(0, XHS_MAX_IMAGES);
+  const pictures: NotePicture[] = [];
+  let next = 0;
+  async function readNext() {
+    while (!signal.aborted && next < links.length) {
+      const index = next++;
+      const link = links[index];
+      const heading = `第 ${index + 1} 张图`;
+      const image = link ? await mediaAt(link, "image", signal).catch(() => null) : null;
+      if (!image) {
+        trace("image-unread", { n: index + 1 });
+        pictures[index] = { line: `${heading}\n图片下载失败，未能保存原图。` };
+        continue;
+      }
+      const captured = await keep(image, signal).catch(() => null);
+      pictures[index] = captured ? { line: `${heading}\n${captured.text}`, captured }
+        : { line: `${heading}\n图片处理失败，未能保存原图。` };
+    }
   }
-  return pictures;
+  await Promise.all(Array.from({ length: Math.min(IMAGE_CONCURRENCY, links.length) }, readNext));
+  return links.map((_, index) => pictures[index] ?? { line: `第 ${index + 1} 张图\n本轮读取超时，未能打开。` });
 }
 
 async function videoOf(note: XhsNote, describe: DescribeMedia | undefined, signal: AbortSignal): Promise<string | null> {
@@ -341,17 +356,20 @@ async function videoOf(note: XhsNote, describe: DescribeMedia | undefined, signa
 
 export async function readXhs(
   url: URL, browser: BrowserRun | undefined, keys: readonly SiteKey[], media: XhsMedia, signal: AbortSignal
-): Promise<{ url: string; title?: string; content: string; cacheable: boolean }> {
+): Promise<{ url: string; title?: string; content: string; cacheable: boolean; untruncated: boolean }> {
   const { note, url: source } = await notePage(url, browser, keys, signal);
-  const mediaSignal = AbortSignal.any([signal, AbortSignal.timeout(48_000)]);
+  const mediaSignal = AbortSignal.any([signal, AbortSignal.timeout(75_000)]);
   const [pictures, video] = await Promise.all([picturesOf(note, media.picture, mediaSignal), videoOf(note, media.video?.read, mediaSignal)]);
-  const summarized = pictures.filter((picture) => picture.summarized).length;
+  const summarized = pictures.filter(({ captured }) => captured?.summarized).length;
+  const kept = pictures.filter(({ captured }) => captured?.key).length;
   const lines = [note.preview ? "本次只读到分享预览，笔记全文和全部媒体尚未确认。" : "",
-    note.text ? `${note.preview ? "预览文字" : "笔记正文"}\n${note.text}` : "这条笔记未提供可读取的正文。", ...pictures.map((picture) => picture.text)];
-  if (summarized < note.images.length) lines.push(`附图共 ${note.images.length} 张，已取得 ${summarized} 张的内容摘要，留下 ${pictures.length} 张原图。`);
+    note.text ? `${note.preview ? "预览文字" : "笔记正文"}\n${note.text}` : "这条笔记未提供可读取的正文。", ...pictures.map(({ line }) => line)];
+  const wanted = Math.min(note.images.length, XHS_MAX_IMAGES);
+  if (media.picture && note.images.length > wanted) lines.push(`附图共 ${note.images.length} 张，只看了前 ${wanted} 张。`);
+  if (summarized < wanted || kept < wanted) lines.push(`附图共 ${note.images.length} 张，已取得 ${summarized} 张的内容摘要，留下 ${kept} 张原图。`);
   if (note.hasVideo) lines.push(video ? `视频画面和声音\n${video}` : "本次未读到视频画面和音轨。");
-  const wanted = Math.min(note.images.length, MAX_IMAGES);
-  const cacheable = !note.preview && (!media.picture || (pictures.length === wanted && (!media.pictureModel || summarized === wanted)))
+  const cacheable = !note.preview && (!media.picture || (kept === wanted && (!media.pictureModel || summarized === wanted)))
     && (!media.video || !note.hasVideo || Boolean(video));
-  return { url: reopenable(source), title: note.title || undefined, content: lines.filter(Boolean).join("\n\n"), cacheable };
+  return { url: reopenable(source), title: note.title || undefined, content: lines.filter(Boolean).join("\n\n"), cacheable,
+    untruncated: Boolean(pictures.length || note.hasVideo) };
 }

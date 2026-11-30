@@ -237,7 +237,7 @@ export class ModelService {
   }
 
   /** Her message with what a shared Xhs link holds added after it. Her pictures go as they are (picture-summary.ts). */
-  async prepareIncoming(message: UIMessage, signal = AbortSignal.timeout(75_000)): Promise<UIMessage> {
+  async prepareIncoming(message: UIMessage, signal = AbortSignal.timeout(90_000)): Promise<UIMessage> {
     if (!this.webFetchOn() || this.host.cfg().XHS_READ?.trim().toLowerCase() !== "on") return message;
     const said = withoutFiles(message).replace(STAMP_PREFIX, "").replace(QUOTE_MARK, "");
     return withXhsShare(message, said, () => this.webReader(), signal);

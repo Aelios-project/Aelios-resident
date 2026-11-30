@@ -81,7 +81,7 @@ export class WebChatService {
     this.#webBurst = new WebBurst(
       async (take) => {
         const saved = await host.saveMessages(async () => {
-          const signal = AbortSignal.timeout(75_000);
+          const signal = AbortSignal.timeout(90_000);
           const prepared: UIMessage[] = [];
           for (const message of take()) prepared.push(signal.aborted ? message : await host.prepareIncoming(message, signal));
           return prepared;

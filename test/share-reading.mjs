@@ -303,7 +303,7 @@ await test("unread media is reported accurately, and an incomplete read is retri
   });
   const saved = new Map();
   const reader = { compressor: null, xhs: { picture: async () => ({ text: "蓝门", summarized: true }), pictureModel: "reader" }, cache: { get: (key) => saved.get(key), put: (key, page) => saved.set(key, page) } };
-  assert.match(await read(reader, NOTE), /已取得 0 张的内容摘要，留下 0 张原图.*本次未读到视频画面/s);
+  assert.match(await read(reader, NOTE), /第 1 张图\n图片下载失败.*已取得 0 张的内容摘要，留下 0 张原图.*本次未读到视频画面/s);
   assert.equal(saved.size, 0);
   imageReady = true;
   assert.match(await read(reader, NOTE), /第 1 张图\n蓝门/);
@@ -586,6 +586,79 @@ await test("pictures are numbered across her messages; one without a well-formed
     assert.equal(kept.changed.length, 0, broken);
     assert.equal(kept.missing, 2, broken);
   }
+});
+
+await test("nine note images are numbered in order and every original opens by key", async () => {
+  const media = mediaStore();
+  const links = Array.from({ length: 9 }, (_, i) => `https://sns-webpic.example.xhscdn.com/photo-${i}.png`);
+  const imageList = links.map((urlDefault) => ({ urlDefault }));
+  network({ [NOTE]: () => html(fixture({ desc: "九张图", imageList })),
+    ...Object.fromEntries(links.map((link, i) => [link, () => new Response(png(i + 1))])) });
+  let active = 0;
+  let peak = 0;
+  const looker = { model: "vision", read: async (image) => {
+    peak = Math.max(peak, ++active);
+    await new Promise((resolve) => setTimeout(resolve, image.bytes.at(-1) % 3 ? 1 : 9));
+    active--;
+    return `相册中的第 ${image.bytes.at(-1)} 张图。`;
+  } };
+  const reader = { compressor: null, xhs: { pictureModel: looker.model, picture: (image, stop) => pictures.capturePicture(media, looker, image, stop) } };
+  const content = await read(reader, NOTE);
+  assert.equal(peak, 3);
+  const entries = [...content.matchAll(/第 (\d+) 张图\n\[attached picture key=([a-f0-9]{32})\]\n图片内容摘要：相册中的第 \1 张图。/g)];
+  assert.deepEqual(entries.map(([, n]) => Number(n)), [1, 2, 3, 4, 5, 6, 7, 8, 9]);
+  const open = pictures.pictureTools(() => media, { sees: () => true }).read_attached_picture;
+  for (const [, n, key] of entries) {
+    const input = { key };
+    const result = await open.execute(input, { toolCallId: "read", messages: [] });
+    const response = await open.toModelOutput({ output: result, input, toolCallId: "read" });
+    assert.equal(response.type, "content");
+    assert.deepEqual(response.value[1].data.data, png(Number(n)));
+  }
+});
+
+await test("notes above the image budget state exactly where reading stopped", async () => {
+  const total = xhs.XHS_MAX_IMAGES + 1;
+  const imageList = Array.from({ length: total }, (_, i) => ({ urlDefault: `${IMG}?n=${i + 1}` }));
+  const routes = Object.fromEntries(imageList.slice(0, -1).map(({ urlDefault }) => [urlDefault, () => new Response(png(1))]));
+  const requests = network({ [NOTE]: () => html(fixture({ desc: "相册", imageList })), ...routes });
+  const reader = { compressor: null, xhs: { pictureModel: "vision", picture: async () => ({ key: "a".repeat(32), text: "描述", summarized: true }) } };
+  const content = await read(reader, NOTE);
+  assert.match(content, new RegExp(`附图共 ${total} 张，只看了前 ${total - 1} 张`));
+  assert.equal(requests.length, total, "one request for the note and one per selected image");
+});
+
+await test("vision failures explain the cause and preserve original keys without echoing credentials", async () => {
+  const media = mediaStore();
+  const image = { bytes: png(1), type: "image/png" };
+  for (const [readImage, expected] of [
+    [async () => { throw Object.assign(new Error("invalid token: secret-fixture at https://example.test/key"), { statusCode: 401 }); }, /未通过认证.*401/],
+    [async () => { throw Object.assign(new Error("credits exhausted"), { status: 402 }); }, /余额不足.*402/],
+    [async () => { throw new DOMException("timed out", "TimeoutError"); }, /看图超时/],
+    [async () => " ", /看图模型返回为空/],
+  ]) {
+    const captured = await pictures.capturePicture(media, { model: "vision", read: readImage }, image, signal());
+    assert.equal(captured.summarized, false);
+    assert.match(captured.text.split("\n")[1], expected);
+    assert.doesNotMatch(captured.text, /secret-fixture|example\.test/);
+    assert.deepEqual(pictures.keptPicture(media, captured.key).bytes, image.bytes);
+  }
+});
+
+await test("the share and web_fetch both keep the last words of a long video description", async () => {
+  const selected = compressor("openrouter/google/gemini-vision");
+  const full = "描述里的连续中文。".repeat(1_600) + "（视频末尾）";
+  assert.ok(full.length > 12_000);
+  network({
+    [NOTE]: () => html(fixture({ type: "video", video: { media: { stream: { h264: [{ masterUrl: VIDEO }] } } } })),
+    [VIDEO]: () => new Response(mp4),
+    [CHAT]: () => modelAnswer(selected.name, full)
+  });
+  const reader = { compressor: selected, xhs: { video: describe.videoDescriber(selected, { memory }) } };
+  const prepared = await share.withXhsShare(message(NOTE), NOTE, () => reader, signal());
+  const shared = JSON.parse(prepared.parts.at(-1).text.split("\n").slice(1).join("\n"));
+  assert.ok(shared.content.endsWith(full));
+  assert.ok((await read(reader, NOTE)).endsWith(full));
 });
 
 globalThis.fetch = originalFetch;
