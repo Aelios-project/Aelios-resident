@@ -16,6 +16,18 @@ await test("transcript similarity recognizes whole and partial speaker echo", ()
   assert.equal(guard.isEchoTranscript("这附近有点冷", [reply]).echo, false);
   assert.equal(guard.isEchoTranscript("", [reply]).echo, false);
   assert.equal(guard.isEchoTranscript("嗯", ["嗯，我知道了"]).echo, false);
+  for (const [heard, spoken] of [["晚安", "晚安，早点睡"], ["好呀", "好呀，我们一会见"], ["是的", "是的，明天会下雨"]]) {
+    assert.equal(guard.isEchoTranscript(heard, [spoken]).echo, false, heard);
+  }
+});
+
+await test("echo filtering requires an explicit playback overlap flag", () => {
+  const now = Date.now();
+  const timing = { callId: crypto.randomUUID(), turnId: crypto.randomUUID(), vadEndAt: now };
+  assert.equal(guard.callInputTiming({ ...timing, overlapped: true }, now).overlapped, true);
+  for (const value of [false, undefined, "true"]) {
+    assert.equal(guard.callInputTiming({ ...timing, overlapped: value }, now).overlapped, false);
+  }
 });
 
 await test("only recently played speech from the same call is eligible for echo filtering", () => {

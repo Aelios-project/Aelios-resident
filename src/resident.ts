@@ -1259,6 +1259,7 @@ export class Resident extends Think<Env> {
   }
 
   async webMedia(key: string, part = false): Promise<MediaFile | null> { return this.voiceService().webMedia(key, part); }
+  webMediaStream(key: string): ReadableStream<Uint8Array> | null { return this.voiceService().webMediaStream(key); }
   async webSpeak(id: string) { return this.voiceService().webSpeak(id); }
   async webRealtimeSttToken() { return this.voiceService().webRealtimeSttToken(); }
   webCallTiming(input: unknown) { return this.voiceService().webCallTiming(input); }

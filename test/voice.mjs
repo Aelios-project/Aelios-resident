@@ -179,6 +179,20 @@ await test("through AI Gateway on the AI binding: each provider's own endpoint, 
   assert.ok(Math.abs(spoken.seconds - 1) < 0.01);
 });
 
+await test("streaming voice uses the configured model and voice on each provider's audio endpoint", async () => {
+  const ai = fakeAi();
+  for (const [cfg, url, body] of [
+    [{ VOICE_PROVIDER: "elevenlabs", VOICE_ID: "abc", VOICE_MODEL: "eleven_v4" }, "elevenlabs/v1/text-to-speech/abc/stream?output_format=mp3_44100_128", { text: "你好", model_id: "eleven_v4" }],
+    [{ VOICE_PROVIDER: "cartesia", VOICE_ID: "c1", VOICE_MODEL: "sonic-3.6" }, "cartesia/tts/bytes", { model_id: "sonic-3.6", transcript: "你好", voice: { mode: "id", id: "c1" }, output_format: { container: "mp3", sample_rate: 44100, bit_rate: 128000 }, language: "zh" }],
+    [{ VOICE_PROVIDER: "openrouter", VOICE_ID: "Kore", VOICE_MODEL: "google/gemini-3.8-flash-tts" }, "openrouter/v1/audio/speech", { model: "google/gemini-3.8-flash-tts", voice: "Kore", input: "你好", response_format: "mp3" }]
+  ]) {
+    const stream = await v.streamSpeaker({ AI: ai, ...cfg })("你好");
+    assert.deepEqual(new Uint8Array(await new Response(stream).arrayBuffer()), MP3);
+    assert.equal(ai.calls.at(-1).url, `https://workers-binding.ai/ai-gateway/gateways/default/${url}`);
+    assert.deepEqual(ai.calls.at(-1).body, body);
+  }
+});
+
 await test("audio that is not MP3 is refused, so it never reaches Telegram as a file", async () => {
   const ai = fakeAi({ answer: () => new Response(new Uint8Array(8), { headers: { "content-type": "audio/wav" } }) });
   await assert.rejects(v.speaker({ AI: ai, VOICE_PROVIDER: "cartesia", VOICE_ID: "c1" })("hi"), /audio\/wav, not MP3/);
@@ -197,6 +211,24 @@ await test("turned away for want of a key while relying on the gateway's: the er
   assert.equal(v.keyFromGateway({ AI: fakeAi(), VOICE_API_KEY: "k" }), null);
   assert.equal(v.keyFromGateway({ AI: fakeAi(), VOICE_BASE_URL: "https://proxy.example" }), null);
   assert.equal(v.keyFromGateway({}), null);
+});
+
+await test("Smart Turn uses the Workers AI WAV schema and falls back if an answer is unavailable", async () => {
+  const wav = new Uint8Array(76);
+  wav.set(new TextEncoder().encode("RIFFxxxxWAVE"));
+  const ai = (answer) => ({ async run(name, input) {
+    assert.equal(name, "@cf/pipecat-ai/smart-turn-v2");
+    assert.deepEqual(Buffer.from(input.audio, "base64"), Buffer.from(wav));
+    return answer();
+  } });
+  assert.deepEqual(await v.detectTurnComplete(ai(() => ({ is_complete: false, probability: 0.95 })), wav), { complete: false, probability: 0.95 });
+  assert.deepEqual(await v.detectTurnComplete(ai(() => ({ is_complete: true })), wav), { complete: true, probability: null });
+  assert.deepEqual(await v.detectTurnComplete(ai(() => ({ probability: 0.75 })), wav), { complete: true, probability: 0.75 });
+  assert.equal(await v.detectTurnComplete(ai(() => ({})), wav), null);
+  assert.equal(await v.detectTurnComplete(ai(() => { throw new Error("unavailable"); }), wav), null);
+  assert.equal(await v.detectTurnComplete(ai(() => new Promise(() => {})), wav), null);
+  assert.equal(await v.detectTurnComplete(undefined, wav), null);
+  assert.equal(await v.detectTurnComplete({ run: () => assert.fail("bad WAV sent to AI") }, MP3), null);
 });
 
 await test("hearing: Whisper on the AI binding; ElevenLabs Scribe when ElevenLabs is picked, with Whisper behind it", async () => {

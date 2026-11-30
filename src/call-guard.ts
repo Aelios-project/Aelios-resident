@@ -19,7 +19,7 @@ export function transcriptEchoSimilarity(heard: string, reply: string): number {
   if (!said || !spoken) return 0;
   if (said === spoken) return 1;
   if (said.length < 2 || spoken.length < 2) return 0;
-  if (spoken.includes(said)) return 1;
+  if (said.length >= 6 && spoken.includes(said)) return 1;
   const bigrams = new Map<string, number>();
   for (let i = 1; i < said.length; i++) {
     const gram = said.slice(i - 1, i + 1);
@@ -32,6 +32,8 @@ export function transcriptEchoSimilarity(heard: string, reply: string): number {
     if (count > 0) { shared++; bigrams.set(gram, count - 1); }
   }
   // Keep LCS coverage for a partly heard reply, with bigram support to reject isolated matching characters.
+  const dice = 2 * shared / (said.length + spoken.length - 2);
+  if (said.length < 6) return dice;
   const lcs = new Uint16Array(spoken.length + 1);
   for (const letter of said.split("")) {
     let diagonal = 0;
@@ -41,7 +43,6 @@ export function transcriptEchoSimilarity(heard: string, reply: string): number {
       diagonal = before;
     }
   }
-  const dice = 2 * shared / (said.length + spoken.length - 2);
   return Math.max(dice, Math.min(lcs[spoken.length] / said.length, shared / (said.length - 1)));
 }
 
@@ -56,6 +57,7 @@ export type CallInputTiming = {
   vadEndAt: number;
   lastSpeechAt?: number;
   sttDoneAt?: number;
+  overlapped?: boolean;
 };
 export type CallStt = "realtime" | "batch";
 export type SttProvider = "scribe_v2_realtime" | "scribe_v2" | "whisper-large-v3-turbo" | "unavailable";
@@ -80,7 +82,7 @@ export function callInputTiming(value: unknown, now = Date.now()): CallInputTimi
   if (!callId || !turnId || vadEndAt === undefined) return;
   const lastSpeechAt = time(data.lastSpeechAt, now);
   const sttDoneAt = time(data.sttDoneAt, now);
-  return { callId, turnId, vadEndAt, lastSpeechAt, sttDoneAt };
+  return { callId, turnId, vadEndAt, lastSpeechAt, sttDoneAt, overlapped: data.overlapped === true };
 }
 
 export function callPlayback(value: unknown, now = Date.now()) {

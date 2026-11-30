@@ -101,3 +101,61 @@ function createRealtimeStt(api) {
     close: function () { closed = true; disconnect(); }
   };
 }
+
+function voiceStreamEvent(target, event, signal, start, timeoutMs) {
+  return new Promise(function (resolve, reject) {
+    var timer;
+    function finish(error) {
+      clearTimeout(timer);
+      target.removeEventListener(event, ready);
+      target.removeEventListener('error', failed);
+      signal.removeEventListener('abort', aborted);
+      if (error) reject(error); else resolve();
+    }
+    function ready() { finish(); }
+    function failed() { finish(new Error('浏览器读不了这段音频流')); }
+    function aborted() { finish(signal.reason); }
+    if (signal.aborted) return aborted();
+    target.addEventListener(event, ready);
+    target.addEventListener('error', failed);
+    signal.addEventListener('abort', aborted, { once: true });
+    if (timeoutMs) timer = setTimeout(failed, timeoutMs);
+    try { start(); } catch (error) { finish(error); }
+  });
+}
+
+// Keep feeding frames even if play() still needs more data before it can resolve.
+async function playVoiceStream(player, media, url, body, signal, started) {
+  await voiceStreamEvent(media, 'sourceopen', signal, function () { player.src = url; }, 1500);
+  var buffer = media.addSourceBuffer('audio/mpeg');
+  var reader = body.getReader();
+  var parts = [];
+  var playing;
+  var playError;
+  function cancel() { void reader.cancel().catch(function () {}); }
+  signal.addEventListener('abort', cancel, { once: true });
+  try {
+    for (;;) {
+      signal.throwIfAborted();
+      var next = await reader.read();
+      if (playError) throw playError;
+      signal.throwIfAborted();
+      if (next.done) break;
+      if (!next.value.byteLength) continue;
+      await voiceStreamEvent(buffer, 'updateend', signal, function () { buffer.appendBuffer(next.value); });
+      parts.push(next.value);
+      if (!playing) {
+        playing = player.play().then(started);
+        void playing.catch(function (error) { playError = error; cancel(); });
+      }
+    }
+    if (!playing) throw new Error('没有收到音频');
+    media.endOfStream();
+    await playing;
+    return new Blob(parts, { type: 'audio/mpeg' });
+  } finally {
+    signal.removeEventListener('abort', cancel);
+    cancel();
+    reader.releaseLock();
+  }
+}

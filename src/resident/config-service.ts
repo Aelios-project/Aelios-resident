@@ -361,7 +361,7 @@ export class ConfigService {
   /** The settings page: each setting, what is saved there and what the Worker has. Secrets only say whether they are set. */
   async webConfig(): Promise<{
     fields: ConfigField[];
-    voice: { hears: "scribe" | "whisper" | null; gap: string | null; keyFrom: string | null; callBargeIn: boolean; realtimeStt: boolean };
+    voice: { hears: "scribe" | "whisper" | null; gap: string | null; keyFrom: string | null; callBargeIn: boolean; realtimeStt: boolean; smartTurn: boolean };
     telegram: TelegramState;
     wecom: WecomState;
   }> {
@@ -374,7 +374,7 @@ export class ConfigService {
     return {
       fields: describe(residentEnv(this.host.env, this.host.residentId(), saved), saved),
       voice: { hears, gap: speakingGap(cfg), keyFrom: keyFromGateway(cfg),
-        callBargeIn: cfg.CALL_BARGE_IN?.trim().toLowerCase() === "on", realtimeStt: hears === "scribe" },
+        callBargeIn: cfg.CALL_BARGE_IN?.trim().toLowerCase() === "on", realtimeStt: hears === "scribe", smartTurn: Boolean(cfg.AI) },
       telegram,
       wecom
     };

@@ -200,13 +200,14 @@ function resident() {
       if (opts.body) headers['content-type'] = 'application/json';
       if (opts.raw) headers['content-type'] = opts.type || 'application/octet-stream';
       var payload = opts.raw || (opts.body ? JSON.stringify(opts.body) : undefined);
-      var response = await fetch(path, { method: opts.method || 'GET', headers: headers, body: payload });
+      var request = { method: opts.method || 'GET', headers: headers, body: payload, signal: opts.signal };
+      var response = await fetch(path, request);
       stillHere();
       if (response.status === 401 && this.miniApp) {
         try {
           await this.miniSession(false);
           headers.authorization = 'Bearer ' + this.miniToken;
-          response = await fetch(path, { method: opts.method || 'GET', headers: headers, body: payload });
+          response = await fetch(path, request);
         } catch (error) { this.authed = false; this.loginError = error.message; throw error; }
       }
       stillHere();
@@ -218,6 +219,7 @@ function resident() {
         failed.status = response.status;
         throw failed;
       }
+      if (opts.stream) return response;
       if (opts.blob) return response.blob();
       if (opts.bytes) return new Uint8Array(await response.arrayBuffer());
       var result = await response.json();

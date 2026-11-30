@@ -3,6 +3,7 @@ import { stopRequestId } from "../chat-stop";
 import { THREAD_ID } from "../cloud-tasks";
 import { issueSession } from "../mini-app";
 import { MAX_ZIP_BYTES } from "../stickers";
+import { detectTurnComplete, SMART_TURN_MAX_BYTES } from "../voice";
 import { AUDIO_EXTENSIONS, AVATAR_UPLOAD_MAX, JSON_MAX_BYTES, NO_STORE, SAY_MAX_BYTES, privateFile, readBoundedBytes, residentOf, tooLargeByHeader, webCaller, type At } from "./http";
 import { handleGroup, handleResidents, handleUpdate } from "./web-admin";
 
@@ -23,6 +24,21 @@ export async function handleWeb(request: Request, env: Env, url: URL, at: At): P
       { ...session, user: { id: user.id, username: user.username ?? null, first_name: user.first_name ?? null } },
       { headers: NO_STORE }
     );
+  }
+  if (request.method === "POST" && url.pathname === "/web/call/turn") {
+    const fallback = () => Response.json({ fallback: true }, { headers: NO_STORE });
+    if (!env.AI || tooLargeByHeader(request, Math.ceil(SMART_TURN_MAX_BYTES / 3) * 4 + 64)) return fallback();
+    const input = await request.json<{ data?: unknown }>().catch(() => null);
+    const data = input?.data;
+    if (typeof data !== "string" || data.length > Math.ceil(SMART_TURN_MAX_BYTES / 3) * 4) return fallback();
+    let wav: Uint8Array;
+    try {
+      wav = Uint8Array.from(atob(data), char => char.charCodeAt(0));
+    } catch {
+      return fallback();
+    }
+    const result = await detectTurnComplete(env.AI, wav);
+    return result ? Response.json(result, { headers: NO_STORE }) : fallback();
   }
   const agent = await residentOf(env, at);
   // A sticker pack's zip comes as it is, its file name in ?name=.
@@ -166,7 +182,11 @@ export async function handleWeb(request: Request, env: Env, url: URL, at: At): P
     }
     case "GET /web/media": {
       const key = url.searchParams.get("key") ?? "";
-      const file = /^[0-9a-f]{32}$/.test(key) ? await agent.webMedia(key, url.searchParams.get("part") === "1") : null;
+      if (!/^[0-9a-f]{32}$/.test(key)) return new Response("not found", { status: 404 });
+      const part = url.searchParams.get("part") === "1";
+      const stream = part ? await agent.webMediaStream(key) : null;
+      if (stream) return new Response(stream, { headers: { ...privateFile("audio/mpeg"), ...NO_STORE } });
+      const file = await agent.webMedia(key, part);
       if (!file) return new Response("not found", { status: 404 });
       // ?download=1: saved as a file (语音收藏's download), named by its key.
       const download: Record<string, string> = url.searchParams.get("download") === "1"

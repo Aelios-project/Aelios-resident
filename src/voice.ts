@@ -234,6 +234,30 @@ export function audioTypeOf(bytes: Uint8Array): string | null {
   return null;
 }
 
+const SMART_TURN = "@cf/pipecat-ai/smart-turn-v2";
+export const SMART_TURN_MAX_BYTES = 320 * 1024;
+const SMART_TURN_TIMEOUT_MS = 1_500;
+
+/** Only short WAV samples from a pause on a call go to the end-of-turn detector. */
+export async function detectTurnComplete(ai: Ai | undefined, audio: Uint8Array): Promise<{ complete: boolean; probability: number | null } | null> {
+  if (!ai || audio.length <= 44 || audio.length > SMART_TURN_MAX_BYTES || audioTypeOf(audio) !== "audio/wav") return null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new DOMException("Smart Turn timed out", "TimeoutError")), SMART_TURN_TIMEOUT_MS);
+    });
+    const out = await Promise.race([ai.run(SMART_TURN, { audio: base64(audio) }), timeout]);
+    const probability = Number.isFinite(out?.probability) ? out.probability! : null;
+    if (typeof out?.is_complete === "boolean") return { complete: out.is_complete, probability };
+    return probability === null ? null : { complete: probability >= 0.5, probability };
+  } catch (error) {
+    console.log("call-turn: smart-turn fallback", { kind: error instanceof Error ? error.name : typeof error });
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * Hearing that goes by what the recording is, not what the message said it was: a WeCom voice message is AMR, but
  * the relay may have made it MP3 on the way down.
@@ -398,11 +422,18 @@ export function speakingGap(env: Env): string | null {
   return env.VOICE_ID?.trim() ? null : "VOICE_ID";
 }
 
-async function audioOf(name: string, response: Response, gateway: string | null, first?: () => void): Promise<Uint8Array> {
+async function mp3Response(name: string, response: Response, gateway: string | null): Promise<Response> {
   if (!response.ok) return failed(name, response, gateway);
   const type = response.headers.get("content-type") ?? "";
   // Audio in another format (PCM, WAV) would reach Telegram as a file, not a voice message.
-  if (type && !/audio\/(mpeg|mp3)|octet-stream/.test(type)) throw new Error(`${name} answered ${type}, not MP3`);
+  if (type && !/audio\/(mpeg|mp3)|octet-stream/.test(type)) {
+    await response.body?.cancel().catch(() => {});
+    throw new Error(`${name} answered ${type}, not MP3`);
+  }
+  return response;
+}
+
+async function audioOf(response: Response, first?: () => void): Promise<Uint8Array> {
   if (!first || !response.body) return new Uint8Array(await response.arrayBuffer());
   const marked = response.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
     transform(chunk, controller) {
@@ -421,8 +452,11 @@ function languageOf(text: string): string | undefined {
   return undefined;
 }
 
-/** How replies are spoken with these settings; null when voice messages are off or a setting is missing. */
-export function speaker(env: Env): Speak | null {
+type SpeechRequest = (text: string, options?: { style?: string; signal?: AbortSignal }) => Promise<Response>;
+export type SpeakStream = (text: string, options?: { style?: string; signal?: AbortSignal }) => Promise<ReadableStream<Uint8Array>>;
+
+/** Both delivery paths use the configured provider, voice and model. */
+function speechRequest(env: Env, streaming: boolean): SpeechRequest | null {
   const provider = providerOf(env);
   if (!provider || speakingGap(env)) return null;
   const key = env.VOICE_API_KEY?.trim() ?? "";
@@ -435,32 +469,48 @@ export function speaker(env: Env): Speak | null {
   // Empty: AI Gateway puts in the key stored for this provider.
   const bearer: Record<string, string> = key ? { authorization: `Bearer ${key}` } : {};
 
-  const speak: Record<VoiceProvider, (text: string, style?: string, signal?: AbortSignal, first?: () => void) => Promise<Uint8Array>> = {
-    async openrouter(text, style, signal, first) {
-      const body = { model, input: text, ...(voice ? { voice } : {}), ...(style ? { instructions: style } : {}), response_format: "mp3" };
-      return audioOf("OpenRouter", await post("v1/audio/speech", bearer, body, signal), gateway, first);
-    },
-    async elevenlabs(text, _style, signal, first) {
-      const endpoint = `v1/text-to-speech/${encodeURIComponent(voice)}?output_format=mp3_44100_128`;
-      const headers = { accept: "audio/mpeg", ...(key ? { "xi-api-key": key } : {}) };
-      return audioOf("ElevenLabs", await post(endpoint, headers, { text, model_id: model }, signal), gateway, first);
-    },
-    async cartesia(text, _style, signal, first) {
-      const language = languageOf(text);
-      const body = {
-        model_id: model,
-        transcript: text,
-        voice: { mode: "id", id: voice },
-        output_format: { container: "mp3", sample_rate: 44100, bit_rate: 128000 },
-        ...(language ? { language } : {})
-      };
-      return audioOf("Cartesia", await post("tts/bytes", { ...bearer, "cartesia-version": CARTESIA_VERSION }, body, signal), gateway, first);
-    }
+  if (provider === "openrouter") return async (text, options) => {
+    const style = options?.style?.trim();
+    const body = { model, input: text, ...(voice ? { voice } : {}), ...(style ? { instructions: style } : {}), response_format: "mp3" };
+    return mp3Response("OpenRouter", await post("v1/audio/speech", bearer, body, options?.signal), gateway);
+  };
+  if (provider === "elevenlabs") return async (text, options) => {
+    const endpoint = `v1/text-to-speech/${encodeURIComponent(voice)}${streaming ? "/stream" : ""}?output_format=mp3_44100_128`;
+    const headers = { accept: "audio/mpeg", ...(key ? { "xi-api-key": key } : {}) };
+    return mp3Response("ElevenLabs", await post(endpoint, headers, { text, model_id: model }, options?.signal), gateway);
   };
   return async (text, options) => {
-    const audio = await speak[provider](text, options?.style?.trim() || undefined, options?.signal, options?.onFirstAudio);
-    if (!audio.length) throw new Error(`${provider} sent back no audio`);
+    const language = languageOf(text);
+    const body = {
+      model_id: model,
+      transcript: text,
+      voice: { mode: "id", id: voice },
+      output_format: { container: "mp3", sample_rate: 44100, bit_rate: 128000 },
+      ...(language ? { language } : {})
+    };
+    return mp3Response("Cartesia", await post("tts/bytes", { ...bearer, "cartesia-version": CARTESIA_VERSION }, body, options?.signal), gateway);
+  };
+}
+
+/** How voice messages are spoken with these settings. */
+export function speaker(env: Env): Speak | null {
+  const request = speechRequest(env, false);
+  if (!request) return null;
+  return async (text, options) => {
+    const audio = await audioOf(await request(text, options), options?.onFirstAudio);
+    if (!audio.length) throw new Error(`${providerOf(env)} sent back no audio`);
     return { audio, seconds: mp3Seconds(audio) };
+  };
+}
+
+/** Expose the MP3 body before it finishes for a call reply. */
+export function streamSpeaker(env: Env): SpeakStream | null {
+  const request = speechRequest(env, true);
+  if (!request) return null;
+  return async (text, options) => {
+    const response = await request(text, options);
+    if (!response.body) throw new Error(`${providerOf(env)} sent back no audio`);
+    return response.body;
   };
 }
 

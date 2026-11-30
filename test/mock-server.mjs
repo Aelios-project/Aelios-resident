@@ -298,7 +298,7 @@ const server = http.createServer(async (req, res) => {
 
   // Voice providers, reached through VOICE_BASE_URL=http://127.0.0.1:9999/voice: ElevenLabs Scribe and text to
   // speech, Cartesia, and OpenRouter's speech endpoint. A text with 炸 in it fails, so the reply goes out as text.
-  const voice = url.pathname.match(/^\/voice\/(v1\/speech-to-text|v1\/single-use-token\/realtime_scribe|v1\/text-to-speech\/[^/]+|v1\/text-to-voice(?:\/design)?|tts\/bytes|v1\/audio\/speech)$/);
+  const voice = url.pathname.match(/^\/voice\/(v1\/speech-to-text|v1\/single-use-token\/realtime_scribe|v1\/text-to-speech\/[^/]+(?:\/stream)?|v1\/text-to-voice(?:\/design)?|tts\/bytes|v1\/audio\/speech)$/);
   if (voice) {
     const headers = Object.fromEntries(["authorization", "xi-api-key", "cartesia-version", "accept"].filter((h) => req.headers[h]).map((h) => [h, req.headers[h]]));
     log.push({ kind: "voice", endpoint: voice[1], query: url.search, headers, body: json });
@@ -325,6 +325,13 @@ const server = http.createServer(async (req, res) => {
     const said = json?.text ?? json?.transcript ?? json?.input ?? "";
     if (said.includes("炸")) return reply({ error: { message: "the voice service fell over" } }, 500);
     res.writeHead(200, { "content-type": "audio/mpeg" });
+    if (voice[1].endsWith("/stream") && faults.voiceStreamDelayMs) {
+      const middle = Math.floor(MP3.length / 2);
+      res.write(MP3.subarray(0, middle));
+      await new Promise((resolve) => setTimeout(resolve, faults.voiceStreamDelayMs));
+      log.push({ kind: "voice.stream.end" });
+      return res.end(MP3.subarray(middle));
+    }
     return res.end(MP3);
   }
 

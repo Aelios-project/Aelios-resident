@@ -10,9 +10,11 @@ import { withoutStickerMarks } from "../sticker-marks";
 import { chatAction, chatIdOf, sendVoice, type TelegramConfig, type VoiceOut } from "../telegram";
 import {
   SPEAK_MAX_CHARS, audioTypeOf, clock, dialectOf, guideKindOf, hearing, hearsBy, joinMp3, keyFromGateway, mp3Seconds,
-  needsText, providerOf, realtimeSttToken, replyOf, speakable, speaker, speakingGap, unmarked, wavSeconds, type Speak, type Spoken
+  needsText, providerOf, realtimeSttToken, replyOf, speakable, speaker, speakingGap, streamSpeaker, unmarked, wavSeconds,
+  type Speak, type Spoken
 } from "../voice";
 import { voiceWritingGuide } from "../voice-guide";
+import type { LiveAudioStream } from "../web/live-audio";
 import { ReplyVoice, type VoicePlayback } from "../web/reply-voice";
 import { userOf, type WecomApi } from "../wecom";
 
@@ -51,6 +53,7 @@ export class VoiceService {
   #turnVoice: string | null = null;
   #lastReply = new Map<string, { id: string; at: number }>();
   #finishingVoices = new Map<string, ReplyVoice>();
+  readonly #liveStreams = new Map<string, LiveAudioStream>();
   readonly #echo = new CallEchoGuard();
   readonly callTiming = new CallTimingTracker();
 
@@ -99,7 +102,11 @@ export class VoiceService {
 
   webSpeech(heardVoice: boolean, call: boolean, turnId?: string): ReplyVoice | undefined {
     const speak = this.webSpeaker(heardVoice, call);
-    return speak ? this.replySpeech(speak, turnId) : undefined;
+    return speak ? this.replySpeech(speak, turnId, call) : undefined;
+  }
+
+  webMediaStream(key: string): ReadableStream<Uint8Array> | null {
+    return this.#liveStreams.get(key)?.open() ?? null;
   }
 
   webRealtimeSttToken() { return realtimeSttToken(this.host.cfg()); }
@@ -113,11 +120,14 @@ export class VoiceService {
   }
 
   admitCall(timing: CallInputTiming, heard: IncomingVoice): boolean {
-    const result = this.#echo.check(timing.callId, heard.transcript);
-    if (result.echo) {
-      this.host.media().remove(heard.key);
-      console.log("call: dropped echo transcript", { turnId: timing.turnId, similarity: result.similarity });
-      return false;
+    const bargeIn = this.host.cfg().CALL_BARGE_IN?.trim().toLowerCase() === "on";
+    if (bargeIn && timing.overlapped) {
+      const result = this.#echo.check(timing.callId, heard.transcript);
+      if (result.echo) {
+        this.host.media().remove(heard.key);
+        console.log("call: dropped echo transcript", { turnId: timing.turnId, similarity: result.similarity });
+        return false;
+      }
     }
     const sttDoneAt = heard.sttMode === "realtime" && timing.sttDoneAt !== undefined && timing.sttDoneAt >= timing.vadEndAt
       ? timing.sttDoneAt : Date.now();
@@ -128,16 +138,22 @@ export class VoiceService {
   speakOpening(id: string, opening: string): void {
     const speak = speaker(this.host.cfg());
     if (!speak || !speakable(opening)) return;
-    const speech = this.replySpeech(speak);
+    const speech = this.replySpeech(speak, undefined, true);
     this.setFinishingVoice(id, speech);
     this.host.waitUntil(this.finishWebVoice(id, opening, speech));
   }
 
-  private replySpeech(speak: Speak, turnId?: string): ReplyVoice {
+  private replySpeech(speak: Speak, turnId?: string, call = false): ReplyVoice {
     return new ReplyVoice({
       speak,
+      call,
+      speakStream: call ? streamSpeaker(this.host.cfg()) ?? undefined : undefined,
+      liveAudio: {
+        register: (key, stream) => this.#liveStreams.set(key, stream),
+        release: (key) => this.#liveStreams.delete(key)
+      },
       maxBytes: MEDIA_MAX_BYTES,
-      keep: (spoken) => this.keepSpoken(spoken),
+      keep: (spoken, key) => this.keepSpoken(spoken, key),
       firstAudio: turnId ? () => this.callTiming.markTtsFirstAudio(turnId) : undefined,
       clipReady: (key, text) => this.#echo.speech(key, text),
       release: (key) => this.host.media().remove(key),
@@ -455,8 +471,8 @@ export class VoiceService {
   }
 
   /** A voice it made, kept for the web page to play: its key, or null when it could not be kept. */
-  private keepSpoken(voice: Spoken): string | null {
-    const saved = this.host.media().put("spoken", audioTypeOf(voice.audio) ?? "audio/mpeg", voice.audio, voice.seconds || null);
+  private keepSpoken(voice: Spoken, key?: string): string | null {
+    const saved = this.host.media().put("spoken", audioTypeOf(voice.audio) ?? "audio/mpeg", voice.audio, voice.seconds || null, key);
     return "error" in saved ? null : saved.key;
   }
 

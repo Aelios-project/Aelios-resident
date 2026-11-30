@@ -232,7 +232,7 @@ assert.ok(openingLine.text.includes("测试接听"));
 const mediaRes = await fetch(`${BASE}/web/media?key=${encodeURIComponent(openingLine.voice.key)}`, { headers: { "x-web-key": "test-web-key" } });
 assert.equal(mediaRes.status, 200);
 const ttsAfterAccept = (await voiceTtsCalls()).slice(ttsBeforeAccept);
-assert.ok(ttsAfterAccept.some((call) => call.endpoint === "v1/text-to-speech/voice-resident-1"), "opening uses resident's configured voice");
+assert.ok(ttsAfterAccept.some((call) => call.endpoint === "v1/text-to-speech/voice-resident-1/stream"), "opening streams in the resident's configured voice");
 assert.equal((await tgMessages()).length, tgBeforeAccept, "answered call does not send fallback to Telegram");
 // Continue talking on the same call via existing /web/say { voice, call: true } flow.
 const followUp = await web("/web/say", { voice: { data: tinyWavBase64() }, call: true });
@@ -280,5 +280,5 @@ await until(async () => {
   return current.data.find((item) => item.id === bobAnswered.messageId)?.voice?.key;
 });
 const ttsAfterBob = (await voiceTtsCalls()).slice(ttsBeforeBob);
-assert.ok(ttsAfterBob.some((call) => call.endpoint === "v1/text-to-speech/voice-bob-2"), "bob's opening uses bob's own voice");
+assert.ok(ttsAfterBob.some((call) => call.endpoint === "v1/text-to-speech/voice-bob-2/stream"), "bob's opening streams in bob's own voice");
 console.log("PASS per-resident opt-in, voice isolation, and cross-resident call isolation hold");
