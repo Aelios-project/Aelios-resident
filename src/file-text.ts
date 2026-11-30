@@ -16,8 +16,11 @@ export const convertible = (file: Loaded) => CONVERTIBLE.has(file.name.slice(fil
 /** The file's text, or null when it is not a type the service reads, there is no AI binding, or the conversion failed. Never throws. */
 export async function toText(ai: Pick<Ai, "toMarkdown"> | undefined, file: Loaded): Promise<string | null> {
   if (!ai || !convertible(file)) return null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const timeout = new Promise<never>((_, reject) => setTimeout(() => reject(new Error("no answer in time")), CALL_TIMEOUT_MS));
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error("no answer in time")), CALL_TIMEOUT_MS);
+    });
     const done = await Promise.race([
       ai.toMarkdown(
         { name: file.name, blob: new Blob([file.bytes as never], { type: file.type }) },
@@ -34,5 +37,7 @@ export async function toText(ai: Pick<Ai, "toMarkdown"> | undefined, file: Loade
   } catch (error) {
     console.error("file text: conversion failed", { error: String(error) });
     return null;
+  } finally {
+    clearTimeout(timer);
   }
 }

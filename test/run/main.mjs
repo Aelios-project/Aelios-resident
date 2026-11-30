@@ -261,10 +261,10 @@ export async function main() {
     assert.deepEqual(await waitForSends(again, 1), ["换成摘要的 1 张，那条里还有图 0 张。"], "only that one request");
   });
 
-  await step("a photo that cannot be downloaded stays a line of text", async () => {
+  await step("an unavailable photo leaves an explicit failure rather than a bare attachment list", async () => {
     const before = (await sent()).length;
     await post("看图", { photo: "gone" });
-    assert.deepEqual(await waitForSends(before, 1), ["看到 0 张图，还有一行附件说明。"]);
+    assert.deepEqual(await waitForSends(before, 1), ["看到 0 张图。"]);
   });
 
   await step("a picture the provider refuses is taken out of the chat and she is told, so the next turn works", async () => {

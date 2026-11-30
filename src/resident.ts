@@ -48,7 +48,8 @@ import { claudeOnRunPath } from "./claude-run";
 import { ConfigService } from "./resident/config-service";
 import { ChannelsService } from "./resident/channels-service";
 import { DEFAULT_RESIDENT, residentPrefix } from "./residents";
-import { shrinkWith, withPictures } from "./pictures";
+import { shrinkWith, takePictures } from "./pictures";
+import { withMessengerFiles } from "./messenger-files";
 import { withFollowingPictures, withoutOpenedPictures } from "./picture-summary";
 import { MediaStore, type MediaFile } from "./media-store";
 import type { PushTarget } from "./web-push";
@@ -422,7 +423,12 @@ export class Resident extends Think<Env> {
         this.voiceService().noteHeardVoice(true);
         message = { ...message, parts: toMessengerUserMessage(listened).parts };
       }
-      message = await withPictures(message, listened ?? context, download, shrinkWith(this.env.IMAGES));
+      const shrink = shrinkWith(this.env.IMAGES);
+      const pictured = await takePictures(message, listened ?? context, download, shrink);
+      message = await withMessengerFiles(pictured.message, pictured.remainingContext, {
+        download, shrink, failedDownloads: pictured.failedDownloads, media: () => this.media(), ai: this.env.AI,
+        aux: () => this.modelService().compressor("file"), pictureReader: () => this.modelService().attachmentPictureReader()
+      });
     }
     if (typeof message !== "string") message = await this.modelService().prepareIncoming(message);
     return super.chatWithMessengerContext(message, callback, context, options);
