@@ -9,7 +9,13 @@ import { build } from "esbuild";
 mkdirSync("node_modules/.cache", { recursive: true });
 const dir = mkdtempSync(join("node_modules/.cache", "resident-voice-"));
 const out = join(dir, "voice.mjs");
-await build({ entryPoints: ["src/voice.ts"], bundle: true, platform: "node", format: "esm", outfile: out, logLevel: "error" });
+await build({
+  stdin: {
+    contents: 'export * from "./src/voice"; export { voiceWritingGuide } from "./src/voice-guide"; export { VoiceService } from "./src/resident/voice-service";',
+    resolveDir: process.cwd()
+  },
+  bundle: true, packages: "external", platform: "node", format: "esm", outfile: out, logLevel: "error"
+});
 const v = await import(pathToFileURL(join(process.cwd(), out)).href);
 rmSync(dir, { recursive: true, force: true });
 
@@ -116,6 +122,42 @@ await test("what is missing before voice messages can be sent; until then no lin
     assert.equal(call.includes("[laughs]"), mode === "tool", mode);
   }
   assert.equal(v.replyOf({ VOICE_REPLY: "sometimes" }), "mirror");
+});
+
+await test("phone replies and send_voice share the writing guide for their configured voice model", () => {
+  const set = { AI: fakeAi(), VOICE_PROVIDER: "elevenlabs", VOICE_ID: "x" };
+  const description = (cfg) => new v.VoiceService({ cfg: () => cfg }).tools().send_voice.description;
+  const guide = v.voiceWritingGuide("square");
+  const obsolete = /before the words they color/;
+  assert.doesNotMatch(v.dialectOf(set).marks, obsolete);
+  assert.doesNotMatch(description(set), obsolete);
+  assert.ok(description(set).endsWith(guide));
+  for (const mode of ["mirror", "always", "tool"]) {
+    const rules = v.voiceRules({ ...set, VOICE_REPLY: mode });
+    assert.ok(rules.endsWith(guide));
+    assert.doesNotMatch(rules, obsolete);
+  }
+  for (const rule of [
+    /省略号（…）代替句号/, /啧、啊、呼、啦.*唔、嘶、哈、嗯哼/, /先调标点，再调选词，最后.*加标签/, /打电话时一轮只说一两句/,
+    /半角方括号.*英文/, /最多三个标签.*每个标签后都要接着说话/, /音效放句尾.*别拿笑起头/, /四个词左右.*不带逗号.*五个词以上容易吞字/
+  ]) assert.match(guide, rule);
+
+  for (const [provider, model, mark] of [
+    ["cartesia", "", "[laughter]"],
+    ["openrouter", "minimax/speech-2.8-hd", "(laughs)"],
+    ["openrouter", "google/gemini-3.8-flash-tts", "<laugh>"],
+    ["elevenlabs", "eleven_flash_v2_5", ""]
+  ]) {
+    const cfg = { ...set, VOICE_PROVIDER: provider, VOICE_MODEL: model };
+    const dialect = v.dialectOf(cfg);
+    if (mark) assert.ok(dialect.marks.includes(mark));
+    else assert.equal(dialect.marks, "");
+    for (const text of [v.voiceRules(cfg), description(cfg)]) {
+      assert.ok(text.endsWith(v.voiceWritingGuide(mark ? "other" : "plain")));
+      assert.doesNotMatch(text, /半角方括号|\[laughs\]/);
+      if (mark) assert.ok(text.includes(mark));
+    }
+  }
 });
 
 await test("through AI Gateway on the AI binding: each provider's own endpoint, and no key sent when none is set (BYOK)", async () => {

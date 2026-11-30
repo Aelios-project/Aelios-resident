@@ -16,6 +16,7 @@ import { base64 } from "./base64";
 import type { MessengerAttachment, MessengerContext, MessengerEvent, MessengerMessage } from "@cloudflare/think/messengers";
 import type { Download } from "./pictures";
 import { withoutStickerMarks } from "./sticker-marks";
+import { SQUARE_TAG_RULE, voiceWritingGuide, type VoiceGuideKind } from "./voice-guide";
 
 /** The Bot API downloads files up to 20 MB. */
 export const HEAR_MAX_BYTES = 20 * 1024 * 1024;
@@ -298,7 +299,7 @@ export type Dialect = {
 };
 
 const SQUARE: Dialect = {
-  marks: "Put audio tags in square brackets, in English, before the words they color: [laughs], [whispers], [sighs], [excited], [softly], [teasing]; … makes a pause.",
+  marks: SQUARE_TAG_RULE,
   strip: /\[[a-z][a-z ,'-]*\]\s*/gi
 };
 const PARENS: Dialect = {
@@ -329,6 +330,11 @@ export function dialectOf(env: Env): Dialect {
   // Models OpenRouter passes `instructions` to.
   if (/^(openai|fish-audio)\//.test(model)) return { marks: "", style: true };
   return PLAIN;
+}
+
+export function guideKindOf(dialect: Dialect): VoiceGuideKind {
+  if (dialect === SQUARE) return "square";
+  return dialect.marks ? "other" : "plain";
 }
 
 // ---- speaking ----
@@ -517,12 +523,14 @@ export function needsText(text: string): boolean {
 /** The lines added to the system prompt; empty while voice messages are off or not set up. */
 export function voiceRules(env: Env): string {
   if (!speaker(env)) return "";
-  const { marks } = dialectOf(env);
+  const dialect = dialectOf(env);
+  const { marks } = dialect;
+  const guide = voiceWritingGuide(guideKindOf(dialect));
   const say = "write it the way you would say it, with no emoji, links or markdown.";
   // A call on the web page is spoken back whatever VOICE_REPLY says.
   const call = (withMarks: boolean) =>
     "\n- A message marked [voice …, on a call] was said to you on a call: your reply is played to them at once, so answer " +
-    `as you would on the phone, in a sentence or two, with no emoji, links or markdown.${withMarks && marks ? ` ${marks}` : ""}`;
+    `as you would on the phone, in a sentence or two, with no emoji, links or markdown.${withMarks && marks ? ` ${marks}` : ""}\n${guide}`;
   switch (replyOf(env)) {
     case "always":
       return `- Your replies are sent as voice messages: ${say}${marks ? ` ${marks}` : ""}${call(false)}`;

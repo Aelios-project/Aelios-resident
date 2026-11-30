@@ -8,9 +8,10 @@ import { stamp } from "../prompts";
 import { withoutStickerMarks } from "../sticker-marks";
 import { chatAction, chatIdOf, sendVoice, type TelegramConfig, type VoiceOut } from "../telegram";
 import {
-  SPEAK_MAX_CHARS, audioTypeOf, clock, dialectOf, hearing, hearsBy, joinMp3, keyFromGateway, mp3Seconds,
+  SPEAK_MAX_CHARS, audioTypeOf, clock, dialectOf, guideKindOf, hearing, hearsBy, joinMp3, keyFromGateway, mp3Seconds,
   needsText, providerOf, replyOf, speakable, speaker, speakingGap, unmarked, wavSeconds, type Speak, type Spoken
 } from "../voice";
+import { voiceWritingGuide } from "../voice-guide";
 import { ReplyVoice, type VoicePlayback } from "../web/reply-voice";
 import { userOf, type WecomApi } from "../wecom";
 
@@ -178,19 +179,20 @@ export class VoiceService {
 
   /** send_voice, while a voice is set up and not every reply is a voice message already. */
   tools(): ToolSet {
-    if (!speaker(this.host.cfg()) || replyOf(this.host.cfg()) === "always") return {};
+    const cfg = this.host.cfg();
+    if (!speaker(cfg) || replyOf(cfg) === "always") return {};
+    const dialect = dialectOf(cfg);
     const said = z.string().describe("What to say, written the way you would say it.");
     // Only models that take a description of the delivery are offered one.
-    const inputSchema = dialectOf(this.host.cfg()).style
+    const inputSchema = dialect.style
       ? z.object({ text: said, style: z.string().optional().describe("How to say it, in a few words, like: sleepy and soft.") })
       : z.object({ text: said });
+    const description =
+      "Send them a voice message in your voice, to the chat they last wrote from (Telegram or WeCom), and to the web " +
+      "page. The voice message carries the spoken words, so write only what else needs to be said. End your turn if that was all.";
     return {
       send_voice: tool({
-        description:
-          "Send them a voice message in your voice, to the chat they last wrote from (Telegram or WeCom), and to the web " +
-          "page. It is not " +
-          "shown as text, so don't write the same words again; if there is nothing else to say, end your turn without " +
-          "writing anything.",
+        description: [description, dialect.marks, voiceWritingGuide(guideKindOf(dialect))].filter(Boolean).join("\n"),
         inputSchema: inputSchema as z.ZodType<{ text: string; style?: string }>,
         execute: async ({ text, style: how }) => {
           // To her chat when there is one; the web page shows it either way, with this reply (onChatResponse).
