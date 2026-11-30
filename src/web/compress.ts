@@ -26,7 +26,8 @@ const CHUNK_TOKENS = 6_000;
 /** Upper bound on chunks, so one huge page can't fan out into many model calls. */
 const MAX_CHUNKS = 6;
 const CONCURRENCY = 3;
-const MAX_OUTPUT_TOKENS = 1_500;
+// Room for a reasoning reader (Muse Ember and the like) to think before it writes.
+const MAX_OUTPUT_TOKENS = 4_000;
 // Two rounds of three calls at most, so a long page is done well inside web_fetch's time.
 const CALL_TIMEOUT_MS = 20_000;
 
