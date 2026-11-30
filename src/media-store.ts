@@ -11,8 +11,10 @@ export type MediaKind = "voice" | "spoken" | "avatar" | "file" | "picture";
 
 /** One piece of a file per row, under the 2 MB a row can hold. */
 const PIECE_BYTES = 1024 * 1024;
-/** The most one file may be: a minute and a half of 16 kHz WAV, or a long reply read out in MP3. */
+/** The limit for pictures and audio, including long replies read out in MP3. */
 export const MEDIA_MAX_BYTES = 6 * 1024 * 1024;
+/** The largest document Telegram's hosted Bot API can download. */
+export const FILE_MAX_BYTES = 20 * 1024 * 1024;
 /**
  * What all voice, read-out, handed-over and group picture files together may take; the oldest go first. Avatars and
  * icons are never pruned, and neither are voices she keeps (keep), which do not count towards it either.
@@ -111,7 +113,8 @@ export class MediaStore {
   /** Keeps a file and returns its key (32 hex characters), or why it was not kept. */
   put(kind: MediaKind, type: string, bytes: Uint8Array, seconds: number | null = null, fixedKey?: string): { key: string } | { error: string } {
     if (!bytes.length) return { error: "空的文件" };
-    if (bytes.length > MEDIA_MAX_BYTES) return { error: `文件太大了，最多 ${MEDIA_MAX_BYTES / 1024 / 1024} MB` };
+    const limit = kind === "file" || kind === "picture" ? FILE_MAX_BYTES : MEDIA_MAX_BYTES;
+    if (bytes.length > limit) return { error: `文件太大了，最多 ${limit / 1024 / 1024} MB` };
     if (fixedKey !== undefined && (!/^[0-9a-f]{32}$/.test(fixedKey) || this.kindOf(fixedKey))) return { error: "文件编号不可用" };
     const key = fixedKey ?? newKey();
     const now = Date.now();

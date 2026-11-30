@@ -67,11 +67,25 @@ export async function webSuite() {
   });
 
   await step("a file sent from the web shows as `attached` chips, not as text; a refused sticker keeps no file", async () => {
-    const data = Buffer.from("hello notes").toString("base64");
-    await say({ text: "看看这个", files: [{ name: "notes.txt", data }] });
+    const contents = Buffer.from("hello notes");
+    const pdf = Buffer.from("%PDF-1.7 synthetic fixture");
+    const data = contents.toString("base64");
+    await say({ text: "看看这个", files: [{ name: "notes.txt", data }, { name: "original.pdf", data: pdf.toString("base64") }] });
     const mine = (await lines()).findLast((line) => line.role === "user");
     assert.equal(mine.text, "看看这个", "the file is not in the words");
-    assert.deepEqual(mine.attached, [{ name: "notes.txt", size: 11 }]);
+    assert.deepEqual(mine.attached.map(({ name, size }) => ({ name, size })), [
+      { name: "notes.txt", size: contents.length }, { name: "original.pdf", size: pdf.length }
+    ]);
+    for (const [index, file] of mine.attached.entries()) {
+      assert.match(file.key, /^[a-f0-9]{32}$/);
+      const path = `/web/file?key=${file.key}`;
+      assert.equal((await web(path, "wrong-key")).status, 401);
+      const downloaded = await web(path, KEY);
+      assert.equal(downloaded.status, 200);
+      assert.equal(downloaded.headers.get("content-disposition"), "attachment");
+      assert.equal(downloaded.headers.get("cache-control"), "no-store");
+      assert.deepEqual(Buffer.from(await downloaded.arrayBuffer()), index ? pdf : contents);
+    }
     assert.ok(!JSON.stringify(mine).includes("[attached file"), "no mark on the page");
     const before = (await lines()).length;
     const refused = await json("/web/say", { text: "x", files: [{ name: "b.txt", data }], sticker: "no/such" });

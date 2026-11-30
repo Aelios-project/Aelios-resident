@@ -1,6 +1,6 @@
 import type { ThinkSession, ToolCallResultContext } from "@cloudflare/think";
 import type { UIMessage } from "ai";
-import { ATTACH_MARK } from "../attachments";
+import { ATTACH_MARK, attachedFileOf } from "../attachments";
 import type { ChatTurn } from "../chat-stop";
 import { chatPermissions } from "../chat-permissions";
 import { AROUND, SEARCH_PAGE, SEARCH_ROWS, hitIn, searchQuery, searchable, storedLike, type ChatHit, type ChatLine } from "../chat-search";
@@ -45,7 +45,7 @@ export type WebLine = {
   /** How many pictures her message has, each read from /web/picture by its place. */
   pictures?: number;
   /** Files she attached: names and sizes. */
-  attached?: { name: string; size: number }[];
+  attached?: AttachedFile[];
   /** A voice message: hers (its recording when she made it on the web page), or the voice this reply was said in. */
   voice?: { key: string | null; seconds: number | null; missed?: boolean; parts?: string[] };
   liveVoice?: VoicePlayback;
@@ -70,6 +70,8 @@ export const STAMP_PREFIX = /^\[\d\d-\d\d [^\]]*\]\s*/;
 // What Think leaves of a picture once it has aged out of the conversation (its media eviction).
 const EVICTED_PICTURE = /\[evicted image\/[^\]]*\]/g;
 
+type AttachedFile = { key?: string; name: string; size: number };
+
 // What a message typed on the web page carries besides its words (webSay), kept in its metadata.
 export type WebSaidMeta = {
   at?: number;
@@ -81,7 +83,7 @@ export type WebSaidMeta = {
   /** A sticker she sent, by its key. */
   sticker?: string;
   /** Files attached: their names and sizes, for the web page (the content is in the message's parts). */
-  files?: { name: string; size: number }[];
+  files?: AttachedFile[];
   /** The message she replied to. */
   quote?: { who: "user" | "assistant"; text: string };
   /** The group chat it was handed to it from (groupHear). */
@@ -123,6 +125,16 @@ export function withoutFiles(message: { parts: readonly { type: string; text?: s
   return textOf({ parts: message.parts.filter((part) =>
     !pictureKey(part) && !isShareContext(part) && !(part.type === "text" && part.text?.startsWith(ATTACH_MARK))
   ) }).trim();
+}
+
+function attachedFiles(message: { parts: readonly { type: string; text?: string }[] }, saved?: AttachedFile[]): AttachedFile[] {
+  const marks = message.parts.slice(1).flatMap((part) => {
+    const file = part.type === "text" ? attachedFileOf(part.text ?? "") : null;
+    return file ? [{ key: file.key, name: file.name, size: file.size }] : [];
+  });
+  return saved?.length
+    ? saved.map((file, index) => !file.key && marks[index]?.name === file.name ? { ...file, key: marks[index].key } : file)
+    : marks;
 }
 
 export function textOf(message: { parts?: readonly { type: string; text?: string }[] } | undefined): string {
@@ -261,6 +273,7 @@ export class WebHistoryService {
           })
           .trim();
         const sticker = own?.sticker ? this.host.stickers().byKey(own.sticker) : null;
+        const attached = attachedFiles(message, own?.files);
         lines.push({
           id: message.id,
           role: "user",
@@ -269,7 +282,7 @@ export class WebHistoryService {
           at,
           via,
           ...(pictures ? { pictures } : {}),
-          ...(own?.files?.length ? { attached: own.files } : {}),
+          ...(attached.length ? { attached } : {}),
           ...(voice ? { voice } : {}),
           ...(callTurnId ? { callTurnId } : {}),
           ...(own?.quote ? { quote: own.quote } : {}),

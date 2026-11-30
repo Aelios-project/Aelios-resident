@@ -202,12 +202,12 @@ export async function handleWeb(request: Request, env: Env, url: URL, at: At): P
     case "GET /web/voice/kept":
       return Response.json(await agent.webKeptVoices(), { headers: NO_STORE });
     case "GET /web/file": {
-      // A file a reply handed over: bytes to save, never a page of this origin (the web page decides how to show it).
+      // The authenticated page receives only bytes. It chooses how to display a saved chat file.
       const key = url.searchParams.get("key") ?? "";
       const bytes = /^[0-9a-f]{32}$/.test(key) ? await agent.webFile(key) : null;
       if (!bytes) return new Response("not found", { status: 404 });
       return new Response(bytes, {
-        headers: { ...privateFile("application/octet-stream"), "content-disposition": "attachment" }
+        headers: { ...privateFile("application/octet-stream"), ...NO_STORE, "content-disposition": "attachment" }
       });
     }
     case "GET /web/reading-notes": {

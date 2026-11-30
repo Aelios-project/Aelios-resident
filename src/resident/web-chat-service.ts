@@ -1,11 +1,11 @@
 import type { ChatResponseResult, ThinkSession } from "@cloudflare/think";
 import { generateText, type LanguageModel, type UIMessage } from "ai";
-import { ATTACH_MAX_FILES, loadFile } from "../attachments";
+import { ATTACH_MAX_FILES, attachedFileOf, loadFile } from "../attachments";
 import { base64 } from "../base64";
 import { callInputTiming } from "../call-guard";
 import { ChatStop, type StopResult } from "../chat-stop";
-import { chatLine, summarize } from "../file-summary";
-import { toText } from "../file-text";
+import { chatLine } from "../file-summary";
+import { extractAndSummarizeFile } from "../pdf-fallback";
 import { MadeFiles } from "../made-files";
 import type { MediaStore } from "../media-store";
 import { hideUrls } from "../mcp-servers";
@@ -134,8 +134,7 @@ export class WebChatService {
     }
     const aux = loaded.length ? this.host.fileCompressor() : null;
     const files = loaded as Exclude<(typeof loaded)[number], { error: string }>[];
-    const texts = await Promise.all(files.map((file) => toText(this.host.env.AI, file)));
-    const summaries = await Promise.all(files.map((file, n) => summarize(aux, file, texts[n])));
+    const contents = await Promise.all(files.map((file) => extractAndSummarizeFile({ ai: this.host.env.AI, aux }, file)));
     for (const [n, file] of files.entries()) {
       const kept = this.host.media().put("file", file.type, file.bytes);
       if ("error" in kept) {
@@ -143,9 +142,10 @@ export class WebChatService {
         return kept;
       }
       stored.push(kept.key);
-      if (texts[n]) this.host.media().putText(kept.key, texts[n]!);
-      pictures.push(chatLine(file, kept.key, summaries[n]));
-      (metadata.files ??= []).push({ name: file.name, size: file.bytes.length });
+      const { text, summary } = contents[n];
+      if (text) this.host.media().putText(kept.key, text);
+      pictures.push(chatLine(file, kept.key, summary));
+      (metadata.files ??= []).push({ key: kept.key, name: file.name, size: file.bytes.length });
     }
     if (sticker) {
       said = `${said}${said ? "\n" : ""}${stickerInputMark(sticker)}`;
@@ -246,9 +246,19 @@ export class WebChatService {
     return this.#madeFileStore;
   }
 
-  /** A file a reply handed over, for the web page to open or download. */
+  /** The original of a chat attachment, or a file handed over in a reply. */
   webFile(key: string): Uint8Array | null {
-    return this.madeFiles().get(key) && this.host.media().kindOf(key) === "file" ? (this.host.media().get(key)?.bytes ?? null) : null;
+    const media = this.host.media();
+    if (media.kindOf(key) !== "file") return null;
+    if (!this.madeFiles().get(key) && !this.isChatAttachedFile(key)) return null;
+    return media.get(key)?.bytes ?? null;
+  }
+
+  private isChatAttachedFile(key: string): boolean {
+    return this.host.messages().some((message) => message.role === "user" && (
+      (message.metadata as WebSaidMeta | undefined)?.files?.some((file) => file.key === key)
+      || message.parts.slice(1).some((part) => part.type === "text" && attachedFileOf(part.text)?.key === key)
+    ));
   }
 
   #readingNotes: ReadingNotes | null = null;
@@ -264,7 +274,7 @@ export class WebChatService {
       return { status: 400, error: "缺少要批注的文件或版本" };
     }
     const made = "key" in file ? this.madeFiles().get(file.key) : null;
-    const bytes = "key" in file ? this.webFile(file.key) : await this.host.threadFile(file.id, file.path);
+    const bytes = "key" in file ? (made ? this.webFile(file.key) : null) : await this.host.threadFile(file.id, file.path);
     if (!bytes) {
       this.readingNotes().remove(file);
       return { status: 404, error: "找不到这个文件了" };

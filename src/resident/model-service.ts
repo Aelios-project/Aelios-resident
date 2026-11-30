@@ -204,6 +204,8 @@ export class ModelService {
     }
   }
 
+  attachmentPictureReader() { return pictureReader(this.compressor("file")); }
+
   webFetchOn(): boolean {
     return this.host.cfg().WEB_FETCH?.trim().toLowerCase() !== "off";
   }
