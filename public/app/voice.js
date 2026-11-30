@@ -35,7 +35,8 @@ function residentVoicePage(getEpoch) {
   var CALL_START_CHUNKS = 2;
   var CALL_BARGE_CHUNKS = 3;
   var CALL_PREROLL_CHUNKS = 4;
-  var CALL_PAUSE_MS = 900;
+  var CALL_PAUSE_MS = 650;
+  var CALL_COOLDOWN_MS = 400;
   // Less loud audio than this is a cough or a knock, not words: not sent.
   var CALL_MIN_SECONDS = 0.4;
   // A reply that came with no voice: back to listening after this long.
@@ -163,12 +164,18 @@ function residentVoicePage(getEpoch) {
         return false;
       }
       var initialWait = options && options.initialWait;
-      if (!initialWait) {
-        try { this.config = await this.api('/web/config'); this.fillDrafts(); } catch (e) {}
-        if (epoch !== getEpoch() || this.resident !== targetResident) {
-          context.close().catch(function () {});
-          return false;
+      try {
+        var config = await this.api('/web/config');
+        if (epoch === getEpoch() && this.resident === targetResident && config?.voice) {
+          this.config = config;
+          this.fillDrafts();
         }
+      } catch (error) {}
+      if (epoch !== getEpoch() || this.resident !== targetResident) {
+        context.close().catch(function () {});
+        return false;
+      }
+      if (!initialWait) {
         var gap = this.config.voice && this.config.voice.gap;
         if (gap) {
           context.close().catch(function () {});
@@ -205,12 +212,15 @@ function residentVoicePage(getEpoch) {
       }
       var self = this;
       var initialPhase = initialWait ? 'thinking' : 'listening';
-      call = { stream: stream, context: context, source: source, node: node, rate: context.sampleRate, phase: initialPhase,
-        preroll: [], loud: 0, utterance: null,
+      var realtime = this.config.voice?.realtimeStt ? createRealtimeStt(this.api.bind(this)) : null;
+      call = { id: crypto.randomUUID(), stream: stream, context: context, source: source, node: node, rate: context.sampleRate, phase: initialPhase,
+        preroll: [], loud: 0, utterance: null, cooldownUntil: 0, committing: false, turnId: null,
+        bargeIn: this.config.voice?.callBargeIn === true, realtime: realtime,
         known: initialWait ? initialWait.known : null,
         expectId: initialWait ? initialWait.messageId : null,
         played: new Set(), quietSince: 0,
-        tick: setInterval(function () { self.followCall(); }, 250) };
+        tick: setInterval(function () { self.followCall(); }, 100) };
+      if (realtime) void realtime.connect();
       node.onaudioprocess = function (event) { self.callHeard(new Float32Array(event.inputBuffer.getChannelData(0))); };
       this.calling = { phase: initialPhase };
       this.poll(true);
@@ -221,6 +231,7 @@ function residentVoicePage(getEpoch) {
       if (!c) return;
       call = null;
       clearInterval(c.tick);
+      c.realtime?.close();
       c.node.onaudioprocess = null;
       try { c.source.disconnect(); c.node.disconnect(); } catch (e) {}
       c.stream.getTracks().forEach(function (track) { track.stop(); });
@@ -236,52 +247,78 @@ function residentVoicePage(getEpoch) {
     // One chunk from the microphone.
     callHeard(chunk) {
       var c = call;
-      if (!c || c.expectId) return;
+      if (!c || c.expectId || c.committing) return;
+      var now = Date.now();
+      var over = Boolean(playback);
+      if ((!c.bargeIn && (over || c.phase === 'speaking')) || now < c.cooldownUntil) {
+        c.preroll = [];
+        c.loud = 0;
+        return;
+      }
       var sum = 0;
       for (var i = 0; i < chunk.length; i++) sum += chunk[i] * chunk[i];
       var rms = Math.sqrt(sum / chunk.length);
       if (c.utterance) {
         c.utterance.chunks.push(chunk);
         c.utterance.samples += chunk.length;
-        var now = Date.now();
+        c.realtime?.push(chunk, c.rate);
         if (rms >= CALL_SPEECH_RMS) { c.utterance.lastLoud = now; c.utterance.loud += 1; }
         if (now - c.utterance.lastLoud >= CALL_PAUSE_MS || c.utterance.samples / c.rate >= RECORD_MAX_SECONDS) this.sendCallUtterance();
         return;
       }
       c.preroll.push(chunk);
       if (c.preroll.length > CALL_PREROLL_CHUNKS) c.preroll.shift();
-      // Over its voice, only talking clearly over it counts, and stops the voice. The reply itself is left to finish
-      // (stopping it would delete it), so what she says then is answered in the turn after.
-      var over = c.phase === 'speaking';
+      // With interruption enabled, only several loud chunks in a row can stop the playback.
       c.loud = rms >= (over ? CALL_BARGE_RMS : CALL_SPEECH_RMS) ? c.loud + 1 : 0;
       var started = c.loud;
       if (started < (over ? CALL_BARGE_CHUNKS : CALL_START_CHUNKS)) return;
+      var chunks = over ? c.preroll.slice(-started) : c.preroll;
+      if (over) {
+        this.stopPlaying();
+        c.cooldownUntil = 0;
+      }
       c.loud = 0;
-      if (over) this.stopPlaying();
-      c.utterance = { chunks: c.preroll.slice(), samples: c.preroll.reduce(function (n, part) { return n + part.length; }, 0), lastLoud: Date.now(), loud: started };
       c.preroll = [];
+      c.utterance = { chunks: chunks, samples: chunks.reduce(function (n, part) { return n + part.length; }, 0), lastLoud: now, loud: started };
+      for (var part of chunks) c.realtime?.push(part, c.rate);
       this.setCallPhase('hearing');
     },
-    sendCallUtterance() {
+    async sendCallUtterance() {
       var c = call;
       var u = c && c.utterance;
       if (!u) return;
       c.utterance = null;
       var seconds = u.samples / c.rate;
-      if ((u.loud * 4096) / c.rate < CALL_MIN_SECONDS) { this.setCallPhase(playback ? 'speaking' : c.known ? 'thinking' : 'listening'); return; }
+      if ((u.loud * 4096) / c.rate < CALL_MIN_SECONDS) {
+        c.realtime?.discard();
+        this.setCallPhase(playback ? 'speaking' : c.known ? 'thinking' : 'listening');
+        return;
+      }
+      var timing = { callId: c.id, turnId: crypto.randomUUID(), vadEndAt: Date.now(), lastSpeechAt: u.lastLoud };
+      c.committing = true;
+      var transcript = c.realtime ? await c.realtime.commit() : null;
+      if (call !== c) return;
+      c.committing = false;
+      if (transcript) timing.sttDoneAt = Date.now();
       var wav = encodeWav(u.chunks, c.rate, 16000);
       var url = URL.createObjectURL(new Blob([wav], { type: 'audio/wav' }));
-      // The reply to play is one that was not there yet.
       c.known = new Set(this.lines.map(function (line) { return line.id; }));
+      c.turnId = timing.turnId;
       c.expectId = null;
       c.quietSince = 0;
       this.setCallPhase('thinking');
-      this.send({ voice: { data: base64Of(wav) }, call: true }, { voice: { url: url, seconds: seconds } });
+      var result = await this.send({ voice: { data: base64Of(wav), transcript: transcript, sttMode: transcript ? 'realtime' : 'batch' },
+        call: true, callTiming: timing }, { voice: { url: url, seconds: seconds } });
+      if (call === c && c.turnId === timing.turnId && result?.status === 'echo_dropped') {
+        c.known = null;
+        c.turnId = null;
+        this.setCallPhase('listening');
+      }
     },
-    // Every quarter second: whether its reply has a voice to play yet, and whether it has finished playing.
+    // Whether its reply has a voice to play yet, and whether it has finished playing.
     followCall() {
       var c = call;
-      if (!c || c.utterance) return;
+      if (!c || c.utterance || c.committing) return;
       if (c.phase === 'speaking') {
         if (playback) return;
         this.setCallPhase(c.known ? 'thinking' : 'listening');
@@ -294,7 +331,7 @@ function residentVoicePage(getEpoch) {
             return line.id === c.expectId && line.role === 'assistant' && line.kind === 'chat' && !(line.voice && c.played.has(line.voice.key));
           })
         : this.lines.filter(function (line) {
-            return line.role === 'assistant' && line.kind === 'chat' && !known.has(line.id) && !(line.voice && c.played.has(line.voice.key));
+            return line.role === 'assistant' && line.kind === 'chat' && !known.has(line.id) && (!c.turnId || line.callTurnId === c.turnId) && !(line.voice && c.played.has(line.voice.key));
           });
       var spoken = replies.find(function (line) { return line.voice && line.voice.key; });
       if (spoken) {
@@ -303,7 +340,7 @@ function residentVoicePage(getEpoch) {
           c.known = null;
         }
         this.setCallPhase('speaking');
-        this.play(spoken.voice.key, null, spoken.voice).finally(function () { c.expectId = null; });
+        this.play(spoken.voice.key, null, spoken.voice, spoken.callTurnId).finally(function () { c.expectId = null; });
         return;
       }
       var voicePending = replies.some(function (line) { return Boolean(line.voicePending); });
@@ -315,6 +352,7 @@ function residentVoicePage(getEpoch) {
       if (replies.length) this.notify('这句它没念出来，回在聊天里了');
       c.expectId = null;
       c.known = null;
+      c.turnId = null;
       this.setCallPhase('listening');
     },
     callLabel() {
@@ -323,7 +361,7 @@ function residentVoicePage(getEpoch) {
     },
 
     // ---- playing a voice ----
-    async play(key, url, voice) {
+    async play(key, url, voice, callTurnId) {
       var id = key || url;
       if (!id) return;
       var wasPlaying = playback?.id === id;
@@ -331,11 +369,16 @@ function residentVoicePage(getEpoch) {
       if (wasPlaying) return;
       if (!player) player = new Audio();
       playback = { id: id, url: url, parts: voice?.parts || [id], segmented: Boolean(voice?.parts || voice?.live),
-        live: Boolean(voice?.live), index: 0, active: false };
+        live: Boolean(voice?.live), index: 0, active: false, call: call, callTurnId: callTurnId };
       this.playing = id;
       await this.playNextPart(playback);
     },
     stopPlaying() {
+      if (playback && call) {
+        call.cooldownUntil = Date.now() + CALL_COOLDOWN_MS;
+        call.preroll = [];
+        call.loud = 0;
+      }
       playback = null;
       if (player) {
         player.onended = null;
@@ -369,6 +412,7 @@ function residentVoicePage(getEpoch) {
         return;
       }
       var self = this;
+      var first = state.index === 0;
       state.active = true;
       this.audioBusy = state.id;
       try {
@@ -389,6 +433,11 @@ function residentVoicePage(getEpoch) {
           if (playback === state) self.stopPlaying();
         };
         await player.play();
+        if (playback === state && call && state.call === call && /^[a-f0-9]{32}$/.test(key)) {
+          void this.api('/web/call/timing', { method: 'POST', body: {
+            callId: call.id, turnId: first ? state.callTurnId : undefined, key: key, playStartAt: Date.now()
+          } }).catch(function () {});
+        }
       } catch (error) {
         if (playback === state) {
           this.stopPlaying();

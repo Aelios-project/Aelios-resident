@@ -13,6 +13,7 @@
 // model in use reads, and only those.
 
 import { base64 } from "./base64";
+import type { SttProvider } from "./call-guard";
 import type { MessengerAttachment, MessengerContext, MessengerEvent, MessengerMessage } from "@cloudflare/think/messengers";
 import type { Download } from "./pictures";
 import { withoutStickerMarks } from "./sticker-marks";
@@ -172,15 +173,19 @@ export function hearsBy(env: Env): "scribe" | "whisper" | null {
 }
 
 /** How voice messages are heard with these settings; null when nothing can hear them (no AI binding, no Scribe). */
-export function hearing(env: Env): Hear | null {
+export function hearing(env: Env, onProvider?: (provider: SttProvider) => void): Hear | null {
   const ai = env.AI;
-  const viaWhisper = ai ? (audio: Uint8Array) => whisper(ai, audio) : null;
+  const viaWhisper = ai ? (audio: Uint8Array) => {
+    onProvider?.("whisper-large-v3-turbo");
+    return whisper(ai, audio);
+  } : null;
   if (hearsBy(env) !== "scribe") return viaWhisper;
   const key = env.VOICE_API_KEY?.trim() ?? "";
   const gateway = keyFromGateway(env);
   const send = sender(env);
   return async (audio, mediaType) => {
     try {
+      onProvider?.("scribe_v2");
       return await scribe(send, key, gateway, audio, mediaType);
     } catch (error) {
       if (!viaWhisper) throw error;
@@ -188,6 +193,32 @@ export function hearing(env: Env): Hear | null {
       return viaWhisper(audio);
     }
   };
+}
+
+/** A web call receives only a short-lived, single-use Scribe credential. */
+export async function realtimeSttToken(env: Env): Promise<{ token: string; wsUrl: string } | { error: string }> {
+  const unavailable = { error: "ElevenLabs 实时转写暂时不可用" };
+  if (hearsBy(env) !== "scribe") return unavailable;
+  try {
+    const key = env.VOICE_API_KEY?.trim() ?? "";
+    const base = (env.VOICE_BASE_URL?.trim() || HOSTS.elevenlabs).replace(/\/+$/, "");
+    const ws = new URL(`${base}/v1/speech-to-text/realtime`);
+    if (!/^https?:$/.test(ws.protocol) || ws.username || ws.password) return unavailable;
+    ws.protocol = ws.protocol === "https:" ? "wss:" : "ws:";
+    const response = await sender(env, Boolean(key))("elevenlabs", "v1/single-use-token/realtime_scribe?max_session_duration_seconds=1800", {
+      method: "POST", headers: key ? { "xi-api-key": key } : {}, redirect: "manual", signal: AbortSignal.timeout(4_000)
+    });
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => {});
+      console.log("call-stt: realtime token refused", { status: response.status });
+      return unavailable;
+    }
+    const { token } = await response.json<{ token?: unknown }>();
+    return typeof token === "string" && token.length > 0 && token.length <= 2048 ? { token, wsUrl: ws.href } : unavailable;
+  } catch (error) {
+    console.log("call-stt: realtime token unavailable", { kind: error instanceof Error ? error.name : typeof error });
+    return unavailable;
+  }
 }
 
 /** What a recording is, from its first bytes; null when it is none of these. */
@@ -341,7 +372,7 @@ export function guideKindOf(dialect: Dialect): VoiceGuideKind {
 
 /** A voice message ready to send. */
 export type Spoken = { audio: Uint8Array; seconds: number };
-export type Speak = (text: string, options?: { style?: string; signal?: AbortSignal }) => Promise<Spoken>;
+export type Speak = (text: string, options?: { style?: string; signal?: AbortSignal; onFirstAudio?: () => void }) => Promise<Spoken>;
 
 export function providerOf(env: Env): VoiceProvider | null {
   const name = env.VOICE_PROVIDER?.trim().toLowerCase();
@@ -367,12 +398,19 @@ export function speakingGap(env: Env): string | null {
   return env.VOICE_ID?.trim() ? null : "VOICE_ID";
 }
 
-async function audioOf(name: string, response: Response, gateway: string | null): Promise<Uint8Array> {
+async function audioOf(name: string, response: Response, gateway: string | null, first?: () => void): Promise<Uint8Array> {
   if (!response.ok) return failed(name, response, gateway);
   const type = response.headers.get("content-type") ?? "";
   // Audio in another format (PCM, WAV) would reach Telegram as a file, not a voice message.
   if (type && !/audio\/(mpeg|mp3)|octet-stream/.test(type)) throw new Error(`${name} answered ${type}, not MP3`);
-  return new Uint8Array(await response.arrayBuffer());
+  if (!first || !response.body) return new Uint8Array(await response.arrayBuffer());
+  const marked = response.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, controller) {
+      if (chunk.byteLength && first) { first(); first = undefined; }
+      controller.enqueue(chunk);
+    }
+  }));
+  return new Uint8Array(await new Response(marked).arrayBuffer());
 }
 
 /** Cartesia wants the language; read from the script, else left to its default. */
@@ -397,17 +435,17 @@ export function speaker(env: Env): Speak | null {
   // Empty: AI Gateway puts in the key stored for this provider.
   const bearer: Record<string, string> = key ? { authorization: `Bearer ${key}` } : {};
 
-  const speak: Record<VoiceProvider, (text: string, style?: string, signal?: AbortSignal) => Promise<Uint8Array>> = {
-    async openrouter(text, style, signal) {
+  const speak: Record<VoiceProvider, (text: string, style?: string, signal?: AbortSignal, first?: () => void) => Promise<Uint8Array>> = {
+    async openrouter(text, style, signal, first) {
       const body = { model, input: text, ...(voice ? { voice } : {}), ...(style ? { instructions: style } : {}), response_format: "mp3" };
-      return audioOf("OpenRouter", await post("v1/audio/speech", bearer, body, signal), gateway);
+      return audioOf("OpenRouter", await post("v1/audio/speech", bearer, body, signal), gateway, first);
     },
-    async elevenlabs(text, _style, signal) {
+    async elevenlabs(text, _style, signal, first) {
       const endpoint = `v1/text-to-speech/${encodeURIComponent(voice)}?output_format=mp3_44100_128`;
       const headers = { accept: "audio/mpeg", ...(key ? { "xi-api-key": key } : {}) };
-      return audioOf("ElevenLabs", await post(endpoint, headers, { text, model_id: model }, signal), gateway);
+      return audioOf("ElevenLabs", await post(endpoint, headers, { text, model_id: model }, signal), gateway, first);
     },
-    async cartesia(text, _style, signal) {
+    async cartesia(text, _style, signal, first) {
       const language = languageOf(text);
       const body = {
         model_id: model,
@@ -416,11 +454,11 @@ export function speaker(env: Env): Speak | null {
         output_format: { container: "mp3", sample_rate: 44100, bit_rate: 128000 },
         ...(language ? { language } : {})
       };
-      return audioOf("Cartesia", await post("tts/bytes", { ...bearer, "cartesia-version": CARTESIA_VERSION }, body, signal), gateway);
+      return audioOf("Cartesia", await post("tts/bytes", { ...bearer, "cartesia-version": CARTESIA_VERSION }, body, signal), gateway, first);
     }
   };
   return async (text, options) => {
-    const audio = await speak[provider](text, options?.style?.trim() || undefined, options?.signal);
+    const audio = await speak[provider](text, options?.style?.trim() || undefined, options?.signal, options?.onFirstAudio);
     if (!audio.length) throw new Error(`${provider} sent back no audio`);
     return { audio, seconds: mp3Seconds(audio) };
   };

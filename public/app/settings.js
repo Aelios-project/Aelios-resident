@@ -61,6 +61,10 @@ function residentSettingsPage(getEpoch, invalidateDoor) {
         } },
       { key: 'VOICE_REPLY', label: '什么时候发语音', def: 'mirror', needs: 'VOICE_PROVIDER',
         labels: { mirror: '你发语音才回语音', always: '每条都发语音', tool: '它想发才发' } },
+      { key: 'CALL_BARGE_IN', label: '通话允许打断', def: 'off', labels: ON_OFF,
+        help: '默认等它说完再收音。打开后，说话明显盖过扬声器声音时可以打断。' },
+      { key: 'CALL_THINKING_EFFORT', label: '通话时 Claude 想多久', def: 'same',
+        labels: { same: '跟随全局', auto: '模型默认' }, help: '只管通话中的 Claude，聊天沿用全局设置。' },
       { key: 'VOICE_API_KEY', label: 'key', needs: 'VOICE_PROVIDER',
         help: 'AI Gateway 的 Provider Keys 里存了这一家的 key（别名 default）就不用填。两边都没有时，Cloudflare 可能从 Gateway 的预付额度里扣。' },
       { key: 'VOICE_BASE_URL', label: '直连地址', help: '一般不填。填了就不走 AI Gateway，key 要填在上面。', needs: 'VOICE_PROVIDER', more: true }

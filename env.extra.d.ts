@@ -73,6 +73,8 @@ interface Env {
   VOICE_MODEL?: string;
   VOICE_ID?: string;
   VOICE_REPLY?: string;
+  CALL_BARGE_IN?: string;
+  CALL_THINKING_EFFORT?: string;
   // Sends voice requests straight there instead of through AI Gateway (a proxy; the local tests).
   VOICE_BASE_URL?: string;
   // Background help (cloud-tasks.ts): on or off; a GitHub token for GitHub Actions (hands-repo.ts).

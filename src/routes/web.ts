@@ -62,7 +62,8 @@ export async function handleWeb(request: Request, env: Env, url: URL, at: At): P
           host?: string;
           pictures?: { data?: string }[];
           files?: { name?: string; data?: string }[];
-          voice?: { data?: string };
+          voice?: { data?: string; transcript?: unknown; sttMode?: unknown };
+          callTiming?: unknown;
           call?: boolean;
           sticker?: string;
           quote?: string;
@@ -111,8 +112,8 @@ export async function handleWeb(request: Request, env: Env, url: URL, at: At): P
         text: String(body.text ?? ""),
         ...(Array.isArray(body.pictures) ? { pictures: body.pictures.map((picture) => ({ data: String(picture?.data ?? "") })) } : {}),
         ...(Array.isArray(body.files) ? { files: body.files.map((file) => ({ name: String(file?.name ?? ""), data: String(file?.data ?? "") })) } : {}),
-        ...(body.voice ? { voice: { data: String(body.voice.data ?? "") } } : {}),
-        ...(body.voice && body.call === true ? { call: true } : {}),
+        ...(body.voice ? { voice: { data: String(body.voice.data ?? ""), transcript: body.voice.transcript, sttMode: body.voice.sttMode } } : {}),
+        ...(body.voice && body.call === true ? { call: true, callTiming: body.callTiming } : {}),
         ...(body.sticker ? { sticker: String(body.sticker) } : {}),
         ...(body.quote ? { quote: String(body.quote) } : {})
       });
@@ -123,6 +124,14 @@ export async function handleWeb(request: Request, env: Env, url: URL, at: At): P
       if ("error" in input) return Response.json(input, { status: 400 });
       const stopped = await agent.webStop(input.requestId);
       return Response.json(stopped, { status: "error" in stopped ? 409 : 200, headers: NO_STORE });
+    }
+    case "POST /web/voice/realtime-token": {
+      const token = await agent.webRealtimeSttToken();
+      return Response.json(token, { status: "error" in token ? 503 : 200, headers: NO_STORE });
+    }
+    case "POST /web/call/timing": {
+      const timing = await agent.webCallTiming(body);
+      return Response.json(timing, { status: "error" in timing ? 400 : 200, headers: NO_STORE });
     }
     case "POST /web/call/answer": {
       if (!body || typeof body !== "object" || Array.isArray(body)) {

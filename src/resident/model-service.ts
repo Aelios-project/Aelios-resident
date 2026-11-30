@@ -68,9 +68,9 @@ export class ModelService {
    * (via-aelios.ts). With neither set up it fails with NO_MODEL.
    * `thinking: false` for work outside the conversation, which keeps the model's own way of thinking.
    */
-  chatModel(id: string, { auxiliary = false, thinking: asked = true } = {}): ThinkModel {
+  chatModel(id: string, { auxiliary = false, thinking: asked = true, call = false } = {}): ThinkModel {
     if (id === "fake" && this.host.env.FAKE_MODEL === "true") return fakeModel();
-    const thinking: Thinking | undefined = asked ? { effort: effortOf(this.host.cfg().THINKING_EFFORT) } : undefined;
+    const thinking: Thinking | undefined = asked ? { effort: () => this.thinkingEffort(call) } : undefined;
     // Claude on her own subscription goes to the Claude box, with or without Aelios (claude-code.ts).
     if (isClaudeCode(id)) return this.claudeCode(id, { auxiliary, thinking });
     if (isKiro(id)) return this.kiro(id, auxiliary);
@@ -244,11 +244,19 @@ export class ModelService {
   }
 
   /** A turn whose model is served by a box that is not connected runs on the default model, and the chat says so. */
-  async offlineBoxModel(): Promise<{ model?: ThinkModel }> {
+  async offlineBoxModel(call = false): Promise<{ model?: ThinkModel }> {
     const id = this.host.currentModel();
-    if ((await boxOnline(this.host.env, this.host.residentId(), id)) !== false) return {};
-    this.host.addNotice(BOX_OFFLINE_NOTICE(id));
-    return { model: this.chatModel(this.host.defaultModel()) };
+    if ((await boxOnline(this.host.env, this.host.residentId(), id)) === false) {
+      this.host.addNotice(BOX_OFFLINE_NOTICE(id));
+      return { model: this.chatModel(this.host.defaultModel(), { call }) };
+    }
+    return call && this.thinkingEffort(true) !== this.thinkingEffort(false) ? { model: this.chatModel(id, { call }) } : {};
+  }
+
+  private thinkingEffort(call: boolean) {
+    const cfg = this.host.cfg();
+    const choice = call ? cfg.CALL_THINKING_EFFORT?.trim().toLowerCase() : undefined;
+    return effortOf(choice && choice !== "same" ? choice : cfg.THINKING_EFFORT);
   }
 
   /**

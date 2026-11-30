@@ -2,6 +2,7 @@ import type { SessionMessage } from "@cloudflare/think";
 import { tool, type ToolSet } from "ai";
 import { z } from "zod";
 import { aeliosConfig, findMoment, keepMoment } from "../aelios";
+import { CallEchoGuard, CallTimingTracker, callPlayback, type CallInputTiming, type CallStt, type SttProvider } from "../call-guard";
 import { KeptVoices, MEMORY_UNSURE, type KeptBucket } from "../kept-voices";
 import { MEDIA_MAX_BYTES, type KeptVoice, type MediaFile, type MediaStore } from "../media-store";
 import { stamp } from "../prompts";
@@ -9,7 +10,7 @@ import { withoutStickerMarks } from "../sticker-marks";
 import { chatAction, chatIdOf, sendVoice, type TelegramConfig, type VoiceOut } from "../telegram";
 import {
   SPEAK_MAX_CHARS, audioTypeOf, clock, dialectOf, guideKindOf, hearing, hearsBy, joinMp3, keyFromGateway, mp3Seconds,
-  needsText, providerOf, replyOf, speakable, speaker, speakingGap, unmarked, wavSeconds, type Speak, type Spoken
+  needsText, providerOf, realtimeSttToken, replyOf, speakable, speaker, speakingGap, unmarked, wavSeconds, type Speak, type Spoken
 } from "../voice";
 import { voiceWritingGuide } from "../voice-guide";
 import { ReplyVoice, type VoicePlayback } from "../web/reply-voice";
@@ -33,18 +34,31 @@ type VoiceHost = {
   waitUntil(work: Promise<unknown>): void;
 };
 
+type IncomingVoice = {
+  line: string;
+  key: string;
+  seconds: number | null;
+  transcript: string;
+  sttMode: CallStt;
+  sttProvider: SttProvider;
+};
+
 /** Voice delivery, playback and collection for a single resident. */
 export class VoiceService {
   #heardVoice = false;
   #spoke: { id: string; threadId: string } | null = null;
+  #callTurnId: string | undefined;
   #turnVoice: string | null = null;
   #lastReply = new Map<string, { id: string; at: number }>();
   #finishingVoices = new Map<string, ReplyVoice>();
+  readonly #echo = new CallEchoGuard();
+  readonly callTiming = new CallTimingTracker();
 
   constructor(private readonly host: VoiceHost) {}
 
-  startTurn(): void {
+  startTurn(callTurnId?: string): void {
     this.#spoke = null;
+    this.#callTurnId = callTurnId;
     this.clearTurnVoice();
   }
 
@@ -83,9 +97,32 @@ export class VoiceService {
     return this.getFinishingVoice(messageId) === speech;
   }
 
-  webSpeech(heardVoice: boolean, call: boolean): ReplyVoice | undefined {
+  webSpeech(heardVoice: boolean, call: boolean, turnId?: string): ReplyVoice | undefined {
     const speak = this.webSpeaker(heardVoice, call);
-    return speak ? this.replySpeech(speak) : undefined;
+    return speak ? this.replySpeech(speak, turnId) : undefined;
+  }
+
+  webRealtimeSttToken() { return realtimeSttToken(this.host.cfg()); }
+
+  webCallTiming(value: unknown): { ok: true } | { error: string } {
+    const played = callPlayback(value);
+    if (!played) return { error: "缺少通话播放时间或语音编号" };
+    this.#echo.played(played.callId, played.key);
+    if (played.turnId) this.callTiming.markPlayStart(played.callId, played.turnId, played.playStartAt);
+    return { ok: true };
+  }
+
+  admitCall(timing: CallInputTiming, heard: IncomingVoice): boolean {
+    const result = this.#echo.check(timing.callId, heard.transcript);
+    if (result.echo) {
+      this.host.media().remove(heard.key);
+      console.log("call: dropped echo transcript", { turnId: timing.turnId, similarity: result.similarity });
+      return false;
+    }
+    const sttDoneAt = heard.sttMode === "realtime" && timing.sttDoneAt !== undefined && timing.sttDoneAt >= timing.vadEndAt
+      ? timing.sttDoneAt : Date.now();
+    this.callTiming.start({ ...timing, sttDoneAt, sttMode: heard.sttMode, sttProvider: heard.sttProvider });
+    return true;
   }
 
   speakOpening(id: string, opening: string): void {
@@ -96,11 +133,13 @@ export class VoiceService {
     this.host.waitUntil(this.finishWebVoice(id, opening, speech));
   }
 
-  private replySpeech(speak: Speak): ReplyVoice {
+  private replySpeech(speak: Speak, turnId?: string): ReplyVoice {
     return new ReplyVoice({
       speak,
       maxBytes: MEDIA_MAX_BYTES,
       keep: (spoken) => this.keepSpoken(spoken),
+      firstAudio: turnId ? () => this.callTiming.markTtsFirstAudio(turnId) : undefined,
+      clipReady: (key, text) => this.#echo.speech(key, text),
       release: (key) => this.host.media().remove(key),
       changed: () => this.host.webChanged(),
       waitUntil: (work) => this.host.waitUntil(work)
@@ -157,7 +196,8 @@ export class VoiceService {
   async speakTo(
     threadId: string | null,
     text: string,
-    style?: string
+    style?: string,
+    onFirstAudio?: () => void
   ): Promise<{ id: string | null; key: string | null } | { error: string }> {
     const speak = speaker(this.host.cfg());
     const said = speakable(text);
@@ -165,10 +205,12 @@ export class VoiceService {
     if (!said) return { error: "nothing to say aloud" };
     if (said.length > SPEAK_MAX_CHARS) return { error: `too long for a voice message (${said.length} characters; at most ${SPEAK_MAX_CHARS})` };
     try {
-      const voice = await speak(said, { style });
+      const voice = await speak(said, { style, onFirstAudio });
       const id = threadId ? await this.sendVoiceTo(threadId, voice) : null;
       await this.host.storage.delete("voice_error");
-      return { id, key: this.keepSpoken(voice) };
+      const key = this.keepSpoken(voice);
+      if (key) this.#echo.speech(key, said);
+      return { id, key };
     } catch (error) {
       const reason = (error instanceof Error ? error.message : String(error)).slice(0, 300);
       console.error("voice: no voice message sent", { error: reason });
@@ -196,8 +238,9 @@ export class VoiceService {
         inputSchema: inputSchema as z.ZodType<{ text: string; style?: string }>,
         execute: async ({ text, style: how }) => {
           // To her chat when there is one; the web page shows it either way, with this reply (onChatResponse).
+          const turnId = this.#callTurnId;
           const thread = await this.host.herThread();
-          const sent = await this.speakTo(thread, text, how);
+          const sent = await this.speakTo(thread, text, how, turnId ? () => this.callTiming.markTtsFirstAudio(turnId) : undefined);
           if ("error" in sent) return `Not sent (${sent.error}). Say it in text instead.`;
           if (thread && sent.id) this.#spoke = { id: sent.id, threadId: thread };
           this.#turnVoice = sent.key;
@@ -225,7 +268,7 @@ export class VoiceService {
   }
 
   /** A voice message recorded on the web page: kept to play back, and heard into her words like one on Telegram. */
-  async hearWebVoice(voice: { data?: unknown }, call = false): Promise<{ line: string; key: string; seconds: number | null } | { error: string }> {
+  async hearWebVoice(voice: { data?: unknown; transcript?: unknown; sttMode?: unknown }, call = false): Promise<IncomingVoice | { error: string }> {
     let bytes: Uint8Array;
     try {
       bytes = Uint8Array.from(atob(String(voice.data ?? "")), (c) => c.charCodeAt(0));
@@ -240,14 +283,21 @@ export class VoiceService {
     if ("error" in saved) return saved;
     const mark = seconds ? `voice ${clock(seconds)}` : "voice";
     const onCall = call ? ", on a call" : "";
-    const hear = hearing(this.host.cfg());
+    const cfg = this.host.cfg();
+    const cleanTranscript = (text: string) => text.trim().replace(/\s+/g, " ");
+    const stored = { key: saved.key, seconds: seconds || null };
+    const realtime = call && voice.sttMode === "realtime" && hearsBy(cfg) === "scribe" && typeof voice.transcript === "string"
+      ? cleanTranscript(voice.transcript.slice(0, 4_000)) : "";
+    if (realtime) return { ...stored, line: `[${mark}${onCall}] ${realtime}`, transcript: realtime, sttMode: "realtime", sttProvider: "scribe_v2_realtime" };
+    let sttProvider: SttProvider = "unavailable";
+    const hear = hearing(cfg, (provider) => { sttProvider = provider; });
     try {
       if (!hear) throw new Error("nothing to hear it with: the Worker has no AI binding");
-      const text = (await hear(bytes, type)).trim().replace(/\s+/g, " ");
-      return { line: `[${mark}${onCall}] ${text || "…"}`, key: saved.key, seconds: seconds || null };
+      const transcript = cleanTranscript(await hear(bytes, type));
+      return { ...stored, line: `[${mark}${onCall}] ${transcript || "…"}`, transcript, sttMode: "batch", sttProvider };
     } catch (error) {
       console.error("voice: could not hear a web voice message", { error: String(error) });
-      return { line: `[${mark}, could not be heard${onCall}]`, key: saved.key, seconds: seconds || null };
+      return { ...stored, line: `[${mark}, could not be heard${onCall}]`, transcript: "", sttMode: "batch", sttProvider };
     }
   }
 

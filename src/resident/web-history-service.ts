@@ -49,6 +49,7 @@ export type WebLine = {
   /** A voice message: hers (its recording when she made it on the web page), or the voice this reply was said in. */
   voice?: { key: string | null; seconds: number | null; missed?: boolean; parts?: string[] };
   liveVoice?: VoicePlayback;
+  callTurnId?: string;
   voicePending?: boolean;
   /** The message she was replying to. */
   quote?: { who: "user" | "assistant"; text: string };
@@ -76,6 +77,7 @@ export type WebSaidMeta = {
   voice?: { key: string; seconds: number | null };
   /** That voice message was said on a call. */
   call?: boolean;
+  callTurnId?: string;
   /** A sticker she sent, by its key. */
   sticker?: string;
   /** Files attached: their names and sizes, for the web page (the content is in the message's parts). */
@@ -140,14 +142,14 @@ type WebHistoryHost = {
   media(): Pick<MediaStore, "spokenOf" | "keptAmong">;
   madeFiles(): Pick<MadeFiles, "ofReplies">;
   tasks(): Pick<TasksService, "cards">;
-  voice(): Pick<VoiceService, "getFinishingVoice">;
+  voice(): Pick<VoiceService, "getFinishingVoice" | "callTiming">;
   calls(): Pick<ProactiveCallService, "hasTurnCall" | "touchWebSeen" | "noteWebSeen" | "expireOverdueProactiveCalls" | "incoming">;
   machine(): Pick<MachineService, "webWaiting">;
   voiceDesign(): Pick<VoiceDesignService, "view">;
   chatTurn(): ChatTurn | null;
 };
 
-type WebTurn = { speech?: ReplyVoice };
+type WebTurn = { speech?: ReplyVoice; callTurnId?: string };
 
 /** The web poll's revision, cached projections and live overlay. Think owns the transcript. */
 export class WebHistoryService {
@@ -165,14 +167,14 @@ export class WebHistoryService {
     this.#draftActive = null;
   }
 
-  startDraft(id: string, via: "web" | "telegram" | "wecom" | "checkin", prefix: string, speechForTurn: () => ReplyVoice | undefined, active: () => boolean): void {
+  startDraft(id: string, via: "web" | "telegram" | "wecom" | "checkin", prefix: string, speechForTurn: () => ReplyVoice | undefined, active: () => boolean, callTurnId?: string): void {
     const draft = new WebDraft(`live_${id}`, Date.now(), via);
     if (prefix) draft.chunk({ type: "text-delta", text: prefix });
     this.#drafts.set(id, draft);
     if (via === "web") {
       const speech = speechForTurn();
       if (prefix) speech?.push(prefix);
-      this.#webTurns.set(id, { speech });
+      this.#webTurns.set(id, { speech, callTurnId });
     }
     this.#draftActive = active;
   }
@@ -189,9 +191,12 @@ export class WebHistoryService {
 
   onChunk(id: string, chunk: { type: string; [key: string]: unknown }): void {
     this.#drafts.get(id)?.chunk(chunk);
-    const speech = this.#webTurns.get(id)?.speech;
-    if (chunk.type === "text-delta" && typeof chunk.text === "string") speech?.push(chunk.text);
-    if (chunk.type === "tool-call" && chunk.toolName === "send_voice") speech?.cancel();
+    const turn = this.#webTurns.get(id);
+    if (chunk.type === "text-delta" && typeof chunk.text === "string") {
+      if (turn?.callTurnId && chunk.text.trim()) this.host.voice().callTiming.markLlmFirstToken(turn.callTurnId);
+      turn?.speech?.push(chunk.text);
+    }
+    if (chunk.type === "tool-call" && chunk.toolName === "send_voice") turn?.speech?.cancel();
   }
 
   afterToolCall(ctx: ToolCallResultContext): void {
@@ -210,6 +215,7 @@ export class WebHistoryService {
     const lines: WebLine[] = [];
     const taskIds = new Map<string, string[]>();
     let via: WebLine["via"] = null;
+    let callTurnId: string | undefined;
     // The task the latest note was about: its card goes with the reply to it.
     let about: string | null = null;
     for (const message of (await this.host.session().getRecentHistory(this.host.hydrationByteBudget())).messages) {
@@ -222,6 +228,7 @@ export class WebHistoryService {
         continue;
       }
       if (message.role === "user") {
+        callTurnId = undefined;
         about = taskOfNote(text);
         if (about) {
           via = "task";
@@ -232,6 +239,7 @@ export class WebHistoryService {
           continue;
         }
         const own = message.metadata as WebSaidMeta | undefined;
+        callTurnId = own?.call ? own.callTurnId : undefined;
         via = own?.group ? "group" : meta?.messenger ? (meta.messenger.messengerId === "wecom" ? "wecom" : "telegram") : "web";
         // What a group chat handed it, and its answer, are on the group's page, not in this chat.
         if (via === "group") continue;
@@ -263,6 +271,7 @@ export class WebHistoryService {
           ...(pictures ? { pictures } : {}),
           ...(own?.files?.length ? { attached: own.files } : {}),
           ...(voice ? { voice } : {}),
+          ...(callTurnId ? { callTurnId } : {}),
           ...(own?.quote ? { quote: own.quote } : {}),
           ...(own?.sticker ? { stickers: [{ url: `${residentPrefix(this.host.residentId())}/stickers/${own.sticker}`, video: sticker?.video ?? false }] } : {})
         });
@@ -290,6 +299,7 @@ export class WebHistoryService {
         at,
         via,
         ...(activity.length ? { activity } : {}),
+        ...(callTurnId ? { callTurnId } : {}),
         ...(stickers ? { stickers } : {})
       });
     }
@@ -351,7 +361,8 @@ export class WebHistoryService {
       if (draft.via === "checkin") continue;
       const finalUser = lines.findLastIndex((line) => line.role === "user");
       const partialIndex = lines.findIndex((line, i) => i > finalUser && line.role === "assistant" && line.kind === "chat");
-      const voice = this.#webTurns.get(requestId)?.speech?.live();
+      const turn = this.#webTurns.get(requestId);
+      const voice = turn?.speech?.live();
       const activity = activityOf(draft.parts);
       const text = withoutStickerMarks(textOf({ parts: draft.parts }), true);
       const stickers = this.host.stickers().sentStickers(draft.parts);
@@ -360,12 +371,13 @@ export class WebHistoryService {
         const partial = { ...lines[partialIndex], pending: true };
         if (activity.length) partial.activity = activity;
         if (voice) partial.liveVoice = voice;
+        if (turn?.callTurnId) partial.callTurnId = turn.callTurnId;
         if (text) partial.text = text;
         if (stickers) partial.stickers = stickers;
         if (tasks) partial.tasks = tasks;
         lines[partialIndex] = partial;
       } else if (text || activity.length || stickers) {
-        lines.push({ id: draft.id, role: "assistant", kind: "chat", text, at: draft.at, via: draft.via, activity, pending: true, ...(voice ? { liveVoice: voice } : {}), ...(stickers ? { stickers } : {}), ...(tasks ? { tasks } : {}) });
+        lines.push({ id: draft.id, role: "assistant", kind: "chat", text, at: draft.at, via: draft.via, activity, pending: true, ...(voice ? { liveVoice: voice } : {}), ...(turn?.callTurnId ? { callTurnId: turn.callTurnId } : {}), ...(stickers ? { stickers } : {}), ...(tasks ? { tasks } : {}) });
       }
     }
     this.host.calls().touchWebSeen();

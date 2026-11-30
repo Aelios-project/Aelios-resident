@@ -196,6 +196,57 @@ export async function webSuite() {
     assert.deepEqual((await json("/web/voice/keep", { id: its.id, on: false })).data, { kept: false });
   });
 
+  await step("calls transcribe live or fall back, filter playback echo and respect the separate Claude effort", async () => {
+    const callId = crypto.randomUUID();
+    const timing = () => {
+      const now = Date.now();
+      return { callId, turnId: crypto.randomUUID(), lastSpeechAt: now - 650, vadEndAt: now - 80, sttDoneAt: now - 30 };
+    };
+    await set({ VOICE_BASE_URL: "http://127.0.0.1:9999/voice", VOICE_API_KEY: "test-voice-key", VOICE_PROVIDER: "elevenlabs", VOICE_ID: "voice-123", VOICE_REPLY: "tool" });
+    try {
+      const call = async (transcript, callTiming) => say({ voice: { data: wav(1), transcript, sttMode: transcript ? "realtime" : "batch" }, call: true, callTiming });
+      const speechCalls = async () => (await log()).filter((item) => item.kind === "voice" && item.endpoint === "v1/speech-to-text").length;
+      assert.equal((await web("/web/voice/realtime-token", "wrong", {})).status, 401);
+      const token = await web("/web/voice/realtime-token", KEY, {});
+      assert.equal(token.headers.get("cache-control"), "no-store");
+      assert.deepEqual(await token.json(), { token: "stub-realtime-token", wsUrl: "ws://127.0.0.1:9999/voice/v1/speech-to-text/realtime" });
+      assert.deepEqual((await json("/web/config")).data.voice, { hears: "scribe", gap: null, keyFrom: null, callBargeIn: false, realtimeStt: true });
+      const first = timing();
+      const sttBefore = await speechCalls();
+      await call("实时识别保留的句子", first);
+      assert.equal(await speechCalls(), sttBefore, "browser transcript skips the batch endpoint");
+      const user = (await lines()).findLast((line) => line.role === "user");
+      assert.deepEqual([user.text, user.callTurnId], ["实时识别保留的句子", first.turnId]);
+      let answer = (await lines()).findLast((line) => line.role === "assistant" && line.callTurnId === first.turnId);
+      for (const until = Date.now() + 15_000; !answer?.voice?.key && Date.now() < until;) {
+        await sleep(100);
+        answer = (await lines()).findLast((line) => line.role === "assistant" && line.callTurnId === first.turnId);
+      }
+      assert.ok(answer?.text && answer.voice?.key, "call reply has its turn ID and a playable key");
+      assert.equal((await json("/web/call/timing", { callId, turnId: first.turnId, key: answer.voice.key, playStartAt: Date.now() })).status, 200);
+      const beforeEcho = (await lines()).length;
+      assert.deepEqual(await call(answer.text, timing()), { status: "echo_dropped" });
+      assert.equal((await lines()).length, beforeEcho, "echo adds no user or assistant line");
+      await call(null, timing());
+      assert.equal(await speechCalls(), sttBefore + 1);
+      assert.equal((await lines()).findLast((line) => line.role === "user").text, "网页上说的话");
+
+      await set({ THINKING_EFFORT: "xhigh" });
+      assert.equal((await json("/web/model", { text: "anthropic/claude-opus-5-5" })).status, 200);
+      const effort = async () => (await log()).findLast((item) => item.kind === "aelios.messages").body.output_config?.effort;
+      await call("请读一下今天的天气", timing());
+      assert.equal(await effort(), "xhigh", "the call defaults to the global effort");
+      await set({ CALL_THINKING_EFFORT: "low" });
+      await call("今天去公园走走", timing());
+      assert.equal(await effort(), "low");
+      await say({ text: "网页打字问候" });
+      assert.equal(await effort(), "xhigh", "ordinary chat keeps the global effort");
+    } finally {
+      await json("/web/model", { text: "fake" });
+      await set({ VOICE_PROVIDER: "", VOICE_ID: "", VOICE_API_KEY: "", VOICE_BASE_URL: "", VOICE_REPLY: "", THINKING_EFFORT: "", CALL_THINKING_EFFORT: "" });
+    }
+  });
+
   await step("live speech starts while the web reply is still being written, replays, and is cancelled with its turn", async () => {
     await set({ VOICE_BASE_URL: "http://127.0.0.1:9999/voice", VOICE_API_KEY: "test-voice-key",
       VOICE_PROVIDER: "elevenlabs", VOICE_ID: "voice-123", VOICE_REPLY: "always" });

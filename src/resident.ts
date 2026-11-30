@@ -713,8 +713,11 @@ export class Resident extends Think<Env> {
     }
     const webHistory = this.webHistoryService();
     webHistory.resetTurn();
-    this.voiceService().startTurn();
     const lastSaid = this.messages.findLast((message) => message.role === "user")?.metadata as WebSaidMeta | undefined;
+    const onCall = !ctx.messenger && !proactive && !voiceDesign && !this.lettersService().writing() && lastSaid?.call === true
+      && /\[voice(?: \d+:\d\d)?(?:, could not be heard)?, on a call\]/.test(askedForThisTurn);
+    const callTurnId = onCall ? lastSaid?.callTurnId : undefined;
+    this.voiceService().startTurn(callTurnId);
     // A turn in a group chat shows on the group's page, not in this chat.
     if (ctx.requestId && !this.lettersService().writing() && !lastSaid?.group) {
       const via = ctx.messenger
@@ -730,7 +733,7 @@ export class Resident extends Think<Env> {
       // activeTurn is async-context-local; a separate history RPC must check it inside the captured turn.
       const withinTurn = AsyncLocalStorage.snapshot();
       const active = () => withinTurn(() => this.activeTurn?.requestId === ctx.requestId);
-      webHistory.startDraft(ctx.requestId, via, prefix, () => voiceDesign ? undefined : this.voiceService().webSpeech(Boolean(lastSaid?.voice), Boolean(lastSaid?.call)), active);
+      webHistory.startDraft(ctx.requestId, via, prefix, () => voiceDesign ? undefined : this.voiceService().webSpeech(Boolean(lastSaid?.voice), onCall, callTurnId), active, callTurnId);
       this.webChatService().startTurn(ctx.requestId, active);
       this.webChanged();
     }
@@ -772,7 +775,7 @@ export class Resident extends Think<Env> {
     // Only our own tools: Think's workspace file tools would cost tokens every turn and do nothing here.
     const own = Object.keys(this.getTools());
     return {
-      ...(await this.modelService().offlineBoxModel()),
+      ...(await this.modelService().offlineBoxModel(onCall)),
       ...buildContext({
         stableInstructions: [ctx.system, stickers, boot && `[长期记忆开机包]\n${boot}`],
         messages,
@@ -1257,6 +1260,8 @@ export class Resident extends Think<Env> {
 
   async webMedia(key: string, part = false): Promise<MediaFile | null> { return this.voiceService().webMedia(key, part); }
   async webSpeak(id: string) { return this.voiceService().webSpeak(id); }
+  async webRealtimeSttToken() { return this.voiceService().webRealtimeSttToken(); }
+  webCallTiming(input: unknown) { return this.voiceService().webCallTiming(input); }
   async webKeepVoice(id: string, on: boolean) { return this.voiceService().webKeepVoice(id, on); }
   webKeptVoices() { return this.voiceService().webKeptVoices(); }
 

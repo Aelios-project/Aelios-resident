@@ -40,6 +40,8 @@ type Host = {
   release: (key: string) => void;
   changed: () => void;
   waitUntil: (work: Promise<void>) => void;
+  firstAudio?: () => void;
+  clipReady?: (key: string, text: string) => void;
 };
 
 type Segment = { text: string; clip?: VoiceClip };
@@ -151,7 +153,10 @@ export class ReplyVoice {
 
   private async make(segment: Segment): Promise<void> {
     try {
-      const audio = await this.host.speak(segment.text, { signal: this.abort.signal });
+      const audio = await this.host.speak(segment.text, {
+        signal: this.abort.signal,
+        onFirstAudio: segment === this.segments[0] ? this.host.firstAudio : undefined
+      });
       if (this.abort.signal.aborted) return;
       if (audioTypeOf(audio.audio) !== "audio/mpeg") throw new Error("the voice provider returned audio in a format other than MP3");
       this.bytes += audio.audio.length;
@@ -159,6 +164,7 @@ export class ReplyVoice {
       const key = this.host.keep(audio);
       if (!key) throw new Error("could not store a voice segment");
       segment.clip = { key, seconds: audio.seconds || null };
+      this.host.clipReady?.(key, segment.text);
       this.host.changed();
     } catch (error) {
       if (!this.abort.signal.aborted) {

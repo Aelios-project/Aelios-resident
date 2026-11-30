@@ -298,7 +298,7 @@ const server = http.createServer(async (req, res) => {
 
   // Voice providers, reached through VOICE_BASE_URL=http://127.0.0.1:9999/voice: ElevenLabs Scribe and text to
   // speech, Cartesia, and OpenRouter's speech endpoint. A text with 炸 in it fails, so the reply goes out as text.
-  const voice = url.pathname.match(/^\/voice\/(v1\/speech-to-text|v1\/text-to-speech\/[^/]+|v1\/text-to-voice(?:\/design)?|tts\/bytes|v1\/audio\/speech)$/);
+  const voice = url.pathname.match(/^\/voice\/(v1\/speech-to-text|v1\/single-use-token\/realtime_scribe|v1\/text-to-speech\/[^/]+|v1\/text-to-voice(?:\/design)?|tts\/bytes|v1\/audio\/speech)$/);
   if (voice) {
     const headers = Object.fromEntries(["authorization", "xi-api-key", "cartesia-version", "accept"].filter((h) => req.headers[h]).map((h) => [h, req.headers[h]]));
     log.push({ kind: "voice", endpoint: voice[1], query: url.search, headers, body: json });
@@ -310,6 +310,9 @@ const server = http.createServer(async (req, res) => {
     if (voice[1] === "v1/text-to-voice") {
       if (faults.voiceSaveConflict) return reply({ detail: "A generation for this preview is already in progress." }, 409);
       return reply({ voice_id: "designed-voice" });
+    }
+    if (voice[1] === "v1/single-use-token/realtime_scribe") {
+      return headers["xi-api-key"] === "test-voice-key" ? reply({ token: "stub-realtime-token" }) : reply({ detail: "invalid key" }, 401);
     }
     if (voice[1] === "v1/speech-to-text") {
       if (json?.file?.head?.startsWith("OggS")) return reply({ text: " 今天好累呀 " });
