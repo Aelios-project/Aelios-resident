@@ -12,6 +12,8 @@ import type { Sql } from "../sticker-store";
 import { sniff } from "../stickers";
 import { listModels, type AeliosModel } from "../via-aelios";
 import { hearsBy, keyFromGateway, speakingGap } from "../voice";
+import { isVoiceProfileKey, migrateLegacyVoice, parseVoiceOwner, parseVoiceProfiles, voiceProfileEnv, voiceProfileSettingKey,
+  VOICE_PROFILE_PREFIX, VOICE_WORKER_OWNER_KEY, withVoiceProfile } from "../voice-profiles";
 import type { Page, PageCache } from "../web/fetch";
 import { SiteKeyStore, type SiteKey } from "../web/site-keys";
 import type { TelegramState, WecomState } from "./channels-service";
@@ -89,7 +91,7 @@ export class ConfigService {
 
   name(): string { return this.cfg.RESIDENT_NAME?.trim() || DEFAULT_NAME; }
 
-  hasSavedBotToken(): boolean { return Boolean(this.savedConfig().TG_BOT_TOKEN); }
+  hasSavedBotToken(): boolean { return Boolean(this.settings("env:TG_BOT_TOKEN")?.value); }
 
   siteKeys(): SiteKey[] { return this.siteStore().all(); }
 
@@ -105,23 +107,31 @@ export class ConfigService {
   /** The settings in effect: those saved on the web page's settings page over the Worker's own (config.ts). */
   get cfg(): Env {
     if (!this.#cfg) {
-      const saved = this.savedConfig();
-      this.#cfg = withSaved(residentEnv(this.host.env, this.host.residentId(), saved), saved);
+      const { env, saved } = this.resolvedConfig();
+      this.#cfg = withSaved(env, saved);
     }
     return this.#cfg;
   }
 
   #cfg: Env | null = null;
 
-  /** Settings saved on the settings page, by variable name. They live in res_settings as "env:<name>". */
-  private savedConfig(): Record<string, string> {
+  /** Resolve the saved settings and Worker defaults for the provider selected on this resident. */
+  private resolvedConfig() {
     this.ensureSettings();
     // The retired claude.ai trigger: its settings have no field any more, so they are not kept.
     this.host.sql`DELETE FROM res_settings WHERE key IN ('env:CLOUD_TASK_URL', 'env:CLOUD_TASK_TOKEN')`;
     // The helper keys and box addresses of the tunnel days: the box holds its own credentials now (box-hub.ts), so what was saved is deleted, not read.
     this.host.sql`DELETE FROM res_settings WHERE key IN ('env:CLAUDE_CODE_OAUTH_TOKEN', 'env:CLAUDE_BOX_URL', 'env:CLAUDE_BOX_KEY', 'env:KIRO_API_KEY', 'env:KIRO_BOX_URL', 'env:KIRO_BOX_KEY')`;
-    const rows = this.host.sql<{ key: string; value: string }>`SELECT key, value FROM res_settings WHERE key LIKE 'env:%'`;
-    return Object.fromEntries(rows.map((row) => [row.key.slice(4), row.value]));
+    const rows = this.host.sql<{ key: string; value: string }>`SELECT key, value FROM res_settings
+      WHERE key LIKE 'env:%' OR key LIKE ${`${VOICE_PROFILE_PREFIX}%`} OR key = ${VOICE_WORKER_OWNER_KEY}`;
+    const saved = Object.fromEntries(rows.filter(row => row.key.startsWith("env:")).map(row => [row.key.slice(4), row.value]));
+    const profiles = parseVoiceProfiles(rows);
+    const workerEnv = residentEnv(this.host.env, this.host.residentId(), saved);
+    const { active, workerOwner } = migrateLegacyVoice({
+      workerEnv, saved, profiles, workerOwner: rows.find(row => row.key === VOICE_WORKER_OWNER_KEY)?.value,
+      save: (key, value) => this.saveSetting(key, value), remove: key => this.removeSetting(key)
+    });
+    return { env: voiceProfileEnv(workerEnv, active, workerOwner), saved: withVoiceProfile(saved, profiles, active), active };
   }
 
   /** The model picked on the web page, or "" for the default. */
@@ -368,11 +378,11 @@ export class ConfigService {
     // What the voice settings still need, which the page cannot tell by itself (whether there is an AI binding), and
     // the AI Gateway whose stored key voice relies on; how Telegram and WeCom stand.
     const [telegram, wecom] = await Promise.all([this.host.telegramState(), this.host.wecomState()]);
-    const saved = this.savedConfig();
-    const cfg = this.cfg;
+    const { env, saved } = this.resolvedConfig();
+    const cfg = withSaved(env, saved);
     const hears = hearsBy(cfg);
     return {
-      fields: describe(residentEnv(this.host.env, this.host.residentId(), saved), saved),
+      fields: describe(env, saved),
       voice: { hears, gap: speakingGap(cfg), keyFrom: keyFromGateway(cfg),
         callBargeIn: cfg.CALL_BARGE_IN?.trim().toLowerCase() === "on", realtimeStt: hears === "scribe", smartTurn: Boolean(cfg.AI) },
       telegram,
@@ -384,13 +394,19 @@ export class ConfigService {
    * Save one setting from the settings page; empty goes back to the Worker's own value. It applies from the
    * next message. A check-in schedule or time zone is armed right away, and one that cannot be armed is not kept.
    */
-  async webSetConfig(key: string, raw: string): Promise<Awaited<ReturnType<ConfigService["webConfig"]>> | { error: string }> {
+  async webSetConfig(key: string, raw: string, expectedProvider?: string): Promise<Awaited<ReturnType<ConfigService["webConfig"]>> | { error: string }> {
     const field = fieldOf(key);
     if (!field) return { error: "没有这个设置" };
     const result = cleaned(field, raw);
     if ("error" in result) return result;
-    const before = this.savedConfig()[key];
-    const tokenBefore = this.host.telegramToken();
+    if (isVoiceProfileKey(key) && expectedProvider !== undefined) {
+      const { active } = this.resolvedConfig();
+      if (!active || active !== parseVoiceOwner(expectedProvider)) {
+        return { error: "发语音用哪家已经在别处改过了，刷新设置页再保存" };
+      }
+    }
+    const before = key === "CHECKIN_SCHEDULE" || key === "TIME_ZONE" ? this.settings(`env:${key}`)?.value : undefined;
+    const tokenBefore = key === "TG_BOT_TOKEN" ? this.host.telegramToken() : "";
     this.storeConfig(key, result.value);
     if (key === "TG_BOT_TOKEN") await this.host.telegramTokenChanged(tokenBefore);
     if (key === "CHECKIN_SCHEDULE" || key === "TIME_ZONE") {
@@ -420,8 +436,14 @@ export class ConfigService {
   }
 
   storeConfig(key: string, value: string): void {
-    if (value) this.saveSetting(`env:${key}`, value);
-    else this.removeSetting(`env:${key}`);
+    let row = `env:${key}`;
+    if (key === "VOICE_PROVIDER") this.resolvedConfig();
+    else if (isVoiceProfileKey(key)) {
+      const { active } = this.resolvedConfig();
+      if (active) row = voiceProfileSettingKey(active, key);
+    }
+    if (value) this.saveSetting(row, value);
+    else this.removeSetting(row);
     this.#cfg = null;
     if (key === "STICKERS") this.host.webHistoryChanged();
   }

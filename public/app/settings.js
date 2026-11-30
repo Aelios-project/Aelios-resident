@@ -1,4 +1,5 @@
 function residentSettingsPage(getEpoch, invalidateDoor) {
+  var VOICE_PROFILE_FIELDS = ['VOICE_ID', 'VOICE_MODEL', 'VOICE_API_KEY'];
   // The settings: a list of sections, each opened on its own. A field marked `more` waits behind 更多设置. `labels`
   // names a choice in words; `helps`, `defs` and `picks` depend on the voice provider picked. The long `help` sits
   // behind a question mark next to each setting. Defaults are the code's (README, 设置).
@@ -249,6 +250,7 @@ function residentSettingsPage(getEpoch, invalidateDoor) {
       var f = this.field(meta.key);
       if (f && f.kind === 'secret') return f.saved || f.workerHas ? '已填，要换就填新的' : '没填';
       if (f && f.fromWorker) return f.fromWorker;
+      if (meta.key === 'VOICE_ID') return this.defFor(meta) || '还没选声音';
       return meta.placeholder || this.defFor(meta) || '';
     },
     // ---- the settings page's sections ----
@@ -595,10 +597,18 @@ function residentSettingsPage(getEpoch, invalidateDoor) {
       this.configError[key] = '';
       try {
         var keep = Object.assign({}, this.configDraft);
-        this.config = await this.api('/web/config', { method: 'POST', body: { key: key, text: value || '' } });
-        // Only this setting's box is reset; anything typed in the others stays.
-        var f = this.field(key);
-        keep[key] = f && f.kind !== 'secret' ? f.value : '';
+        var provider = this.metaOf('VOICE_PROVIDER');
+        var previousProvider = this.inEffect(provider);
+        var body = { key: key, text: value || '' };
+        if (VOICE_PROFILE_FIELDS.includes(key)) body.provider = previousProvider;
+        this.config = await this.api('/web/config', { method: 'POST', body: body });
+        // A provider switch replaces the voice drafts. Other settings keep their unsaved edits.
+        var fields = previousProvider === this.inEffect(provider) ? [key] : [key].concat(VOICE_PROFILE_FIELDS);
+        for (var name of fields) {
+          var f = this.field(name);
+          keep[name] = f && f.kind !== 'secret' ? f.value : '';
+          this.configError[name] = '';
+        }
         this.configDraft = keep;
         this.notify(value ? '存好了，下一句开始用' : '清掉了，用回 Cloudflare 里的或默认的');
         await this.loadLetter();

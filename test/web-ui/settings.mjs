@@ -31,6 +31,51 @@ assert.equal(page.tagText(metaOf('VOICE_MODEL')), '要填');
 assert.equal(page.tagText(metaOf('VOICE_ID')), '');
 assert.equal(page.placeholderFor(metaOf('VOICE_ID')), '模型自己的');
 console.log('PASS voice settings show once a provider is picked, with that provider\'s models to pick from');
+{
+  const settings = vm.runInContext('testPage()', context);
+  const configFor = (provider) => {
+    const filled = provider === 'elevenlabs';
+    const fields = voiceFields(provider, filled ? 'eleven_v3' : '');
+    fields.find(field => field.key === 'VOICE_ID').value = filled ? 'eleven-voice' : '';
+    fields.push({ key: 'VOICE_API_KEY', kind: 'secret', value: '', fromWorker: '', saved: filled, workerHas: false });
+    return { fields, voice: { gap: filled ? null : 'VOICE_API_KEY' } };
+  };
+  settings.config = configFor('elevenlabs');
+  settings.fillDrafts();
+  settings.configDraft = { ...settings.configDraft, VOICE_ID: 'unsaved-voice', VOICE_MODEL: 'unsaved-model', VOICE_API_KEY: 'unsaved-key', AI_GATEWAY_ID: 'keep-this' };
+  settings.configError.VOICE_ID = 'old provider error';
+  settings.notify = () => {};
+  settings.loadLetter = async () => {};
+  settings.api = async (path, { body }) => {
+    assert.equal(path, '/web/config');
+    assert.equal(body.key, 'VOICE_PROVIDER');
+    return configFor(body.text);
+  };
+  await settings.saveConfig('VOICE_PROVIDER', 'cartesia');
+  assert.equal(settings.configDraft.VOICE_ID, '');
+  assert.equal(settings.configDraft.VOICE_MODEL, '');
+  assert.equal(settings.configDraft.VOICE_API_KEY, '');
+  assert.equal(settings.configDraft.AI_GATEWAY_ID, 'keep-this');
+  assert.equal(settings.configError.VOICE_ID, '');
+  assert.equal(settings.placeholderFor(metaOf('VOICE_ID')), '还没选声音');
+  assert.equal(settings.placeholderFor(metaOf('VOICE_API_KEY')), '没填');
+  await settings.saveConfig('VOICE_PROVIDER', 'elevenlabs');
+  assert.equal(settings.configDraft.VOICE_ID, 'eleven-voice');
+  assert.equal(settings.configDraft.VOICE_MODEL, 'eleven_v3');
+  assert.equal(settings.configDraft.VOICE_API_KEY, '');
+  assert.equal(settings.placeholderFor(metaOf('VOICE_API_KEY')), '已填，要换就填新的');
+  settings.api = async (path, { body }) => {
+    assert.equal(path, '/web/config');
+    assert.deepEqual(copy(body), { key: 'VOICE_ID', text: 'new-voice', provider: 'elevenlabs' });
+    const config = configFor('elevenlabs');
+    config.fields.find(field => field.key === 'VOICE_ID').value = body.text;
+    return config;
+  };
+  await settings.saveConfig('VOICE_ID', 'new-voice');
+  assert.equal(settings.configError.VOICE_ID, '');
+  assert.equal(settings.configDraft.VOICE_ID, 'new-voice');
+}
+console.log('PASS switching voice providers loads only their own saved profile and keeps keys out of input fields');
 page.config = { fields: [...voiceFields('elevenlabs'), { key: 'STICKERS', kind: 'choice', value: '', fromWorker: '', choices: ['on', 'off'] }, { key: 'TG_ALLOWED', kind: 'text', value: '', fromWorker: '@her' }], voice: { hears: 'whisper', gap: 'VOICE_ID' } };
 page.stickers = { on: true, packs: [{ id: 'a' }, { id: 'b' }], left: 0 };
 assert.deepEqual(Array.from(page.CONFIG_MENU, (item) => item.id), ['aelios', 'im', 'push', 'voice', 'stickers', 'web', 'tasks', 'mcp', 'heartbeat', 'thinking', 'custom']);

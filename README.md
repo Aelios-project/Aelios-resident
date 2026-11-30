@@ -418,6 +418,7 @@ Changing the persona, switching models, deleting or branching messages, deployin
 | Cartesia | Its voices, including cloned ones |
 | OpenRouter | MiniMax, Gemini, OpenAI, Fish and more, all with one key |
 
+- The settings page remembers each provider's voice, model, and API key separately and restores them when you switch back. An upgrade keeps the voice settings you already saved with the provider selected at the time. The key field only shows whether a key is set.
 - All three go through the resident's AI Gateway. If the key is stored in that Gateway's Provider Keys (alias `default`), you need not enter it on the settings page; which Gateway is used is under **Providers** → **AI Gateway name** (「AI Gateway 的名字」).
 - **When to send voice** (「什么时候发语音」): only when you sent voice (default), every reply, or when it chooses to. Unless it is every reply, it has a `send_voice` tool.
 - On the web door, a reply comes with its voice by the same rule (after a voice message you recorded there, or every reply), and any reply can be read aloud from the long-press menu (「念给我听」). The voice is kept with the message, so it plays again without being made again. Every voice message it sends to Telegram or WeCom (a reply said aloud, `send_voice`, a check-in) shows on the web page too, with the reply it says; `send_voice` works with no Telegram or WeCom at all, on the web page alone.

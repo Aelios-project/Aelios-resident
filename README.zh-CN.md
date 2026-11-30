@@ -416,6 +416,7 @@ Aelios-resident 是为 Aelios 做的，一定要接 Aelios 才能用。不打算
 | Cartesia | 它家的声音，克隆的也能用 |
 | OpenRouter | MiniMax、Gemini、OpenAI、Fish 这些，一个 key 全用上 |
 
+- 设置页按供应商分别保存声音、模型和 key，切回来就用该家上次填的配置。升级时，已有的语音设置会归到当时选中的供应商。key 只显示是否已填。
 - 三家都从住户的 AI Gateway 过。key 存在那个 Gateway 的 Provider Keys 里（别名 `default`）就不用在设置页填；用的是哪个 Gateway，看「供应商」→「AI Gateway 的名字」。
 - 什么时候发（「什么时候发语音」）：你发语音才回语音（默认）、每条都发语音、它想发才发。不是每条都发时，它有一个 `send_voice` 工具。
 - 在网页门上也按这一条：你在网页上录了语音条、或选了每条都发，回复就带上它的声音；哪条回复都能长按「念给我听」。念过的声音跟消息存在一起，再听不用重新念。它发到 Telegram 或企业微信的语音条（整条回复说出来的、`send_voice` 发的、主动找你时说的），网页上那条回复也都带着，能点开听；没接 Telegram 和企业微信时，`send_voice` 只发到网页上。
