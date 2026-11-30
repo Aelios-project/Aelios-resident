@@ -4,7 +4,10 @@ import vm from "node:vm";
 import { readFileSync } from "node:fs";
 import { build } from "esbuild";
 
-const compiled = await build({ entryPoints: ["src/call-guard.ts"], bundle: true, platform: "node", format: "esm", write: false, logLevel: "error" });
+const compiled = await build({
+  stdin: { contents: 'export * from "./src/call-guard"; export * from "./src/web-burst";', resolveDir: process.cwd() },
+  bundle: true, platform: "node", format: "esm", write: false, logLevel: "error"
+});
 const guard = await import(`data:text/javascript;base64,${Buffer.from(compiled.outputFiles[0].text).toString("base64")}`);
 
 await test("transcript similarity recognizes whole and partial speaker echo", () => {
@@ -58,9 +61,66 @@ await test("playback emits five timestamps and their intervals once per turn", (
     timing.markPlayStart(callId, turnId, 1650);
   } finally { console.log = original; }
   assert.deepEqual(logs.map(([label, fields]) => [label, fields.stage]), [["call-timing:", "stt"], ["call-timing:", "tts"], ["call-timing:", "playback"]]);
+  assert.ok(logs.every(([, fields]) => fields.merged === 1 && fields.superseded === false));
   const [, played] = logs.at(-1);
   assert.deepEqual([played.vadEndAt, played.sttDoneAt, played.llmFirstTokenAt, played.ttsFirstAudioAt, played.playStartAt], [1000, 1180, 1300, 1500, 1640]);
   assert.deepEqual([played.silenceToVadMs, played.silenceToSttMs, played.vadToSttMs, played.sttToLlmMs, played.llmToTtsMs, played.ttsToPlayMs, played.totalMs], [650, 830, 180, 120, 200, 140, 640]);
+});
+
+await test("call bursts annotate the reply timing and drop earlier utterance timers", () => {
+  assert.equal(guard.CALL_BURST_MS, 1500);
+  const tracker = new guard.CallTimingTracker();
+  const logs = [];
+  const original = console.log;
+  console.log = (label, body) => logs.push(JSON.parse(body));
+  const start = (turnId) => tracker.start({ callId: "same-call", turnId, vadEndAt: 1000, sttDoneAt: 1100, sttMode: "batch", sttProvider: "scribe_v2" });
+  try {
+    for (const superseded of [false, true]) {
+      const earlier = `${superseded}-earlier`;
+      const reply = `${superseded}-reply`;
+      start(earlier);
+      start(reply);
+      if (superseded) tracker.drop(earlier);
+      tracker.annotateTurn(reply, { merged: 2, superseded }, superseded ? [] : [earlier]);
+      for (const turnId of [earlier, reply]) {
+        tracker.markTtsFirstAudio(turnId, 1300);
+        tracker.markPlayStart("same-call", turnId, 1400);
+      }
+    }
+  } finally { console.log = original; }
+  assert.deepEqual(logs.filter(({ stage }) => stage !== "stt").map(({ turnId, stage, merged, superseded }) => [turnId, stage, merged, superseded]), [
+    ["false-reply", "tts", 2, false], ["false-reply", "playback", 2, false],
+    ["true-reply", "tts", 2, true], ["true-reply", "playback", 2, true]
+  ]);
+});
+
+await test("call activity requires a call ID and a boolean speaking flag", () => {
+  const callId = crypto.randomUUID();
+  for (const speaking of [true, false]) assert.deepEqual(guard.callActivity({ callId, speaking }), { callId, speaking });
+  for (const invalid of [null, { callId }, { callId, speaking: "true" }, { callId: "not-a-uuid", speaking: true }]) {
+    assert.equal(guard.callActivity(invalid), null);
+  }
+});
+
+await test("speech can hold a matching open burst past its quiet time and release it", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const message = { id: "voice", role: "user", parts: [] };
+  const turns = [];
+  const burst = new guard.WebBurst(async (take) => {
+    turns.push(take());
+    return { status: "completed" };
+  }, () => guard.CALL_BURST_MS);
+  assert.equal(burst.extend(guard.CALL_HOLD_MS), false);
+  const done = burst.add(message);
+  t.mock.timers.tick(1100);
+  assert.equal(burst.extend(guard.CALL_HOLD_MS, () => false), false);
+  assert.equal(burst.extend(guard.CALL_HOLD_MS, (messages) => messages.includes(message)), true);
+  t.mock.timers.tick(1000);
+  assert.deepEqual(turns, []);
+  assert.equal(burst.extend(0), true);
+  t.mock.timers.tick(1);
+  assert.deepEqual(await done, { status: "completed" });
+  assert.deepEqual(turns, [[message]]);
 });
 
 function mockScribe() {

@@ -2,7 +2,8 @@
 // It answers from the last user message so the tests can drive every path.
 
 import type { LanguageModelV4, LanguageModelV4CallOptions, LanguageModelV4StreamPart } from "@ai-sdk/provider";
-import { VOICE_DESIGN_PROMPT } from "./voice";
+import { setTimeout as delay } from "node:timers/promises";
+import { VOICE_DESIGN_PROMPT, VOICE_MARK } from "./voice";
 
 const usage = (input: number, output: number) => ({
   inputTokens: { total: input, noCache: input, cacheRead: 0, cacheWrite: 0 },
@@ -53,6 +54,10 @@ function toolResultsSince(prompt: Prompt): number {
 function lastOf(prompt: Prompt, role: string): string {
   for (let i = prompt.length - 1; i >= 0; i -= 1) if (prompt[i].role === role) return textOf(prompt[i].content);
   return "";
+}
+
+function usersSinceReply(prompt: Prompt) {
+  return prompt.slice(prompt.findLastIndex((message) => message.role === "assistant") + 1).filter((message) => message.role === "user");
 }
 
 const HEART_ROWS = ["........", ".XX..XX.", "XXXXXXXX", "XXXXXXXX", ".XXXXXX.", "..XXXX..", "...XX...", "........"];
@@ -318,8 +323,8 @@ function decide(options: LanguageModelV4CallOptions, mockOrigin: string): { text
   if (said.includes("用授权MCP")) return { tool: "mcp_oauth_add", input: { a: 1, b: 2 } };
   // Messages from the web page in a row (web-burst.ts): how many of hers this one turn answers, in order.
   if (said.includes("连发")) {
-    const hers = prompt.slice(prompt.findLastIndex((m) => m.role === "assistant") + 1).filter((m) => m.role === "user");
-    return { text: `这一轮收到 ${hers.length} 条：${hers.map((m) => textOf(m.content).replace(/^\[[^\]]+\]\s*/, "")).join(" / ")}` };
+    const hers = usersSinceReply(prompt).map((message) => textOf(message.content).replace(/^\[[^\]]+\]\s*/, "").replace(VOICE_MARK, "").trim());
+    return { text: `这一轮收到 ${hers.length} 条：${hers.join(" / ")}` };
   }
   if (said.includes("用MCP")) return { tool: "mcp_demo_echo", input: { text: "hi", title: "t" } };
   // Which tools it was given: name, description length and parameters, for the tests to read.
@@ -585,11 +590,14 @@ export function fakeModel(mockOrigin = "http://127.0.0.1:9999"): LanguageModelV4
         parts.push({ type: "finish", finishReason: { unified: "stop", raw: "stop" }, usage: usage(100, choice.text.length) });
       }
       const step = parts.length > 2 ? delayMs / (parts.length - 2) : 0;
+      const firstTokenDelay = asked.includes("先想想再说") && usersSinceReply(options.prompt).length === 1 ? 2500 : 0;
+      const signal = options.abortSignal;
       const stream = new ReadableStream<LanguageModelV4StreamPart>({
         async start(controller) {
           for (const part of parts) {
-            if (step && part.type === "text-delta") await new Promise((resolve) => setTimeout(resolve, step));
-            if (toolDelay && part.type === "tool-call") await new Promise((resolve) => setTimeout(resolve, toolDelay));
+            const pause = part.type === "text-start" ? firstTokenDelay : part.type === "text-delta" ? step : part.type === "tool-call" ? toolDelay : 0;
+            if (pause) await delay(pause, undefined, { signal });
+            signal?.throwIfAborted();
             controller.enqueue(part);
           }
           controller.close();

@@ -35,6 +35,7 @@ type ModelHost = {
   isVoiceDesignTurn(): boolean;
   redoId(): string | null;
   requestId(): string | undefined;
+  isStopped?(requestId: string): boolean;
   cacheOptions(): { anthropic: { cacheControl: CacheControl } };
   resolveModel(model: ThinkModel): LanguageModel;
   getGateway(model: string): ReturnType<Think<Env>["getGateway"]>;
@@ -268,6 +269,7 @@ export class ModelService {
    */
   async onStepFinish(step: StepContext): Promise<void> {
     const requestId = this.host.requestId();
+    if (requestId && this.host.isStopped?.(requestId)) return;
     this.recordUsage(step, (requestId && this.#usageLabels.get(requestId)) || { kind: "chat", via: "" });
     const usage = step.usage;
     if (!usage?.inputTokens) return;
@@ -299,6 +301,7 @@ export class ModelService {
   private recordCredits(credits: number, model: string): void {
     try {
       const requestId = this.host.requestId();
+      if (requestId && this.host.isStopped?.(requestId)) return;
       const entry = creditsEntry(credits, model, (requestId && this.#usageLabels.get(requestId)) || { kind: "chat", via: "" }, Date.now());
       if (entry) this.usageStore().add(entry);
     } catch (error) {

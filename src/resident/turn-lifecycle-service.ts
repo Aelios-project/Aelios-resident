@@ -201,7 +201,8 @@ export class TurnLifecycleService {
     const lastSaid = this.host.messages().findLast((message) => message.role === "user")?.metadata as WebSaidMeta | undefined;
     const onCall = !ctx.messenger && !proactive && !voiceDesign && !this.host.letters().writing() && lastSaid?.call === true
       && /\[voice(?: \d+:\d\d)?(?:, could not be heard)?, on a call\]/.test(askedForThisTurn);
-    const callTurnId = onCall ? lastSaid?.callTurnId : undefined;
+    const call = onCall ? { callId: lastSaid?.callId, callTurnId: lastSaid?.callTurnId } : undefined;
+    const callTurnId = call?.callTurnId;
     this.host.voice().startTurn(callTurnId);
     // A turn in a group chat shows on the group's page, not in this chat.
     if (ctx.requestId && !this.host.letters().writing() && !lastSaid?.group) {
@@ -218,8 +219,8 @@ export class TurnLifecycleService {
       // activeTurn is async-context-local; a separate history RPC must check it inside the captured turn.
       const withinTurn = AsyncLocalStorage.snapshot();
       const active = () => withinTurn(() => this.host.activeTurn()?.requestId === ctx.requestId);
-      webHistory.startDraft(ctx.requestId, via, prefix, () => voiceDesign ? undefined : this.host.voice().webSpeech(Boolean(lastSaid?.voice), onCall, callTurnId), active, callTurnId);
-      this.host.webChat().startTurn(ctx.requestId, active);
+      webHistory.startDraft(ctx.requestId, via, prefix, () => voiceDesign ? undefined : this.host.voice().webSpeech(Boolean(lastSaid?.voice), onCall, callTurnId), active, call);
+      this.host.webChat().startTurn(ctx.requestId, active, call);
       this.host.webChanged();
     }
     const thread = ctx.messenger?.thread;
@@ -343,7 +344,7 @@ export class TurnLifecycleService {
       }
       if (await this.host.webChat().finishTurn(result)) {
         if (result.requestId) this.host.stickers().discardRequest(result.requestId);
-        this.host.voice().clearTurnVoice();
+        this.host.voice().clearTurnVoice(true);
         this.host.voice().dropWebVoice(result.message.id);
         this.host.webChanged();
         return;
