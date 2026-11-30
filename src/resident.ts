@@ -1322,7 +1322,7 @@ export class Resident extends Think<Env> {
   async webPersona() { return this.configService().webPersona(); }
   async webSetPersona(text: string) { return this.configService().webSetPersona(text); }
   async webConfig() { return this.configService().webConfig(); }
-  async webSetConfig(key: string, raw: string) { return this.configService().webSetConfig(key, raw); }
+  async webSetConfig(key: string, raw: string, provider?: string) { return this.configService().webSetConfig(key, raw, provider); }
 
   telegramAllowed(): string { return this.channelsService().telegramAllowed(); }
   telegramGate(given: string): boolean { return this.channelsService().telegramGate(given); }

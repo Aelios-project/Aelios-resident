@@ -114,7 +114,7 @@ export async function voice() {
   });
 
   await step("OpenRouter with a Gemini voice: angle-bracket marks and a style; always mode speaks every reply in OpenAI's format", async () => {
-    await set({ VOICE_PROVIDER: "openrouter", VOICE_ID: "" });
+    await set({ VOICE_PROVIDER: "openrouter", VOICE_API_KEY: "test-openrouter-key", VOICE_ID: "" });
     assert.match(await ask("/status"), /发语音还差 VOICE_MODEL/);
     await set({ VOICE_MODEL: "google/gemini-3.8-flash-tts", VOICE_ID: "Kore" });
     assert.equal(await ask("语音工具有哪些"), "工具:text|style；提示:<laugh>");
@@ -128,7 +128,7 @@ export async function voice() {
     await waitForVoices(voices, 1);
     const call = (await voiceCalls()).at(-1);
     assert.equal(call.endpoint, "v1/audio/speech");
-    assert.equal(call.headers.authorization, "Bearer test-voice-key");
+    assert.equal(call.headers.authorization, "Bearer test-openrouter-key");
     assert.deepEqual([call.body.model, call.body.voice, call.body.response_format], ["google/gemini-3.8-flash-tts", "Kore", "mp3"]);
     assert.match(call.body.input, /你好呀/);
   });
@@ -153,6 +153,55 @@ export async function voice() {
     assert.equal((await voiceCalls()).at(-1).body.input, "你看这个 <laugh> 好不好");
   });
 
+  await step("switching voice providers restores each voice, model and private key without sending the previous profile", async () => {
+    const readConfig = async () => {
+      const data = await (await web("/web/config", KEY)).json();
+      const fields = Object.fromEntries(data.fields.map(field => [field.key, field]));
+      assert.equal(fields.VOICE_API_KEY.value, "");
+      assert.equal(fields.VOICE_API_KEY.fromWorker, "");
+      for (const key of ["test-voice-key", "test-openrouter-key", "test-cartesia-key"]) {
+        assert.ok(!JSON.stringify(data).includes(key), "settings responses never return voice keys");
+      }
+      return { voice: data.voice, fields };
+    };
+    const speak = async () => {
+      const before = (await voicesSent()).length;
+      await post("发条语音");
+      await waitForVoices(before, 1);
+      return (await voiceCalls()).at(-1);
+    };
+
+    await set({ VOICE_PROVIDER: "elevenlabs", VOICE_MODEL: "eleven_v3", VOICE_REPLY: "tool" });
+    const eleven = (await readConfig()).fields;
+    assert.deepEqual([eleven.VOICE_ID.value, eleven.VOICE_MODEL.value, eleven.VOICE_API_KEY.saved], ["voice-123", "eleven_v3", true]);
+    await set({ VOICE_PROVIDER: "cartesia" });
+    const empty = await readConfig();
+    assert.deepEqual([empty.fields.VOICE_ID.value, empty.fields.VOICE_MODEL.value, empty.fields.VOICE_API_KEY.saved], ["", "", false]);
+    assert.equal(empty.voice.gap, "VOICE_API_KEY");
+    const before = (await voiceCalls()).length;
+    assert.match(await ask("/status"), /发语音还差 VOICE_API_KEY/);
+    assert.equal(await ask("语音工具有哪些"), "工具:没有；提示:没有");
+    const lines = (await (await web("/web/messages", KEY)).json()).data;
+    const reply = lines.findLast(line => line.role === "assistant" && !line.voice);
+    assert.equal((await web("/web/speak", KEY, { id: reply.id })).status, 400);
+    assert.equal((await voiceCalls()).length, before, "an empty profile sends no TTS request");
+
+    await set({ VOICE_ID: "cart-voice", VOICE_MODEL: "sonic-3.5", VOICE_API_KEY: "test-cartesia-key" });
+    const cartesia = await speak();
+    assert.equal(cartesia.endpoint, "tts/bytes");
+    assert.deepEqual([cartesia.body.voice.id, cartesia.body.model_id, cartesia.headers.authorization], ["cart-voice", "sonic-3.5", "Bearer test-cartesia-key"]);
+    await set({ VOICE_PROVIDER: "elevenlabs" });
+    const stale = await web("/web/config", KEY, { key: "VOICE_ID", text: "stale-id", provider: "cartesia" });
+    assert.equal(stale.status, 400);
+    assert.match((await stale.json()).error, /刷新设置页再保存/);
+    const restored = (await readConfig()).fields;
+    assert.deepEqual([restored.VOICE_ID.value, restored.VOICE_MODEL.value, restored.VOICE_API_KEY.saved], ["voice-123", "eleven_v3", true]);
+    const call = await speak();
+    assert.deepEqual([call.endpoint, call.body.model_id, call.headers["xi-api-key"]], ["v1/text-to-speech/voice-123", "eleven_v3", "test-voice-key"]);
+    await set({ VOICE_PROVIDER: "cartesia" });
+    assert.equal((await readConfig()).fields.VOICE_ID.value, "cart-voice");
+  });
+
   await step("Cartesia: its own request, sonic-3.6 by default, the language read from the words, its own tags", async () => {
     await set({ VOICE_PROVIDER: "cartesia", VOICE_MODEL: "", VOICE_ID: "cart-voice", VOICE_REPLY: "tool" });
     assert.equal(await ask("语音工具有哪些"), "工具:text；提示:[laughter]");
@@ -162,7 +211,7 @@ export async function voice() {
     const call = (await voiceCalls()).at(-1);
     assert.equal(call.endpoint, "tts/bytes");
     assert.equal(call.headers["cartesia-version"], "2026-08-14");
-    assert.equal(call.headers.authorization, "Bearer test-voice-key");
+    assert.equal(call.headers.authorization, "Bearer test-cartesia-key");
     assert.deepEqual(call.body.voice, { mode: "id", id: "cart-voice" });
     assert.deepEqual([call.body.model_id, call.body.language, call.body.output_format.container], ["sonic-3.6", "zh", "mp3"]);
   });
@@ -175,5 +224,5 @@ export async function voice() {
     assert.ok(!JSON.stringify(theirs).includes("🎤"), "the mark the model reads is not shown");
   });
 
-  await set({ VOICE_PROVIDER: "", VOICE_API_KEY: "", VOICE_MODEL: "", VOICE_ID: "", VOICE_REPLY: "", VOICE_BASE_URL: "" });
+  await set({ VOICE_API_KEY: "", VOICE_MODEL: "", VOICE_ID: "", VOICE_PROVIDER: "", VOICE_REPLY: "", VOICE_BASE_URL: "" });
 }

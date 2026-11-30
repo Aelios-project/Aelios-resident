@@ -66,6 +66,7 @@ export async function handleWeb(request: Request, env: Env, url: URL, at: At): P
         )) as {
           text?: string;
           key?: string;
+          provider?: string;
           name?: string;
           url?: string;
           id?: string;
@@ -291,7 +292,8 @@ export async function handleWeb(request: Request, env: Env, url: URL, at: At): P
     case "POST /web/config": {
       // A bot token saved here is connected to this address.
       await agent.noteOrigin(at.base);
-      const saved = await agent.webSetConfig(String(body.key ?? ""), String(body.text ?? ""));
+      const provider = typeof body.provider === "string" ? body.provider : undefined;
+      const saved = await agent.webSetConfig(String(body.key ?? ""), String(body.text ?? ""), provider);
       return Response.json(saved, { status: "error" in saved ? 400 : 200 });
     }
     case "POST /web/telegram/connect": {
