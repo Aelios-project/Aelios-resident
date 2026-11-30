@@ -1,7 +1,6 @@
 // Real agents/sessions + Node SQLite, actual Resident recovery/admission hooks.
 // Node 22+: node test/letter-recovery-budget.mjs. No Worker/network/model.
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -87,71 +86,63 @@ async function oversizedTail(session) {
 }
 const turn = (messages) => ({ messages, tools: {}, system: "synthetic" });
 
-// Read the CURRENT complete methods at test startup, after the parent has wired
-// the final Resident glue. Do not freeze earlier method copies into this test.
-const source = readFileSync(new URL("../src/resident.ts", import.meta.url), "utf8");
-function method(name) {
-  const match = source.match(new RegExp(`^  (?:private |override )*(?:async )?${name}\\([^\\n]*[\\s\\S]*?^  \\}`, "m"));
-  assert.ok(match, `cannot extract actual Resident ${name}`);
-  return match[0].replace("override ", "");
-}
 const compiled = await build({
   stdin: { contents: `
-    import { AsyncLocalStorage } from 'node:async_hooks';
-    import { installEffectiveHistory } from './src/effective-history.ts';
-    import { historyPathComplete } from './src/history-path.ts';
-    import { userMessageBefore } from './src/resident/media-lifecycle-service.ts';
-    import { LettersService } from "./src/resident/letters-service.ts";
-    import { readAuxiliaryAnswer, removeAuxiliaryTurn } from './src/letter-auxiliary.ts';
-    import { LETTER_PREFIX, isCheckin, isNote, letterPrompt, stamp } from './src/prompts.ts';
-    import { withoutOpenedPictures } from './src/picture-summary.ts';
-    import { buildContext } from './src/request-context.ts';
-    import { taskOfNote } from './src/cloud-tasks.ts';
-    import { usageLabel } from './src/usage.ts';
-    import { STAMP_PREFIX, textOf } from './src/resident/web-history-service.ts';
-    import { quietAfterTools } from './src/after-tools.ts';
-    export { LETTER_PREFIX, installEffectiveHistory, readAuxiliaryAnswer, removeAuxiliaryTurn };
-    const promptCache = () => ({ anthropic: { cacheControl: { type: 'ephemeral', ttl: '1h' } } });
+    import { CacheWindowService } from './src/resident/cache-window-service.ts';
+    import { TurnLifecycleService } from './src/resident/turn-lifecycle-service.ts';
+    import { LettersService } from './src/resident/letters-service.ts';
+    export { readAuxiliaryAnswer, removeAuxiliaryTurn } from './src/letter-auxiliary.ts';
+    export { LETTER_PREFIX } from './src/prompts.ts';
     export class ResidentHarness {
-      #theirTurns = new Set(); #readOutside = new Set();
-      #turnThread = new Map();
-      effectiveHistories = new WeakMap();
       cfg = {}; tz = 'UTC'; liveUser = null;
       constructor(public session, public sql, public hydrationByteBudget, storage) {
-        this.ctx = { storage };
+        this.cache = new CacheWindowService({
+          sql, storage, cfg: () => this.cfg, session: () => this.session,
+          hydrationByteBudget: () => this.hydrationByteBudget,
+          writingLetter: () => this.letters.writing(),
+          hasLetterJob: () => Boolean(this.letters.letterJob()),
+        });
         this.letters = new LettersService({
-          sql,
-          storage,
+          sql, storage,
           cfg: () => this.cfg,
           timeZone: () => this.tz,
           activeTurn: () => Boolean(this.activeTurn),
-          historyControl: (session) => this.historyControl(session),
+          historyControl: (session) => this.cache.historyControl(session),
           session: () => this.session,
           hydrationByteBudget: () => this.hydrationByteBudget,
-          markFolded: () => this.setWindow("folded", 1),
+          markFolded: () => this.cache.setWindow("folded", 1),
           saveMessages: (messages) => this.saveMessages(messages),
           schedule: (...args) => this.schedule(...args),
         });
+        this.turn = new TurnLifecycleService({
+          sql, storage,
+          cfg: () => this.cfg,
+          messages: () => this.messages,
+          letters: () => this.letters,
+          // Only the cache policy's admission is relevant to these fixtures.
+          cache: () => ({
+            historyControl: () => this.cache.historyControl(),
+            windowHistory: (messages) => messages,
+            boot: async () => '', letterCache: () => null,
+          }),
+          getTools: () => ({}),
+          models: () => ({ labelTurn() {}, offlineBoxModel: async () => ({}) }),
+          mediaLifecycle: () => ({ markBeforeSwapped: async (messages) => messages }),
+          stickers: () => ({ startTurn() {}, promptList: () => '' }),
+          voiceDesign: () => ({ markDesignTurn() {}, async isRecoveredDesignTurn() { return false; } }),
+          voice: () => ({ startTurn() {} }),
+          webHistory: () => ({ resetTurn() {}, startDraft() {} }),
+          webChat: () => ({ startTurn() {} }),
+          tasks: () => ({ startTurn() {} }),
+          proactiveCall: () => ({ startTurn() {} }),
+        });
       }
       lettersService() { return this.letters; }
-      modelService() { return { labelTurn() {}, offlineBoxModel: async () => ({}) }; }
-      mediaLifecycle() { return { markBeforeSwapped: async (messages) => messages }; }
-      restoreTurn() {} markTurn() {} async stopHeartbeats() {}
+      historyControl() { return this.cache.historyControl(); }
+      beforeTurn(ctx) { return this.turn.beforeTurn(ctx); }
       get messages() { return this.liveUser ? [this.liveUser] : []; } // Think's live UI messages
-      windowHistory(messages) { return messages; }
-      async boot() { return ''; } getTools() { return {}; } letterCache() { return null; }
-      stickerList() { return ''; }
-      stickerService() { return { startTurn() {} }; }
-      tasksService() { return { startTurn() {}, clearTurn() {} }; }
-      proactiveCallService() { return { startTurn() {} }; }
-      voiceDesignService() { return { markDesignTurn() {}, async isRecoveredDesignTurn() { return false; } }; }
-      voiceService() { return { startTurn() {} }; }
-      webHistoryService() { return { resetTurn() {}, startDraft() {} }; }
-      webChatService() { return { startTurn() {} }; }
-      // Pictures swapped for their summaries are tested in pic-summaries.mjs; none are swapped in these turns.
       async schedule() { throw new Error('Unexpected recovery poll'); }
       async saveMessages() { throw new Error('Model must not run'); }
-      ${["historyControl", "ensureWindowTable", "setWindow", "beforeTurn"].map(method).join("\n")}
     }
   `, loader: "ts", resolveDir: root },
   bundle: true, platform: "node", format: "esm", write: false, logLevel: "error",

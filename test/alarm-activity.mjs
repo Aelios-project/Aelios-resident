@@ -1,33 +1,21 @@
 // Focused activity-policy regression: node test/alarm-activity.mjs (Node 22+).
-// Execute complete methods extracted from Resident, not a copy of the policy.
+// Execute the production turn lifecycle and letter services.
 // Synthetic UI-message/result shapes, in-memory storage/scheduler, and fake delivery:
 // no Worker, real transcript, network, model, or paid calls. Compaction itself is a boundary stub.
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { after, mock, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
-const source = readFileSync(new URL("../src/resident.ts", import.meta.url), "utf8");
-function method(name) {
-  const match = source.match(new RegExp(`^  (?:private |override )*(?:async )?${name}(?:<[^\\n]+>)?\\([^\\n]*[\\s\\S]*?^  \\}`, "m"));
-  assert.ok(match, `cannot extract actual Resident method ${name}`);
-  return match[0].replace("override ", "");
-}
 const built = await build({
   stdin: {
     resolveDir: root, loader: "ts", sourcefile: "alarm-activity-harness.ts",
     contents: `
-      import { ALARM_PREFIX, SKIP, isNote, isCheckin } from "./src/prompts.ts";
-      import { taskOfNote } from "./src/cloud-tasks.ts";
       import { ChatStop } from "./src/chat-stop.ts";
-      import { STAMP_PREFIX, textOf } from "./src/resident/web-history-service.ts";
-      import { userMessageBefore } from "./src/resident/media-lifecycle-service.ts";
       import { LettersService } from "./src/resident/letters-service.ts";
-      import { stickerMarks } from "./src/sticker-marks.ts";
-      import { placedProactiveCall } from "./src/proactive-call.ts";
-      export { ALARM_PREFIX, SKIP };
+      import { TurnLifecycleService } from "./src/resident/turn-lifecycle-service.ts";
+      export { ALARM_PREFIX, SKIP } from "./src/prompts.ts";
       export { checkinPrompt, heartbeatPrompt, letterPrompt } from "./src/prompts.ts";
       export { alarmNote } from "./src/alarms.ts";
       let now = 0;
@@ -35,22 +23,12 @@ const built = await build({
       export function getNow() { return now; }
       // External delivery/memory boundaries only. Never call actual ingest or Telegram.
       export const ingested = [];
-      const aeliosConfig = (cfg) => cfg.memory ? { synthetic: true } : null;
-      const ingest = async (...args) => { ingested.push(args); };
-      const splitIntoBubbles = (text) => [text];
-      const chatIdOf = (thread) => thread;
-      const VOICE_DESIGN_PREFIX = "voice_design_"; // as in src/resident.ts
       export class ActivityHarness {
         #chatStop = new ChatStop();
-        #searches = new Map();
-        #theirTurns = new Set();
-        #readOutside = new Set();
-        #turnThread = new Map();
         activeTurn = null;
         cfg = {};
         tz = "UTC";
         messages = [];
-        defaultModel = "fake";
         // Admission/compaction are boundaries here; effective-history.mjs tests the real planner.
         historyControl() { return { admission: async () => "fits" }; }
         job = null;
@@ -59,7 +37,7 @@ const built = await build({
             cfg: () => this.cfg,
             storage: this.ctx.storage,
             timeZone: () => this.tz,
-            currentModel: () => this.savedModel() || this.defaultModel,
+            currentModel: () => "fake",
             cacheTtl: () => this.cfg.CACHE_TTL?.trim() === "5m" ? "5m" : "1h",
             activeTurn: () => Boolean(this.activeTurn),
             canOfferProactiveCall: () => false,
@@ -74,33 +52,43 @@ const built = await build({
           this.letters.letterJob = () => this.job;
           this.letters.letterState = () => ({ write: (value) => this.writes.push(value) });
           this.letters.finishLetter = async (...args) => { this.finished.push(args); };
+          this.turn = new TurnLifecycleService({
+            sql: () => [], // Durable turn flags are exercised by schema-init.mjs.
+            cfg: () => this.cfg,
+            storage: this.ctx.storage,
+            activeTurn: () => this.activeTurn,
+            messages: () => this.messages,
+            letters: () => this.letters,
+            models: () => ({ clearTurn() {} }),
+            mediaLifecycle: () => ({ swapPictures: async () => {}, noteOpenedPictures: async () => {}, learn: (...args) => this.learned.push(args) }),
+            madeFiles: () => ({ withReply() {} }),
+            webHistory: () => ({ afterToolCall() {}, clearDraft() {}, webTurn() {}, clearWebTurn() {} }),
+            webChat: () => ({ finishTurn: (result) => this.#chatStop.finish(result, (id) => this.session.deleteMessages([id])) }),
+            stickers: () => ({ discardRequest() {}, async finishProactive() {} }),
+            tasks: () => ({ clearTurn() {} }),
+            proactiveCall: () => ({ clearTurn() {}, isWebAway: () => true }),
+            voice: () => ({ consumeTurnVoice: () => null, clearTurnVoice() {}, dropWebVoice() {} }),
+            clearTurnStickers() {},
+            herThread: async () => "telegram:42",
+            deliverNotice: async ({ markdown }) => { this.delivered.push(markdown); },
+            pushOut: async (...args) => { this.pushed.push(args); },
+            waitUntil: (work) => this.ctx.waitUntil(work),
+            aeliosConfig: (cfg) => cfg.memory ? { synthetic: true } : null,
+            ingest: async (...args) => { ingested.push(args); return true; },
+          });
         }
         lettersService() { return this.letters; }
-        modelService() { return { clearTurn() {} }; }
-        mediaLifecycle() { return { swapPictures: async () => {}, noteOpenedPictures: async () => {}, learn: (...args) => this.learned.push(args) }; }
         async idleLetter() { return this.letters.idleLetter(); }
         async heartbeatAgain(payload) { return this.letters.heartbeatAgain(payload); }
         finished = [];
         learned = [];
         writes = [];
         windows = [];
-        clearTurn() {}
-        // make_file's store is a boundary here; made-files.mjs tests it.
-        madeFiles() { return { withReply() {} }; }
-        webHistoryService() { return { clearDraft() {}, webTurn() {}, clearWebTurn() {} }; }
-        webChatService() { return { finishTurn: (result) => this.#chatStop.finish(result, (id) => this.session.deleteMessages([id])) }; }
-        stickerService() { return { discardRequest() {}, async finishProactive() {} }; }
-        savedModel() { return "fake"; }
-        async checkinAsVoice() { return false; }
         pushed = [];
-        async pushOut(...args) { this.pushed.push(args); }
-        // Pictures swapped for their summaries are tested in pic-summaries.mjs; these replies carry none.
-        // Calls she can be rung on are tested in proactive-call.mjs; this harness never offers one.
-        tasksService() { return { startTurn() {}, clearTurn() {} }; }
-        proactiveCallService() { return { clearTurn() {}, isWebAway: () => true }; }
-        voiceService() { return { consumeTurnVoice: () => null, clearTurnVoice() {}, dropWebVoice() {} }; }
-        seedSearch(requestId) { this.#searches.set(requestId, [{ synthetic: "search result" }]); }
-        ${["onChatResponse", "postProactiveReply"].map(method).join("\n")}
+        seedSearch(requestId) {
+          this.turn.afterToolCall({ requestId, toolName: "web_search", success: true, input: { query: "synthetic" }, output: [] });
+        }
+        onChatResponse(result) { return this.turn.onChatResponse(result); }
       }
     `,
   },
@@ -130,7 +118,7 @@ function fixture(cfg = {}) {
   setNow(START);
   ingested.length = 0;
   const h = new ActivityHarness();
-  h.cfg = cfg;
+  h.cfg = { ...cfg, TG_BOT_TOKEN: "test-token" };
   h.now = START;
   h.storage = new Storage();
   h.schedules = new Map();
@@ -152,7 +140,6 @@ function fixture(cfg = {}) {
     return row;
   };
   h.cancelSchedule = async (id) => { h.cancelled.push(id); return h.schedules.delete(id); };
-  h.toHer = async (reply) => { h.delivered.push(reply); return true; };
   h.submitMessages = async (messages) => {
     h.submitted.push(...messages);
     h.messages.push(...messages);

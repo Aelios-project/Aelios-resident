@@ -1,0 +1,128 @@
+import type { ThinkSession } from "@cloudflare/think";
+import type { ModelMessage } from "ai";
+import { aeliosConfig, fetchBoot } from "../aelios";
+import { historyAnchor, historyCutoff, historyForWindow } from "../cache-history";
+import { cacheTtlMs, opensWindow } from "../cache-window";
+import { installEffectiveHistory } from "../effective-history";
+import { historyPathComplete } from "../history-path";
+import type { Sql } from "../sticker-store";
+
+// Claude models ("anthropic/…") go out on Anthropic's Messages API, where this asks for prompt caching:
+// persona, rules, boot packet and the earlier turns are read from cache on the next turn, for an hour by
+// default (CACHE_TTL=5m for five minutes; an hour costs 2x the input price to write, five minutes 1.25x).
+// Other providers ignore options under "anthropic".
+export function promptCache(env: Env) {
+  const ttl: "5m" | "1h" = env.CACHE_TTL?.trim() === "5m" ? "5m" : "1h";
+  return { anthropic: { cacheControl: { type: "ephemeral" as const, ttl } } };
+}
+
+interface CacheWindowHost {
+  sql: Sql;
+  storage: Pick<DurableObjectStorage, "get" | "put">;
+  cfg(): Env;
+  session(): ThinkSession;
+  hydrationByteBudget(): number;
+  writingLetter(): boolean;
+  hasLetterJob(): boolean;
+  configureLetters(session: ThinkSession): ThinkSession;
+}
+
+/** Owns the persisted cache boundary and its view of the current session. */
+export class CacheWindowService {
+  constructor(private readonly host: CacheWindowHost) {}
+
+  /** Persist only the view boundary, not another copy of private messages or media. Restarts keep the same view. */
+  windowHistory(messages: ModelMessage[]): ModelMessage[] {
+    this.host.sql`CREATE TABLE IF NOT EXISTS res_cache_history (id INTEGER PRIMARY KEY CHECK (id = 1), opened_at INTEGER NOT NULL, cutoff INTEGER NOT NULL, anchor TEXT NOT NULL)`;
+    const [saved] = this.host.sql<{ opened_at: number; cutoff: number; anchor: string }>`SELECT opened_at, cutoff, anchor FROM res_cache_history WHERE id = 1`;
+    // A letter reads the preceding turn's view, including when the cache has expired. Fold only AFTER writing it.
+    const openedAt = this.host.writingLetter() && saved ? saved.opened_at : this.cacheWindow();
+    // Model-message indices are not Sessions IDs. A branch/deletion/byte-budget slide invalidates the coordinate.
+    const reusable = saved?.opened_at === openedAt && saved.cutoff <= messages.length && saved.anchor === historyAnchor(messages, saved.cutoff);
+    const cutoff = reusable ? saved.cutoff : historyCutoff(messages);
+    if (!reusable) {
+      this.host.sql`INSERT OR REPLACE INTO res_cache_history VALUES (1, ${openedAt}, ${cutoff}, ${historyAnchor(messages, cutoff)})`;
+    }
+    return historyForWindow(messages, cutoff);
+  }
+
+  /** Aelios' boot packet, fetched once per cache window, so a new diary never changes a cached prompt. */
+  async boot(): Promise<string> {
+    const memory = aeliosConfig(this.host.cfg());
+    if (!memory) return "";
+    const cached = await this.host.storage.get<{ text: string; at: number }>("aelios_boot");
+    // The letter turn keeps the packet the conversation already has, so its request still matches the cache.
+    if (cached && (this.host.writingLetter() || cached.at >= this.cacheWindow())) return cached.text;
+    // Aelios out of reach: keep the packet the conversation has rather than drop it from the prompt.
+    const text = (await fetchBoot(memory)) ?? cached?.text ?? "";
+    await this.host.storage.put("aelios_boot", { text, at: Date.now() });
+    return text;
+  }
+
+  // ---- the prompt cache's window (cache-window.ts) ----
+
+  private ensureWindowTable(): void {
+    this.host.sql`CREATE TABLE IF NOT EXISTS res_cache_window (k TEXT PRIMARY KEY, v INTEGER NOT NULL)`;
+  }
+
+  windowState(): Map<string, number> {
+    this.ensureWindowTable();
+    return new Map(this.host.sql<{ k: string; v: number }>`SELECT k, v FROM res_cache_window`.map((row) => [row.k, row.v]));
+  }
+
+  setWindow(key: "used_at" | "opened_at" | "folded", value: number): void {
+    this.ensureWindowTable();
+    this.host.sql`INSERT OR REPLACE INTO res_cache_window (k, v) VALUES (${key}, ${value})`;
+  }
+
+  /** The cache marker for the letter's turn, or null when the cache has run out since a model call last used it. */
+  letterCache() {
+    const saved = this.windowState();
+    const state = { usedAt: saved.get("used_at") ?? null, openedAt: saved.get("opened_at") ?? null, folded: saved.get("folded") === 1 };
+    return opensWindow(state, Date.now(), cacheTtlMs(this.host.cfg().CACHE_TTL)) ? null : promptCache(this.host.cfg()).anthropic.cacheControl;
+  }
+
+  /**
+   * When the prompt cache's current window opened. The first call of a turn that finds the cache run out, or the
+   * older turns folded into a letter, opens a new one; what changes by itself (the boot packet, the stickers it
+   * draws) is taken up then and held until the next one.
+   */
+  cacheWindow(): number {
+    const saved = this.windowState();
+    const now = Date.now();
+    const current = { usedAt: saved.get("used_at") ?? null, openedAt: saved.get("opened_at") ?? null, folded: saved.get("folded") === 1 };
+    // getTools() calls this BEFORE beforeTurn. In-flight/recovered letters must keep the previous view,
+    // menus and boot packet even at TTL expiry; the next ordinary turn may open a new window after folding.
+    if (current.openedAt !== null && (this.host.writingLetter() || this.host.hasLetterJob() || !opensWindow(current, now, cacheTtlMs(this.host.cfg().CACHE_TTL)))) return current.openedAt;
+    this.setWindow("opened_at", now);
+    // Counted as used from now on: the rest of this turn stays in the window it opened.
+    this.setWindow("used_at", now);
+    this.setWindow("folded", 0);
+    return now;
+  }
+
+  private readonly effectiveHistories = new WeakMap<ThinkSession, ReturnType<typeof installEffectiveHistory>>();
+
+  /** Install on the actual session handle before Think hydrates it; never patch SDK prototypes. */
+  historyControl(session: ThinkSession = this.host.session()) {
+    let control = this.effectiveHistories.get(session);
+    if (!control) {
+      control = installEffectiveHistory(session, {
+        budget: () => this.host.hydrationByteBudget(),
+        pathComplete: (leafId) => {
+          if (leafId === null) {
+            return this.host.sql`SELECT id FROM cf_agents_session_messages WHERE session_id = ${session.sessionId} LIMIT 1`.length === 0;
+          }
+          return historyPathComplete(this.host.sql, session.sessionId, leafId);
+        }
+      });
+      this.effectiveHistories.set(session, control);
+    }
+    return control;
+  }
+
+  configureSession(session: ThinkSession) {
+    this.historyControl(session);
+    return this.host.configureLetters(session);
+  }
+}
