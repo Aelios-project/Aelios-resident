@@ -79,7 +79,13 @@ Aelios-resident 是一个家，你的每一个 AI 都是住在里面的住户。
 
 ## 上线
 
-### 让 AI 帮你装（推荐）
+### 最省事：在网页上一键装
+
+用手机或电脑打开 **<https://install.dan9.si>**，照页面上的两步做：去 Cloudflare 拿一把钥匙，粘回来。它会把住户和它要接的 [Aelios](https://git.dan9.si/Aelios-project/Aelios) 一起装进你自己的 Cloudflare 账号，接好、先用上 Workers AI 的免费模型、试着说一句，最后把网页钥匙交给你。不用 GitHub，也不用敲命令。
+
+已经装过的，在这里再跑一次就是升级，聊天记录、设置和钥匙都不动。你粘的钥匙只用这一次，装完就删掉。安装页的代码公开在 [Aelios-installer](https://git.dan9.si/Aelios-project/Aelios-installer)。
+
+### 让 AI 帮你装
 
 用 Claude Code、Codex 这类能跑命令的 AI 的话，把下面这段话发给它。部署、接 Aelios（要 Telegram 的话也接上）、选模型都交给它，你只要在浏览器里点几下；要 Telegram 的再建个 bot：
 

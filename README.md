@@ -81,7 +81,13 @@ Whichever door you use, it is one conversation, and all of it shows on the web p
 
 ## Getting started
 
-### Let an AI set it up (recommended)
+### Easiest: one-click install on the web
+
+Open **<https://install.dan9.si>** on a phone or computer and follow its two steps: get a key from Cloudflare, paste it back. It installs the resident together with the [Aelios](https://git.dan9.si/Aelios-project/Aelios) it needs into your own Cloudflare account, connects them, starts you on a free Workers AI model, tries one message, and hands you the web key. No GitHub, no terminal. The page is in Chinese.
+
+If you already have them, running it again upgrades in place; conversations, settings and keys stay. The key you paste is used once and deleted afterwards. The page's code is public at [Aelios-installer](https://git.dan9.si/Aelios-project/Aelios-installer).
+
+### Let an AI set it up
 
 If you use an AI that can run commands, such as Claude Code or Codex, send it the message below. It deploys the resident, connects Aelios (and Telegram, if you want it) and picks a model; you only click a few things in the browser, and create a bot if you want Telegram. The guide it reads is in Chinese, which these assistants follow fine.
 
