@@ -134,18 +134,45 @@ test("thinking: read from the model name; older names and other models are not C
   assert.equal(effortOf(undefined), null);
 });
 
-test("thinking: shown on the models that hide it, effort only where it is taken", () => {
+test("thinking: request adaptive summaries on supported Claude models", () => {
   const shown = { type: "adaptive", display: "summarized" };
   assert.deepEqual(withThinking({ model: "anthropic/claude-opus-5-5" }, null), { model: "anthropic/claude-opus-5-5", thinking: shown });
   assert.deepEqual(withThinking({ model: "claude-haiku-5-5" }, "low"), { model: "claude-haiku-5-5", thinking: shown, output_config: { effort: "low" } });
-  // Thinks only when asked: no thinking switched on, but effort is taken.
-  assert.deepEqual(withThinking({ model: "claude-opus-4-6" }, "max"), { model: "claude-opus-4-6", output_config: { effort: "max" } });
-  // Takes neither.
-  assert.deepEqual(withThinking({ model: "claude-sonnet-4-5" }, "high"), { model: "claude-sonnet-4-5" });
-  assert.deepEqual(withThinking({ model: "openai/gpt-5" }, "high"), { model: "openai/gpt-5" });
-  // What the request already says is kept.
+  for (const model of ["claude-opus-4-6", "anthropic/claude-sonnet-4.6", "claude-opus-4-7", "claude-opus-4-8", "claude-sonnet-4-8"]) {
+    assert.deepEqual(withThinking({ model }, null), { model, thinking: shown });
+    assert.deepEqual(withThinking({ model }, "high"), { model, thinking: shown, output_config: { effort: "high" } });
+  }
+  assert.deepEqual(withThinking({ model: "claude-opus-4-5" }, "max"), { model: "claude-opus-4-5", output_config: { effort: "max" } });
+  for (const model of ["claude-sonnet-4-5", "claude-haiku-4-5", "claude-haiku-4-6", "claude-3-7-sonnet-20250219", "openai/gpt-5"]) {
+    assert.deepEqual(withThinking({ model }, "high"), { model });
+  }
+  for (const thinking of [{ type: "adaptive", display: "omitted" }, { type: "disabled" }, { type: "enabled", budget_tokens: 1024 }]) {
+    assert.deepEqual(withThinking({ model: "claude-opus-4-6", thinking }, null).thinking, thinking);
+  }
   assert.deepEqual(withThinking({ model: "claude-fable-5-1", thinking: { type: "adaptive", display: "omitted" } }, null).thinking, { type: "adaptive", display: "omitted" });
   assert.deepEqual(withThinking({ model: "claude-opus-5-5", output_config: { format: { type: "json_schema" } } }, "high").output_config, { format: { type: "json_schema" }, effort: "high" });
+});
+
+test("Claude 4.6 requests a summary through Aelios and the adapter returns it as reasoning", async () => {
+  const real = globalThis.fetch;
+  const sent = [];
+  const model = "anthropic/claude-sonnet-4.6";
+  globalThis.fetch = async (url, init) => {
+    assert.equal(String(url), "https://a.example/v1/messages");
+    sent.push(JSON.parse(init.body));
+    return Response.json({ id: "m", type: "message", role: "assistant", model, stop_reason: "end_turn", usage: { input_tokens: 1, output_tokens: 2 },
+      content: [{ type: "thinking", thinking: "Checked the alternatives.", signature: "fixture" }, { type: "text", text: "OK" }] });
+  };
+  try {
+    const memory = { url: "https://a.example", key: "k", namespace: "default", identity: "" };
+    const prompt = [{ role: "user", content: [{ type: "text", text: "Which option fits?" }] }];
+    const result = await aeliosModel(memory, model, { thinking: { effort: null } }).doGenerate({ prompt });
+    assert.deepEqual(sent[0].thinking, { type: "adaptive", display: "summarized" });
+    assert.equal(sent[0].output_config, undefined);
+    assert.equal(result.content.find((part) => part.type === "reasoning")?.text, "Checked the alternatives.");
+    await aeliosModel(memory, model, { auxiliary: true }).doGenerate({ prompt });
+    assert.equal(sent[1].thinking, undefined);
+  } finally { globalThis.fetch = real; }
 });
 
 test("thinking: low and high settings use levels the selected model supports", () => {

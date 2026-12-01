@@ -1,11 +1,10 @@
 // How Claude thinks, on the routes that speak Anthropic's Messages API (through Aelios, or a provider of your
 // own in the anthropic format). Set in the request body just before it goes out, from the model name in it:
-//   display  Claude Opus/Sonnet/Haiku 5 and later, Fable and Mythos think on every turn but send the thinking
-//            back empty unless asked; "summarized" sends a readable summary, which the web page folds under
-//            「想了一下」. Thinking costs the same either way.
+//   display  On models with adaptive thinking, request the reasoning summary shown under 「想了一下」.
+//            Opus 4.6 through 4.8 and Sonnet 4.6 need adaptive thinking enabled explicitly. Claude 5 and later
+//            can think by default with the summary hidden. The display setting does not change thinking cost.
 //   effort   THINKING_EFFORT as output_config.effort on Claude and reasoning_effort on GPT and Gemini chat.
-//            "auto" uses the model's default. Changing effort on Claude rewrites the conversation's cache once.
-// Older Claude models are left as they are: they think only when asked, and some take no effort at all.
+//            "auto" uses the model's default effort. Changing effort on Claude rewrites the conversation's cache once.
 
 export const EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 export type Effort = (typeof EFFORTS)[number];
@@ -31,15 +30,16 @@ export function claudeOf(name: string): Claude | null {
   return { family: match[1], version: Number(match[2]) + Number(match[3] ?? 0) / 10 };
 }
 
-/** Thinks on every turn without being asked, and hides the thinking unless display says otherwise. */
-function thinksByDefault({ family, version }: Claude): boolean {
-  return family === "fable" || family === "mythos" || version >= 5;
+function supportsAdaptiveThinking({ family, version }: Claude): boolean {
+  if (family === "fable" || family === "mythos") return true;
+  if (family === "opus" || family === "sonnet") return version >= 4.6;
+  return version >= 5;
 }
 
-/** Whether a Claude model by this name thinks on every turn, so its thinking can be asked to be shown. */
+/** Whether this Claude model can be asked for an adaptive thinking summary. */
 export function thinksUnasked(name: string): boolean {
   const claude = claudeOf(name);
-  return claude ? thinksByDefault(claude) : false;
+  return claude ? supportsAdaptiveThinking(claude) : false;
 }
 
 function takesEffort({ family, version }: Claude): boolean {
@@ -55,7 +55,7 @@ export function withThinking(body: Record<string, unknown>, effort: Effort | nul
   if (!claude) return body;
   const out = { ...body };
   const thinking = (out.thinking ?? undefined) as Record<string, unknown> | undefined;
-  if (thinksByDefault(claude) && (!thinking || (thinking.type === "adaptive" && thinking.display === undefined))) {
+  if (supportsAdaptiveThinking(claude) && (!thinking || (thinking.type === "adaptive" && thinking.display === undefined))) {
     out.thinking = { type: "adaptive", ...thinking, display: "summarized" };
   }
   const mapped = claudeEffort(effort);
