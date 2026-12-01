@@ -396,7 +396,7 @@ test("the framing note joins her adult turns on Gemini only: not daily talk, not
   try {
     const guards = () => ({ outputFloor: 0, continueOnCut: false, framing: true });
     const gemini = aeliosModel(reasoningMemory, "google-ai-studio/gemini-4-neon", { guards });
-    const adult = [{ role: "user", content: [{ type: "text", text: "他慢慢解开扣子，低下头吻她的脖子" }] }];
+    const adult = [{ role: "user", content: [{ type: "text", text: "今晚想和你做爱" }] }];
     await gemini.doGenerate({ prompt: adult });
     assert.equal(noted(sent.at(-1)), true);
     await gemini.doGenerate({ prompt: reasoningPrompt });
