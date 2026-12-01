@@ -365,3 +365,47 @@ test("a reply asked for again goes to Aelios with a request id of its own, so it
     assert.deepEqual(ids, [null, "again-1"]);
   } finally { globalThis.fetch = real; }
 });
+
+test("Gemini requests carry the output floor the owner set; other models and unset guards do not", async () => {
+  const real = globalThis.fetch;
+  const sent = [];
+  globalThis.fetch = async (_url, init) => { sent.push(JSON.parse(init.body)); return chatReply(); };
+  try {
+    const guards = () => ({ outputFloor: 8192, continueOnCut: false, framing: false });
+    const gemini = aeliosModel(reasoningMemory, "google-ai-studio/gemini-4-neon", { guards });
+    await gemini.doGenerate({ prompt: reasoningPrompt });
+    assert.equal(sent.at(-1).max_tokens, 8192);
+    await gemini.doGenerate({ prompt: reasoningPrompt, maxOutputTokens: 1024 });
+    assert.equal(sent.at(-1).max_tokens, 8192);
+    await gemini.doGenerate({ prompt: reasoningPrompt, maxOutputTokens: 16384 });
+    assert.equal(sent.at(-1).max_tokens, 16384);
+    const plain = aeliosModel(reasoningMemory, "google-ai-studio/gemini-4-neon");
+    await plain.doGenerate({ prompt: reasoningPrompt });
+    assert.equal(sent.at(-1).max_tokens, undefined);
+    const gpt = aeliosModel(reasoningMemory, "openai/gpt-5.4", { guards });
+    await gpt.doGenerate({ prompt: reasoningPrompt });
+    assert.equal(sent.at(-1).max_tokens, undefined);
+  } finally { globalThis.fetch = real; }
+});
+
+test("the framing note joins her adult turns on Gemini only: not daily talk, not background calls", async () => {
+  const real = globalThis.fetch;
+  const sent = [];
+  globalThis.fetch = async (_url, init) => { sent.push(JSON.parse(init.body)); return chatReply(); };
+  const noted = (body) => body.messages.some((m) => m.role === "system" && String(m.content).includes("everyone taking part is an adult"));
+  try {
+    const guards = () => ({ outputFloor: 0, continueOnCut: false, framing: true });
+    const gemini = aeliosModel(reasoningMemory, "google-ai-studio/gemini-4-neon", { guards });
+    const adult = [{ role: "user", content: [{ type: "text", text: "他慢慢解开扣子，低下头吻她的脖子" }] }];
+    await gemini.doGenerate({ prompt: adult });
+    assert.equal(noted(sent.at(-1)), true);
+    await gemini.doGenerate({ prompt: reasoningPrompt });
+    assert.equal(noted(sent.at(-1)), false);
+    const background = aeliosModel(reasoningMemory, "google-ai-studio/gemini-4-neon", { guards, auxiliary: true });
+    await background.doGenerate({ prompt: adult });
+    assert.equal(noted(sent.at(-1)), false);
+    const off = aeliosModel(reasoningMemory, "google-ai-studio/gemini-4-neon", { guards: () => ({ outputFloor: 0, continueOnCut: false, framing: false }) });
+    await off.doGenerate({ prompt: adult });
+    assert.equal(noted(sent.at(-1)), false);
+  } finally { globalThis.fetch = real; }
+});

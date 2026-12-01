@@ -13,6 +13,7 @@ import type { MediaStore } from "../media-store";
 import { noModel } from "../no-model";
 import { capturePicture, pictureTools } from "../picture-summary";
 import type { Sql } from "../sticker-store";
+import { geminiGuardsOf } from "../gemini-guards";
 import { effortOf } from "../thinking";
 import { USAGE_KEEP_DAYS, UsageStore, creditsEntry, entryOf, usageSpans, type StepLike, type UsageLabel, type UsageRow, type UsageTotals } from "../usage";
 import { MEMORY_HEADER, aeliosModel, onMessages, type Thinking } from "../via-aelios";
@@ -91,7 +92,8 @@ export class ModelService {
       report,
       thinking,
       redo: () => this.host.redoId(),
-      session: () => this.host.sessionId()
+      session: () => this.host.sessionId(),
+      guards: () => geminiGuardsOf(this.host.cfg())
     });
   }
 
