@@ -39,14 +39,48 @@ export function pickPermission(params) {
   return { outcome: typeof optionId === "string" && optionId ? { outcome: "selected", optionId } : { outcome: "cancelled" } };
 }
 
+const EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+const EFFORT_SUFFIX = /-(?:none|minimal|low|medium|high|xhigh|max|ultra)$/i;
+
+function modelIds(models) {
+  const available = models?.availableModels;
+  return Array.isArray(available) ? available.map((item) => item?.modelId).filter((id) => typeof id === "string" && id) : [];
+}
+
+/** A model with an explicit level is already complete. For a base ID, choose a level agy advertises. */
+export function resolveModel(created, { model, effort }) {
+  const requested = typeof effort === "string" ? effort.trim().toLowerCase() : "";
+  const chosen = model && model !== "default" ? model : null;
+  if (!EFFORTS.includes(requested) || (chosen && EFFORT_SUFFIX.test(chosen))) return chosen;
+
+  const available = modelIds(created?.models);
+  if (chosen && available.includes(chosen)) return chosen;
+  const current = created?.models?.currentModelId;
+  const base = chosen ?? (typeof current === "string" ? current.replace(EFFORT_SUFFIX, "") : "");
+  if (!base) return null;
+  if (!available.length) return `${base}-${requested}`;
+
+  const prefix = `${base.toLowerCase()}-`;
+  const ids = new Map(available.map((id) => [id.toLowerCase(), id]));
+  const levels = EFFORTS.filter((level) => ids.has(`${prefix}${level}`));
+  const wanted = requested === "minimal" && !levels.includes("minimal") ? "low" : requested;
+  const rank = EFFORTS.indexOf(wanted);
+  const level = levels.findLast((value) => EFFORTS.indexOf(value) <= rank) ?? levels[0];
+  return level ? ids.get(`${prefix}${level}`) : chosen;
+}
+
 export default {
   name: "agy",
   realHome: true,
   mcpPathSecret: true,
   acceptsFiles: true,
   excludeTools: EXCLUDED_TOOLS,
-  problem({ model }) {
-    return typeof model === "string" && MODEL_PATTERN.test(model) ? null : "model is missing or not a valid agy model id";
+  problem({ model, effort }) {
+    if (typeof model !== "string" || !MODEL_PATTERN.test(model)) return "model is missing or not a valid agy model id";
+    if (effort !== undefined && effort !== "" && (typeof effort !== "string" || !/^[a-z]{3,10}$/.test(effort))) {
+      return "effort is not a valid agy reasoning level";
+    }
+    return null;
   },
   async setup({ work, system, tool }) {
     await writeFile(join(work, "GEMINI.md"), system, { mode: 0o600 });
@@ -62,22 +96,22 @@ export default {
   mcpServers(tool) {
     return tool ? [{ name: TOOL_SERVER, type: "http", url: tool.url, headers: [] }] : [];
   },
-  async configureSession(conn, created, { model }) {
-    if (!model || model === "default") return;
+  async configureSession(conn, created, turn) {
+    const target = resolveModel(created, turn);
+    if (!target) return;
     const { sessionId, configOptions, models } = created;
     // agy models lists full IDs with thinking levels. The config picker also exposes base model IDs.
-    const available = Array.isArray(models?.availableModels) ? models.availableModels : [];
-    if (available.some((item) => item?.modelId === model)) {
-      if (models.currentModelId !== model) await conn.request("session/set_model", { sessionId, modelId: model }, 15_000);
+    if (modelIds(models).includes(target)) {
+      if (models.currentModelId !== target) await conn.request("session/set_model", { sessionId, modelId: target }, 15_000);
       return;
     }
     const option = Array.isArray(configOptions) && configOptions.find((opt) => opt?.category === "model" || opt?.id === "model");
     if (option) {
-      if (option.currentValue !== model) await conn.request("session/set_config_option", { sessionId, configId: option.id, value: model }, 15_000);
+      if (option.currentValue !== target) await conn.request("session/set_config_option", { sessionId, configId: option.id, value: target }, 15_000);
       return;
     }
-    if (models && typeof models === "object" && models.currentModelId !== model) {
-      await conn.request("session/set_model", { sessionId, modelId: model }, 15_000);
+    if (models && typeof models === "object" && models.currentModelId !== target) {
+      await conn.request("session/set_model", { sessionId, modelId: target }, 15_000);
     }
   },
   permission: pickPermission,

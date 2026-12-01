@@ -6,6 +6,7 @@ import { createAnthropic } from "@ai-sdk/anthropic";
 import type { LanguageModel } from "ai";
 import { lines, messageOf, ownTools, refusal, saidIn, sse, systemText, type Message, type StreamEvent } from "./claude-code";
 import { boxMessages, resultsIn, turnOf, type FileLoader } from "./kiro-messages";
+import type { Thinking } from "./via-aelios";
 
 export type AcpPlug = "kiro" | "agy";
 export const KIRO_PREFIX = "kiro/";
@@ -24,6 +25,7 @@ export function isAgy(id: string): boolean {
 export type KiroTurn = {
   plug?: AcpPlug;
   file?: FileLoader;
+  thinking?: Thinking;
   /** The conversation the box keeps a live session for; none for work outside it (one call, nothing kept). */
   conversation?: string;
   /** Sends a turn to the box (its WebSocket, box-hub.ts) and answers with its NDJSON stream. The API key stays on the box machine. */
@@ -135,8 +137,11 @@ export function kiroFetch(turn: KiroTurn): typeof fetch {
     const { said, before, hers, goesOn } = turnOf(messages);
     // Recalled once, when the user's turn begins.
     const note = hers && !goesOn && turn.recall ? await turn.recall(said).catch(() => "") : "";
+    const setting = plug === "agy" ? turn.thinking?.effort : undefined;
+    const effort = typeof setting === "function" ? setting() : setting;
     const basePayload = {
       model,
+      ...(effort ? { effort } : {}),
       system: systemText(body.system),
       tools: ownTools(body.tools),
       ...(turn.conversation ? { conversation: turn.conversation } : {}),

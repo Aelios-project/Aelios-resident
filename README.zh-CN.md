@@ -575,7 +575,7 @@ GitHub 那边接着做时，每次都是新开的，上一单的结果只是参�
 - **帮手在哪能跑**：连住户这一段只要 IPv6 就行，但帮手自己要连得上它的服务商。**Claude 插头在只有 IPv6 的机器上能用。Kiro 插头需要能出 IPv4**：Kiro 的服务地址没有 IPv6，所以要在家里的电脑上跑，或者在只有 IPv6 的云主机上加 Cloudflare WARP 之类的 IPv4 出口。带 kiro 插头的盒子启动时（之后每隔几分钟）会试连 `q.us-east-1.amazonaws.com`，连不上就报这个插头「用不了」，不会每一轮都失败。
 - **Claude**：`claude` 插头跑官方的 Claude Agent SDK，用你 `claude setup-token` 拿到的登录。工具和别的模型一样能用：Claude Code 通过盒子本机的 MCP 服务调住户的工具，回复停在那里，住户跑完，同一个 Claude Code 接着往下。Claude Code 自己的工具（命令、文件、网页）都关着。一步一步的说明见 [docs/claude-box.md](docs/claude-box.md)。这是你自己的订阅：一个 setup token 只给一个人自己的住户用。
 - **Kiro**：`kiro` 插头跑 `kiro-cli acp`，机器上要装好 [Kiro CLI](https://kiro.dev/docs/cli/)，用无头模式的 API key 登录（`ksk_` 开头，在 Kiro 后台生成；见 [Kiro headless mode](https://kiro.dev/docs/cli/headless/)）。住户的工具通过盒子自己的 MCP 服务给 Kiro，那是 Kiro 的 agent 里唯一的一个。每个 Kiro 会话是一个定制 agent：提示词就是住户自己的，没有内置工具、没有别的 MCP、没有资源，工作目录是空的，home 是会话自己的、会话结束就删。每段对话盒子只留一个活的会话，每轮只送新的；会话没了，就用住户那边的对话重新开。对话本身不写在盒子上。图片随消息作为 ACP 图片块发送，Kiro CLI 要声明支持图片。新会话最多拿到最近 100,000 个文字字符及这部分历史所属的图片。图片转发需要同时更新住户和盒子；旧版盒子会忽略图片数据。
-- **Antigravity（`agy`）** 用官方 `agy acp --process-per-session` 跑它自己的 agent 和工具，并在开会话时接上住户的 MCP 服务。在盒子机器上运行 `curl -fsSL https://antigravity.google/cli/install.sh | bash` 安装，再以运行盒子的系统用户登录一次 Google。`agy acp --login` 在 SSH 里也能跑，之后会复用这个用户的登录。请用自己的账号接自己的住户。模型填 `agy/default` 用 CLI 的默认模型，也可以从 `agy models` 里找 ACP 会话可用的模型 ID，例如 `agy/gemini-4-carbon-low`。也可以填 ACP 模型选择器中的基础模型名，例如 `agy/gemini-4-carbon`。盒子把人设写进 `GEMINI.md`，把住户工具的 MCP 地址写进 `.agents/mcp_config.json`。图片走 ACP 图片块，文件存进会话的 `attachments/`，每份最多 10 MB，一轮内优先送最近的文件。`agy` 开着 `--dangerously-skip-permissions`，建议在独立的机器、虚拟机或沙箱里跑盒子。 [Antigravity ACP 文档](https://antigravity.google/docs/ide/extensions/acp) · [Antigravity 条款](https://antigravity.google/terms/)
+- **Antigravity（`agy`）** 用官方 `agy acp --process-per-session` 跑它自己的 agent 和工具，并在开会话时接上住户的 MCP 服务。在盒子机器上运行 `curl -fsSL https://antigravity.google/cli/install.sh | bash` 安装，再以运行盒子的系统用户登录一次 Google。`agy acp --login` 在 SSH 里也能跑，之后会复用这个用户的登录。请用自己的账号接自己的住户。模型填 `agy/default` 用 CLI 的默认模型，也可以从 `agy models` 里找 ACP 会话可用的模型 ID，例如 `agy/gemini-4-carbon-low`。也可以填 ACP 模型选择器中的基础模型名，例如 `agy/gemini-4-carbon`。基础模型名和 `agy/default` 会按聊天或通话设置选择 agy 支持的档位后缀，带后缀的完整 ID 固定在指定档位。盒子把人设写进 `GEMINI.md`，把住户工具的 MCP 地址写进 `.agents/mcp_config.json`。图片走 ACP 图片块，文件存进会话的 `attachments/`，每份最多 10 MB，一轮内优先送最近的文件。`agy` 开着 `--dangerously-skip-permissions`，建议在独立的机器、虚拟机或沙箱里跑盒子。 [Antigravity ACP 文档](https://antigravity.google/docs/ide/extensions/acp) · [Antigravity 条款](https://antigravity.google/terms/)
 - **花的是你的额度或订阅**，在选择器里每选一次模型会做一次很小的试调。Kiro 每轮报的额度加总记在住户的存储里，用量时间线上这一轮不带 token 数。
 - **从 Tunnel 盒子搬过来**：旧的设置（`CLAUDE_CODE_OAUTH_TOKEN`、`CLAUDE_BOX_URL`、`CLAUDE_BOX_KEY`、`KIRO_API_KEY`、`KIRO_BOX_URL`、`KIRO_BOX_KEY`）住户启动时会删掉，不再读。照上面配好盒子，钥匙放到盒子那台机器上；Cloudflare Tunnel 不再需要。
 - **测试开关**：`KIRO_BOX_LOCAL_LOGIN=1`（默认关）让没有 API key 的盒子用这台机器自己 `kiro-cli login` 的一份拷贝，方便在本机试。
@@ -611,7 +611,7 @@ GitHub 那边接着做时，每次都是新开的，上一单的结果只是参�
 | `LETTER_TOKEN_THRESHOLD` | `30000` | 自动写信的门槛（当前携带聊天的估算 token），只接受大于 `8000` 的整数；达到后还要安静到点才写；写后固定留最近约 8000 token 原文 |
 | `LETTER_IDLE_MINUTES` | `55`（`CACHE_TTL=5m` 时为 `4`） | 自动写信前要安静多少分钟，最多比缓存时长少 1 分钟；`off` 只靠手动 `/handoff` |
 | `CACHE_TTL` | `1h` | Claude 的缓存留多久：`1h` 或 `5m` |
-| `THINKING_EFFORT` | `auto` | 支持调档的 Claude、GPT（o 系列和 GPT-5 起）和 Gemini API（2.5 起）聊天模型的思考强度。可选 `none`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`。`auto` 用模型默认档。实际档位按模型支持的范围调整。Claude 换档后第一句会重写缓存 |
+| `THINKING_EFFORT` | `auto` | 支持调档的 Claude、GPT（o 系列和 GPT-5 起）、Gemini API（2.5 起）和 `agy` 基础模型的思考强度。可选 `none`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`。`auto` 用模型默认档。实际档位按模型支持的范围调整。Claude 换档后第一句会重写缓存 |
 | `WEB_SEARCH` | `on` | `off` 关掉搜网；填 `ceramic`、`exa`、`linkup` 时，自己的 key 都失败后用 Cloudflare Web Search 的这一家 |
 | `TAVILY_API_KEY` / `BRAVE_API_KEY` / `PERPLEXITY_API_KEY` | 空 | 自己的搜索 key，按这个顺序用 |
 | `READING_NOTES` | `on` | 在文本和 Markdown 阅读器里选段写批注 |
@@ -627,7 +627,7 @@ GitHub 那边接着做时，每次都是新开的，上一单的结果只是参�
 | `VOICE_MODEL` | `eleven_v4` / `sonic-3.6` | 声音模型；OpenRouter 必填，比如 `minimax/speech-2.8-hd` |
 | `VOICE_REPLY` | `mirror` | `mirror` 你发语音才回语音；`always` 每条都是语音；`tool` 它想发才发 |
 | `CALL_BARGE_IN` | `off` | 允许在通话中打断住户。关着时，播完 400 毫秒后继续收音。 |
-| `CALL_THINKING_EFFORT` | `same` | 通话时的思考强度，适用模型与全局设置相同。`same` 跟随 `THINKING_EFFORT`，`auto` 在通话时用模型默认档。 |
+| `CALL_THINKING_EFFORT` | `same` | 通话时的思考强度，适用模型与全局设置相同，包含 `agy` 基础模型。`same` 跟随 `THINKING_EFFORT`，`auto` 在通话时用模型默认档。 |
 | `VOICE_API_KEY` | 空 | 那一家的 key；存在 AI Gateway 的 Provider Keys 里就不用填 |
 | `VOICE_BASE_URL` | 空 | 一般不填；填了就不走 AI Gateway，直接发到这个地址 |
 | `CLOUD_TASKS` | `off` | `on` 打开后台帮忙：活交给线程 |

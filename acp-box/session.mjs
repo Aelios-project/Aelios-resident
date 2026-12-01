@@ -35,9 +35,14 @@ export const byAddress = new Map();
 export const byCall = new Map();
 export const byConversation = new Map();
 
-/** What a live helper cannot change after it started: its model, its prompt and its tools. */
+function effortOf(turn) {
+  return turn.helper === "agy" && typeof turn.effort === "string" ? turn.effort : null;
+}
+
+/** What a live helper was started with: its model, effort, prompt and tools. */
 export function fingerprintOf(turn, exclude = null) {
-  return createHash("sha256").update(JSON.stringify([turn.helper ?? "kiro", turn.model, turn.system, toolsFor(turn.tools, exclude)])).digest("hex");
+  const effort = effortOf(turn);
+  return createHash("sha256").update(JSON.stringify([turn.helper ?? "kiro", turn.model, turn.system, toolsFor(turn.tools, exclude), ...(effort ? [effort] : [])])).digest("hex");
 }
 
 export class Session {
@@ -46,6 +51,7 @@ export class Session {
     // Any program on this machine can reach the loopback port, so the session's MCP server also wants a key only its helper has.
     this.secret = randomBytes(32).toString("hex");
     Object.assign(this, { plug, key, ctx, model: turn.model, system: turn.system, apiKey: String(turn.key ?? "").trim() });
+    this.effort = effortOf(turn);
     this.fingerprint = fingerprintOf(turn, plug.excludeTools);
     this.tools = toolsFor(turn.tools, plug.excludeTools);
     this.reply = null;
@@ -90,7 +96,7 @@ export class Session {
       const created = await this.conn.request("session/new", { cwd: this.work, mcpServers }, 60_000);
       if (typeof created.sessionId !== "string" || !created.sessionId) throw new AcpError("the helper gave no session id", -32603);
       this.sessionId = created.sessionId;
-      await this.plug.configureSession?.(this.conn, created, { model: this.model });
+      await this.plug.configureSession?.(this.conn, created, { model: this.model, effort: this.effort });
     } catch (error) {
       throw new Error(scrub(this.#failure(error), this.apiKey, this.secret).slice(0, 400));
     }
