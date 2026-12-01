@@ -92,6 +92,12 @@ function residentSettingsPage(getEpoch, invalidateDoor) {
         labels: { auto: '模型默认', none: '尽量关闭 (none)', minimal: '极少 (minimal)' },
         help: '适用于支持调档的 Claude、GPT、Gemini API 和 agy。agy 可填 agy/gemini-4-neon 跟随设置，也可填 agy/gemini-4-neon-high 固定档位。Claude 换档后第一句会重写缓存。' },
       { key: 'CACHE_TTL', label: 'Claude 的缓存留多久', help: '1 小时的写入贵一点，停一会儿再聊还能读缓存。', def: '1h', labels: { '1h': '1 小时', '5m': '5 分钟' } },
+      { key: 'GEMINI_OUTPUT_FLOOR', label: 'Gemini 输出 token 保底', def: 'off',
+        help: '只对经 Aelios 的 Gemini 模型有效。填一个 token 数（256 到 65536）：请求里的输出预算低于它就抬到它。Gemini 的思考也从输出预算里扣，预算太小会把长回复提前截断。off 或留空是不保底。' },
+      { key: 'GEMINI_CONTINUE_ON_CUT', label: 'Gemini 回复被截断时自动续写', def: 'off', labels: ON_OFF,
+        help: '只对经 Aelios 的 Gemini 模型有效。Gemini 那条线路会把回复拦成空的、或者写到一半停下。打开后，同一轮里会自动让它从断处接着写，最多续 2 次，你只会看到一条完整的回复。' },
+      { key: 'GEMINI_FRAMING', label: '亲密场景的框架说明', def: 'off', labels: ON_OFF,
+        help: '只对经 Aelios 的 Gemini 模型、且只在你自己的回合上加。最近一句里出现明确的涩涩词（比如做爱、djb）时，请求里会多一段说明；亲亲抱抱和日常用语不会触发。说明内容是：在场的人都是成年人，正在共同创作虚构的场景，亲密是故事的普通部分。用来减少无谓的打断。' },
       { key: 'LETTER_TOKEN_THRESHOLD', label: '写交接信的聊天 token 门槛', def: '30000',
         help: '自动写信要同时满足聊天达到 token 门槛、没人说话达到闲置时间（默认 55 分钟）。连续聊天即使超过门槛也不会立即写。写后固定保留最近约 8000 token 原始聊天，整轮问答不拆开；最近一轮本身超过 8000 时整轮保留；交接信、人设、工具定义另算。手动 /handoff 不受门槛限制，但也要有旧内容可收。\n\n只接受大于 8000 的整数，默认 30000，也可设为 50000。按当前携带的聊天估算，含旧交接信、工具调用和结果、图片，不含人设、工具定义和历史思考；不按累计聊天总量算。' },
       { key: 'LETTER_IDLE_MINUTES', label: '写信前要闲置多久（分钟）', help: '聊天达到门槛后，也要等这么久没人说话才自动写。最多比缓存时长少 1 分钟。off 只靠手动 /handoff。', def: '55（缓存 5m 时 4）', more: true }

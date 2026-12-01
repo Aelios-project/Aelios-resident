@@ -19,6 +19,8 @@ import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import type { LanguageModel } from "ai";
 import type { AeliosConfig } from "./aelios";
 import { withoutOldThinkingIn } from "./claude-run";
+import { withContinuation } from "./gemini-continue";
+import { framingApplies, NO_GEMINI_GUARDS, withFraming, withOutputFloor, type GeminiGuards } from "./gemini-guards";
 import { isGeminiModel, isThoughtSignatureError, prepareGeminiSignatures, stripGeminiSignaturesOnError } from "./gemini-signatures";
 import { isNote } from "./prompts";
 import { fallbackReasoningEffort, isReasoningEffortError, withReasoningEffort, withThinking, type Effort } from "./thinking";
@@ -142,7 +144,7 @@ export type Thinking = { effort: Effort | null | (() => Effort | null) };
 /** The id a reply asked for again goes out with (REQUEST_ID_HEADER), or null. */
 export type Redo = () => string | null;
 
-function sender(messages: boolean, auxiliary: boolean, report?: MemoryReport, thinking?: Thinking, redo?: Redo, completionTokens = false, session?: () => string | null, geminiModel?: string): typeof fetch {
+function sender(messages: boolean, auxiliary: boolean, report?: MemoryReport, thinking?: Thinking, redo?: Redo, completionTokens = false, session?: () => string | null, geminiModel?: string, guards?: () => GeminiGuards): typeof fetch {
   return async (input, init) => {
     // Like every request to Aelios: the key is not carried to a redirect target.
     if (typeof init?.body !== "string") return fetch(input, { ...init, redirect: "manual" });
@@ -165,7 +167,14 @@ function sender(messages: boolean, auxiliary: boolean, report?: MemoryReport, th
       const { max_tokens, ...rest } = body;
       body = { ...rest, max_completion_tokens: rest.max_completion_tokens ?? max_tokens };
     }
-    if (geminiModel) body = prepareGeminiSignatures(geminiModel, body);
+    if (geminiModel) {
+      // The Gemini guards the owner turned on (gemini-guards.ts): an output budget floor on every call,
+      // and the framing note on her own turns when the conversation carries that register.
+      const active = guards?.() ?? NO_GEMINI_GUARDS;
+      if (active.outputFloor) body = withOutputFloor(body, active.outputFloor);
+      if (active.framing && hers && framingApplies(body)) body = withFraming(body);
+      body = prepareGeminiSignatures(geminiModel, body);
+    }
     const send = () => fetch(input, { ...init, headers, body: JSON.stringify(body), redirect: "manual" });
     let response = await send();
     let strippedSignatures = false;
@@ -221,7 +230,7 @@ function videoAsImageUrl(inner: typeof globalThis.fetch): typeof globalThis.fetc
 export function aeliosModel(
   memory: AeliosConfig,
   id: string,
-  { auxiliary = false, report, thinking, redo, session, videoInput = false }: { auxiliary?: boolean; report?: MemoryReport; thinking?: Thinking; redo?: Redo; session?: () => string | null; videoInput?: boolean } = {}
+  { auxiliary = false, report, thinking, redo, session, videoInput = false, guards }: { auxiliary?: boolean; report?: MemoryReport; thinking?: Thinking; redo?: Redo; session?: () => string | null; videoInput?: boolean; guards?: () => GeminiGuards } = {}
 ): LanguageModel {
   const name = aeliosName(id);
   const baseURL = aeliosBase(memory);
@@ -229,9 +238,11 @@ export function aeliosModel(
   // Gemini's OpenAI-compatible responses carry signed tool calls in extra_content.
   // The compatible adapter preserves those signatures as per-call provider metadata.
   if (isGeminiModel(name)) {
-    const fetch = sender(false, auxiliary, report, thinking, redo, false, undefined, name);
+    const fetch = sender(false, auxiliary, report, thinking, redo, false, undefined, name, guards);
     const sent = videoInput && GOOGLE_OWN.test(name) ? videoAsImageUrl(fetch) : fetch;
-    return createOpenAICompatible({ baseURL, apiKey: memory.key, name: "google", fetch: sent, includeUsage: true }).chatModel(name);
+    const model = createOpenAICompatible({ baseURL, apiKey: memory.key, name: "google", fetch: sent, includeUsage: true }).chatModel(name);
+    // Replies the route cut short are continued inside the call (gemini-continue.ts), when the owner asks.
+    return guards?.().continueOnCut ? withContinuation(model) : model;
   }
   const fetch = sender(false, auxiliary, report, thinking, redo, takesCompletionTokens(name), /^chatgpt\//i.test(name) ? session : undefined);
   // Aelios translates plan reasoning summaries to reasoning_content, a Chat extension

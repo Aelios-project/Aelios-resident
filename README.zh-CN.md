@@ -612,6 +612,9 @@ GitHub 那边接着做时，每次都是新开的，上一单的结果只是参�
 | `LETTER_IDLE_MINUTES` | `55`（`CACHE_TTL=5m` 时为 `4`） | 自动写信前要安静多少分钟，最多比缓存时长少 1 分钟；`off` 只靠手动 `/handoff` |
 | `CACHE_TTL` | `1h` | Claude 的缓存留多久：`1h` 或 `5m` |
 | `THINKING_EFFORT` | `auto` | 支持调档的 Claude、GPT（o 系列和 GPT-5 起）、Gemini API（2.5 起）和 `agy` 基础模型的思考强度。可选 `none`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`。`auto` 用模型默认档。实际档位按模型支持的范围调整。Claude 换档后第一句会重写缓存 |
+| `GEMINI_OUTPUT_FLOOR` | `off` | 只对经 Aelios 的 Gemini 模型有效。填 token 数（256 到 65536）：Gemini 请求的输出预算低于它时抬到它。Gemini 的思考也从输出预算里扣，太小会让长回复提前结束。`off` 是不保底 |
+| `GEMINI_CONTINUE_ON_CUT` | `off` | 只对经 Aelios 的 Gemini 模型有效。Gemini 的线路可能把回复返回成空的，或中途停下（content_filter 或 length 结束）。`on` 会在同一轮里让它从停下的原话处接着写，最多多试 2 次；你只看到一条完整的回复 |
+| `GEMINI_FRAMING` | `off` | 只对经 Aelios 的 Gemini 模型有效，且只加在你自己的回合上。双方最近一句里出现明确的涩涩词（比如做爱、djb）时，请求里会多一段说明（亲亲抱抱、「开车」这类日常用语不会触发），讲清场景的事实——在场者都是成年人、在共同创作虚构故事、你情我愿——免得故事因为误会而被打断 |
 | `WEB_SEARCH` | `on` | `off` 关掉搜网；填 `ceramic`、`exa`、`linkup` 时，自己的 key 都失败后用 Cloudflare Web Search 的这一家 |
 | `TAVILY_API_KEY` / `BRAVE_API_KEY` / `PERPLEXITY_API_KEY` | 空 | 自己的搜索 key，按这个顺序用 |
 | `READING_NOTES` | `on` | 在文本和 Markdown 阅读器里选段写批注 |

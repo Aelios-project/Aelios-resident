@@ -24,6 +24,12 @@ interface Env {
   CACHE_TTL?: string;
   // How much Claude thinks (thinking.ts): auto (its own default), low, medium, high, xhigh or max.
   THINKING_EFFORT?: string;
+  // Gemini turn guards (gemini-guards.ts, gemini-continue.ts), all off unless set: a minimum output budget
+  // in tokens for Gemini requests, continuing replies the route cut short, and a framing note that is
+  // added on turns whose register turns adult.
+  GEMINI_OUTPUT_FLOOR?: string;
+  GEMINI_CONTINUE_ON_CUT?: string;
+  GEMINI_FRAMING?: string;
   AELIOS_URL?: string;
   AELIOS_NAMESPACE?: string;
   // The identity in Aelios' admin page the chat goes out as (via-aelios.ts); empty for the key's first one.
