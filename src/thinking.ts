@@ -3,13 +3,18 @@
 //   display  Claude Opus/Sonnet/Haiku 5 and later, Fable and Mythos think on every turn but send the thinking
 //            back empty unless asked; "summarized" sends a readable summary, which the web page folds under
 //            「想了一下」. Thinking costs the same either way.
-//   effort   THINKING_EFFORT (low … max) as output_config.effort, on the models that take it; "auto" (the
-//            default) sends none, so each model thinks as much as its own default (Opus 5.5 medium, Sonnet 5.5
-//            high). Changing it rewrites the conversation's cache once.
+//   effort   THINKING_EFFORT as output_config.effort on Claude and reasoning_effort on GPT and Gemini chat.
+//            "auto" uses the model's default. Changing effort on Claude rewrites the conversation's cache once.
 // Older Claude models are left as they are: they think only when asked, and some take no effort at all.
 
-export const EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
+export const EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 export type Effort = (typeof EFFORTS)[number];
+export type ClaudeEffort = Exclude<Effort, "none" | "minimal">;
+export type ReasoningEffort = Effort;
+
+export function claudeEffort(effort: Effort | null): ClaudeEffort | null {
+  return effort === "none" || effort === "minimal" ? "low" : effort;
+}
 
 /** THINKING_EFFORT as a level, or null for "auto" (the model's own default). */
 export function effortOf(setting: string | undefined): Effort | null {
@@ -53,6 +58,83 @@ export function withThinking(body: Record<string, unknown>, effort: Effort | nul
   if (thinksByDefault(claude) && (!thinking || (thinking.type === "adaptive" && thinking.display === undefined))) {
     out.thinking = { type: "adaptive", ...thinking, display: "summarized" };
   }
-  if (effort && takesEffort(claude)) out.output_config = { ...(out.output_config as object | undefined), effort };
+  const mapped = claudeEffort(effort);
+  if (mapped && takesEffort(claude)) out.output_config = { ...(out.output_config as object | undefined), effort: mapped };
   return out;
+}
+
+function modelSlug(name: string): string {
+  return name.slice(name.lastIndexOf("/") + 1).replace(/:.*$/, "").toLowerCase();
+}
+
+const STANDARD_EFFORTS = ["low", "medium", "high"] as const;
+const MINIMAL_EFFORTS = ["minimal", ...STANDARD_EFFORTS] as const;
+const XHIGH_EFFORTS = [...STANDARD_EFFORTS, "xhigh"] as const;
+const MAX_EFFORTS = [...XHIGH_EFFORTS, "max"] as const;
+const GPT_5_1_EFFORTS = ["none", ...STANDARD_EFFORTS] as const;
+const GPT_5_2_EFFORTS = ["none", ...XHIGH_EFFORTS] as const;
+const GPT_6_1_EFFORTS = ["none", ...MAX_EFFORTS] as const;
+const GEMINI_2_5_FLASH_EFFORTS = ["none", ...MINIMAL_EFFORTS] as const;
+const LOW_HIGH_EFFORTS = ["low", "high"] as const;
+
+function gptEfforts(slug: string): readonly ReasoningEffort[] | undefined {
+  if (/^o\d+(?:-|$)/.test(slug)) return STANDARD_EFFORTS;
+  const match = slug.match(/^gpt-(\d+)(?:\.(\d+))?(?:-(.+))?$/);
+  if (!match) return;
+  const [, version, minor, variant = ""] = match;
+  const major = Number(version);
+  if (major < 5 || (minor === undefined && variant.startsWith("chat")) ||
+    /(?:^|-)(?:image|audio|realtime|transcribe|tts)(?:-|$)/.test(variant)) return;
+  if (major >= 6) return Number(minor ?? 0) >= 2 ? MAX_EFFORTS : GPT_6_1_EFFORTS;
+  if (minor === undefined) return MINIMAL_EFFORTS;
+  return Number(minor) >= 2 ? GPT_5_2_EFFORTS : GPT_5_1_EFFORTS;
+}
+
+function geminiEfforts(slug: string): readonly ReasoningEffort[] | undefined {
+  const match = slug.match(/^gemini-(\d+)(?:\.(\d+))?(?:-(.+))?$/);
+  if (!match) return;
+  const [, version, minor, variant = ""] = match;
+  const major = Number(version);
+  if (major < 2 || (major === 2 && Number(minor ?? 0) < 5) ||
+    /(?:^|-)(?:image|tts|transcribe|live|embedding|omni|decision)(?:-|$)/.test(variant)) return;
+  if (major >= 4) return /^(?:neon|hydrogen)(?:-|$)/.test(variant) ? XHIGH_EFFORTS : STANDARD_EFFORTS;
+  const flash = /(?:^|-)flash(?:-|$)/.test(variant);
+  if (major === 2) return flash ? GEMINI_2_5_FLASH_EFFORTS : STANDARD_EFFORTS;
+  if (minor === undefined && /^pro(?:-|$)/.test(variant)) return LOW_HIGH_EFFORTS;
+  return flash && minor !== "8" ? MINIMAL_EFFORTS : STANDARD_EFFORTS;
+}
+
+/** Fit the requested level to the chat model's range, including models behind a relay prefix. */
+export function reasoningEffortFor(model: string, effort: Effort): ReasoningEffort | null {
+  const slug = modelSlug(model);
+  const levels = gptEfforts(slug) ?? geminiEfforts(slug);
+  if (!levels) return null;
+  // Keep a request for minimal thinking enabled even if the model also supports none.
+  const requested = effort === "minimal" && !levels.includes(effort) ? "low" : effort;
+  const rank = EFFORTS.indexOf(requested);
+  return levels.findLast(level => EFFORTS.indexOf(level) <= rank) ?? levels[0];
+}
+
+export function withReasoningEffort(body: Record<string, unknown>, effort: Effort | null): Record<string, unknown> {
+  if (!effort || body.reasoning_effort !== undefined || typeof body.model !== "string") return body;
+  const level = reasoningEffortFor(body.model, effort);
+  return level ? { ...body, reasoning_effort: level } : body;
+}
+
+export function isReasoningEffortError(detail: string): boolean {
+  return /\breasoning[._ ]effort\b|\bthinking_level\b/i.test(detail);
+}
+
+export function fallbackReasoningEffort(body: Record<string, unknown>): Record<string, unknown> | null {
+  const { reasoning_effort: effort, ...rest } = body;
+  switch (effort) {
+    case "max": return { ...body, reasoning_effort: "xhigh" };
+    case "xhigh": return { ...body, reasoning_effort: "high" };
+    case "none":
+    case "minimal": return { ...body, reasoning_effort: "low" };
+    case "low":
+    case "medium":
+    case "high": return rest;
+    default: return null;
+  }
 }

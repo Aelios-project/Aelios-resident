@@ -21,7 +21,7 @@ import { createAnthropic } from "@ai-sdk/anthropic";
 import type { LanguageModel } from "ai";
 import { addsNothing } from "./after-tools";
 import { isNote } from "./prompts";
-import { thinksUnasked } from "./thinking";
+import { claudeEffort, thinksUnasked } from "./thinking";
 import type { Thinking } from "./via-aelios";
 
 export const CLAUDE_CODE_PREFIX = "claude-code/";
@@ -300,7 +300,7 @@ export function boxFetch(turn: ClaudeCodeTurn, thinking?: Thinking): typeof fetc
     const request = {
       model,
       system: systemText(body.system),
-      effort: typeof thinking?.effort === "function" ? thinking.effort() : thinking?.effort ?? null,
+      effort: claudeEffort(typeof thinking?.effort === "function" ? thinking.effort() : thinking?.effort ?? null),
       thinking: thinking && thinksUnasked(model) ? "summarized" : null,
       tools: ownTools(body.tools),
       history,

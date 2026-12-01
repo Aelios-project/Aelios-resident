@@ -131,6 +131,25 @@ try {
   assert.deepEqual(assistants(sent[0]).map(message => signatureOf(message.tool_calls[0])), [placeholder, "fresh-channel-b-sig"]);
   console.log("PASS corrupted history is cleared for one retry and later turns preserve fresh signatures");
 
+  const effortModel = aeliosModel(memory, "google-ai-studio/gemini-4-hydrogen", { thinking: { effort: "max" } });
+  const effortError = { error: { message: "Unsupported thinking_level", param: "thinking_level" } };
+  for (const signatureFirst of [true, false]) {
+    sent.length = 0;
+    const oldSignature = signatureFirst ? "signature-before-effort" : "signature-after-effort";
+    const combined = history({ id: "combined", signatures: [oldSignature, null], text: "earlier reasoning" });
+    const errors = signatureFirst ? [crossChannelError, effortError] : [effortError, crossChannelError];
+    reply = () => sent.length <= errors.length ? Response.json(errors[sent.length - 1], { status: 400 }) : answer(false, false);
+    await effortModel.doGenerate({ prompt: [user("Use the tools"), ...combined, user("Continue")] });
+    assert.deepEqual(sent.map(body => body.reasoning_effort), signatureFirst ? ["xhigh", "xhigh", "high"] : ["xhigh", "high", "high"]);
+    const messages = sent.map(body => assistants(body)[0]);
+    assert.deepEqual(messages.map(message => signatureOf(message.tool_calls[0])),
+      signatureFirst ? [oldSignature, placeholder, placeholder] : [oldSignature, oldSignature, placeholder]);
+    assert.deepEqual(messages.map(message => message.reasoning_content),
+      signatureFirst ? ["earlier reasoning", undefined, undefined] : ["earlier reasoning", "earlier reasoning", undefined]);
+    assert.deepEqual(sent[2].messages.filter(message => message.role === "tool"), sent[0].messages.filter(message => message.role === "tool"));
+  }
+  console.log("PASS reasoning effort and signature recovery compose in either order");
+
   for (const error of [{ error: { message: "Invalid API key" } }, crossChannelError]) {
     sent.length = 0;
     reply = () => Response.json(error, { status: 400 });

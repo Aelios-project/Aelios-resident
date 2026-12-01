@@ -10,7 +10,7 @@ const dir = mkdtempSync(join("node_modules/.cache", "resident-via-aelios-"));
 const out = join(dir, "via-aelios.mjs");
 await build({ entryPoints: ["src/via-aelios.ts", "src/thinking.ts"], bundle: true, platform: "node", format: "esm", outdir: dir, outExtension: { ".js": ".mjs" }, logLevel: "error" });
 const { aeliosBase, aeliosModel, aeliosName, isAuxiliary, listModels, modelsOf, onMessages, takesCompletionTokens } = await import(pathToFileURL(join(process.cwd(), out)).href);
-const { claudeOf, effortOf, withThinking } = await import(pathToFileURL(join(process.cwd(), dir, "thinking.mjs")).href);
+const { claudeEffort, claudeOf, effortOf, reasoningEffortFor, withReasoningEffort, withThinking } = await import(pathToFileURL(join(process.cwd(), dir, "thinking.mjs")).href);
 rmSync(dir, { recursive: true, force: true });
 
 // One at a time: the async ones swap globalThis.fetch.
@@ -146,6 +146,113 @@ test("thinking: shown on the models that hide it, effort only where it is taken"
   // What the request already says is kept.
   assert.deepEqual(withThinking({ model: "claude-fable-5-1", thinking: { type: "adaptive", display: "omitted" } }, null).thinking, { type: "adaptive", display: "omitted" });
   assert.deepEqual(withThinking({ model: "claude-opus-5-5", output_config: { format: { type: "json_schema" } } }, "high").output_config, { format: { type: "json_schema" }, effort: "high" });
+});
+
+test("thinking: low and high settings use levels the selected model supports", () => {
+  const effort = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+  assert.deepEqual(effort.map(level => effortOf(` ${level.toUpperCase()} `)), effort);
+  assert.equal(effortOf("huge"), null);
+  assert.deepEqual(effort.map(claudeEffort), ["low", "low", "low", "medium", "high", "xhigh", "max"]);
+  assert.equal(claudeEffort(null), null);
+  for (const level of ["none", "minimal"]) {
+    assert.deepEqual(withThinking({ model: "anthropic/claude-opus-5.5" }, level).output_config, { effort: "low" });
+  }
+
+  const byRange = [
+    [["openai/o3", "openai/o4-mini", "google/gemini-3.8-flash", "google-vertex-ai/gemini-4-carbon", "openrouter/google/gemini-4-argon", "google/gemini-2.5-pro"],
+      ["low", "low", "low", "medium", "high", "high", "high"]],
+    [["openai/gpt-5", "google/gemini-3.5-flash-lite", "google/gemini-3.6-flash", "google/gemini-3-flash-preview"],
+      ["minimal", "minimal", "low", "medium", "high", "high", "high"]],
+    [["openai/gpt-5.1"], ["none", "low", "low", "medium", "high", "high", "high"]],
+    [["openai/gpt-5.4", "openrouter/openai/gpt-5.2:floor"], ["none", "low", "low", "medium", "high", "xhigh", "xhigh"]],
+    [["custom-relay/openai/gpt-6.1-sol"], ["none", "low", "low", "medium", "high", "xhigh", "max"]],
+    [["chatgpt/gpt-6.2-sol", "chatgpt/gpt-6.2-astra-2026-11-18"], ["low", "low", "low", "medium", "high", "xhigh", "max"]],
+    [["google-ai-studio/gemini-4-hydrogen", "google/gemini-4-neon"], ["low", "low", "low", "medium", "high", "xhigh", "xhigh"]],
+    [["google/gemini-3-pro-preview"], ["low", "low", "low", "low", "high", "high", "high"]],
+    [["google/gemini-3.1-pro-preview"], ["low", "low", "low", "medium", "high", "high", "high"]],
+    [["google/gemini-2.5-flash", "google/gemini-2.5-flash-lite"], ["none", "minimal", "low", "medium", "high", "high", "high"]]
+  ];
+  for (const [models, levels] of byRange) {
+    for (const model of models) assert.deepEqual(effort.map(level => reasoningEffortFor(model, level)), levels, model);
+  }
+  for (const model of ["openai/gpt-5-chat-latest", "openai/gpt-4.1", "openai/gpt-4o", "openai/gpt-5.4-tts",
+    "google/gemini-2.0-flash", "google/gemini-3-pro-image", "google/gemini-4-argon-live", "workers-ai/@cf/zai-org/glm-4.7-flash", "deepseek/deepseek-v4"]) {
+    const body = { model };
+    assert.equal(withReasoningEffort(body, "high"), body);
+  }
+  const body = { model: "openai/gpt-5.4", reasoning_effort: "low" };
+  assert.equal(withReasoningEffort(body, "high"), body);
+  assert.deepEqual(withReasoningEffort({ model: body.model }, "max"), { ...body, reasoning_effort: "xhigh" });
+});
+
+const reasoningMemory = { url: "https://a.example", key: "k", namespace: "default", identity: "res" };
+const reasoningPrompt = [{ role: "user", content: [{ type: "text", text: hers }] }];
+const chatReply = () => Response.json({
+  id: "c", object: "chat.completion", created: 0, model: "m",
+  choices: [{ index: 0, message: { role: "assistant", content: "ok" }, finish_reason: "stop" }],
+  usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 }
+}, { headers: { "x-aelios-memory": "injected" } });
+
+test("GPT and Gemini requests carry the selected effort, while default and background calls omit it", async () => {
+  const real = globalThis.fetch;
+  const sent = [];
+  globalThis.fetch = async (_url, init) => {
+    sent.push({ body: JSON.parse(init.body), purpose: new Headers(init.headers).get("x-aelios-purpose") });
+    return chatReply();
+  };
+  try {
+    for (const [id, top] of [["openai/gpt-5.4", "xhigh"], ["chatgpt/gpt-6.2-sol", "max"], ["google-ai-studio/gemini-4-hydrogen", "xhigh"]]) {
+      let effort = "max";
+      const send = model => model.doGenerate({ prompt: reasoningPrompt });
+      const model = aeliosModel(reasoningMemory, id, { thinking: { effort: () => effort } });
+      await send(model);
+      effort = null;
+      await send(model);
+      await send(aeliosModel(reasoningMemory, id, { auxiliary: true }));
+      await send(aeliosModel(reasoningMemory, id, { auxiliary: true, thinking: { effort: "low" } }));
+      assert.ok(sent.every(({ body }) => body.model === id));
+      assert.deepEqual(sent.map(({ body, purpose }) => [body.reasoning_effort, purpose]),
+        [[top, null], [undefined, null], [undefined, "auxiliary"], ["low", "auxiliary"]]);
+      sent.length = 0;
+    }
+  } finally { globalThis.fetch = real; }
+});
+
+test("only a rejected effort added by the resident gets a bounded step down", async () => {
+  const real = globalThis.fetch;
+  try {
+    const cases = [
+      { id: "chatgpt/gpt-6.2-sol", choice: "max", levels: ["max", "xhigh", "high", undefined], param: "reasoning.effort" },
+      { id: "google/gemini-4-hydrogen", choice: "max", levels: ["xhigh", "high", undefined], param: "thinking_level" },
+      { id: "openai/gpt-5.4", choice: "none", levels: ["none", "low"], param: "reasoning_effort" },
+      { id: "openai/gpt-5.4", choice: "high", levels: ["high"], param: "temperature" },
+      { id: "openai/gpt-5.4", choice: "high", levels: ["medium"], param: "reasoning_effort", explicit: "medium" }
+    ];
+    for (const { id, choice, levels, param, explicit } of cases) {
+      const sent = [];
+      const memoryReports = [];
+      const signal = new AbortController().signal;
+      const fails = param === "temperature" || explicit !== undefined;
+      globalThis.fetch = async (_url, init) => {
+        const body = JSON.parse(init.body);
+        sent.push(body.reasoning_effort);
+        assert.equal(body.model, id);
+        assert.equal(body.messages.at(-1).content, hers);
+        assert.equal(init.signal, signal);
+        assert.equal(init.redirect, "manual");
+        assert.equal(new Headers(init.headers).get("x-aelios-request-id"), "retry-test");
+        if (!fails && sent.length === levels.length) return chatReply();
+        return Response.json({ error: { message: "Unsupported value", param } }, { status: 400, headers: { "x-aelios-memory": "off" } });
+      };
+      const model = aeliosModel(reasoningMemory, id, { thinking: { effort: choice }, redo: () => "retry-test", report: status => memoryReports.push(status) });
+      const result = model.doGenerate({ prompt: reasoningPrompt, abortSignal: signal,
+        ...(explicit ? { providerOptions: { openai: { reasoningEffort: explicit } } } : {}) });
+      if (fails) await assert.rejects(result, error => error.statusCode === 400);
+      else await result;
+      assert.deepEqual(sent, levels, id);
+      assert.deepEqual(memoryReports, [fails ? "off" : "injected"]);
+    }
+  } finally { globalThis.fetch = real; }
 });
 
 test("Aelios' model list: an id once, who it is from, and whether it gets memory only when Aelios says", () => {

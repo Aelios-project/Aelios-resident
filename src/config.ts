@@ -6,6 +6,7 @@
 import { MAX_HEARTBEATS } from "./prompts";
 import { LETTER_KEEP_TOKENS } from "./fold";
 import { quietHoursProblem } from "./quiet-hours";
+import { EFFORTS } from "./thinking";
 import { VOICE_PROVIDERS, VOICE_REPLIES } from "./voice";
 
 type Kind = "text" | "secret" | "choice";
@@ -74,7 +75,7 @@ export const FIELDS: readonly Field[] = [
   { key: "PERSONA_EDIT", kind: "choice", choices: ["on", "off"] },
   { key: "LETTER_IDLE_MINUTES", kind: "text", check: minutes },
   { key: "LETTER_TOKEN_THRESHOLD", kind: "text", check: letterThreshold },
-  { key: "THINKING_EFFORT", kind: "choice", choices: ["auto", "low", "medium", "high", "xhigh", "max"] },
+  { key: "THINKING_EFFORT", kind: "choice", choices: ["auto", ...EFFORTS] },
   { key: "CACHE_TTL", kind: "choice", choices: ["1h", "5m"] },
   { key: "WEB_SEARCH", kind: "choice", choices: ["on", "off", "ceramic", "exa", "linkup"] },
   { key: "TAVILY_API_KEY", kind: "secret" },
@@ -95,7 +96,7 @@ export const FIELDS: readonly Field[] = [
   { key: "VOICE_REPLY", kind: "choice", choices: VOICE_REPLIES },
   { key: "VOICE_BASE_URL", kind: "text", check: address },
   { key: "CALL_BARGE_IN", kind: "choice", choices: ["off", "on"] },
-  { key: "CALL_THINKING_EFFORT", kind: "choice", choices: ["same", "auto", "low", "medium", "high", "xhigh", "max"] },
+  { key: "CALL_THINKING_EFFORT", kind: "choice", choices: ["same", "auto", ...EFFORTS] },
   { key: "CLOUD_TASKS", kind: "choice", choices: ["on", "off"] },
   // A GitHub token with repo and workflow: the resident sets up a private repository and runs jobs there on Actions.
   { key: "CLOUD_TASK_GITHUB_TOKEN", kind: "secret" },
