@@ -21,11 +21,26 @@ if (!args.includes("acp")) process.exit(2);
 
 const cwd = process.cwd();
 const isKiro = args.some((arg) => arg.startsWith("--trust-tools="));
-const system = isKiro ? "" : readFileSync("GEMINI.md", "utf8");
+const agentIndex = args.indexOf("--agent");
+const agentName = !isKiro && agentIndex >= 0 ? args[agentIndex + 1] : null;
+const agentPath = agentName ? join(".agents", "agents", `${agentName}.md`) : null;
+const hasGeminiMd = existsSync("GEMINI.md");
+const unknownAgent = `unknown agent "${agentName ?? ""}"`;
+function failAgent() {
+  process.stderr.write(`error: ${unknownAgent} (available: )\nRun 'agy acp --help' for usage.\n`);
+  process.exit(1);
+}
+if (!isKiro && (!agentPath || !existsSync(agentPath))) failAgent();
+const agentFile = agentPath ? readFileSync(agentPath, "utf8") : null;
+const system = agentFile?.replace(/^---\n[\s\S]*?\n---\n\n/, "") ?? "";
+if (system === "UNKNOWN AGENT EXIT") failAgent();
 const configPath = ".agents/mcp_config.json";
 const mcpConfig = existsSync(configPath) ? JSON.parse(readFileSync(configPath, "utf8")) : null;
 const log = (entry) => appendFileSync(process.env.FAKE_AGY_LOG, `${JSON.stringify(entry)}\n`);
-log({ start: { args, cwd, home: process.env.HOME, system, mcpConfig, hasOtherKey: Boolean(process.env.KIRO_API_KEY || process.env.CLAUDE_CODE_OAUTH_TOKEN) } });
+log({ start: {
+  args, cwd, home: process.env.HOME, system, agentName, agentPath, agentFile, hasGeminiMd, mcpConfig,
+  hasOtherKey: Boolean(process.env.KIRO_API_KEY || process.env.CLAUDE_CODE_OAUTH_TOKEN)
+} });
 const send = (message) => process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
 const result = (id, value) => send({ id, result: value });
 const failure = (id, message) => send({ id, error: { code: -32000, message } });
@@ -51,6 +66,7 @@ async function handle({ id, method, params, result: answer }) {
         ...(args.includes("--process-per-session") ? { mcpCapabilities: { http: true } } : {})
       } });
     case "session/new": {
+      if (system === "UNKNOWN AGENT RPC") return failure(id, unknownAgent);
       if (system === "LOGIN REQUIRED") {
         process.stderr.write("ACP session requested\n");
         return failure(id, "Authentication required");

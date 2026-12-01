@@ -1,7 +1,11 @@
 // Google Antigravity keeps its native agent loop and uses the box user's existing sign-in.
 import { mkdir, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { TOOL_SERVER } from "../tools.mjs";
+
+export const AGENT_NAME = "resident";
+export const AGENT_FILE = `.agents/agents/${AGENT_NAME}.md`;
+export const AGENT_TOOLS = ["search_web", "read_file", "write_file", "edit_file", "run_command"];
 
 export const MODEL_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
 export const EXCLUDED_TOOLS = new Set([
@@ -22,7 +26,21 @@ export function agyEnv(home, parent = process.env) {
 
 export function agyArgs() {
   // This mode enables HTTP MCP in session/new, before the first prompt.
-  return ["acp", "--process-per-session", "--dangerously-skip-permissions", "--disable-telemetry"];
+  return ["acp", "--process-per-session", "--dangerously-skip-permissions", "--disable-telemetry", "--agent", AGENT_NAME];
+}
+
+export function agentMarkdown(system) {
+  return [
+    "---",
+    `name: ${AGENT_NAME}`,
+    "description: The resident.",
+    "excludeDefaultComponents: true",
+    "tools:",
+    ...AGENT_TOOLS.map((name) => `  - ${name}`),
+    "---",
+    "",
+    String(system ?? "")
+  ].join("\n");
 }
 
 export function mcpConfig(tool) {
@@ -83,11 +101,11 @@ export default {
     return null;
   },
   async setup({ work, system, tool }) {
-    await writeFile(join(work, "GEMINI.md"), system, { mode: 0o600 });
+    const agent = join(work, AGENT_FILE);
+    await mkdir(dirname(agent), { recursive: true, mode: 0o700 });
+    await writeFile(agent, agentMarkdown(system), { mode: 0o600 });
     if (tool) {
-      const config = join(work, ".agents");
-      await mkdir(config, { recursive: true, mode: 0o700 });
-      await writeFile(join(config, "mcp_config.json"), JSON.stringify(mcpConfig(tool), null, 2), { mode: 0o600 });
+      await writeFile(join(work, ".agents", "mcp_config.json"), JSON.stringify(mcpConfig(tool), null, 2), { mode: 0o600 });
     }
   },
   launch({ home, work }) {

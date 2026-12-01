@@ -103,8 +103,13 @@ export class Session {
   }
 
   #failure(error, fallback = String(error)) {
-    if (this.plug.name === "agy" && error instanceof AcpError && error.message) return error.message;
-    return this.conn.stderr.trim().split("\n").pop() || error?.message || fallback;
+    const lines = this.conn.stderr.trim().split("\n");
+    if (this.plug.name === "agy") {
+      if (error instanceof AcpError && error.message) return error.message;
+      const detail = lines.find((line) => /unknown agent|agent\b.*not found|unknown flag|flag provided but not defined|failed to resolve components|unknown component/i.test(line));
+      if (detail) return detail.trim();
+    }
+    return lines.at(-1) || error?.message || fallback;
   }
 
   #update(method, params) {
