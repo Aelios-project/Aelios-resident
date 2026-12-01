@@ -64,8 +64,9 @@ function residentSettingsPage(getEpoch, invalidateDoor) {
         labels: { mirror: '你发语音才回语音', always: '每条都发语音', tool: '它想发才发' } },
       { key: 'CALL_BARGE_IN', label: '通话允许打断', def: 'off', labels: ON_OFF,
         help: '默认等它说完再收音。打开后，说话明显盖过扬声器声音时可以打断。' },
-      { key: 'CALL_THINKING_EFFORT', label: '通话时 Claude 想多久', def: 'same',
-        labels: { same: '跟随全局', auto: '模型默认' }, help: '只管通话中的 Claude，聊天沿用全局设置。' },
+      { key: 'CALL_THINKING_EFFORT', label: '通话时的思考强度', def: 'same',
+        labels: { same: '跟随全局', auto: '模型默认', none: '尽量关闭 (none)', minimal: '极少 (minimal)' },
+        help: '支持 Claude、GPT 和 Gemini API 的思考档位。文字聊天沿用全局设置。' },
       { key: 'VOICE_API_KEY', label: 'key', needs: 'VOICE_PROVIDER',
         help: 'AI Gateway 的 Provider Keys 里存了这一家的 key（别名 default）就不用填。两边都没有时，Cloudflare 可能从 Gateway 的预付额度里扣。' },
       { key: 'VOICE_BASE_URL', label: '直连地址', help: '一般不填。填了就不走 AI Gateway，key 要填在上面。', needs: 'VOICE_PROVIDER', more: true }
@@ -87,8 +88,9 @@ function residentSettingsPage(getEpoch, invalidateDoor) {
       { key: 'XAI_MODEL', label: '读 X 用的 Grok 模型', help: '填了上面的 xAI key 才会用。留空默认 grok-4.3。', def: 'grok-4.3', more: true }
     ] },
     { id: 'thinking', title: '思考和交接信', hint: '聊够了门槛、又安静了一阵，它把旧聊天收进一封交接信。', fields: [
-      { key: 'THINKING_EFFORT', label: 'Claude 想多久', help: 'low 最快最省，max 最久最贵。只管 Claude；换了以后第一句要重写一次缓存。', def: 'auto',
-        labels: { auto: '模型默认' } },
+      { key: 'THINKING_EFFORT', label: '思考强度', def: 'auto',
+        labels: { auto: '模型默认', none: '尽量关闭 (none)', minimal: '极少 (minimal)' },
+        help: '适用于支持调档的 Claude、GPT（o 系列和 GPT-5 起）和 Gemini API（2.5 起）。住户会按模型支持的范围调整档位。Claude 换档后第一句会重写缓存。' },
       { key: 'CACHE_TTL', label: 'Claude 的缓存留多久', help: '1 小时的写入贵一点，停一会儿再聊还能读缓存。', def: '1h', labels: { '1h': '1 小时', '5m': '5 分钟' } },
       { key: 'LETTER_TOKEN_THRESHOLD', label: '写交接信的聊天 token 门槛', def: '30000',
         help: '自动写信要同时满足聊天达到 token 门槛、没人说话达到闲置时间（默认 55 分钟）。连续聊天即使超过门槛也不会立即写。写后固定保留最近约 8000 token 原始聊天，整轮问答不拆开；最近一轮本身超过 8000 时整轮保留；交接信、人设、工具定义另算。手动 /handoff 不受门槛限制，但也要有旧内容可收。\n\n只接受大于 8000 的整数，默认 30000，也可设为 50000。按当前携带的聊天估算，含旧交接信、工具调用和结果、图片，不含人设、工具定义和历史思考；不按累计聊天总量算。' },

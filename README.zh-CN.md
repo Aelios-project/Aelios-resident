@@ -611,7 +611,7 @@ GitHub 那边接着做时，每次都是新开的，上一单的结果只是参�
 | `LETTER_TOKEN_THRESHOLD` | `30000` | 自动写信的门槛（当前携带聊天的估算 token），只接受大于 `8000` 的整数；达到后还要安静到点才写；写后固定留最近约 8000 token 原文 |
 | `LETTER_IDLE_MINUTES` | `55`（`CACHE_TTL=5m` 时为 `4`） | 自动写信前要安静多少分钟，最多比缓存时长少 1 分钟；`off` 只靠手动 `/handoff` |
 | `CACHE_TTL` | `1h` | Claude 的缓存留多久：`1h` 或 `5m` |
-| `THINKING_EFFORT` | `auto` | Claude 想多久：`low`、`medium`、`high`、`xhigh`、`max`；`auto` 用模型自己的默认。只管 Claude，换档后第一句要重写一次缓存 |
+| `THINKING_EFFORT` | `auto` | 支持调档的 Claude、GPT（o 系列和 GPT-5 起）和 Gemini API（2.5 起）聊天模型的思考强度。可选 `none`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`。`auto` 用模型默认档。实际档位按模型支持的范围调整。Claude 换档后第一句会重写缓存 |
 | `WEB_SEARCH` | `on` | `off` 关掉搜网；填 `ceramic`、`exa`、`linkup` 时，自己的 key 都失败后用 Cloudflare Web Search 的这一家 |
 | `TAVILY_API_KEY` / `BRAVE_API_KEY` / `PERPLEXITY_API_KEY` | 空 | 自己的搜索 key，按这个顺序用 |
 | `READING_NOTES` | `on` | 在文本和 Markdown 阅读器里选段写批注 |
@@ -627,7 +627,7 @@ GitHub 那边接着做时，每次都是新开的，上一单的结果只是参�
 | `VOICE_MODEL` | `eleven_v4` / `sonic-3.6` | 声音模型；OpenRouter 必填，比如 `minimax/speech-2.8-hd` |
 | `VOICE_REPLY` | `mirror` | `mirror` 你发语音才回语音；`always` 每条都是语音；`tool` 它想发才发 |
 | `CALL_BARGE_IN` | `off` | 允许在通话中打断住户。关着时，播完 400 毫秒后继续收音。 |
-| `CALL_THINKING_EFFORT` | `same` | 通话中 Claude 的思考强度。`same` 跟随全局设置，`auto` 用模型默认。 |
+| `CALL_THINKING_EFFORT` | `same` | 通话时的思考强度，适用模型与全局设置相同。`same` 跟随 `THINKING_EFFORT`，`auto` 在通话时用模型默认档。 |
 | `VOICE_API_KEY` | 空 | 那一家的 key；存在 AI Gateway 的 Provider Keys 里就不用填 |
 | `VOICE_BASE_URL` | 空 | 一般不填；填了就不走 AI Gateway，直接发到这个地址 |
 | `CLOUD_TASKS` | `off` | `on` 打开后台帮忙：活交给线程 |

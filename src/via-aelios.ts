@@ -10,8 +10,8 @@
 // default, a Workers AI id written the way the AI binding takes it (@cf/…), goes under workers-ai/, as Aelios lists it.
 // The system's own notes (the handoff letter, a check-in) and the trial call when a model is picked are marked
 // auxiliary: Aelios neither recalls for them nor records them as something she said.
-// On the Messages API the conversation's calls also ask for Claude's thinking to be shown and carry
-// THINKING_EFFORT (thinking.ts).
+// Chat carries THINKING_EFFORT for models that take it (thinking.ts). The Messages API also asks for Claude's
+// thinking to be shown.
 
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { createOpenAI } from "@ai-sdk/openai";
@@ -21,7 +21,7 @@ import type { AeliosConfig } from "./aelios";
 import { withoutOldThinkingIn } from "./claude-run";
 import { isGeminiModel, isThoughtSignatureError, prepareGeminiSignatures, stripGeminiSignaturesOnError } from "./gemini-signatures";
 import { isNote } from "./prompts";
-import { withThinking, type Effort } from "./thinking";
+import { fallbackReasoningEffort, isReasoningEffortError, withReasoningEffort, withThinking, type Effort } from "./thinking";
 
 export const PURPOSE_HEADER = "x-aelios-purpose";
 /** For a call that is not part of the conversation: Aelios passes it on without recalling or recording. */
@@ -154,22 +154,38 @@ function sender(messages: boolean, auxiliary: boolean, report?: MemoryReport, th
     if (again) headers.set(REQUEST_ID_HEADER, again);
     const sessionId = session?.();
     if (sessionId) headers.set(SESSION_ID_HEADER, sessionId);
+    const effort = typeof thinking?.effort === "function" ? thinking.effort() : thinking?.effort ?? null;
     // Claude's earlier thinking goes back without its blocks, for the reason in claude-run.ts.
     if (messages) body = withoutOldThinkingIn(body);
-    if (messages && thinking) body = withThinking(body, typeof thinking.effort === "function" ? thinking.effort() : thinking.effort);
+    if (messages && thinking) body = withThinking(body, effort);
+    const withEffort = messages ? body : withReasoningEffort(body, effort);
+    const addedEffort = withEffort !== body;
+    body = withEffort;
     if (completionTokens && body.max_tokens !== undefined) {
       const { max_tokens, ...rest } = body;
       body = { ...rest, max_completion_tokens: rest.max_completion_tokens ?? max_tokens };
     }
     if (geminiModel) body = prepareGeminiSignatures(geminiModel, body);
-    const send = (payload: Record<string, unknown>) => fetch(input, { ...init, headers, body: JSON.stringify(payload), redirect: "manual" });
-    let response = await send(body);
-    if (geminiModel && response.status === 400) {
+    const send = () => fetch(input, { ...init, headers, body: JSON.stringify(body), redirect: "manual" });
+    let response = await send();
+    let strippedSignatures = false;
+    let effortRetries = 0;
+    while (response.status === 400 && ((geminiModel && !strippedSignatures) || (addedEffort && effortRetries < 3))) {
       const detail = await response.clone().text().catch(() => "");
-      if (isThoughtSignatureError(detail)) {
+      if (geminiModel && !strippedSignatures && isThoughtSignatureError(detail)) {
         const retry = stripGeminiSignaturesOnError(geminiModel, body);
-        if (retry.changed) response = await send(retry.body);
+        if (!retry.changed) break;
+        strippedSignatures = true;
+        body = retry.body;
+      } else if (addedEffort && effortRetries < 3 && isReasoningEffortError(detail)) {
+        const retryBody = fallbackReasoningEffort(body);
+        if (!retryBody) break;
+        effortRetries += 1;
+        body = retryBody;
+      } else {
+        break;
       }
+      response = await send();
     }
     const status = response.headers.get(MEMORY_HEADER);
     if (hers && status && report) report(status);
@@ -213,11 +229,11 @@ export function aeliosModel(
   // Gemini's OpenAI-compatible responses carry signed tool calls in extra_content.
   // The compatible adapter preserves those signatures as per-call provider metadata.
   if (isGeminiModel(name)) {
-    const fetch = sender(false, auxiliary, report, undefined, redo, false, undefined, name);
+    const fetch = sender(false, auxiliary, report, thinking, redo, false, undefined, name);
     const sent = videoInput && GOOGLE_OWN.test(name) ? videoAsImageUrl(fetch) : fetch;
     return createOpenAICompatible({ baseURL, apiKey: memory.key, name: "google", fetch: sent, includeUsage: true }).chatModel(name);
   }
-  const fetch = sender(false, auxiliary, report, undefined, redo, takesCompletionTokens(name), /^chatgpt\//i.test(name) ? session : undefined);
+  const fetch = sender(false, auxiliary, report, thinking, redo, takesCompletionTokens(name), /^chatgpt\//i.test(name) ? session : undefined);
   // Aelios translates plan reasoning summaries to reasoning_content, a Chat extension
   // the strict OpenAI adapter discards even while retaining reasoning token usage.
   // The compatible adapter also emits video_url parts for video input.

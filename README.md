@@ -613,7 +613,7 @@ Everything is changed on the settings page, except `WEB_KEY` (a Cloudflare secre
 | `LETTER_TOKEN_THRESHOLD` | `30000` | The letter threshold (estimated tokens of the chat it carries), a whole number above `8000`. A letter also waits for the quiet time; afterwards the latest ~8000 tokens of chat are kept word for word |
 | `LETTER_IDLE_MINUTES` | `55` (`4` with `CACHE_TTL=5m`) | Minutes of quiet before an automatic letter, at most 1 minute less than the cache lifetime; `off` leaves only `/handoff` |
 | `CACHE_TTL` | `1h` | How long Claude's cache is kept: `1h` or `5m` |
-| `THINKING_EFFORT` | `auto` | How long Claude thinks: `low`, `medium`, `high`, `xhigh`, `max`; `auto` uses the model's own default. Claude only; the first message after a change rewrites the cache once |
+| `THINKING_EFFORT` | `auto` | Reasoning effort for supported Claude, GPT (o-series and GPT-5 onward) and Gemini API (2.5 onward) chat models. Choose `none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`. `auto` uses the model's default. The model's supported levels determine the actual effort. Changing Claude's effort rewrites its cache once |
 | `WEB_SEARCH` | `on` | `off` turns search off; `ceramic`, `exa` or `linkup` picks which Cloudflare Web Search backend to use once your own keys have all failed |
 | `TAVILY_API_KEY` / `BRAVE_API_KEY` / `PERPLEXITY_API_KEY` | empty | Your own search keys, used in this order |
 | `READING_NOTES` | `on` | Lets you request annotations in the text and Markdown file reader |
@@ -629,7 +629,7 @@ Everything is changed on the settings page, except `WEB_KEY` (a Cloudflare secre
 | `VOICE_MODEL` | `eleven_v4` / `sonic-3.6` | The voice model; required for OpenRouter, such as `minimax/speech-2.8-hd` |
 | `VOICE_REPLY` | `mirror` | `mirror` answers voice with voice; `always` makes every reply a voice message; `tool` lets it choose |
 | `CALL_BARGE_IN` | `off` | Allow interrupting the resident during a call. When off, it listens again 400 ms after playback stops. |
-| `CALL_THINKING_EFFORT` | `same` | Claude effort on calls. `same` follows `THINKING_EFFORT`; `auto` lets the model choose. |
+| `CALL_THINKING_EFFORT` | `same` | Reasoning effort during calls for the same models. `same` follows `THINKING_EFFORT`. `auto` uses the model's default during calls. |
 | `VOICE_API_KEY` | empty | That provider's key; not needed if stored in AI Gateway's Provider Keys |
 | `VOICE_BASE_URL` | empty | Usually left empty; when set, voice requests go straight to this address instead of through AI Gateway |
 | `CLOUD_TASKS` | `off` | `on` turns on background help: jobs go to threads |

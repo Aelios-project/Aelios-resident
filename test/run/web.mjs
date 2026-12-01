@@ -210,7 +210,7 @@ export async function webSuite() {
     assert.deepEqual((await json("/web/voice/keep", { id: its.id, on: false })).data, { kept: false });
   });
 
-  await step("calls transcribe live or fall back, filter playback echo and respect the separate Claude effort", async () => {
+  await step("calls transcribe live or fall back, filter playback echo and respect the separate thinking effort", async () => {
     const callId = crypto.randomUUID();
     const timing = (overlapped = false) => {
       const now = Date.now();
@@ -273,6 +273,23 @@ export async function webSuite() {
       assert.equal(await effort(), "low");
       await say({ text: "网页打字问候" });
       assert.equal(await effort(), "xhigh", "ordinary chat keeps the global effort");
+
+      const chatEffort = async () => (await log()).findLast((item) => item.kind === "aelios.chat").body.reasoning_effort;
+      for (const [model, callLevel, chatLevel] of [["openai/gpt-5", "minimal", "high"],
+        ["google-ai-studio/gemini-4-hydrogen", "low", "xhigh"]]) {
+        assert.equal((await json("/web/model", { text: model })).status, 200);
+        await set({ CALL_THINKING_EFFORT: "same" });
+        await call("通话跟随全局设置", timing());
+        assert.equal(await chatEffort(), chatLevel, model);
+        await set({ CALL_THINKING_EFFORT: "minimal" });
+        await call("通话使用自己的设置", timing());
+        assert.equal(await chatEffort(), callLevel, model);
+        await say({ text: "网页聊天使用全局设置" });
+        assert.equal(await chatEffort(), chatLevel, model);
+      }
+      await set({ CALL_THINKING_EFFORT: "auto" });
+      await call("通话使用模型默认档位", timing());
+      assert.equal(await chatEffort(), undefined);
     } finally {
       await json("/web/model", { text: "fake" });
       await set({ VOICE_PROVIDER: "", VOICE_ID: "", VOICE_API_KEY: "", VOICE_BASE_URL: "", VOICE_REPLY: "", THINKING_EFFORT: "", CALL_THINKING_EFFORT: "", CALL_BARGE_IN: "" });
