@@ -146,8 +146,8 @@ export function loadAll(pictures: unknown, files: unknown): Loaded[] | { error: 
   return loaded;
 }
 
-/** Whether a model takes a PDF as a file part. The gateway's big models do; Workers AI, a custom relay and the Claude box are not assumed to. */
-export const readsPdf = (model: string) => !/^(@cf\/|custom\/|claude-code\/|kiro\/|fake$)/.test(model);
+/** Whether a model takes a PDF as a file part. The gateway's big models do, while box models handle files separately. */
+export const readsPdf = (model: string) => !/^(@cf\/|custom\/|claude-code\/|kiro\/|agy\/|fake$)/.test(model);
 
 /** An attachment marker has its own part, separate from the user's own words. Older marks only kept rounded size. */
 export function attachedFileOf(text: string): Attachment | null {

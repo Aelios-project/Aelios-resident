@@ -25,6 +25,7 @@ export const CLOSE_PROTOCOL = 4400;
 /** The plug that serves a model id, by its prefix; null for a model no box serves. */
 const PREFIXES: [string, string][] = [
   ["kiro/", "kiro"],
+  ["agy/", "agy"],
   ["claude-code/", "claude"]
 ];
 export function plugOfModel(id: string): string | null {

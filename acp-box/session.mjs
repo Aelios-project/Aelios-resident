@@ -9,8 +9,8 @@
 // result, which answers the parked call; the same helper then goes on, and its next reply streams to that request.
 
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { AcpConnection, AcpError, PROTOCOL_VERSION } from "./acp.mjs";
 import { callResult, toolsFor } from "./tools.mjs";
@@ -25,8 +25,10 @@ const IDLE_MS = Number(process.env.BOX_IDLE_MS || 60 * 60_000);
 const UNANSWERED = { content: [{ type: "text", text: "No result came back for this call." }], isError: true };
 const LATE = { content: [{ type: "text", text: "Call this tool again once the other results are in." }], isError: true };
 
-/** The text with the API key taken out, for anything that is sent back. */
-export const scrub = (text, key) => (key ? String(text).split(key).join("[key]") : String(text));
+/** The text with the helper and MCP credentials taken out. */
+export function scrub(text, ...secrets) {
+  return secrets.reduce((clean, secret) => secret ? clean.replaceAll(secret, "[key]") : clean, String(text));
+}
 
 // Live sessions by their MCP address, by the id of each call they wait on, and by conversation key.
 export const byAddress = new Map();
@@ -34,8 +36,8 @@ export const byCall = new Map();
 export const byConversation = new Map();
 
 /** What a live helper cannot change after it started: its model, its prompt and its tools. */
-export function fingerprintOf(turn) {
-  return createHash("sha256").update(JSON.stringify([turn.helper ?? "kiro", turn.model, turn.system, toolsFor(turn.tools)])).digest("hex");
+export function fingerprintOf(turn, exclude = null) {
+  return createHash("sha256").update(JSON.stringify([turn.helper ?? "kiro", turn.model, turn.system, toolsFor(turn.tools, exclude)])).digest("hex");
 }
 
 export class Session {
@@ -44,8 +46,8 @@ export class Session {
     // Any program on this machine can reach the loopback port, so the session's MCP server also wants a key only its helper has.
     this.secret = randomBytes(32).toString("hex");
     Object.assign(this, { plug, key, ctx, model: turn.model, system: turn.system, apiKey: String(turn.key ?? "").trim() });
-    this.fingerprint = fingerprintOf(turn);
-    this.tools = toolsFor(turn.tools);
+    this.fingerprint = fingerprintOf(turn, plug.excludeTools);
+    this.tools = toolsFor(turn.tools, plug.excludeTools);
     this.reply = null;
     this.asked = [];
     this.parked = new Map();
@@ -65,28 +67,38 @@ export class Session {
   /** Starts the helper and opens its session. Throws what went wrong. */
   async open() {
     byAddress.set(this.id, this);
-    // A home for this session alone, thrown away with it.
-    this.home = await mkdtemp(join(tmpdir(), "acp-box-"));
-    await mkdir(join(this.home, "work"), { mode: 0o700 });
-    const tool = this.tools.length ? { url: `${this.ctx.base()}/mcp/${this.id}`, secret: this.secret, timeoutMs: WAIT_MS + 60_000 } : null;
-    await this.plug.setup({ home: this.home, key: this.apiKey, system: this.system, tool });
-    this.conn = new AcpConnection(this.plug.launch({ home: this.home, key: this.apiKey, model: this.model, tool }), {
+    // The box owns this directory even when the helper uses the machine's actual home.
+    this.home = await realpath(await mkdtemp(join(tmpdir(), "acp-box-")));
+    this.work = join(this.home, "work");
+    await mkdir(this.work, { mode: 0o700 });
+    const home = this.plug.realHome ? (process.env.HOME || homedir()) : this.home;
+    const endpoint = this.plug.mcpPathSecret ? `${this.id}/${this.secret}` : this.id;
+    const tool = this.tools.length ? { url: `${this.ctx.base()}/mcp/${endpoint}`, secret: this.secret, timeoutMs: WAIT_MS + 60_000 } : null;
+    const run = { home, work: this.work, key: this.apiKey, system: this.system, model: this.model, tool };
+    await this.plug.setup(run);
+    this.conn = new AcpConnection(this.plug.launch(run), {
       onNotification: (method, params) => this.#update(method, params),
-      // Nothing is trusted but the resident's tools, which the helper's own settings allow; the rest is turned down.
-      onRequest: async (method) => {
+      onRequest: async (method, params) => {
         if (method !== "session/request_permission") throw new AcpError("method not found", -32601);
-        return { outcome: { outcome: "cancelled" } };
+        return this.plug.permission?.(params) ?? { outcome: { outcome: "cancelled" } };
       }
     }).start();
     try {
       const initialized = await this.conn.request("initialize", { protocolVersion: PROTOCOL_VERSION, clientCapabilities: {}, clientInfo: { name: "acp-box", version: "1" } }, 30_000);
       this.supportsImages = initialized.agentCapabilities?.promptCapabilities?.image === true;
-      const created = await this.conn.request("session/new", { cwd: join(this.home, "work"), mcpServers: [] }, 60_000);
+      const mcpServers = this.plug.mcpServers?.(tool) ?? [];
+      const created = await this.conn.request("session/new", { cwd: this.work, mcpServers }, 60_000);
       if (typeof created.sessionId !== "string" || !created.sessionId) throw new AcpError("the helper gave no session id", -32603);
       this.sessionId = created.sessionId;
+      await this.plug.configureSession?.(this.conn, created, { model: this.model });
     } catch (error) {
-      throw new Error(scrub(this.conn.stderr.trim().split("\n").pop() || String(error?.message ?? error), this.apiKey).slice(0, 400));
+      throw new Error(scrub(this.#failure(error), this.apiKey, this.secret).slice(0, 400));
     }
+  }
+
+  #failure(error, fallback = String(error)) {
+    if (this.plug.name === "agy" && error instanceof AcpError && error.message) return error.message;
+    return this.conn.stderr.trim().split("\n").pop() || error?.message || fallback;
   }
 
   #update(method, params) {
@@ -117,7 +129,8 @@ export class Session {
   prompt(text, write, signal, sync) {
     const prompt = typeof text === "string" ? [{ type: "text", text }] : text;
     if (prompt.some((block) => block.type === "image") && !this.supportsImages) {
-      write({ error: "The helper does not support image prompts. Update Kiro CLI or use a model with image support." });
+      const helper = this.plug.name === "agy" ? "agy" : "Kiro CLI";
+      write({ error: `The helper does not support image prompts. Update ${helper} or use a model with image support.` });
       return this.drop("image prompts unsupported");
     }
     const replied = this.#attach(write, signal, sync);
@@ -134,7 +147,7 @@ export class Session {
         this.timer = setTimeout(() => void this.drop("idle"), IDLE_MS);
         this.timer.unref?.();
       })
-      .catch((error) => this.drop(`the helper stopped: ${this.conn.stderr.trim().split("\n").pop() || error?.message || "no answer"}`))
+      .catch((error) => this.drop(`the helper stopped: ${this.#failure(error, "no answer")}`))
       .finally(() => clearTimeout(stuck));
     return replied;
   }
@@ -144,7 +157,7 @@ export class Session {
     if (!reply) return;
     this.reply = null;
     clearTimeout(reply.timer);
-    reply.write(failure ? { error: scrub(failure, this.apiKey).slice(0, 400) } : { done: { credits: this.credits } });
+    reply.write(failure ? { error: scrub(failure, this.apiKey, this.secret).slice(0, 400) } : { done: { credits: this.credits } });
     this.credits = null;
     reply.resolve();
   }

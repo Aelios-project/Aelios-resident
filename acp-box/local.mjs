@@ -11,10 +11,15 @@ const MAX_BODY = 8 * 1024 * 1024;
 const KEEP_ALIVE_MS = 10 * 60_000;
 const HEADERS_MS = KEEP_ALIVE_MS + 5_000;
 
-function carries(request, key) {
-  const given = Buffer.from(String(request.headers.authorization ?? ""));
-  const wanted = Buffer.from(`Bearer ${key}`);
-  return given.length === wanted.length && timingSafeEqual(given, wanted);
+function sameSecret(given, wanted) {
+  const received = Buffer.from(given);
+  const expected = Buffer.from(wanted);
+  return received.length === expected.length && timingSafeEqual(received, expected);
+}
+
+function carries(request, run, pathSecret) {
+  if (pathSecret !== undefined) return run.plug?.mcpPathSecret === true && sameSecret(pathSecret, run.secret);
+  return sameSecret(String(request.headers.authorization ?? ""), `Bearer ${run.secret}`);
 }
 
 async function readJson(request) {
@@ -31,9 +36,9 @@ async function readJson(request) {
 /** Starts the server; `base()` is its address for a helper's config. */
 export async function startLocal() {
   const server = http.createServer(async (request, response) => {
-    const address = new URL(request.url ?? "/", "http://box").pathname.match(/^\/mcp\/([0-9a-f-]{36})$/);
+    const address = new URL(request.url ?? "/", "http://box").pathname.match(/^\/mcp\/([0-9a-f-]{36})(?:\/([^/]+))?$/);
     const run = address ? (byAddress.get(address[1]) ?? runs.get(address[1])) : null;
-    if (!run || !carries(request, run.secret)) return void response.writeHead(404).end();
+    if (!run || !carries(request, run, address[2])) return void response.writeHead(404).end();
     if (request.method !== "POST") return void response.writeHead(405).end();
     let message;
     try {

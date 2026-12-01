@@ -10,6 +10,8 @@
 #   CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat…  for the claude plug (from `claude setup-token`; works IPv6-only)
 # Pass them as environment variables of this command, or edit the file afterwards and `systemctl restart aelios-box`.
 # Run it again any time to update: the pairing and the keys are kept.
+# For Antigravity, install agy and sign in once with `sudo -H -u aelios-box agy acp --login`.
+# Set AGY_BIN in /etc/aelios-box/env if the service needs an absolute path to agy. Run it on a dedicated machine, VM, or sandbox.
 set -euo pipefail
 
 resident=""
@@ -20,7 +22,7 @@ while [ $# -gt 0 ]; do
     --resident) resident="${2:-}"; shift ;;
     --code) code="${2:-}"; shift ;;
     --uninstall) uninstall=1 ;;
-    -h|--help) sed -n '2,13p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,14p' "$0"; exit 0 ;;
     *) echo "unknown option: $1 (see --help)" >&2; exit 1 ;;
   esac
   shift

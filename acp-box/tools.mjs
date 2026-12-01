@@ -9,12 +9,12 @@ export const TOOL_SERVER = "resident";
 const TOOL_NAME_MAX = 48;
 
 /** The resident's tools (Messages API definitions) as the server lists them; ones it cannot name are left out. */
-export function toolsFor(tools) {
+export function toolsFor(tools, exclude = null) {
   const out = [];
   const seen = new Set();
   for (const tool of Array.isArray(tools) ? tools : []) {
     const name = tool?.name;
-    if (typeof name !== "string" || !/^[A-Za-z0-9_-]+$/.test(name) || name.length > TOOL_NAME_MAX || seen.has(name)) continue;
+    if (typeof name !== "string" || !/^[A-Za-z0-9_-]+$/.test(name) || name.length > TOOL_NAME_MAX || seen.has(name) || exclude?.has(name)) continue;
     seen.add(name);
     const schema = tool.input_schema && typeof tool.input_schema === "object" ? tool.input_schema : { type: "object", properties: {} };
     out.push({ name, ...(typeof tool.description === "string" ? { description: tool.description } : {}), inputSchema: schema });

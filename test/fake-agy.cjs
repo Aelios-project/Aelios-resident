@@ -1,0 +1,115 @@
+#!/usr/bin/env node
+// A stand-in for agy used over stdio. Its settings and all input are synthetic.
+const { appendFileSync, existsSync, readdirSync, readFileSync } = require("node:fs");
+const { join } = require("node:path");
+const { createInterface } = require("node:readline");
+
+const args = process.argv.slice(2);
+if (args[0] === "--version") {
+  console.log("1.5.20");
+  process.exit(0);
+}
+if (args[0] === "models") {
+  if (process.env.FAKE_AGY_AUTH_FAIL === "1") {
+    console.error("Authentication required");
+    process.exit(1);
+  }
+  console.log("gemini-test");
+  process.exit(0);
+}
+if (!args.includes("acp")) process.exit(2);
+
+const cwd = process.cwd();
+const isKiro = args.some((arg) => arg.startsWith("--trust-tools="));
+const system = isKiro ? "" : readFileSync("GEMINI.md", "utf8");
+const configPath = ".agents/mcp_config.json";
+const mcpConfig = existsSync(configPath) ? JSON.parse(readFileSync(configPath, "utf8")) : null;
+const log = (entry) => appendFileSync(process.env.FAKE_AGY_LOG, `${JSON.stringify(entry)}\n`);
+log({ start: { args, cwd, home: process.env.HOME, system, mcpConfig, hasOtherKey: Boolean(process.env.KIRO_API_KEY || process.env.CLAUDE_CODE_OAUTH_TOKEN) } });
+const send = (message) => process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
+const result = (id, value) => send({ id, result: value });
+const failure = (id, message) => send({ id, error: { code: -32000, message } });
+const chunk = (sessionId, text) => send({ method: "session/update", params: { sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } } });
+const sessionId = "fake-agy-session";
+let permissionAnswer;
+let permissionNumber = 0;
+
+let residentUrl;
+async function mcp(id, method, params) {
+  const response = await fetch(residentUrl, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id, method, params }) });
+  if (!response.ok) throw new Error(`MCP request failed (${response.status})`);
+  return (await response.json()).result;
+}
+
+async function handle({ id, method, params, result: answer }) {
+  if (id === "permission" && answer) return permissionAnswer?.(answer);
+  switch (method) {
+    case "initialize":
+      log({ initialized: params });
+      return result(id, { protocolVersion: 1, agentCapabilities: {
+        loadSession: true, promptCapabilities: { image: true, embeddedContext: true },
+        ...(args.includes("--process-per-session") ? { mcpCapabilities: { http: true } } : {})
+      } });
+    case "session/new": {
+      if (system === "LOGIN REQUIRED") {
+        process.stderr.write("ACP session requested\n");
+        return failure(id, "Authentication required");
+      }
+      const { mcpServers } = params;
+      log({ newSession: { mcpServers } });
+      residentUrl = mcpServers.find((server) => server.name === "resident")?.url;
+      if (residentUrl) {
+        await mcp(1, "initialize", { protocolVersion: "2025-11-25" });
+        const listed = await mcp(2, "tools/list");
+        log({ tools: listed.tools.map((tool) => tool.name) });
+      }
+      return result(id, {
+        sessionId,
+        models: { currentModelId: "gemini-default-high", availableModels: [{ modelId: "gemini-default-high" }, { modelId: "gemini-test-low" }] },
+        configOptions: [{ id: "model", category: "model", type: "select", currentValue: "gemini-default",
+          options: [{ value: "gemini-default" }, { value: "gemini-test" }] }]
+      });
+    }
+    case "session/set_config_option":
+    case "session/set_model":
+      log({ select: { method, params } });
+      return result(id, {});
+    case "session/prompt": {
+      const text = params.prompt.map((block) => block.text ?? "").join("");
+      const images = params.prompt.filter((block) => block.type === "image");
+      const files = existsSync("attachments") ? Object.fromEntries(readdirSync("attachments", { withFileTypes: true })
+        .filter((entry) => entry.isFile()).map(({ name }) => [name, readFileSync(join("attachments", name), "utf8")])) : {};
+      log({ prompt: { text, images, files } });
+      const answer = await new Promise((resolve) => {
+        permissionAnswer = resolve;
+        send({ id: "permission", method: "session/request_permission", params: {
+          sessionId, toolCall: { toolCallId: `call-${++permissionNumber}`, title: "Open a file" }, options: [
+            { kind: "reject_once", optionId: "reject", name: "Reject" },
+            { kind: "allow_once", optionId: "once", name: "Allow once" },
+            { kind: "allow_always", optionId: "always", name: "Always allow" }
+          ]
+        } });
+      });
+      log({ permission: answer });
+      if (text.includes("quota problem")) return failure(id, "RESOURCE_EXHAUSTED (429)");
+      if (text.includes("echo endpoint")) return failure(id, `MCP failed at ${mcpConfig.mcpServers.resident.url}`);
+      if (text.includes("use memory")) {
+        const memory = await mcp(3, "tools/call", { name: "memory_recall", arguments: { query: "hello" } });
+        chunk(sessionId, `Memory: ${memory.content[0].text}`);
+      } else {
+        chunk(sessionId, "Hello from the agent");
+      }
+      return result(id, { stopReason: "end_turn" });
+    }
+    default:
+      if (id !== undefined) failure(id, `Unexpected method ${method}`);
+  }
+}
+
+const input = createInterface({ input: process.stdin });
+input.on("line", (line) => {
+  if (!line.trim()) return;
+  const message = JSON.parse(line);
+  void handle(message).catch((error) => failure(message.id, error.message));
+});
+input.on("close", () => process.exit(0));

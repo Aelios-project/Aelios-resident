@@ -14,7 +14,7 @@ const { NO_MODEL, isRemovedModel, noModel } = await import(pathToFileURL(out).hr
 rmSync(dir, { recursive: true, force: true });
 
 assert.equal(isRemovedModel("custom/nous/claude-test"), true);
-for (const id of ["claude-code/claude-opus-5-5", "kiro/auto", "anthropic/claude-opus-5-5", "@cf/zai-org/glm-4.7-flash", "custom-nous/hermes"]) {
+for (const id of ["claude-code/claude-opus-5-5", "kiro/auto", "agy/default", "anthropic/claude-opus-5-5", "@cf/zai-org/glm-4.7-flash", "custom-nous/hermes"]) {
   assert.equal(isRemovedModel(id), false, id);
 }
 assert.match(NO_MODEL, /Aelios/);

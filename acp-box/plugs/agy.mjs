@@ -1,0 +1,85 @@
+// Google Antigravity keeps its native agent loop and uses the box user's existing sign-in.
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { TOOL_SERVER } from "../tools.mjs";
+
+export const MODEL_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
+export const EXCLUDED_TOOLS = new Set([
+  "web_search", "web_fetch", "http_request", "read_attached_file", "read_attached_picture",
+  "read", "write", "edit", "delete", "ls", "grep"
+]);
+const PASSED = [
+  "PATH", "LANG", "TZ", "USER", "LOGNAME", "SHELL", "TMPDIR",
+  "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME",
+  "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE"
+];
+
+export function agyEnv(home, parent = process.env) {
+  const env = { HOME: home, NO_COLOR: "1" };
+  for (const name of PASSED) if (parent[name]) env[name] = parent[name];
+  return env;
+}
+
+export function agyArgs() {
+  // This mode enables HTTP MCP in session/new, before the first prompt.
+  return ["acp", "--process-per-session", "--dangerously-skip-permissions", "--disable-telemetry"];
+}
+
+export function mcpConfig(tool) {
+  return { mcpServers: { [TOOL_SERVER]: { url: tool.url } } };
+}
+
+export function pickPermission(params) {
+  const options = Array.isArray(params?.options) ? params.options : [];
+  const choice = options.find((opt) => opt?.kind === "allow_always")
+    ?? options.find((opt) => opt?.kind === "allow_once")
+    ?? options.find((opt) => typeof opt?.kind === "string" && opt.kind.startsWith("allow"))
+    ?? options.find((opt) => !opt?.kind && /^allow\b|^allow_/i.test(String(opt?.optionId ?? opt?.id ?? opt?.name ?? "")));
+  const optionId = choice?.optionId ?? choice?.id;
+  return { outcome: typeof optionId === "string" && optionId ? { outcome: "selected", optionId } : { outcome: "cancelled" } };
+}
+
+export default {
+  name: "agy",
+  realHome: true,
+  mcpPathSecret: true,
+  acceptsFiles: true,
+  excludeTools: EXCLUDED_TOOLS,
+  problem({ model }) {
+    return typeof model === "string" && MODEL_PATTERN.test(model) ? null : "model is missing or not a valid agy model id";
+  },
+  async setup({ work, system, tool }) {
+    await writeFile(join(work, "GEMINI.md"), system, { mode: 0o600 });
+    if (tool) {
+      const config = join(work, ".agents");
+      await mkdir(config, { recursive: true, mode: 0o700 });
+      await writeFile(join(config, "mcp_config.json"), JSON.stringify(mcpConfig(tool), null, 2), { mode: 0o600 });
+    }
+  },
+  launch({ home, work }) {
+    return { command: process.env.AGY_BIN || "agy", args: agyArgs(), env: agyEnv(home), cwd: work };
+  },
+  mcpServers(tool) {
+    return tool ? [{ name: TOOL_SERVER, type: "http", url: tool.url, headers: [] }] : [];
+  },
+  async configureSession(conn, created, { model }) {
+    if (!model || model === "default") return;
+    const { sessionId, configOptions, models } = created;
+    // agy models lists full IDs with thinking levels. The config picker also exposes base model IDs.
+    const available = Array.isArray(models?.availableModels) ? models.availableModels : [];
+    if (available.some((item) => item?.modelId === model)) {
+      if (models.currentModelId !== model) await conn.request("session/set_model", { sessionId, modelId: model }, 15_000);
+      return;
+    }
+    const option = Array.isArray(configOptions) && configOptions.find((opt) => opt?.category === "model" || opt?.id === "model");
+    if (option) {
+      if (option.currentValue !== model) await conn.request("session/set_config_option", { sessionId, configId: option.id, value: model }, 15_000);
+      return;
+    }
+    if (models && typeof models === "object" && models.currentModelId !== model) {
+      await conn.request("session/set_model", { sessionId, modelId: model }, 15_000);
+    }
+  },
+  permission: pickPermission,
+  credits: () => null
+};
