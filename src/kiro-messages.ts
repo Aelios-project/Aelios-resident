@@ -3,11 +3,20 @@
 // calls and their results are short lines of text: the helper only takes the calls it made itself back, and those
 // arrive as `results`.
 
+import { ATTACH_MARK, attachedFileOf, safeName } from "./attachments";
+import { base64 } from "./base64";
 import { blocksOf, saidIn, sha256, type Block, type Message } from "./claude-code";
 import { isNote } from "./prompts";
 
+export const BOX_FILE_MAX_BYTES = 10 * 1024 * 1024;
+export const BOX_FILES_TURN_MAX_BYTES = 16 * 1024 * 1024;
+// Leave room for the Durable Object RPC and WebSocket envelopes.
+export const BOX_TURN_MAX_BYTES = 28 * 1024 * 1024;
+const encoder = new TextEncoder();
 export type BoxImage = { type: "image"; data: string; mimeType: string };
-export type BoxMessage = { who: "User" | "You"; text: string; mark: string; images?: BoxImage[] };
+export type BoxFile = { name: string; data: string; mimeType: string };
+export type FileLoader = (key: string) => { type: string; bytes: Uint8Array } | null;
+export type BoxMessage = { who: "User" | "You"; text: string; mark: string; images?: BoxImage[]; files?: BoxFile[] };
 
 /** Pictures stay binary content, including a past tool result when a session must be seeded again. */
 function imagesOf(content: unknown): BoxImage[] {
@@ -56,20 +65,65 @@ export function textOf(message: Message): string {
     .join("\n");
 }
 
-/** The messages with their marks: each mark covers every message up to and including its own. */
-export async function boxMessages(messages: Message[]): Promise<BoxMessage[]> {
-  const out: BoxMessage[] = [];
-  let mark = "";
-  for (const message of messages) {
+/** Allocate both attachment budgets to the most recent messages first. */
+function filesByMessage(messages: Message[], loadFile: FileLoader, remainingRaw: number, remainingWire: number): Map<number, BoxFile[]> {
+  const selected = new Map<number, BoxFile[]>();
+  for (let index = messages.length - 1; index >= 0 && remainingRaw > 0 && remainingWire > 0; index -= 1) {
+    const message = messages[index];
+    if (message.role !== "user") continue;
+    const seen = new Set<string>();
+    const files: BoxFile[] = [];
+    for (const block of blocksOf(message.content)) {
+      if (block.type !== "text" || typeof block.text !== "string" || !block.text.includes(ATTACH_MARK)) continue;
+      for (const line of block.text.split("\n")) {
+        const file = attachedFileOf(line);
+        if (!file || seen.has(file.key)) continue;
+        seen.add(file.key);
+        const kept = loadFile(file.key);
+        if (!kept || !kept.bytes.length || kept.bytes.length > BOX_FILE_MAX_BYTES || kept.bytes.length > remainingRaw) continue;
+        const name = safeName(file.name);
+        const mimeType = kept.type || file.type;
+        const fileWire = Math.ceil(kept.bytes.length / 3) * 4 + encoder.encode(JSON.stringify({ name, mimeType })).byteLength + 64;
+        if (fileWire > remainingWire) continue;
+        files.push({ name, data: base64(kept.bytes), mimeType });
+        remainingRaw -= kept.bytes.length;
+        remainingWire -= fileWire;
+      }
+    }
+    if (files.length) selected.set(index, files);
+  }
+  return selected;
+}
+
+/** Each mark covers every message up to and including its own. */
+export async function boxMessages(
+  messages: Message[], loadFile?: FileLoader,
+  { maxTurnBytes = BOX_FILES_TURN_MAX_BYTES, maxWireBytes = BOX_TURN_MAX_BYTES, reservedBytes = 0 } = {}
+): Promise<BoxMessage[]> {
+  const entries = messages.map((message): BoxMessage => {
     const who = message.role === "assistant" ? "You" : "User";
     const text = textOf(message);
     const images = who === "User" ? imagesOf(message.content) : [];
-    // Text-only marks stay compatible; changing only a picture must invalidate the live session too.
-    const pictureMark = images.length ? `\n${await sha256(JSON.stringify(images))}` : "";
-    mark = await sha256(`${mark}\n${who}\n${text}${pictureMark}`);
-    out.push({ who, text, mark, ...(images.length ? { images } : {}) });
+    return { who, text, mark: "", ...(images.length ? { images } : {}) };
+  });
+  if (loadFile && entries.some((entry) => entry.who === "User" && entry.text.includes(ATTACH_MARK))) {
+    // Count JSON-escaped text and the existing base64 images without copying the image payloads.
+    let baseBytes = reservedBytes;
+    for (const { text, images } of entries) {
+      baseBytes += encoder.encode(JSON.stringify(text)).byteLength + 128;
+      for (const image of images ?? []) baseBytes += image.data.length + image.mimeType.length + 64;
+    }
+    for (const [index, files] of filesByMessage(messages, loadFile, maxTurnBytes, maxWireBytes - baseBytes)) entries[index].files = files;
   }
-  return out;
+  let mark = "";
+  for (const entry of entries) {
+    const { who, text, images, files } = entry;
+    // Text-only marks stay compatible. Changed media invalidates what the live session has seen.
+    const pictureMark = images?.length ? `\n${await sha256(JSON.stringify(images))}` : "";
+    const fileMark = files?.length ? `\n${await sha256(JSON.stringify(files))}` : "";
+    entry.mark = mark = await sha256(`${mark}\n${who}\n${text}${pictureMark}${fileMark}`);
+  }
+  return entries;
 }
 
 /** The tool_result blocks of the newest message when it is only results: the calls the reply before stopped at. */

@@ -4,6 +4,9 @@
 // sent in the meantime, instead of starting a turn of its own.
 import type { UIMessage } from "ai";
 
+export const CALL_BURST_MS = 1500;
+export const CALL_HOLD_MS = 10_000;
+
 export type BurstResult = { status: string };
 /** Runs one turn. `take` hands over the messages when the turn starts, and closes the burst they came in. */
 export type BurstRun = (take: () => UIMessage[]) => Promise<BurstResult>;
@@ -29,7 +32,7 @@ export class WebBurst {
 
   /**
    * Adds her message; resolves with the turn that answers it, together with the others of its burst. `waitMs` stands
-   * in for the usual quiet time (0 on a call, where the page has already waited for her to stop talking).
+   * in for the usual quiet time. On a call, CALL_BURST_MS gives her time to add another utterance.
    */
   add(message: UIMessage, waitMs?: number): Promise<BurstResult> {
     let burst = this.#open;
@@ -46,6 +49,15 @@ export class WebBurst {
       burst.timer = setTimeout(() => this.#send(waiting), Math.max(0, waitMs ?? this.waitMs()));
     }
     return burst.done;
+  }
+
+  /** Change the quiet time for a burst that is still collecting messages. */
+  extend(ms: number, match?: (messages: readonly UIMessage[]) => boolean): boolean {
+    const burst = this.#open;
+    if (!burst || burst.sent || (match && !match(burst.messages))) return false;
+    if (burst.timer !== null) clearTimeout(burst.timer);
+    burst.timer = setTimeout(() => this.#send(burst), Math.max(0, ms));
+    return true;
   }
 
   #send(burst: Burst): void {

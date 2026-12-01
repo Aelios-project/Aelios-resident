@@ -18,7 +18,7 @@ import { sniff } from "../stickers";
 import { takeBack } from "../take-back";
 import type { StepLike, UsageLabel } from "../usage";
 import { VOICE_MARK } from "../voice";
-import { WebBurst } from "../web-burst";
+import { CALL_BURST_MS, CALL_HOLD_MS, WebBurst } from "../web-burst";
 import type { Compressor } from "../web/compress";
 import { annotationContext, passageIn, readingDocument, readingFile, ReadingNotes } from "../web/reading";
 import { stickerInputMark, type StickerService } from "./stickers-service";
@@ -41,7 +41,7 @@ export type WebSay = {
   /** A voice message recorded there (WAV, WebM or MP4), base64. */
   voice?: { data?: string; transcript?: unknown; sttMode?: unknown };
   callTiming?: unknown;
-  /** The voice message was said on a call: answered at once, and spoken back whatever VOICE_REPLY says. */
+  /** The voice message was said on a call: grouped with nearby utterances and spoken back whatever VOICE_REPLY says. */
   call?: boolean;
   /** A sticker's key, from a pack that is on. */
   sticker?: string;
@@ -61,10 +61,12 @@ type WebChatHost = {
   saveMessages(messages: UIMessage[] | (() => Promise<UIMessage[]>)): Promise<{ status: string }>;
   prepareIncoming(message: UIMessage, signal: AbortSignal): Promise<UIMessage>;
   stickers(): Pick<StickerService, "byKey">;
-  voice(): Pick<VoiceService, "hearWebVoice" | "dropWebVoice" | "admitCall">;
+  voice(): Pick<VoiceService, "hearWebVoice" | "dropWebVoice" | "admitCall" | "callTiming">;
   media(): MediaStore;
   fileCompressor(): Compressor | null;
   activeDraft(): boolean;
+  canSupersedeCallTurn(requestId: string, callId?: string): boolean;
+  clearDraft(requestId: string): void;
   letterPending(): boolean;
   threadFile(root: string, path: string): Promise<Uint8Array | null>;
   annotationModel(): LanguageModel;
@@ -74,24 +76,53 @@ type WebChatHost = {
   webChanged(): void;
 };
 
+type CallTurn = Pick<WebSaidMeta, "callId" | "callTurnId">;
+type CallBatch = { callKey: string; callTurnId?: string; merged: number };
+type PendingCallBatch = CallBatch & { cancelled: boolean };
+const callKeyOf = (callId?: string) => callId ?? "__call__";
+
 /** Web message admission, cancellation, and the files users open or annotate from chat. */
 export class WebChatService {
   #chatStop = new ChatStop();
   #madeFileStore: MadeFiles | null = null;
+  #activeCallTurn: (CallBatch & { requestId: string }) | null = null;
+  #inFlightCallTake: PendingCallBatch | null = null;
+  #supersededCarry = new Map<string, number>();
+  #lastCallSayAt = 0;
 
   constructor(private readonly host: WebChatHost) {
-    this.#webBurst = new WebBurst(
-      async (take) => {
+    this.#webBurst = new WebBurst(async (take) => {
+      let pending: PendingCallBatch | null = null;
+      try {
         const saved = await host.saveMessages(async () => {
+          const taken = take();
+          pending = this.#inFlightCallTake = this.takeCallBatch(taken);
           const signal = AbortSignal.timeout(90_000);
           const prepared: UIMessage[] = [];
-          for (const message of take()) prepared.push(signal.aborted ? message : await host.prepareIncoming(message, signal));
+          for (const message of taken) prepared.push(signal.aborted ? message : await host.prepareIncoming(message, signal));
           return prepared;
         });
         return { status: saved.status };
-      },
-      host.delayMs
-    );
+      } finally {
+        if (this.#inFlightCallTake === pending) this.#inFlightCallTake = null;
+      }
+    }, host.delayMs);
+  }
+
+  private takeCallBatch(messages: UIMessage[]): PendingCallBatch | null {
+    const calls = messages.map((message) => message.metadata as WebSaidMeta | undefined)
+      .filter((meta): meta is WebSaidMeta => meta?.call === true);
+    const last = calls.at(-1);
+    if (!last) return null;
+    const callKey = callKeyOf(last.callId);
+    const carried = this.#supersededCarry.get(callKey) ?? 0;
+    this.#supersededCarry.delete(callKey);
+    const merged = carried + calls.length;
+    if (last.callTurnId) {
+      const earlier = calls.slice(0, -1).flatMap((meta) => meta.callTurnId ? [meta.callTurnId] : []);
+      this.host.voice().callTiming.annotateTurn(last.callTurnId, { merged, superseded: carried > 0 }, earlier);
+    }
+    return { callKey, callTurnId: last.callTurnId, merged, cancelled: false };
   }
 
   /**
@@ -125,6 +156,7 @@ export class WebChatService {
       if ("error" in heardIt) return heardIt;
       if (timing) {
         if (!voice.admitCall(timing, heardIt)) return { status: "echo_dropped" };
+        metadata.callId = timing.callId;
         metadata.callTurnId = timing.turnId;
       }
       stored.push(heardIt.key);
@@ -165,8 +197,10 @@ export class WebChatService {
         }
       }
     }
-    // Answered together with what else she sends within DEBOUNCE_SECONDS, as on Telegram (web-burst.ts). On a call
-    // the page has already waited for her to stop talking, so the reply starts at once.
+    if (metadata.call) {
+      this.supersedeIfUnheard(metadata.callId);
+      this.#lastCallSayAt = Date.now();
+    }
     return this.#webBurst.add(
       {
         id: crypto.randomUUID(),
@@ -174,19 +208,66 @@ export class WebChatService {
         parts: [{ type: "text", text: `[${stamp(new Date(), this.host.timeZone())}] ${lead}${said}` }, ...pictures],
         metadata
       },
-      metadata.call ? 0 : undefined
+      metadata.call ? CALL_BURST_MS : undefined
     );
   }
 
   readonly #webBurst: WebBurst;
 
+  holdCallBurst(callId: string, speaking: boolean): void {
+    const wait = speaking ? CALL_HOLD_MS : CALL_BURST_MS - (Date.now() - this.#lastCallSayAt);
+    this.#webBurst.extend(wait, (messages) => messages.some((message) => {
+      const meta = message.metadata as WebSaidMeta | undefined;
+      return meta?.call === true && meta.callId === callId;
+    }));
+  }
+
   redoId(): string | null { return this.#redo; }
 
-  startTurn(id: string, active: () => boolean): void { this.#chatStop.start(id, active); }
+  startTurn(id: string, active: () => boolean, call?: CallTurn): void {
+    this.#chatStop.start(id, active);
+    this.#activeCallTurn = null;
+    if (!call) return;
+    const callKey = callKeyOf(call.callId);
+    const pending = this.#inFlightCallTake;
+    const batch = pending?.callKey === callKey && pending.callTurnId === call.callTurnId ? pending : null;
+    if (batch) this.#inFlightCallTake = null;
+    this.#activeCallTurn = { requestId: id, callKey, callTurnId: call.callTurnId, merged: batch?.merged ?? 1 };
+    if (batch?.cancelled) this.supersedeIfUnheard(call.callId);
+  }
+
   currentTurn() { return this.#chatStop.current(); }
+  isStopped(requestId: string): boolean { return this.#chatStop.isStopped(requestId); }
 
   finishTurn(result: ChatResponseResult): Promise<boolean> {
+    if (this.#activeCallTurn?.requestId === result.requestId) this.#activeCallTurn = null;
     return this.#chatStop.finish(result, (id) => this.host.session().deleteMessages([id]));
+  }
+
+  private supersedeIfUnheard(callId?: string): void {
+    const running = this.#chatStop.current();
+    const turn = this.#activeCallTurn;
+    const key = callKeyOf(callId);
+    if (running && !running.stopping && turn?.requestId === running.requestId && this.host.canSupersedeCallTurn(running.requestId, callId)) {
+      this.#chatStop.stop(running.requestId, (id) => {
+        this.host.cancelSpeech(id);
+        this.host.cancelChat(id, "Superseded by follow-up call utterance.");
+      });
+      this.host.clearDraft(running.requestId);
+      // The earlier user messages already live in Think's history. Carry only their count into the new turn.
+      this.addCarry(key, turn.merged);
+      if (turn.callTurnId) this.host.voice().callTiming.drop(turn.callTurnId);
+      this.#activeCallTurn = null;
+    } else if (this.#inFlightCallTake?.callKey === key) {
+      // The burst has been taken, but Think has not reached beforeTurn yet.
+      this.#inFlightCallTake.cancelled = true;
+    }
+  }
+
+  private addCarry(key: string, count: number): void {
+    const carry = this.#supersededCarry;
+    if (!carry.has(key) && carry.size >= 8) carry.delete(carry.keys().next().value!);
+    carry.set(key, (carry.get(key) ?? 0) + count);
   }
 
   removeReadingNotes(file: Parameters<ReadingNotes["remove"]>[0]): void { this.readingNotes().remove(file); }

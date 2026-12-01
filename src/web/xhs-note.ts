@@ -197,8 +197,7 @@ function imageUrl(value: unknown): string | undefined {
 }
 
 function videoUrls(video: RecordValue | undefined): string[] {
-  const stream = record(record(video?.media)?.stream);
-  if (!stream) return [];
+  const stream = record(record(video?.media)?.stream) ?? {};
   // Try smaller compatible streams before downloading a higher-quality rendition.
   const entries = Object.entries(stream).flatMap(([codec, items]) => list(items).flatMap((item) => {
     const format = record(item);
@@ -206,7 +205,10 @@ function videoUrls(video: RecordValue | undefined): string[] {
   }));
   const size = (format: RecordValue) => Number(format.size) || Number(format.avgBitrate) || Infinity;
   entries.sort((a, b) => Number(b.codec === "h264") - Number(a.codec === "h264") || size(a.format) - size(b.format));
-  return [...new Set(entries.flatMap(({ format }) => [format.masterUrl, ...list(format.backupUrls)]).flatMap((value) => {
+  // The original upload, without the watermark, is the last resort: it is the largest file.
+  const origin = string(unref(record(video?.consumer)?.originVideoKey));
+  const fallback = origin ? [`https://sns-video-bd.xhscdn.com/${origin.replace(/^\/+/, "")}`] : [];
+  return [...new Set([...entries.flatMap(({ format }) => [...list(format.backupUrls), format.masterUrl]), ...fallback].flatMap((value) => {
     const url = xhsMediaUrl(value);
     return url && !/\.m3u8$/i.test(url.pathname) ? [url.href] : [];
   }))].slice(0, 8);

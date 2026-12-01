@@ -2,6 +2,7 @@ import type { ToolSet } from "ai";
 import { aeliosConfig, type AeliosConfig } from "../aelios";
 import { boxPlugs } from "../box-use";
 import { cleaned, describe, fieldOf, withSaved, type ConfigField } from "../config";
+import { isAgy } from "../kiro-box";
 import { hideUrls } from "../mcp-servers";
 import type { MediaFile, MediaStore } from "../media-store";
 import { isRemovedModel } from "../no-model";
@@ -279,13 +280,16 @@ export class ConfigService {
     this.savedModel();
     const saved = this.settings("model");
     const removed = saved && isRemovedModel(saved.value) ? saved.value : "";
+    const plugs = await boxPlugs(this.host.env, this.host.residentId());
+    const recent = this.recentModels();
+    if (plugs.includes("kiro") && !recent.includes("kiro/auto")) recent.push("kiro/auto");
+    if (plugs.includes("agy") && !recent.some(isAgy)) recent.push("agy/default");
     return {
       model: removed ? "" : (saved?.value ?? ""),
       removed,
       at: saved?.at ?? null,
       fallback: this.defaultModel,
-      // kiro/auto is offered as a suggestion once a box offers the kiro plug.
-      recent: (await boxPlugs(this.host.env, this.host.residentId())).includes("kiro") && !this.recentModels().includes("kiro/auto") ? [...this.recentModels(), "kiro/auto"] : this.recentModels(),
+      recent,
       lastUsage: await this.host.lastUsage(),
       memoryOff: await this.host.memoryOff()
     };

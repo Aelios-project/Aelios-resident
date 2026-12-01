@@ -79,6 +79,7 @@ export type WebSaidMeta = {
   voice?: { key: string; seconds: number | null };
   /** That voice message was said on a call. */
   call?: boolean;
+  callId?: string;
   callTurnId?: string;
   /** A sticker she sent, by its key. */
   sticker?: string;
@@ -161,7 +162,13 @@ type WebHistoryHost = {
   chatTurn(): ChatTurn | null;
 };
 
-type WebTurn = { speech?: ReplyVoice; callTurnId?: string };
+type WebTurn = {
+  speech?: ReplyVoice;
+  callTurnId?: string;
+  callId?: string;
+  onCall: boolean;
+  exposed: boolean;
+};
 
 /** The web poll's revision, cached projections and live overlay. Think owns the transcript. */
 export class WebHistoryService {
@@ -179,14 +186,17 @@ export class WebHistoryService {
     this.#draftActive = null;
   }
 
-  startDraft(id: string, via: "web" | "telegram" | "wecom" | "checkin", prefix: string, speechForTurn: () => ReplyVoice | undefined, active: () => boolean, callTurnId?: string): void {
+  startDraft(
+    id: string, via: "web" | "telegram" | "wecom" | "checkin", prefix: string,
+    speechForTurn: () => ReplyVoice | undefined, active: () => boolean, call?: Pick<WebSaidMeta, "callId" | "callTurnId">
+  ): void {
     const draft = new WebDraft(`live_${id}`, Date.now(), via);
     if (prefix) draft.chunk({ type: "text-delta", text: prefix });
     this.#drafts.set(id, draft);
     if (via === "web") {
       const speech = speechForTurn();
       if (prefix) speech?.push(prefix);
-      this.#webTurns.set(id, { speech, callTurnId });
+      this.#webTurns.set(id, { speech, ...call, onCall: call !== undefined, exposed: Boolean(prefix) });
     }
     this.#draftActive = active;
   }
@@ -195,6 +205,17 @@ export class WebHistoryService {
   webTurn(id: string): WebTurn | undefined { return this.#webTurns.get(id); }
   clearWebTurn(id: string): void { this.#webTurns.delete(id); }
   cancelSpeech(id: string): void { this.#webTurns.get(id)?.speech?.cancel(); }
+
+  canSupersedeCallTurn(requestId: string, callId?: string): boolean {
+    const turn = this.#webTurns.get(requestId);
+    return turn?.onCall === true && !turn.exposed && turn.callId === callId;
+  }
+
+  markCallTurnExposed(callTurnId: string): void {
+    for (const turn of this.#webTurns.values()) {
+      if (turn.callTurnId === callTurnId) turn.exposed = true;
+    }
+  }
 
   clearDraft(id: string | undefined): void {
     if (id && this.#drafts.delete(id)) this.webChanged();
@@ -208,7 +229,11 @@ export class WebHistoryService {
       if (turn?.callTurnId && chunk.text.trim()) this.host.voice().callTiming.markLlmFirstToken(turn.callTurnId);
       turn?.speech?.push(chunk.text);
     }
-    if (chunk.type === "tool-call" && chunk.toolName === "send_voice") turn?.speech?.cancel();
+    if (turn && chunk.type === "tool-call" && chunk.toolName === "send_voice") {
+      // The tool can deliver a voice message straight to a messenger.
+      turn.exposed = true;
+      turn.speech?.cancel();
+    }
   }
 
   afterToolCall(ctx: ToolCallResultContext): void {
@@ -388,8 +413,10 @@ export class WebHistoryService {
         if (text) partial.text = text;
         if (stickers) partial.stickers = stickers;
         if (tasks) partial.tasks = tasks;
+        if (turn && (partial.text.trim() || partial.liveVoice || partial.stickers?.length)) turn.exposed = true;
         lines[partialIndex] = partial;
-      } else if (text || activity.length || stickers) {
+      } else if (text || activity.length || stickers || voice) {
+        if (turn && (text.trim() || voice || stickers?.length)) turn.exposed = true;
         lines.push({ id: draft.id, role: "assistant", kind: "chat", text, at: draft.at, via: draft.via, activity, pending: true, ...(voice ? { liveVoice: voice } : {}), ...(turn?.callTurnId ? { callTurnId: turn.callTurnId } : {}), ...(stickers ? { stickers } : {}), ...(tasks ? { tasks } : {}) });
       }
     }

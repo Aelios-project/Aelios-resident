@@ -177,6 +177,27 @@ function sender(messages: boolean, auxiliary: boolean, report?: MemoryReport, th
   };
 }
 
+/** Gemini on Google's own OpenAI-compatible endpoint (AI Studio, Vertex), rather than through OpenRouter. */
+const GOOGLE_OWN = /^(?:google-ai-studio|google-vertex-ai|google)\//i;
+
+/**
+ * Google's OpenAI-compatible endpoint refuses a `video_url` part ("Invalid content part type: video_url") and takes a
+ * video as an `image_url` data URL instead (checked 2026-11-30 with gemini-3.1-flash-lite: frames and sound both read).
+ * OpenRouter takes `video_url`, so only Google's own route is rewritten.
+ */
+function videoAsImageUrl(inner: typeof globalThis.fetch): typeof globalThis.fetch {
+  return async (input, init) => {
+    if (typeof init?.body !== "string" || !init.body.includes('"video_url"')) return inner(input, init);
+    const body = JSON.parse(init.body) as { messages?: { content?: unknown }[] };
+    for (const message of body.messages ?? []) {
+      if (!Array.isArray(message.content)) continue;
+      message.content = message.content.map((part: { type?: string; video_url?: { url?: string } }) =>
+        part?.type === "video_url" && part.video_url?.url ? { type: "image_url", image_url: { url: part.video_url.url } } : part);
+    }
+    return inner(input, { ...init, body: JSON.stringify(body) });
+  };
+}
+
 /**
  * A model id as a model that goes out through Aelios. `auxiliary` marks every call, for work outside the
  * conversation (shrinking a web page, the trial call); otherwise only turns that answer a system note are marked.
@@ -193,7 +214,8 @@ export function aeliosModel(
   // The compatible adapter preserves those signatures as per-call provider metadata.
   if (isGeminiModel(name)) {
     const fetch = sender(false, auxiliary, report, undefined, redo, false, undefined, name);
-    return createOpenAICompatible({ baseURL, apiKey: memory.key, name: "google", fetch, includeUsage: true }).chatModel(name);
+    const sent = videoInput && GOOGLE_OWN.test(name) ? videoAsImageUrl(fetch) : fetch;
+    return createOpenAICompatible({ baseURL, apiKey: memory.key, name: "google", fetch: sent, includeUsage: true }).chatModel(name);
   }
   const fetch = sender(false, auxiliary, report, undefined, redo, takesCompletionTokens(name), /^chatgpt\//i.test(name) ? session : undefined);
   // Aelios translates plan reasoning summaries to reasoning_content, a Chat extension

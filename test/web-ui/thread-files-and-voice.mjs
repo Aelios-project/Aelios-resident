@@ -333,6 +333,65 @@ assert.equal(voicePage.playing, '', 'a cancelled request cannot start playing la
   delete audio.src;
   delete context.window.ManagedMediaSource;
   context.URL = BrowserURL;
+
+  const activity = [];
+  callPage.api = async (path, options) => {
+    if (path === '/web/call/timing') {
+      activity.push(copy(options.body));
+      return { ok: true };
+    }
+    assert.equal(path, '/web/config');
+    return { voice: { gap: null } };
+  };
+  const pending = [];
+  callPage.send = (payload) => new Promise((resolve) => pending.push({ ...payload.callTiming, resolve }));
+  const say = () => { hear(0.04, 8); hear(0.001, 11); return pending.at(-1); };
+  const heard = (id, turn) => ({ id, role: 'user', kind: 'chat', via: 'web', callTurnId: turn.turnId });
+  const reply = (id, turn) => ({ id, role: 'assistant', kind: 'chat', callTurnId: turn.turnId, voice: { key: id } });
+  const followed = [];
+  callPage.play = async (key, url, voice, turnId) => { followed.push([key, turnId]); };
+
+  await callPage.startCall();
+  callPage.lines = [];
+  const first = say();
+  assert.deepEqual(activity, [], 'the first sentence does not hold an earlier burst');
+  hear(0.04, 2);
+  assert.deepEqual(activity.at(-1), { callId: first.callId, speaking: true });
+  hear(0.001, 11);
+  assert.equal(pending.length, 1, 'the cough was discarded');
+  assert.deepEqual(activity.splice(0), [{ callId: first.callId, speaking: true }, { callId: first.callId, speaking: false }]);
+  const second = say();
+  assert.notEqual(first.turnId, second.turnId);
+  assert.deepEqual(activity, [{ callId: first.callId, speaking: true }]);
+  first.resolve({ status: 'aborted' });
+  await nextTick();
+  callPage.lines = [heard('voice-1', first), heard('voice-2', second), reply('cancelled', first)];
+  callPage.chatTurn = { requestId: 'merged-reply' };
+  callPage.followCall();
+  assert.deepEqual(followed, []);
+  callPage.lines.push(reply('merged', second));
+  callPage.followCall();
+  assert.deepEqual(followed, [['merged', second.turnId]]);
+  second.resolve({ status: 'completed' });
+  callPage.endCall();
+
+  await callPage.startCall();
+  callPage.lines = [];
+  const original = say();
+  callPage.lines = [heard('voice-3', original)];
+  assert.equal(callPage.outbox.length, 0, 'the original user row is already visible');
+  activity.length = 0;
+  const echo = say();
+  echo.resolve({ status: 'echo_dropped' });
+  await nextTick();
+  assert.deepEqual(activity, [{ callId: original.callId, speaking: true }, { callId: original.callId, speaking: false }]);
+  assert.equal(callPage.calling.phase, 'thinking');
+  callPage.followCall();
+  callPage.lines.push(reply('original', original));
+  callPage.followCall();
+  assert.deepEqual(followed.at(-1), ['original', original.turnId]);
+  original.resolve({ status: 'completed' });
+  callPage.endCall();
   Date.now = realNow;
   delete context.navigator;
   delete context.window.AudioContext;
