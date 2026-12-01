@@ -2,11 +2,12 @@ import type { StepContext, Think, ThinkModel } from "@cloudflare/think";
 import { generateText, type LanguageModel, type ToolSet, type UIMessage } from "ai";
 import { aeliosConfig, ingest, recall, type AeliosConfig } from "../aelios";
 import { localOf } from "../alarms";
+import { plugOfModel } from "../box-protocol";
 import { BOX_OFFLINE_NOTICE, boxOnline, boxTurn } from "../box-use";
 import type { CacheControl } from "../cache-window";
 import { claudeCodeModel, isClaudeCode, type Segment } from "../claude-code";
 import { fakeModel } from "../fake-model";
-import { isKiro, kiroModel } from "../kiro-box";
+import { agyModel, isAgy, isKiro, kiroModel } from "../kiro-box";
 import { pictureReader, seesPictures, videoDescriber } from "../media-describe";
 import type { MediaStore } from "../media-store";
 import { noModel } from "../no-model";
@@ -64,7 +65,7 @@ export class ModelService {
   }
 
   /**
-   * The model the conversation runs on: a box (claude-code/…, kiro/…), or Aelios, which recalls and records
+   * The model the conversation runs on: a box (claude-code/…, kiro/…, agy/…), or Aelios, which recalls and records
    * (via-aelios.ts). With neither set up it fails with NO_MODEL.
    * `thinking: false` for work outside the conversation, which keeps the model's own way of thinking.
    */
@@ -76,6 +77,7 @@ export class ModelService {
     // Claude on her own subscription goes to the Claude box, with or without Aelios (claude-code.ts).
     if (isClaudeCode(id)) return this.claudeCode(id, { auxiliary, thinking });
     if (isKiro(id)) return this.kiro(id, auxiliary);
+    if (isAgy(id)) return this.agy(id, auxiliary);
     const memory = aeliosConfig(this.host.cfg());
     if (!memory) return noModel();
     // What Aelios did about memory on her turn, kept so the web page and /status can say when it is off.
@@ -132,6 +134,20 @@ export class ModelService {
       ...(auxiliary ? {} : { conversation: this.host.residentId() }),
       send: (body) => boxTurn(this.host.env, this.host.residentId(), "kiro", body),
       credits: (credits) => this.recordCredits(credits, id),
+      ...(memory ? this.memoryHooks(memory, id) : {})
+    });
+  }
+
+  /** Antigravity runs its native agent on the box and reads attached files in its workspace. */
+  private agy(id: string, auxiliary: boolean): ThinkModel {
+    const memory = auxiliary || this.host.isVoiceDesignTurn() ? null : aeliosConfig(this.host.cfg());
+    return agyModel(id, {
+      ...(auxiliary ? {} : { conversation: this.host.residentId() }),
+      send: (body) => boxTurn(this.host.env, this.host.residentId(), "agy", body),
+      file: (key) => {
+        const media = this.host.media();
+        return media.kindOf(key) === "file" ? media.get(key) : null;
+      },
       ...(memory ? this.memoryHooks(memory, id) : {})
     });
   }
@@ -219,7 +235,7 @@ export class ModelService {
    */
   pictureTools(inChat: boolean): ToolSet {
     const model = this.host.currentModel();
-    const box = isClaudeCode(model) || isKiro(model);
+    const box = Boolean(plugOfModel(model));
     const sees = inChat && (model === "fake" || (onMessages(model) && !box));
     const follows = inChat && !sees && !box && seesPictures(model);
     return pictureTools(() => this.host.media(), { sees: () => sees, follows: () => follows, reader: () => pictureReader(this.compressor()) });
@@ -231,7 +247,7 @@ export class ModelService {
     const compressor = this.compressor();
     const name = compressor?.name;
     // A box model's web reader uses the box, which has no video input route.
-    const memory = name && !isClaudeCode(name) && !isKiro(name) ? aeliosConfig(this.host.cfg()) : null;
+    const memory = name && !plugOfModel(name) ? aeliosConfig(this.host.cfg()) : null;
     const pictures = pictureReader(compressor);
     return readerFor(this.host.cfg(), compressor, this.host.pageCache(), keys, {
       picture: (picture, signal) => capturePicture(this.host.media(), pictures, picture, signal),

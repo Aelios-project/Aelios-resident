@@ -1,16 +1,16 @@
 # 盒子：在自己的机器上用 Claude 订阅和 Kiro 额度（`claude-code/…`、`kiro/…`）
 
-**English summary**: A box is a small program (`acp-box/`) you run on a machine of your own. It dials out to the resident over one WebSocket (no tunnel, no box address, no domain, no open port) and serves two plugs: `claude` (the official Claude Agent SDK on your own Claude Pro or Max plan, for `claude-code/…` models) and `kiro` (`kiro-cli acp` on your own Kiro credits, for `kiro/…` models). You pair it once with a one-time code from the settings page. The helpers' keys (`CLAUDE_CODE_OAUTH_TOKEN`, `KIRO_API_KEY`) live only on the box machine. The resident connection works over IPv6 only, and so does the Claude plug; the Kiro plug needs IPv4 egress, because Kiro's endpoints have no IPv6 address.
+**English summary**: A box is a small program (`acp-box/`) you run on a machine of your own. It dials out to the resident over one WebSocket (no tunnel, no box address, no domain, no open port) and serves `claude` (the official Claude Agent SDK on your own Claude Pro or Max plan, for `claude-code/…` models) `kiro` (`kiro-cli acp` on your own Kiro credits, for `kiro/…` models), and `agy` (Google Antigravity CLI, for `agy/…` models). You pair it once with a one-time code from the settings page. The helpers' keys (`CLAUDE_CODE_OAUTH_TOKEN`, `KIRO_API_KEY`) live only on the box machine. The resident connection works over IPv6 only, and so does the Claude plug; the Kiro plug needs IPv4 egress, because Kiro's endpoints have no IPv6 address.
 
 ---
 
-模型填 `claude-code/` 加 Claude 的模型 id（比如 `claude-code/claude-opus-5-5`），或者 `kiro/auto`，住户就用你自己的 Claude 订阅或 Kiro 额度聊，不花 API 的钱。这两种的每一轮都交给「盒子」：你在自己机器上跑的一个小程序。
+模型填 `claude-code/` 加 Claude 的模型 id（比如 `claude-code/claude-opus-5-5`），或者 `kiro/auto`，住户就用你自己的 Claude 订阅或 Kiro 额度聊，不花 API 的钱。也可以填 `agy/default` 用你的 Antigravity 账号。这几种模型的每一轮都交给「盒子」：你在自己机器上跑的一个小程序。
 
 - **盒子主动连出去**：它向住户开一条 WebSocket 一直连着，断了自己重连。不用 Tunnel，不用域名，不用盒子的网址，机器也不用开任何端口。
 - **钥匙只在盒子那台机器上**：Claude 的 setup token 和 Kiro 的 API key 不经过住户，也不存在 Cloudflare 上。盒子从自己的环境变量读，或者读配置文件夹里权限 0600 的文件，不写日志。
-- **一台盒子多个插头**：连上时盒子报它现在能做的插头（`claude`、`kiro`），住户按模型名的前缀送：`claude-code/…` 到 `claude`，`kiro/…` 到 `kiro`。
+- **一台盒子多个插头**：连上时盒子报它现在能做的插头（`claude`、`kiro`、`agy`），住户按 `claude-code/…`、`kiro/…`、`agy/…` 的前缀送到相应的插头。
 - **工具照常用**：小本本、记忆、闹钟、表情包、派活这些住户的工具，帮手都能调。它调的时候那条回复停住，住户跑完工具把结果送回去，同一个帮手接着说。Claude Code 自己的工具（跑命令、读写文件、上网）一律关着。
-- **盒子里不存对话**：对话存在住户那边，每一轮整段带过去。盒子重启了也接着聊。
+- **对话保存在住户那边**，盒子重启后会用住户保存的记录重新开会话。
 
 ## 帮手能不能连上它的服务商
 
@@ -28,6 +28,8 @@
 - 一台有 Node.js 22 以上的机器：家里的电脑，或者一台云主机。Google Cloud 的免费 e2-micro 够用（us-west1、us-central1、us-east1 里一台加 30 GB 标准盘；只用 IPv6 就没有 IPv4 地址的钱，这对 `claude` 够，`kiro` 不够）。
 - 要 `claude`：Claude Pro 或 Max 订阅，和一台装了 Claude Code 的电脑，跑 `claude setup-token` 拿 setup token（`sk-ant-oat…`）。
 - 要 `kiro`：机器上装好 [Kiro CLI](https://kiro.dev/docs/cli/)，在 Kiro 后台生成一个无头模式的 API key（`ksk_` 开头，见 [Kiro headless mode](https://kiro.dev/docs/cli/headless/)）。
+
+- 要 `agy`，在盒子机器上运行 `curl -fsSL https://antigravity.google/cli/install.sh | bash` 安装 Antigravity CLI。以运行盒子的系统用户执行 `agy acp --login` 登录一次 Google，之后复用该用户的登录。`agy` 用自己的工具和 agent 循环。盒子用 `agy acp --process-per-session`，开会话时就把住户的记忆、闹钟等 MCP 工具接上。`agy` 开着 `--dangerously-skip-permissions`，建议在独立的机器、虚拟机或沙箱里跑盒子。 [Antigravity ACP 文档](https://antigravity.google/docs/ide/extensions/acp) · [Antigravity 条款](https://antigravity.google/terms/)
 
 ## 1. 在设置页拿配对码
 
@@ -61,6 +63,8 @@ KIRO_API_KEY=ksk_… CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat… sudo -E ./install.sh 
 
 它建一个 `aelios-box` 用户，把盒子放进 `/opt/aelios-box`，钥匙写进 `/etc/aelios-box/env`（权限 0600），配对一次，再起服务 `aelios-box`。想改钥匙就编辑那个文件，然后 `sudo systemctl restart aelios-box`。再跑一次 `install.sh` 就是更新，配对和钥匙都留着。看日志：`journalctl -u aelios-box -f`。卸载：`sudo ./install.sh --uninstall`（再去设置页撤销这台盒子）。
 
+用 systemd 跑 `agy` 时，确保 `aelios-box` 用户能执行这个二进制文件。可以在 `/etc/aelios-box/env` 里用 `AGY_BIN` 指定绝对路径。运行 `sudo -H -u aelios-box agy acp --login`，如果设置了 `AGY_BIN`，把命令里的 `agy` 换成那个路径。登录后重启服务。
+
 ### 只有 IPv6 的云主机
 
 连住户没问题，`claude` 插头直接能用。要用 `kiro` 的话，先让机器能出 IPv4（比如装 Cloudflare WARP），否则盒子会把 `kiro` 报成「用不了」。
@@ -69,7 +73,7 @@ KIRO_API_KEY=ksk_… CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat… sudo -E ./install.sh 
 
 配好后几秒内，设置页「盒子」那行下面出现这台盒子：名字（机器的名字）、它有的插头、在不在线、上次见到的时间。做不了的插头会写原因。可以配好几台；两台有同一个插头时，设置页让你选哪台来管，不选就是最近连上的那台。「撤销」会让这台马上断开，它的 token 作废。
 
-模型填 `claude-code/claude-opus-5-5` 或 `kiro/auto`。选的模型没有盒子连着时，这一轮用默认模型回，聊天里留一行说盒子不在线。
+模型可以填 `claude-code/claude-opus-5-5`、`kiro/auto` 或 `agy/default`。要指定模型，就查 `agy models`，填 ACP 会话可用的模型 ID，比如 `agy/gemini-4-carbon-low`。也可以填 `agy/gemini-4-carbon` 这类 ACP 基础模型名。选的模型没有盒子连着时，这一轮用默认模型回，聊天里留一行说盒子不在线。
 
 ## 从旧的 Tunnel 盒子搬过来
 

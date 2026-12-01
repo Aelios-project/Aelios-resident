@@ -4,9 +4,9 @@
 // test/run.mjs. Usage: node test/box-link.mjs
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { mock } from "node:test";
 import { pathToFileURL } from "node:url";
 import { build } from "esbuild";
@@ -137,6 +137,7 @@ await step("the wire: only the frames the protocol names, with exactly their fie
   assert.equal(protocol.parseBoxFrame("not json"), null);
   assert.equal(protocol.parseBoxFrame(new ArrayBuffer(2)), null);
   assert.equal(protocol.plugOfModel("kiro/auto"), "kiro");
+  assert.equal(protocol.plugOfModel("agy/gemini-test"), "agy");
   assert.equal(protocol.plugOfModel("claude-code/claude-opus-5-5"), "claude");
   assert.equal(protocol.plugOfModel("anthropic/claude-opus-5-5"), null);
 });
@@ -295,6 +296,30 @@ await step("Kiro without IPv4 egress is announced as down with a one-line reason
   } finally {
     if (bin === undefined) delete process.env.KIRO_BIN;
     else process.env.KIRO_BIN = bin;
+  }
+});
+
+await step("agy checks its executable and reports missing Google sign-in", async () => {
+  const bin = process.env.AGY_BIN;
+  const engine = createEngines({}, { base: () => "" }).agy;
+  const fake = join(dir, "fake-agy");
+  const script = `#!/bin/sh
+if [ "$1" = "--version" ]; then
+  echo 1.5.20
+  exit 0
+fi
+`;
+  try {
+    process.env.AGY_BIN = join(dir, "not-installed");
+    assert.match(await engine.check(), /agy is not installed/);
+    process.env.AGY_BIN = resolve(fake);
+    writeFileSync(fake, `${script}echo 'Authentication required' >&2\nexit 1\n`, { mode: 0o755 });
+    assert.match(await engine.check(), /agy acp --login.*sign in with Google/);
+    writeFileSync(fake, `${script}echo gemini-test\n`);
+    assert.equal(await engine.check(), null);
+  } finally {
+    if (bin === undefined) delete process.env.AGY_BIN;
+    else process.env.AGY_BIN = bin;
   }
 });
 

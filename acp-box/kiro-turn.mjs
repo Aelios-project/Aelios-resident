@@ -15,12 +15,19 @@
 // conversation, and a session that is gone is seeded again from it. tools are the resident's (Messages API
 // definitions); results are the tool_result blocks that answer the calls the reply before stopped at.
 
-import { messagesProblem, plan } from "./prompt.mjs";
+import { buildPrompt, materializeFiles, messagesProblem, plan, retainedMessages } from "./prompt.mjs";
+import agy from "./plugs/agy.mjs";
 import kiro from "./plugs/kiro.mjs";
 import { byCall, byConversation, fingerprintOf, scrub, Session } from "./session.mjs";
 
-// A helper is a plug here; a later one (another ACP agent) is added to this list.
-const PLUGS = new Map([kiro].map((plug) => [plug.name, plug]));
+const PLUGS = new Map([kiro, agy].map((plug) => [plug.name, plug]));
+
+async function withFiles(session, messages, note, seed) {
+  const retained = seed ? retainedMessages(messages) : messages;
+  const materialized = await materializeFiles(session.work, retained);
+  const omitted = messages.length - retained.length;
+  return buildPrompt([...messages.slice(0, omitted), ...materialized], note, seed);
+}
 
 /** Checks a turn's body; the reason it cannot run, or null. */
 export function problem(turn) {
@@ -44,18 +51,24 @@ export async function takeTurn(turn, write, signal, ctx) {
   const key = turn.conversation ? `${plug.name}:${turn.conversation}` : null;
   const live = key ? byConversation.get(key) : null;
   // The live session carries on only if nothing it cannot change differs, and the conversation is what it was told.
-  const next = live && !live.busy && live.fingerprint === fingerprintOf(turn) ? plan(turn.messages, live.sync, turn.note) : null;
-  if (next?.resume) return live.prompt(next.input, write, signal, sync);
-  // Compacted or edited by the resident, or a different helper setup: that session goes, a new one is seeded.
-  await live?.drop("replaced");
-  const session = new Session({ plug, turn, key, ctx });
+  const next = live && !live.busy && live.fingerprint === fingerprintOf(turn, plug.excludeTools) ? plan(turn.messages, live.sync, turn.note) : null;
+  const session = next?.resume ? live : new Session({ plug, turn, key, ctx });
   try {
-    await session.open();
+    if (!next?.resume) {
+      // A compacted or edited conversation starts with a new session.
+      await live?.drop("replaced");
+      await session.open();
+    }
+    const resume = next?.resume === true;
+    const planned = next ?? plan(turn.messages, null, turn.note);
+    const messages = resume ? planned.fresh : planned.spoken;
+    const input = plug.acceptsFiles && messages.some((message) => message.files?.length)
+      ? await withFiles(session, messages, turn.note, !resume)
+      : planned.input;
+    if (key) byConversation.set(key, session);
+    return session.prompt(input, write, signal, sync);
   } catch (error) {
     await session.drop("failed");
-    write({ error: scrub(error instanceof Error ? error.message : String(error), session.apiKey).slice(0, 400) });
-    return;
+    write({ error: scrub(error instanceof Error ? error.message : String(error), session.apiKey, session.secret).slice(0, 400) });
   }
-  if (key) byConversation.set(key, session);
-  return session.prompt(plan(turn.messages, null, turn.note).seed, write, signal, sync);
 }
