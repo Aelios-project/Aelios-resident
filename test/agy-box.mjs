@@ -8,7 +8,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
 import { createEngines } from "../acp-box/engines.mjs";
 import { startLocal } from "../acp-box/local.mjs";
-import agy, { EXCLUDED_TOOLS, agyArgs, agyEnv, pickPermission } from "../acp-box/plugs/agy.mjs";
+import agy, { AGENT_FILE, AGENT_NAME, AGENT_TOOLS, EXCLUDED_TOOLS, agentMarkdown, agyArgs, agyEnv, pickPermission } from "../acp-box/plugs/agy.mjs";
 import { messagesProblem, PROMPT_MAX_CHARS } from "../acp-box/prompt.mjs";
 import { byAddress, byConversation } from "../acp-box/session.mjs";
 
@@ -55,7 +55,13 @@ try {
   }
 
   await test("agy uses real-home login, retains native tools and chooses only advertised allow options", () => {
-    assert.deepEqual(agyArgs(), ["acp", "--process-per-session", "--dangerously-skip-permissions", "--disable-telemetry"]);
+    assert.deepEqual(agyArgs(), ["acp", "--process-per-session", "--dangerously-skip-permissions", "--disable-telemetry", "--agent", "resident"]);
+    assert.deepEqual(AGENT_TOOLS, ["search_web", "read_file", "write_file", "edit_file", "run_command"]);
+    const persona = "---\n# PERSONA\nI am the resident.\n";
+    assert.equal(agentMarkdown(persona), [
+      "---", "name: resident", "description: The resident.", "excludeDefaultComponents: true", "tools:",
+      ...AGENT_TOOLS.map((name) => `  - ${name}`), "---", "", persona
+    ].join("\n"));
     assert.deepEqual(agyEnv(home, { PATH: "/bin", XDG_CONFIG_HOME: "/config", KIRO_API_KEY: "hidden", GEMINI_API_KEY: "hidden" }),
       { HOME: home, NO_COLOR: "1", PATH: "/bin", XDG_CONFIG_HOME: "/config" });
     assert.equal(agy.problem({ model: "gemini-test" }), null);
@@ -71,6 +77,12 @@ try {
     assert.deepEqual(call && [call.name, call.input], ["memory_recall", { query: "hello" }], JSON.stringify(out));
     assert.deepEqual(out.at(-1), { done: { credits: null } });
     const start = last("start");
+    assert.equal(start.hasGeminiMd, false);
+    assert.equal(existsSync(join(start.cwd, "GEMINI.md")), false);
+    assert.equal(start.agentName, AGENT_NAME);
+    assert.equal(start.agentPath, AGENT_FILE);
+    assert.equal(start.agentFile, agentMarkdown("SYSTEM"));
+    assert.equal(statSync(join(start.cwd, AGENT_FILE)).mode & 0o777, 0o600);
     assert.equal(start.system, "SYSTEM");
     assert.equal(start.home, home);
     assert.equal(start.hasOtherKey, false);
@@ -215,7 +227,7 @@ try {
     assert.doesNotMatch(last("prompt").text, /old.txt/);
   });
 
-  await test("auth and quota errors reach the resident with actionable labels and no MCP secret", async () => {
+  await test("auth, quota and custom agent errors reach the resident with actionable labels and no MCP secret", async () => {
     const fetch = worker.kiroFetch({ plug: "agy", send: async (body) => new Response((await engineTurn(JSON.parse(body))).map((line) => JSON.stringify(line)).join("\n") + "\n") });
     const ask = async (system, words) => {
       const response = await fetch("ignored", { body: JSON.stringify({ model: "default", system, messages: [user(text(words))] }) });
@@ -225,6 +237,10 @@ try {
     login(worker.acpError("401", "agy"));
     quota(await ask("SYSTEM", "quota problem"));
     quota(worker.acpError("429", "agy"));
+    const missingAgent = /Antigravity \(agy\) did not recognize the resident custom agent.*unknown agent "resident"/;
+    assert.match(await ask("UNKNOWN AGENT EXIT", "hi"), missingAgent);
+    assert.match(await ask("UNKNOWN AGENT RPC", "hi"), missingAgent);
+    assert.match(worker.acpError("unknown flag: --agent", "agy"), /did not recognize the resident custom agent/);
     assert.equal(worker.kiroError("Authentication required"), "Kiro turn failed: Authentication required");
     const failure = (await engineTurn({ tools, messages: [said("echo endpoint", "m1")] })).at(-1).error;
     assert.match(failure, /\/\[key\]$/);

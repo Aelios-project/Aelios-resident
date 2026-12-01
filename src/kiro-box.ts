@@ -53,17 +53,20 @@ const PLUG_CONFIG = {
     auth: /authentication required|unauthor|unauthenticat|not logged in|not signed in|login required|token expired|re-?authenticate|\b401\b|\b403\b/i,
     signIn: "Antigravity (agy) sign-in is missing or expired. Run agy acp --login on the box machine to sign in with Google",
     quota: /credit|limit|quota|rate.?limit|exhaust|too many requests|capacity|\b429\b/i,
-    quotaReached: "Antigravity (agy) quota or rate limit reached"
+    quotaReached: "Antigravity (agy) quota or rate limit reached",
+    agent: /unknown agent|agent\b.*not found|unknown flag[^\n]*--agent|flag provided but not defined:[^\n]*agent|failed to resolve components|unknown component/i,
+    agentMissing: "Antigravity (agy) did not recognize the resident custom agent. Update agy CLI on the box machine and check .agents/agents/resident.md"
   }
 };
 
 /** Why the box turned a turn down (the box already took the key out of what it says). */
 export function acpError(message: string, plug: AcpPlug = "kiro"): string {
-  const { label, auth, signIn, quota, quotaReached } = PLUG_CONFIG[plug];
-  const text = message.trim() || `${label} did not reply this turn`;
-  if (auth.test(text)) return `${signIn} (${text})`;
-  if (quota.test(text)) return `${quotaReached}: ${text}`;
-  return `${label} turn failed: ${text}`;
+  const cfg = PLUG_CONFIG[plug];
+  const text = message.trim() || `${cfg.label} did not reply this turn`;
+  if (cfg.auth.test(text)) return `${cfg.signIn} (${text})`;
+  if (cfg.quota.test(text)) return `${cfg.quotaReached}: ${text}`;
+  if ("agent" in cfg && cfg.agent.test(text)) return `${cfg.agentMissing} (${text})`;
+  return `${cfg.label} turn failed: ${text}`;
 }
 
 export const kiroError = (message: string) => acpError(message, "kiro");
