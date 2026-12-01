@@ -114,6 +114,42 @@ try {
     assert.equal((await request(`${url}/${kiro.secret}`, headers)).status, 404);
   });
 
+  await test("agy resolves effort from its catalog and applies later effort changes on a new session", async () => {
+    const ask = async (body, method, selected) => {
+      const count = logged().filter((entry) => entry.select).length;
+      assert.deepEqual(await engineTurn(body), [{ text: "Hello from the agent" }, { done: { credits: null } }]);
+      const selections = logged().filter((entry) => entry.select).slice(count).map((entry) => entry.select);
+      if (!method) return assert.deepEqual(selections, []);
+      const params = method === "session/set_model" ? { modelId: selected } : { configId: "model", value: selected };
+      assert.deepEqual(selections, [{ method, params: { sessionId: "fake-agy-session", ...params } }]);
+    };
+    for (const [model, effort, selected] of [
+      ["gemini-4-neon", "xhigh", "gemini-4-neon-xhigh"],
+      ["gemini-4-carbon", "max", "gemini-4-carbon-high"],
+      ["gemini-4-neon", "none", "gemini-4-neon-low"],
+      ["gemini-4-neon-high", "low", "gemini-4-neon-high"],
+      ["default", "low", "gemini-default-low"],
+      ["gemini-pro-orchestrator", "high", "gemini-pro-orchestrator"]
+    ]) await ask({ model, effort }, "session/set_model", selected);
+    await ask({ model: "gemini-4-neon" }, "session/set_config_option", "gemini-4-neon");
+    await ask({ model: "default", effort: "high" });
+    assert.match(agy.problem({ model: "default", effort: [] }), /not a valid agy reasoning level/);
+
+    const model = "gemini-4-neon";
+    const conversation = "effort";
+    await ask({ model, effort: "high", conversation }, "session/set_model", "gemini-4-neon-high");
+    const live = byConversation.get("agy:effort");
+    const messages = [said("hi", "m1"), said("Hello from the agent", "m2", "You"), said("again", "m3")];
+    await ask({ model, effort: "high", conversation, messages });
+    assert.equal(byConversation.get("agy:effort"), live);
+    assert.equal(last("prompt").text, "User: again");
+
+    const later = [...messages, said("Hello from the agent", "m4", "You"), said("change effort", "m5")];
+    await ask({ model, effort: "low", conversation, messages: later }, "session/set_model", "gemini-4-neon-low");
+    assert.notEqual(byConversation.get("agy:effort"), live);
+    assert.match(last("prompt").text, /User: hi[\s\S]*User: change effort/);
+  });
+
   await test("resident files and pictures reach agy, and same-name attachments leave existing files intact", async () => {
     const sent = [];
     const fetch = worker.kiroFetch({ plug: "agy", conversation: "files", file: (id) => {

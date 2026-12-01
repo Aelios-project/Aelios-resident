@@ -73,7 +73,7 @@ KIRO_API_KEY=ksk_… CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat… sudo -E ./install.sh 
 
 配好后几秒内，设置页「盒子」那行下面出现这台盒子：名字（机器的名字）、它有的插头、在不在线、上次见到的时间。做不了的插头会写原因。可以配好几台；两台有同一个插头时，设置页让你选哪台来管，不选就是最近连上的那台。「撤销」会让这台马上断开，它的 token 作废。
 
-模型可以填 `claude-code/claude-opus-5-5`、`kiro/auto` 或 `agy/default`。要指定模型，就查 `agy models`，填 ACP 会话可用的模型 ID，比如 `agy/gemini-4-carbon-low`。也可以填 `agy/gemini-4-carbon` 这类 ACP 基础模型名。选的模型没有盒子连着时，这一轮用默认模型回，聊天里留一行说盒子不在线。
+模型可以填 `claude-code/claude-opus-5-5`、`kiro/auto` 或 `agy/default`。要指定模型，就查 `agy models`，填 ACP 会话可用的模型 ID，比如 `agy/gemini-4-carbon-low`。`agy/default` 和 `agy/gemini-4-neon` 这类基础模型名会按聊天或通话的思考强度选档，带后缀的完整 ID（如 `agy/gemini-4-neon-high`）固定在指定档位。选的模型没有盒子连着时，这一轮用默认模型回，聊天里留一行说盒子不在线。
 
 ## 从旧的 Tunnel 盒子搬过来
 

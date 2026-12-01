@@ -78,7 +78,7 @@ export class ModelService {
     // Claude on her own subscription goes to the Claude box, with or without Aelios (claude-code.ts).
     if (isClaudeCode(id)) return this.claudeCode(id, { auxiliary, thinking });
     if (isKiro(id)) return this.kiro(id, auxiliary);
-    if (isAgy(id)) return this.agy(id, auxiliary);
+    if (isAgy(id)) return this.agy(id, { auxiliary, thinking });
     const memory = aeliosConfig(this.host.cfg());
     if (!memory) return noModel();
     // What Aelios did about memory on her turn, kept so the web page and /status can say when it is off.
@@ -140,10 +140,11 @@ export class ModelService {
   }
 
   /** Antigravity runs its native agent on the box and reads attached files in its workspace. */
-  private agy(id: string, auxiliary: boolean): ThinkModel {
+  private agy(id: string, { auxiliary, thinking }: { auxiliary: boolean; thinking?: Thinking }): ThinkModel {
     const memory = auxiliary || this.host.isVoiceDesignTurn() ? null : aeliosConfig(this.host.cfg());
     return agyModel(id, {
       ...(auxiliary ? {} : { conversation: this.host.residentId() }),
+      thinking,
       send: (body) => boxTurn(this.host.env, this.host.residentId(), "agy", body),
       file: (key) => {
         const media = this.host.media();

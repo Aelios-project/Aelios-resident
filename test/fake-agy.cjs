@@ -63,11 +63,15 @@ async function handle({ id, method, params, result: answer }) {
         const listed = await mcp(2, "tools/list");
         log({ tools: listed.tools.map((tool) => tool.name) });
       }
+      const currentModelId = "gemini-default-high";
+      const modelIds = [currentModelId, "gemini-default-low", "gemini-test-low", "gemini-4-neon-low", "gemini-4-neon-medium",
+        "gemini-4-neon-high", "gemini-4-neon-xhigh", "gemini-4-carbon-low", "gemini-4-carbon-medium", "gemini-4-carbon-high",
+        "gemini-pro-orchestrator"];
       return result(id, {
         sessionId,
-        models: { currentModelId: "gemini-default-high", availableModels: [{ modelId: "gemini-default-high" }, { modelId: "gemini-test-low" }] },
+        models: { currentModelId, availableModels: modelIds.map((modelId) => ({ modelId })) },
         configOptions: [{ id: "model", category: "model", type: "select", currentValue: "gemini-default",
-          options: [{ value: "gemini-default" }, { value: "gemini-test" }] }]
+          options: ["gemini-default", "gemini-test", "gemini-4-neon", "gemini-4-carbon"].map((value) => ({ value })) }]
       });
     }
     case "session/set_config_option":
