@@ -19,6 +19,7 @@ import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import type { LanguageModel } from "ai";
 import type { AeliosConfig } from "./aelios";
 import { withoutOldThinkingIn } from "./claude-run";
+import { isGeminiModel, isThoughtSignatureError, prepareGeminiSignatures, stripGeminiSignaturesOnError } from "./gemini-signatures";
 import { isNote } from "./prompts";
 import { withThinking, type Effort } from "./thinking";
 
@@ -141,7 +142,7 @@ export type Thinking = { effort: Effort | null | (() => Effort | null) };
 /** The id a reply asked for again goes out with (REQUEST_ID_HEADER), or null. */
 export type Redo = () => string | null;
 
-function sender(messages: boolean, auxiliary: boolean, report?: MemoryReport, thinking?: Thinking, redo?: Redo, completionTokens = false, session?: () => string | null): typeof fetch {
+function sender(messages: boolean, auxiliary: boolean, report?: MemoryReport, thinking?: Thinking, redo?: Redo, completionTokens = false, session?: () => string | null, geminiModel?: string): typeof fetch {
   return async (input, init) => {
     // Like every request to Aelios: the key is not carried to a redirect target.
     if (typeof init?.body !== "string") return fetch(input, { ...init, redirect: "manual" });
@@ -160,7 +161,16 @@ function sender(messages: boolean, auxiliary: boolean, report?: MemoryReport, th
       const { max_tokens, ...rest } = body;
       body = { ...rest, max_completion_tokens: rest.max_completion_tokens ?? max_tokens };
     }
-    const response = await fetch(input, { ...init, headers, body: JSON.stringify(body), redirect: "manual" });
+    if (geminiModel) body = prepareGeminiSignatures(geminiModel, body);
+    const send = (payload: Record<string, unknown>) => fetch(input, { ...init, headers, body: JSON.stringify(payload), redirect: "manual" });
+    let response = await send(body);
+    if (geminiModel && response.status === 400) {
+      const detail = await response.clone().text().catch(() => "");
+      if (isThoughtSignatureError(detail)) {
+        const retry = stripGeminiSignaturesOnError(geminiModel, body);
+        if (retry.changed) response = await send(retry.body);
+      }
+    }
     const status = response.headers.get(MEMORY_HEADER);
     if (hers && status && report) report(status);
     return response;
@@ -179,12 +189,13 @@ export function aeliosModel(
   const name = aeliosName(id);
   const baseURL = aeliosBase(memory);
   if (onMessages(id)) return createAnthropic({ baseURL, apiKey: memory.key, fetch: sender(true, auxiliary, report, thinking, redo) })(name);
-  const fetch = sender(false, auxiliary, report, undefined, redo, takesCompletionTokens(name), /^chatgpt\//i.test(name) ? session : undefined);
   // Gemini's OpenAI-compatible responses carry signed tool calls in extra_content.
   // The compatible adapter preserves those signatures as per-call provider metadata.
-  if (/(?:^|\/)gemini(?:-|$)/i.test(name)) {
+  if (isGeminiModel(name)) {
+    const fetch = sender(false, auxiliary, report, undefined, redo, false, undefined, name);
     return createOpenAICompatible({ baseURL, apiKey: memory.key, name: "google", fetch, includeUsage: true }).chatModel(name);
   }
+  const fetch = sender(false, auxiliary, report, undefined, redo, takesCompletionTokens(name), /^chatgpt\//i.test(name) ? session : undefined);
   // Aelios translates plan reasoning summaries to reasoning_content, a Chat extension
   // the strict OpenAI adapter discards even while retaining reasoning token usage.
   // The compatible adapter also emits video_url parts for video input.

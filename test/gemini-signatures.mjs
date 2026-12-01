@@ -72,4 +72,70 @@ try {
   }
   assert.equal(aeliosModel(memory, "openai/gpt-5").provider, "aelios.chat");
   console.log("PASS other model adapters remain unchanged");
+
+  const placeholder = "skip_thought_signature_validator";
+  const user = content => ({ role: "user", content: [{ type: "text", text: content }] });
+  const history = ({ id, signatures, options, text = "" }) => {
+    const calls = signatures.map((signature, index) => ({
+      type: "tool-call", toolName: "ping", toolCallId: `${id}-${index}`, input: { value: index },
+      ...(signature ? { providerOptions: { google: { thoughtSignature: signature } } } : {})
+    }));
+    return [
+      { role: "assistant", content: [...(text ? [{ type: "reasoning", text }] : []), ...calls], providerOptions: options },
+      { role: "tool", content: calls.map(({ toolName, toolCallId }) => ({ type: "tool-result", toolName, toolCallId, output: { type: "text", value: "pong" } })) }
+    ];
+  };
+  const assistants = body => body.messages.filter(message => message.role === "assistant");
+  const signatureOf = call => call.extra_content?.google?.thought_signature;
+  const crossChannelError = [{ error: { code: 400, message: "Corrupted thought signature.", status: "INVALID_ARGUMENT", details: [
+    { "@type": "type.googleapis.com/google.rpc.ErrorInfo", reason: "INVALID_THOUGHT_SIGNATURE", domain: "generativelanguage.googleapis.com" }
+  ] } }];
+  const model = aeliosModel(memory, "google-ai-studio/gemini-4-hydrogen");
+  const send = (...messages) => model.doGenerate({ prompt: [user("Use the tools"), ...messages, user("Continue")] });
+  const sent = [];
+  let reply = () => answer(false, false);
+  globalThis.fetch = async (_url, init) => {
+    sent.push(JSON.parse(init.body));
+    return reply();
+  };
+
+  const unsigned = history({ id: "box", signatures: [null, null] });
+  await send(...unsigned);
+  assert.equal(sent.length, 1);
+  let [message] = assistants(sent[0]);
+  assert.equal(signatureOf(message.tool_calls[0]), placeholder);
+  assert.equal(message.tool_calls[1].extra_content, undefined);
+  assert.equal(sent[0].messages.filter(message => message.role === "tool").length, 2);
+  console.log("PASS unsigned box tool calls are accepted on the first Gemini request");
+
+  sent.length = 0;
+  const old = history({ id: "old", signatures: [signature, "another-old-signature"], text: "previous reasoning", options: {
+    openaiCompatible: { reasoning_details: [{ type: "reasoning.encrypted", data: "old-details" }] }
+  } });
+  reply = () => sent.length === 1 ? Response.json(crossChannelError, { status: 400 }) : answer(false, false);
+  await send(...old);
+  assert.equal(sent.length, 2);
+  assert.equal(signatureOf(assistants(sent[0])[0].tool_calls[0]), signature);
+  [message] = assistants(sent[1]);
+  assert.equal(signatureOf(message.tool_calls[0]), placeholder);
+  assert.equal(message.tool_calls[1].extra_content, undefined);
+  assert.equal(message.reasoning_content, undefined);
+  assert.equal(message.reasoning_details, undefined);
+  assert.deepEqual(sent[1].messages.filter(message => message.role === "tool"), sent[0].messages.filter(message => message.role === "tool"));
+
+  sent.length = 0;
+  reply = () => answer(false, false);
+  const fresh = history({ id: "fresh", signatures: ["fresh-channel-b-sig"] });
+  await send(...old, user("Now use the new channel"), ...fresh);
+  assert.equal(sent.length, 1);
+  assert.deepEqual(assistants(sent[0]).map(message => signatureOf(message.tool_calls[0])), [placeholder, "fresh-channel-b-sig"]);
+  console.log("PASS corrupted history is cleared for one retry and later turns preserve fresh signatures");
+
+  for (const error of [{ error: { message: "Invalid API key" } }, crossChannelError]) {
+    sent.length = 0;
+    reply = () => Response.json(error, { status: 400 });
+    await assert.rejects(send(...unsigned), error => error.statusCode === 400);
+    assert.equal(sent.length, 1);
+  }
+  console.log("PASS unrelated or unchanged requests are not retried");
 } finally { globalThis.fetch = realFetch; }
