@@ -57,19 +57,25 @@ test("the floor only ever raises the budget, in the field the request already us
 
 // ---------- the adult gate and the framing note ----------
 
-test("the gate reads the register of the latest turn on either side, not stray words", () => {
-  assert.equal(adultSignalIn("他慢慢解开扣子，低下头吻她的脖子"), true);
-  assert.equal(adultSignalIn("she pulled him closer and moaned his name"), true);
+test("the gate only fires on explicit words, not on ordinary intimacy or daily talk", () => {
+  assert.equal(adultSignalIn("今晚想和你做爱"), true);
+  assert.equal(adultSignalIn("djb 来了"), true);
+  assert.equal(adultSignalIn("CXSB"), true);
+  assert.equal(adultSignalIn("we're writing a nsfw scene"), true);
+  assert.equal(adultSignalIn("他慢慢解开扣子，低下头吻她的脖子"), false);
+  assert.equal(adultSignalIn("明天开车去公司，顺路买杯咖啡"), false);
+  assert.equal(adultSignalIn("故事的高潮在第三章"), false);
   assert.equal(adultSignalIn("今天的会开完了，晚上吃什么"), false);
   assert.equal(adultSignalIn("这个函数的裸指针有点危险"), false);
+  assert.equal(adultSignalIn("the djbdns server"), false);
   assert.equal(framingApplies({ messages: [
     { role: "user", content: "在吗" },
     { role: "assistant", content: "在的，怎么了" },
-    { role: "user", content: "想你了，抱抱" }
+    { role: "user", content: "想你了，抱抱亲亲" }
   ] }), false);
   assert.equal(framingApplies({ messages: [
     { role: "user", content: "继续" },
-    { role: "assistant", content: "他的手抚摸过她的腰，呼吸渐渐重了" }
+    { role: "assistant", content: "她咬着唇，小穴一阵阵收紧" }
   ] }), true);
 });
 

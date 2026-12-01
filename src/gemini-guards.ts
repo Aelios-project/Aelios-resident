@@ -43,13 +43,14 @@ function textOf(message: ChatMessage): string {
 }
 
 /**
- * Whether the conversation has turned adult, read off the last thing each side said. A heuristic, kept
- * deliberately narrow: it looks for the register of an intimate scene, not for a stray strong word, and
- * it only ever adds the framing note below — it never takes anything away.
+ * Whether the conversation has turned explicitly sexual, read off the last thing each side said. Kept
+ * narrow on purpose: only unmistakably explicit words and shorthand count, so a kiss, a hug or "开车去公司"
+ * never trips it. It only ever adds the framing note below; it never takes anything away.
  */
 const ADULT_SIGNALS: readonly RegExp[] = [
-  /\b(?:nsfw|erotica?|smut|lewd|make love|sex scene|undress\w*|naked|nude|arous\w+|moan\w*|thrust\w*|climax|orgasm\w*|inside (?:her|him|me)|between (?:her|his|my) legs)\b/i,
-  /(?:做爱|上床|脱光|脱衣服|解开扣子|裸体|赤裸|呻吟|喘息|高潮|情欲|欲望|肉文|开车|亲吻|抚摸|大腿|胸口|耳边低语)/
+  /\b(?:nsfw|smut|erotica|sex scene|have sex|having sex|blowjob|handjob|cock|pussy|clit|cumming|orgasm\w*)\b/i,
+  /(?<![a-z])(?:djb|cxsb|rbq)(?![a-z])/i,
+  /(?:做爱|性交|口交|肛交|乳交|自慰|手淫|撸管|射精|内射|颜射|潮吹|阴茎|阴道|阴蒂|阴唇|鸡巴|肉棒|小穴|骚穴|骚逼|肏|操我|操死|干死我|肉文|涩涩|色色)/
 ];
 
 export function adultSignalIn(text: string): boolean {
