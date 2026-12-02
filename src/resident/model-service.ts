@@ -31,6 +31,7 @@ type ModelHost = {
   cfg(): Env;
   timeZone(): string;
   sessionId(): string;
+  windowMarkSalt?: () => string;
   residentId(): string;
   currentModel(): string;
   defaultModel(): string;
@@ -133,8 +134,8 @@ export class ModelService {
   private kiro(id: string, auxiliary: boolean): ThinkModel {
     const memory = auxiliary || this.host.isVoiceDesignTurn() ? null : aeliosConfig(this.host.cfg());
     return kiroModel(id, {
-      // The box keeps one live Kiro session for the resident's own conversation, none for work outside it.
-      ...(auxiliary ? {} : { conversation: this.host.residentId() }),
+      // The box keeps one helper per resident. A new window invalidates the helper's transcript marks.
+      ...(auxiliary ? {} : { conversation: this.host.residentId(), markSalt: this.host.windowMarkSalt?.() }),
       send: (body) => boxTurn(this.host.env, this.host.residentId(), "kiro", body),
       credits: (credits) => this.recordCredits(credits, id),
       ...(memory ? this.memoryHooks(memory, id) : {})
@@ -145,7 +146,7 @@ export class ModelService {
   private agy(id: string, { auxiliary, thinking }: { auxiliary: boolean; thinking?: Thinking }): ThinkModel {
     const memory = auxiliary || this.host.isVoiceDesignTurn() ? null : aeliosConfig(this.host.cfg());
     return agyModel(id, {
-      ...(auxiliary ? {} : { conversation: this.host.residentId() }),
+      ...(auxiliary ? {} : { conversation: this.host.residentId(), markSalt: this.host.windowMarkSalt?.() }),
       thinking,
       send: (body) => boxTurn(this.host.env, this.host.residentId(), "agy", body),
       file: (key) => {
@@ -159,6 +160,11 @@ export class ModelService {
   /** What the Claude box holds of the conversation, message by message (claude-code.ts). */
   private ensureClaudeSegments(): void {
     this.host.sql`CREATE TABLE IF NOT EXISTS res_claude_code (pos INTEGER PRIMARY KEY, fp TEXT NOT NULL, entries TEXT)`;
+  }
+
+  clearClaudeCodeSegments(): void {
+    this.ensureClaudeSegments();
+    this.host.sql`DELETE FROM res_claude_code`;
   }
 
   private claudeCodeHeld(): Segment[] {

@@ -2,7 +2,7 @@ import type { SessionMessage, ThinkSession } from "@cloudflare/think";
 import type { UIMessage } from "ai";
 import { aeliosConfig, type AeliosConfig } from "../aelios";
 import { EffectiveHistoryError, type installEffectiveHistory } from "../effective-history";
-import { foldIntoLetter, letterTokenThreshold, reachesLetterThreshold } from "../fold";
+import { foldIntoLetter, letterTokenThreshold, olderRange, reachesLetterThreshold } from "../fold";
 import { readAuxiliaryAnswer, removeAuxiliaryTurn } from "../letter-auxiliary";
 import { deliverLetter } from "../letter-delivery";
 import { resumeLetterCompaction } from "../letter-recovery";
@@ -59,6 +59,7 @@ type LettersHost = {
   currentModel(): string;
   cacheTtl(): "5m" | "1h";
   activeTurn(): boolean;
+  hasContextWindow?: () => boolean;
   canOfferProactiveCall(now: number): boolean;
   session(): ThinkSession;
   historyControl(session?: ThinkSession): Pick<ReturnType<typeof installEffectiveHistory>, "admission" | "recovery">;
@@ -78,6 +79,7 @@ export class LettersService {
   constructor(private readonly host: LettersHost) {}
 
   writing(): boolean { return this.#letterPromptId !== null; }
+  busy(): boolean { return Boolean(this.#letterPromise || this.#letterPromptId || this.letterJob()); }
 
   beginTurn(job: LetterJob | null, asked: string): void {
     this.#letterPromptId = job && asked.startsWith(LETTER_PREFIX) ? job.promptId : null;
@@ -343,6 +345,11 @@ export class LettersService {
       }
       return;
     }
+    await this.commitSavedLetter(job);
+  }
+
+  private async commitSavedLetter(job: LetterJob): Promise<boolean> {
+    if (job.summary === null) return false;
     await this.takeOut(job.promptId);
     const session = this.host.session();
     // A saved letter already read its range. Reconstruct only IDs/overlays to commit it,
@@ -352,11 +359,10 @@ export class LettersService {
       throw error;
     });
     if (!view) {
-      // The branch can no longer be verified to its root, so this range can never be folded. The letter itself
-      // is kept (and queued for Aelios): drop the job rather than block every later letter behind it.
+      // Keep the saved letter and its queued delivery, and free the writer for later letters.
       this.failLetter("聊天分支超过 1 万条或分支不完整：这封信已保存（接了 Aelios 也照常同步），但没能用它收起旧聊天。");
       this.deleteLetterJob(job.promptId);
-      return;
+      return false;
     }
     if (!view.containsRange(job.fromMessageId, job.toMessageId)) {
       throw new Error("Saved letter range is not on the selected branch");
@@ -373,6 +379,7 @@ export class LettersService {
     this.host.markFolded();
     this.letterState().write({ state: "written", at: job.createdAt });
     this.deleteLetterJob(job.promptId);
+    return true;
   }
 
   private async answerAfter(id: string): Promise<SessionMessage[]> {
@@ -423,6 +430,7 @@ export class LettersService {
         this.failLetter(error);
         return { status: "failed", error };
       }
+      if (this.host.hasContextWindow?.()) return await this.writeWindowLetter(reason);
       if (reason === "idle" && !reachesLetterThreshold(await this.host.session().getHistory(), this.letterThreshold())) {
         this.#short = true;
         return { status: "empty" };
@@ -457,6 +465,30 @@ export class LettersService {
     } finally {
       this.#letterReason = "handoff";
     }
+  }
+
+  private async writeWindowLetter(reason: "idle" | "handoff"): Promise<LetterOutcome> {
+    const history = await this.host.session().getHistory();
+    const range = reason === "idle" && !reachesLetterThreshold(history, this.letterThreshold()) ? null : olderRange(history);
+    if (!range) {
+      this.#short = true;
+      if (reason === "handoff") this.letterState().write({ state: "empty", at: Date.now() });
+      return { status: "empty" };
+    }
+    // Native compact() expands over earlier overlays on the full Sessions path.
+    const summary = await this.letterTurn(range);
+    const job = this.letterJob();
+    if (summary.trim() && job?.summary && await this.commitSavedLetter(job)) return { status: "written" };
+    if (!summary.trim() && !this.#letterAttempted) return { status: "empty" };
+    return { status: "failed", error: this.letterState().readWrite()?.error ?? "写信未能完成。" };
+  }
+
+  async resetForNewWindow(): Promise<void> {
+    await this.host.storage.put("wrote_since_letter", false);
+    const idle = await this.host.storage.get<string>("idle_letter");
+    if (idle) await this.host.cancelSchedule(idle).catch(() => false);
+    await this.host.storage.delete("idle_letter");
+    await this.stopHeartbeats();
   }
 
   /**

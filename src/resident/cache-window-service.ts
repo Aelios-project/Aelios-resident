@@ -3,6 +3,7 @@ import type { ModelMessage } from "ai";
 import { aeliosConfig, fetchBoot } from "../aelios";
 import { historyAnchor, historyCutoff, historyForWindow } from "../cache-history";
 import { cacheTtlMs, opensWindow } from "../cache-window";
+import { hasMessagesAfter, rowSeq, type ContextWindowStore, type NewWindowConfirmStore } from "../context-window";
 import { installEffectiveHistory } from "../effective-history";
 import { historyPathComplete } from "../history-path";
 import type { Sql } from "../sticker-store";
@@ -16,9 +17,29 @@ export function promptCache(env: Env) {
   return { anthropic: { cacheControl: { type: "ephemeral" as const, ttl } } };
 }
 
+type WindowBusy = { status: "busy"; error: string };
+export type NewWindowCheck = { status: "ready" } | { status: "empty" } | WindowBusy;
+export type NewWindowResult = { status: "opened" | "empty" | "cancelled" } | WindowBusy;
+export type NewWindowConfirmation = { callerKey: string; token: string; messageId: string };
+
+interface ContextResetHost {
+  windows: ContextWindowStore;
+  confirmations: NewWindowConfirmStore;
+  transaction<T>(work: () => T): T;
+  runBetweenTurns(work: () => Promise<void>): Promise<void>;
+  turnBusy(): boolean;
+  lettersBusy(): boolean;
+  clearClaudeCodeSegments(): void;
+  syncMessages(): Promise<unknown>;
+  resetLetters(): Promise<void>;
+  clearPictureCacheHints(): Promise<void>;
+  webHistoryChanged(): void;
+}
+
 interface CacheWindowHost {
   sql: Sql;
-  storage: Pick<DurableObjectStorage, "get" | "put">;
+  storage: Pick<DurableObjectStorage, "get" | "put" | "delete">;
+  contextReset?: ContextResetHost;
   cfg(): Env;
   session(): ThinkSession;
   hydrationByteBudget(): number;
@@ -31,9 +52,92 @@ interface CacheWindowHost {
 export class CacheWindowService {
   constructor(private readonly host: CacheWindowHost) {}
 
+  private ensureHistoryTable(): void {
+    this.host.sql`CREATE TABLE IF NOT EXISTS res_cache_history (id INTEGER PRIMARY KEY CHECK (id = 1), opened_at INTEGER NOT NULL, cutoff INTEGER NOT NULL, anchor TEXT NOT NULL)`;
+  }
+
+  resetCacheSync(): void {
+    this.setWindow("folded", 1);
+    this.ensureHistoryTable();
+    this.host.sql`DELETE FROM res_cache_history`;
+  }
+
+  async clearBootCache(): Promise<void> {
+    await this.host.storage.delete("aelios_boot");
+  }
+
+  #openingWindow: Promise<NewWindowResult> | null = null;
+
+  canOpenNewWindow(): NewWindowCheck {
+    const reset = this.host.contextReset;
+    if (!reset) throw new Error("Missing context reset host");
+    const busy = this.windowBusy(reset);
+    if (busy) return busy;
+    const afterSeq = reset.windows.latest()?.afterSeq ?? null;
+    return { status: hasMessagesAfter(this.host.sql, this.host.session().sessionId, afterSeq) ? "ready" : "empty" };
+  }
+
+  async openNewWindow(confirmation?: NewWindowConfirmation): Promise<NewWindowResult> {
+    if (this.#openingWindow && confirmation) {
+      await this.#openingWindow;
+      return { status: "cancelled" };
+    }
+    const check = this.canOpenNewWindow();
+    if (check.status !== "ready") return check;
+    const reset = this.host.contextReset!;
+    let result: NewWindowResult = { status: "cancelled" };
+    const opening = this.host.contextReset!.runBetweenTurns(async () => {
+      result = await this.openBetweenTurns(reset, confirmation);
+    }).then(() => result);
+    this.#openingWindow = opening;
+    try {
+      return await opening;
+    } finally {
+      this.#openingWindow = null;
+    }
+  }
+
+  private windowBusy(reset: ContextResetHost): WindowBusy | null {
+    if (reset.lettersBusy()) return { status: "busy", error: "交接信正在写或恢复中，等写完再开新窗口。" };
+    if (reset.turnBusy() || this.#openingWindow) return { status: "busy", error: "它还在说，等它说完再开新窗口。" };
+    return null;
+  }
+
+  private async openBetweenTurns(reset: ContextResetHost, confirmation?: NewWindowConfirmation): Promise<NewWindowResult> {
+    const session = this.host.session();
+    const { leafId, messageIds } = await this.historyControl(session).plan();
+    const result = reset.transaction<NewWindowResult>(() => {
+      if (reset.lettersBusy()) return { status: "busy", error: "交接信正在写或恢复中，等写完再开新窗口。" };
+      if (reset.turnBusy()) return { status: "busy", error: "它还在说，等它说完再开新窗口。" };
+      const seq = leafId && messageIds.length ? rowSeq(this.host.sql, session.sessionId, leafId) : null;
+      if (seq === null || !leafId) return { status: "empty" };
+      if (confirmation) {
+        const { callerKey, token, messageId } = confirmation;
+        if (!reset.confirmations.consumeIfValid(callerKey, token, messageId)) return { status: "cancelled" };
+      } else {
+        reset.confirmations.cancel();
+      }
+      reset.windows.open(leafId, seq);
+      this.resetCacheSync();
+      reset.clearClaudeCodeSegments();
+      return { status: "opened" };
+    });
+    if (result.status === "opened") {
+      try {
+        await reset.syncMessages();
+        await this.clearBootCache();
+        await reset.resetLetters();
+        await reset.clearPictureCacheHints();
+      } finally {
+        reset.webHistoryChanged();
+      }
+    }
+    return result;
+  }
+
   /** Persist only the view boundary, not another copy of private messages or media. Restarts keep the same view. */
   windowHistory(messages: ModelMessage[]): ModelMessage[] {
-    this.host.sql`CREATE TABLE IF NOT EXISTS res_cache_history (id INTEGER PRIMARY KEY CHECK (id = 1), opened_at INTEGER NOT NULL, cutoff INTEGER NOT NULL, anchor TEXT NOT NULL)`;
+    this.ensureHistoryTable();
     const [saved] = this.host.sql<{ opened_at: number; cutoff: number; anchor: string }>`SELECT opened_at, cutoff, anchor FROM res_cache_history WHERE id = 1`;
     // A letter reads the preceding turn's view, including when the cache has expired. Fold only AFTER writing it.
     const openedAt = this.host.writingLetter() && saved ? saved.opened_at : this.cacheWindow();
@@ -109,6 +213,8 @@ export class CacheWindowService {
     if (!control) {
       control = installEffectiveHistory(session, {
         budget: () => this.host.hydrationByteBudget(),
+        startAfter: () => this.host.contextReset?.windows.latest() ?? null,
+        rowSeq: (id) => rowSeq(this.host.sql, session.sessionId, id),
         pathComplete: (leafId) => {
           if (leafId === null) {
             return this.host.sql`SELECT id FROM cf_agents_session_messages WHERE session_id = ${session.sessionId} LIMIT 1`.length === 0;

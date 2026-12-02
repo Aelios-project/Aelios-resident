@@ -28,6 +28,7 @@ export type KiroTurn = {
   thinking?: Thinking;
   /** The conversation the box keeps a live session for; none for work outside it (one call, nothing kept). */
   conversation?: string;
+  markSalt?: string;
   /** Sends a turn to the box (its WebSocket, box-hub.ts) and answers with its NDJSON stream. The API key stays on the box machine. */
   send(body: string, signal?: AbortSignal): Promise<Response>;
   /** What long-term memory brings up for what was said ("" for nothing). */
@@ -152,8 +153,8 @@ export function kiroFetch(turn: KiroTurn): typeof fetch {
       results: resultsIn(messages.at(-1))
     };
     const boxed = plug === "agy" && turn.file
-      ? await boxMessages(messages, turn.file, { reservedBytes: new TextEncoder().encode(JSON.stringify(basePayload)).byteLength })
-      : await boxMessages(messages);
+      ? await boxMessages(messages, turn.file, { markSalt: turn.markSalt, reservedBytes: new TextEncoder().encode(JSON.stringify(basePayload)).byteLength })
+      : await boxMessages(messages, undefined, { markSalt: turn.markSalt });
     const request = JSON.stringify({ ...basePayload, messages: boxed });
     const abandon = () => {
       throw init.signal?.reason ?? new DOMException("The call was aborted", "AbortError");

@@ -56,8 +56,9 @@ type WebChatHost = {
   cfg(): Pick<Env, "READING_NOTES">;
   timeZone(): string;
   delayMs(): number;
-  session(): Pick<ThinkSession, "getMessage" | "deleteMessages">;
+  session(): Pick<ThinkSession, "getMessage" | "deleteMessages"> & Partial<Pick<ThinkSession, "sessionId">>;
   messages(): UIMessage[];
+  clearNewWindowConfirm?: () => void;
   saveMessages(messages: UIMessage[] | (() => Promise<UIMessage[]>)): Promise<{ status: string }>;
   prepareIncoming(message: UIMessage, signal: AbortSignal): Promise<UIMessage>;
   stickers(): Pick<StickerService, "byKey">;
@@ -201,6 +202,7 @@ export class WebChatService {
       this.supersedeIfUnheard(metadata.callId);
       this.#lastCallSayAt = Date.now();
     }
+    this.host.clearNewWindowConfirm?.();
     return this.#webBurst.add(
       {
         id: crypto.randomUUID(),
@@ -222,6 +224,7 @@ export class WebChatService {
     }));
   }
 
+  get burstWaiting(): boolean { return this.#webBurst.waiting; }
   redoId(): string | null { return this.#redo; }
 
   startTurn(id: string, active: () => boolean, call?: CallTurn): void {
@@ -336,10 +339,31 @@ export class WebChatService {
   }
 
   private isChatAttachedFile(key: string): boolean {
-    return this.host.messages().some((message) => message.role === "user" && (
+    const hasKey = (message: UIMessage) => message.role === "user" && (
       (message.metadata as WebSaidMeta | undefined)?.files?.some((file) => file.key === key)
       || message.parts.slice(1).some((part) => part.type === "text" && attachedFileOf(part.text)?.key === key)
-    ));
+    );
+    if (this.host.messages().some(hasKey)) return true;
+    const sessionId = this.host.session?.()?.sessionId;
+    if (sessionId === undefined) return false;
+    // Old chat stays in Sessions after the live context is reset. Only a real attachment in this
+    // conversation can authorize a download, even when a different store holds a file with this key.
+    try {
+      const candidates = this.host.sql<{ id: string; content_chunks: number }>`SELECT id, content_chunks
+        FROM cf_agents_session_messages WHERE session_id = ${sessionId} AND role = 'user'
+        AND (content_chunks > 0 OR instr(content, ${key}) > 0)`;
+      for (const row of candidates) {
+        const [head] = this.host.sql<{ content: string }>`SELECT content FROM cf_agents_session_messages
+          WHERE session_id = ${sessionId} AND id = ${row.id}`;
+        if (!head) continue;
+        const chunks = row.content_chunks ? this.host.sql<{ content: string }>`SELECT content FROM cf_agents_session_message_chunks
+          WHERE session_id = ${sessionId} AND id = ${row.id} ORDER BY idx` : [];
+        if (hasKey(JSON.parse(head.content + chunks.map(({ content }) => content).join("")) as UIMessage)) return true;
+      }
+    } catch {
+      return false;
+    }
+    return false;
   }
 
   #readingNotes: ReadingNotes | null = null;

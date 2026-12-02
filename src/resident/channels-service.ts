@@ -6,6 +6,8 @@ import {
 import telegramMessenger from "@cloudflare/think/messengers/telegram";
 import type { Adapter } from "chat";
 import { aeliosConfig } from "../aelios";
+import type { NewWindowConfirmStore } from "../context-window";
+import type { NewWindowCheck, NewWindowConfirmation, NewWindowResult } from "./cache-window-service";
 import { LETTER_KEEP_TOKENS, chatTokens } from "../fold";
 import type { LetterStateStore, WriteState } from "../letter-state";
 import { letterDeliveryStatus, letterWriteStatus } from "../letter-status";
@@ -14,7 +16,7 @@ import type { Download } from "../pictures";
 import { stamp } from "../prompts";
 import { residentPage } from "../residents";
 import {
-  TELEGRAM_WEBHOOK_PATH, deleteWebhook, getMe, sendBubbles, setMenu, setWebhook, splitIntoBubbles,
+  COMMANDS, TELEGRAM_WEBHOOK_PATH, deleteWebhook, getMe, sendBubbles, setMenu, setWebhook, splitIntoBubbles,
   timingSafeEqual, useBubbles, webhookInfo, type BubbleAdapter, type TelegramConfig, type VoiceOut
 } from "../telegram";
 import { noteVoiceLengths, speaker } from "../voice";
@@ -23,6 +25,9 @@ import { searchEngines } from "../web/search";
 import type { LastUsage, LetterOutcome } from "./types";
 
 const EMPTY_REPLY = "（我好像没说出话来，再发一次？）";
+const EMPTY_WINDOW = "现在已经在新窗口里了，前面没有上下文。";
+
+export type CommandCaller = { key: string; messageId?: string };
 
 /** Telegram as the settings page shows it: where the token is set, the bot, and whether its updates come here. */
 export type TelegramState = {
@@ -63,6 +68,10 @@ type ChannelsHost = {
   session(): Pick<ThinkSession, "getRecentHistory" | "getCompactions">;
   hydrationByteBudget(): number;
   historyComplete(): Promise<boolean>;
+  windowCompactionCount(compactions: readonly { fromMessageId: string }[]): number;
+  confirmStore(): NewWindowConfirmStore;
+  canOpenNewWindow(): NewWindowCheck;
+  openNewWindow(confirm?: NewWindowConfirmation): Promise<NewWindowResult>;
   letters(): { at: number; text: string }[];
   writeLetter(): Promise<LetterOutcome>;
   model(): string;
@@ -94,7 +103,7 @@ type ChannelsHost = {
 
 /** Which bot's menu button was set to open which page: the bot's id (the token's public part) and the page. */
 function menuMark(token: string, page: string): string {
-  return `${token.split(":")[0]} ${page}`;
+  return `${token.split(":")[0]} ${page} ${COMMANDS.map(({ command }) => command).join(",")}`;
 }
 
 /** Whether both of `setMenu`'s steps went through: the commands and the menu button. One of them failing means the
@@ -193,7 +202,8 @@ export class ChannelsService {
       api: this.wecomApi(),
       userName: "resident",
       waitUntil: (work) => this.host.waitUntil(work),
-      command: (name) => this.command(name),
+      command: (name, caller) => this.command(name, caller),
+      onUserMessage: () => this.clearNewWindowConfirm(),
       refused: (user) => this.host.storage.put("wecom_refused", { user, at: Date.now() })
     });
     const definition = chatSdkMessenger({
@@ -259,11 +269,38 @@ export class ChannelsService {
   /** Downloads a file she sent on Telegram (set by getMessengers). */
   #telegramFile: Download | null = null;
 
+  clearNewWindowConfirm(): void { this.host.confirmStore().cancel(); }
+
+  private async messengerNew(caller?: CommandCaller): Promise<string> {
+    if (!caller?.messageId) return "这条消息缺少编号，请再发一次 /new。";
+    const { key: callerKey, messageId } = caller;
+    const confirm = this.host.confirmStore();
+    const step = confirm.inspectMessengerNew(callerKey, messageId);
+    if (step.action === "duplicate") return "";
+    if (step.action === "arm") {
+      const check = this.host.canOpenNewWindow();
+      if (check.status === "busy") return check.error;
+      if (check.status === "empty") return EMPTY_WINDOW;
+      confirm.arm(callerKey, messageId);
+      return "确认开新窗口吗？旧聊天仍可在网页里翻看和搜索。接下来的对话从新的上下文开始，仍可使用 Aelios 的长期记忆。\n\n60 秒内再发一次 /new 确认。发别的消息会自动取消。";
+    }
+    const result = await this.host.openNewWindow({ callerKey, token: step.token, messageId });
+    if (result.status === "busy") return result.error;
+    if (result.status === "empty") return EMPTY_WINDOW;
+    if (result.status === "cancelled") {
+      return confirm.inspectMessengerNew(callerKey, messageId).action === "duplicate" ? ""
+        : "这次确认已失效。如需开新窗口，请再发一次 /new。";
+    }
+    return "已开新窗口，前面的上下文已清空，直接接着聊就行。";
+  }
+
   /** Slash commands, answered by the Worker without a model turn. */
-  async command(name: string): Promise<string> {
+  async command(name: string, caller?: CommandCaller): Promise<string> {
+    if (name === "new") return this.messengerNew(caller);
+    this.clearNewWindowConfirm();
     switch (name) {
       case "start":
-        return "在的，直接跟我说话就行。\n/status 看状态，/letter 看最近一封交接信，/handoff 现在就写交接信。";
+        return "在的，直接跟我说话就行。\n/status 看状态，/letter 看最近一封交接信，/handoff 现在就写交接信，/new 开新窗口。";
       case "status":
         return this.status();
       case "letter": {
@@ -280,7 +317,7 @@ export class ChannelsService {
         return `交接信写好了，旧的聊天收起来了：\n\n${latest.text}`;
       }
       default:
-        return "这个命令我不认识。可以用 /status、/letter、/handoff。";
+        return "这个命令我不认识。可以用 /status、/letter、/handoff、/new。";
     }
   }
 
@@ -304,7 +341,7 @@ export class ChannelsService {
         : "人设：还没填，先用默认的一句（网页门右上角的铅笔）",
       `对话：${history.length} 条${partial}，约 ${tokens} token（写信后固定保留最近约 ${LETTER_KEEP_TOKENS} token 原始聊天，整轮问答不拆开；交接信另算）`,
       `交接信：${this.host.idleMinutes() ? `对话达到 ${this.host.letterThreshold()} token 且没动静 ${this.host.idleMinutes()} 分钟才自动写，` : "自动写信已关，"}/handoff 可提前写；缓存 ${this.host.promptCacheTtl()}`,
-      `已写交接信：${compactions.length} 封`,
+      `已写交接信：${this.host.windowCompactionCount(compactions)} 封`,
       `写信状态：${letterWriteStatus(this.host.letterWrite())}`,
       `交接信同步：${letterDeliveryStatus(this.host.letterDelivery())}`,
       usageLine(await this.host.lastUsage()),
@@ -378,6 +415,12 @@ export class ChannelsService {
 
   /** Slash commands from the web page's buttons: the same answers Telegram gets. */
   async webCommand(name: string): Promise<{ text: string } | { error: string }> {
+    if (name === "new") {
+      const result = await this.host.openNewWindow();
+      if (result.status === "busy") return { error: result.error };
+      if (result.status === "cancelled") return { error: "开新窗口的请求已失效，请再试一次。" };
+      return { text: result.status === "empty" ? EMPTY_WINDOW : "已开新窗口，前面的上下文已清空。" };
+    }
     if (!["status", "letter", "handoff"].includes(name)) return { error: "没有这个命令" };
     return { text: await this.command(name) };
   }
@@ -399,8 +442,9 @@ export class ChannelsService {
   }
 
   /** A slash command from Telegram, answered there without a model turn. */
-  async telegramCommand(name: string, chatId: string): Promise<void> {
-    await sendBubbles(this.telegramConfig(), chatId, await this.command(name), { bubbles: false });
+  async telegramCommand(name: string, chatId: string, messageId?: string): Promise<void> {
+    const reply = await this.command(name, { key: `tg:${chatId}`, messageId });
+    if (reply) await sendBubbles(this.telegramConfig(), chatId, reply, { bubbles: false });
   }
 
   /** /tg/setup, for a webhook secret set in Cloudflare: the secret given must be that one. */

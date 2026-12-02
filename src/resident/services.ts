@@ -4,6 +4,7 @@ import { getAgentByName } from "agents";
 import type { UIMessage } from "ai";
 import { aeliosConfig, pin } from "../aelios";
 import { threadName, type ThreadWorkerPort } from "../cloud-tasks";
+import { ContextWindowStore, NewWindowConfirmStore, countWindowCompactions } from "../context-window";
 import { FcmClient } from "../fcm";
 import { keptPrefix } from "../kept-voices";
 import { MediaStore } from "../media-store";
@@ -57,6 +58,8 @@ export interface ResidentHost extends Pick<Think<Env>,
     options?: Parameters<Think<Env>["schedule"]>[3]
   ): Promise<{ id: string }>;
   debounceMs(): number;
+  syncMessagesFromStorage(): Promise<UIMessage[]>;
+  runBetweenTurns(work: () => Promise<void>): Promise<void>;
   appendMessageToHistory(message: UIMessage): Promise<UIMessage>;
   updateMessageInHistory(message: UIMessage): Promise<UIMessage>;
   reconcileScheduledTasks(): Promise<void>;
@@ -86,8 +89,20 @@ export class ResidentServices {
   #groupsService?: GroupService;
   #cacheWindow?: CacheWindowService;
   #turnLifecycle?: TurnLifecycleService;
+  private readonly contextWindows: ContextWindowStore;
+  private readonly newWindowConfirmations: NewWindowConfirmStore;
 
-  constructor(private readonly host: ResidentHost) {}
+  constructor(private readonly host: ResidentHost) {
+    this.contextWindows = new ContextWindowStore(host.sql);
+    this.newWindowConfirmations = new NewWindowConfirmStore(host.sql);
+  }
+
+  private windowMark(): string {
+    const window = this.contextWindows.latest();
+    return window ? `:w${window.id}` : "";
+  }
+
+  private windowStart(): number { return this.contextWindows.latest()?.afterSeq ?? 0; }
 
   get cfg(): Env { return this.config().cfg; }
   savedModel(): string { return this.config().savedModel(); }
@@ -102,7 +117,20 @@ export class ResidentServices {
       hydrationByteBudget: () => this.host.hydrationByteBudget,
       writingLetter: () => this.letters().writing(),
       hasLetterJob: () => Boolean(this.letters().letterJob()),
-      configureLetters: (session) => this.letters().configureSession(session)
+      configureLetters: (session) => this.letters().configureSession(session),
+      contextReset: {
+        windows: this.contextWindows,
+        confirmations: this.newWindowConfirmations,
+        transaction: (work) => this.host.ctx.storage.transactionSync(work),
+        runBetweenTurns: (work) => this.host.runBetweenTurns(work),
+        turnBusy: () => this.turnLifecycle().turnBusy() || this.webChat().burstWaiting,
+        lettersBusy: () => this.letters().busy(),
+        clearClaudeCodeSegments: () => this.models().clearClaudeCodeSegments(),
+        syncMessages: () => this.host.syncMessagesFromStorage(),
+        resetLetters: () => this.letters().resetForNewWindow(),
+        clearPictureCacheHints: () => this.mediaLifecycle().clearPictureCacheHints(),
+        webHistoryChanged: () => this.webHistory().webHistoryChanged()
+      }
     });
   }
 
@@ -125,6 +153,7 @@ export class ResidentServices {
       withMessengerFiles,
       clearTurnStickers: (id) => this.#stickerService?.clearTurn(id),
       pushOut: (text, why) => this.push().pushOut(text, why),
+      clearNewWindowConfirm: () => this.newWindowConfirmations.cancel(),
       cache: () => this.cacheWindow(),
       channels: () => this.channels(),
       letters: () => this.letters(),
@@ -178,7 +207,8 @@ export class ResidentServices {
       storage: this.host.ctx.storage,
       cfg: () => this.cfg,
       timeZone: () => this.host.tz,
-      sessionId: () => this.host.ctx.id.toString(),
+      sessionId: () => `${this.host.ctx.id.toString()}${this.windowMark()}`,
+      windowMarkSalt: () => this.windowMark(),
       residentId: () => this.host.residentId,
       currentModel: () => this.savedModel() || this.defaultModel,
       defaultModel: () => this.defaultModel,
@@ -219,6 +249,10 @@ export class ResidentServices {
       session: () => this.host.session,
       hydrationByteBudget: () => this.host.hydrationByteBudget,
       historyComplete: async () => (await this.cacheWindow().historyControl().plan()).complete,
+      windowCompactionCount: (compactions) => countWindowCompactions(this.host.sql, this.host.session.sessionId, compactions, this.contextWindows.latest()?.afterSeq ?? null),
+      confirmStore: () => this.newWindowConfirmations,
+      canOpenNewWindow: () => this.cacheWindow().canOpenNewWindow(),
+      openNewWindow: (confirm) => this.cacheWindow().openNewWindow(confirm),
       letters: () => this.letters().letters(),
       writeLetter: () => this.letters().writeLetter("handoff"),
       model: () => this.savedModel() || this.defaultModel,
@@ -342,8 +376,8 @@ export class ResidentServices {
       submitMessages: (messages, options) => this.host.submitMessages(messages, options),
       noteOrigin: (origin) => this.noteOrigin(origin),
       origin: () => this.host.ctx.storage.get<string>("origin"),
-      chatHits: (query, before, page, skip) => this.webHistory().chatHits(query, before, page, skip),
-      chatAround: (id) => this.webHistory().webChatAround(id),
+      chatHits: (query, before, page, skip) => this.webHistory().chatHits(query, before, page, skip, this.windowStart()),
+      chatAround: (id) => this.webHistory().webChatAround(id, this.windowStart()),
       webSay: (text) => this.webChat().webSay({ text })
     });
   }
@@ -409,6 +443,7 @@ export class ResidentServices {
       currentModel: () => this.savedModel() || this.defaultModel,
       cacheTtl: () => promptCache(this.cfg).anthropic.cacheControl.ttl,
       activeTurn: () => Boolean(this.host.activeTurn),
+      hasContextWindow: () => this.contextWindows.latest() !== null,
       canOfferProactiveCall: (now) => this.proactiveCall().canOffer(now),
       session: () => this.host.session,
       historyControl: (session) => this.cacheWindow().historyControl(session),
@@ -428,6 +463,8 @@ export class ResidentServices {
       execSql: (query, values) => this.host.ctx.storage.sql.exec(query, ...values),
       residentId: () => this.host.residentId,
       session: () => this.host.session,
+      fullHistory: async () => (await this.cacheWindow().historyControl().fullRecentHistory(this.host.hydrationByteBudget)).messages,
+      contextWindows: () => this.contextWindows.list(),
       hydrationByteBudget: () => this.host.hydrationByteBudget,
       stickers: () => this.stickers(),
       media: () => this.media(),
@@ -451,6 +488,7 @@ export class ResidentServices {
       delayMs: () => this.host.debounceMs(),
       session: () => this.host.session,
       messages: () => this.host.messages,
+      clearNewWindowConfirm: () => this.newWindowConfirmations.cancel(),
       saveMessages: (messages) => this.host.saveMessages(messages),
       prepareIncoming: (message, signal) => this.models().prepareIncoming(message, signal),
       stickers: () => this.stickers(),

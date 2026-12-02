@@ -10,11 +10,13 @@ import type {
 /** Only public, instance-level Sessions APIs; no SDK storage or private fields. */
 type HistorySession = Pick<Session,
   "getHistory" | "getRecentHistory" | "getHistoryRowStats" | "getCompactions"
->;
+> & Partial<Pick<Session, "getMessage">>;
 
 export interface EffectiveHistoryOptions {
   /** A finite byte ceiling, evaluated on every admission/read (never Infinity). */
   budget(): number;
+  startAfter?: () => { afterMessageId: string; afterSeq: number } | null;
+  rowSeq?: (id: string) => number | null;
   /**
    * Content-free SQL verification supplied by the owner. Verify that the SDK's
    * path reaches an existing root within its 10,000-depth limit, INCLUDING any
@@ -57,6 +59,7 @@ interface Snapshot {
   entries: Entry[];
   plan: EffectiveHistoryPlan;
   fingerprint: string;
+  windowed: boolean;
 }
 
 const encoder = new TextEncoder();
@@ -146,26 +149,46 @@ export function installEffectiveHistory(session: HistorySession, options: Effect
   const originalRecent = session.getRecentHistory.bind(session);
   const rowStats = session.getHistoryRowStats.bind(session);
   const compactions = session.getCompactions.bind(session);
+  const getMessage = session.getMessage?.bind(session);
   const historyDescriptor = Object.getOwnPropertyDescriptor(session, "getHistory");
   const recentDescriptor = Object.getOwnPropertyDescriptor(session, "getRecentHistory");
   const ceiling = () => finiteBytes(options.budget(), "History budget");
   ceiling();
 
-  async function snapshot(leafId?: string | null): Promise<Snapshot> {
-    const rows = await rowStats(leafId);
+  async function snapshot(leafId?: string | null, applyWindow = true): Promise<Snapshot> {
+    const allRows = await rowStats(leafId);
     const seen = new Set<string>();
-    let rawBytes = 0;
-    for (const row of rows) {
+    for (const row of allRows) {
       if (seen.has(row.id) || !Number.isSafeInteger(row.bytes) || row.bytes < 0) {
         throw new EffectiveHistoryError("metadata", "Invalid or cyclic history row metadata");
       }
       seen.add(row.id);
-      rawBytes = sum(rawBytes, row.bytes);
     }
     const records = await compactions();
-    const pinned = rows.at(-1)?.id ?? null;
-    const complete = options.pathComplete(pinned);
+    const boundary = applyWindow ? options.startAfter?.() ?? null : null;
+    let rows = allRows;
+    let complete: boolean;
+    const anchor = boundary ? allRows.findIndex((row) => row.id === boundary.afterMessageId) : -1;
+    if (anchor >= 0) {
+      rows = allRows.slice(anchor + 1);
+      complete = true;
+    } else if (boundary && allRows.length) {
+      const sequence = (row: SessionRowStat) => {
+        const seq = options.rowSeq?.(row.id);
+        if (seq == null) throw new EffectiveHistoryError("metadata", "Cannot verify context window boundary without row sequence");
+        return seq;
+      };
+      // A clipped path can start after the window's boundary. Permit ordinary reads of that
+      // suffix, while denying admission to a writer that needs the entire context.
+      const first = allRows.findIndex((row) => sequence(row) > boundary.afterSeq);
+      rows = first < 0 ? [] : allRows.slice(first);
+      complete = first !== 0 && options.pathComplete(allRows.at(-1)?.id ?? null);
+    } else {
+      complete = options.pathComplete(allRows.at(-1)?.id ?? null);
+    }
     if (typeof complete !== "boolean") throw new EffectiveHistoryError("metadata", "pathComplete must return a boolean");
+    const pinned = rows.at(-1)?.id ?? null;
+    const rawBytes = rows.reduce((total, row) => sum(total, row.bytes), 0);
     const planned = effective(rows, records);
     const plan: EffectiveHistoryPlan = Object.freeze({
       leafId: pinned, complete, rawBytes,
@@ -174,10 +197,10 @@ export function installEffectiveHistory(session: HistorySession, options: Effect
       messageIds: Object.freeze(planned.entries.map((entry) => entry.id)),
     });
     return {
-      rows, records, entries: planned.entries, plan,
+      rows, records, entries: planned.entries, plan, windowed: Boolean(boundary),
       // Include even suppressed/off-branch records, not just effective bytes or
       // ids: moving a range or replacing a same-length summary must invalidate.
-      fingerprint: JSON.stringify([rows, records, complete]),
+      fingerprint: JSON.stringify([rows, records, complete, boundary]),
     };
   }
 
@@ -203,10 +226,28 @@ export function installEffectiveHistory(session: HistorySession, options: Effect
     if (actual > limit) throw new EffectiveHistoryError("budget", "Materialized history exceeds its byte budget");
   }
 
+  async function materialize(entries: Entry[], readOptions: HistoryReadOptions, limit: number) {
+    if (!getMessage) throw new EffectiveHistoryError("metadata", "Windowed history requires session.getMessage");
+    const ordered = readOptions.newestFirst ? [...entries].reverse() : entries;
+    const messages: SessionMessage[] = [];
+    for (const entry of ordered) {
+      readOptions.signal?.throwIfAborted();
+      const message: SessionMessage | null = entry.summary === undefined ? await getMessage(entry.id) : {
+        id: entry.id, role: "assistant", parts: [{ type: "text", text: entry.summary }], createdAt: new Date(),
+      };
+      if (!message) throw new EffectiveHistoryError("changed", "Materialized history does not match its effective plan");
+      messages.push(message);
+    }
+    validateMessages(messages, ordered, limit);
+    return messages;
+  }
+
   async function full(before: Snapshot, readOptions: HistoryReadOptions, limit: number) {
     if (before.plan.effectiveBytes > limit) throw new EffectiveHistoryError("budget", "Effective history exceeds its byte budget");
     readOptions.signal?.throwIfAborted();
-    // Pin the read to the snapshot's last stat id; an empty session reads nothing.
+    if (!before.entries.length) return [];
+    // Sessions' path reader always walks to the root. Hydrate only the planned rows when a window starts later.
+    if (before.windowed) return materialize(before.entries, readOptions, limit);
     const messages = before.plan.leafId === null ? []
       : await originalHistory({ ...readOptions, leafId: before.plan.leafId });
     validateMessages(messages, readOptions.newestFirst ? [...before.entries].reverse() : before.entries, limit);
@@ -220,9 +261,9 @@ export function installEffectiveHistory(session: HistorySession, options: Effect
     return full(await snapshot(readOptions.leafId), readOptions, limit);
   };
 
-  const getRecentHistory: HistorySession["getRecentHistory"] = async (requested, readOptions = {}) => {
+  async function recentHistory(requested: number, readOptions: Pick<HistoryReadOptions, "leafId">, applyWindow: boolean): Promise<RecentHistoryResult> {
     const limit = Math.min(ceiling(), finiteBytes(requested, "Recent history budget"));
-    const before = await snapshot(readOptions.leafId);
+    const before = await snapshot(readOptions.leafId, applyWindow);
     if (before.plan.effectiveBytes <= limit) {
       return {
         messages: await full(before, readOptions, limit),
@@ -247,20 +288,28 @@ export function installEffectiveHistory(session: HistorySession, options: Effect
     if (!newestOnly && window.effectiveBytes > limit) {
       throw new EffectiveHistoryError("budget", "Even the stock recent window exceeds its byte budget");
     }
+    const materializedLimit = newestOnly ? Number.MAX_SAFE_INTEGER : limit;
+    if (before.windowed) {
+      return { messages: await materialize(window.entries, readOptions, materializedLimit), truncated: true, totalContentBytes: before.plan.rawBytes };
+    }
     const result: RecentHistoryResult = before.plan.leafId === null
       ? { messages: [], truncated: true, totalContentBytes: before.plan.rawBytes }
       : await originalRecent(limit, { ...readOptions, leafId: before.plan.leafId });
-    validateMessages(result.messages, window.entries, newestOnly ? Number.MAX_SAFE_INTEGER : limit);
+    validateMessages(result.messages, window.entries, materializedLimit);
     if (result.totalContentBytes !== before.plan.rawBytes) {
       throw new EffectiveHistoryError("changed", "Stock recent history raw total changed");
     }
     return { ...result, truncated: true, totalContentBytes: before.plan.rawBytes };
-  };
+  }
 
+  const getRecentHistory: HistorySession["getRecentHistory"] = (requested, readOptions = {}) => recentHistory(requested, readOptions, true);
   session.getHistory = getHistory;
   session.getRecentHistory = getRecentHistory;
   installed.add(session);
   return {
+    fullRecentHistory(requested: number, readOptions: Pick<HistoryReadOptions, "leafId"> = {}) {
+      return recentHistory(requested, readOptions, false);
+    },
     async plan(readOptions: Pick<HistoryReadOptions, "leafId"> = {}): Promise<EffectiveHistoryPlan> {
       ceiling();
       return (await snapshot(readOptions.leafId)).plan;
@@ -283,9 +332,12 @@ export function installEffectiveHistory(session: HistorySession, options: Effect
         throw new EffectiveHistoryError("incomplete", "History path is not verified through its root");
       }
       const indexById = new Map(before.rows.map((row, index) => [row.id, index]));
+      const records = before.windowed
+        ? before.records.filter(({ fromMessageId, toMessageId }) => indexById.has(fromMessageId) && indexById.has(toMessageId))
+        : before.records;
       return Object.freeze({
         messages: Object.freeze(before.entries.map(({ id }) => Object.freeze({ id }))),
-        compactions: Object.freeze(before.records.map((record) => Object.freeze({ ...record }))),
+        compactions: Object.freeze(records.map((record) => Object.freeze({ ...record }))),
         // The caller must await this immediately before its native addCompaction.
         async assertCurrent(): Promise<void> {
           same(before, await snapshot());
