@@ -127,6 +127,15 @@ function replyEvents(model: string, plug: AcpPlug) {
   };
 }
 
+/**
+ * A whole (not streamed) reply's thinking blocks get an empty signature: the AI SDK refuses a Messages API reply
+ * whose thinking has none ("Invalid JSON response"), and the box's thoughts are never sent back to be checked.
+ */
+function signed(message: Record<string, unknown>): Record<string, unknown> {
+  const content = (message.content as Record<string, unknown>[]).map((block) => (block.type === "thinking" ? { signature: "", ...block } : block));
+  return { ...message, content };
+}
+
 /** The fetch the Anthropic provider uses: every request becomes a turn in the box. */
 export function kiroFetch(turn: KiroTurn): typeof fetch {
   const plug = turn.plug ?? "kiro";
@@ -226,7 +235,7 @@ export function kiroFetch(turn: KiroTurn): typeof fetch {
         if (init.signal?.aborted) abandon();
         if (!finished || !reply.opened) return fail(503, `${label} box ended without a reply`, response.status);
         finish();
-        return Response.json(messageOf(all));
+        return Response.json(signed(messageOf(all)));
       }
       // The first line decides: a turn the box turned down before saying anything is a refused call.
       const first = await stream.next();
