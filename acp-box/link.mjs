@@ -18,6 +18,7 @@ export const CLOSE_GRACE_MS = 5_000;
 const ABNORMAL_CLOSE = { code: 1006, reason: "", wasClean: false };
 const TURN_FIELDS = ["t", "id", "plug", "body"];
 const CANCEL_FIELDS = ["t", "id"];
+const MCP_SECRET = /\/mcp\/[0-9a-f-]{36}\/[0-9a-f]{64}/gi;
 export const REVOKED = 4401;
 
 /** Whether an object has exactly these fields and no others. */
@@ -35,13 +36,17 @@ export function runLink({ url, token, name, engines, secrets = () => [], WebSock
   let offered = { up: [], down: {} };
 
   const blank = (text) => secrets().reduce((out, secret) => (secret ? out.split(secret).join("[key]") : out), text);
-  const logText = (value) => {
-    if (!value) return null;
-    const text = String(value);
-    return blank(token ? text.split(token).join("[key]") : text).slice(0, 240);
-  };
-  const send = (frame) => {
-    if (socket?.readyState === 1) socket.send(blank(JSON.stringify(frame)));
+  const tokenSecret = typeof token === "string" && token.length >= 4 ? token : "";
+  const redact = (text) => blank(tokenSecret ? text.replaceAll(tokenSecret, "[key]") : text).replace(MCP_SECRET, "/mcp/[key]");
+  const logText = (value) => value ? redact(String(value)).slice(0, 240) : null;
+  const sendOn = (ws, frame) => {
+    if (socket !== ws || ws.readyState !== 1) return;
+    const data = blank(JSON.stringify(frame));
+    try {
+      ws.send(data);
+    } catch {
+      // A broken socket must not interrupt a turn's cleanup.
+    }
   };
 
   /** What can be served now, and what cannot with why. */
@@ -56,22 +61,47 @@ export function runLink({ url, token, name, engines, secrets = () => [], WebSock
     return { up, down };
   }
 
-  async function turn(frame) {
+  async function turn(frame, ws) {
     const { id, plug, body } = frame;
     const engine = engines[plug];
     const stop = new AbortController();
+    const tag = redact(id).slice(0, 8);
+    const plugName = logText(plug)?.slice(0, 20) ?? "";
+    const messages = Array.isArray(body?.messages) ? body.messages.length : 0;
+    const results = Array.isArray(body?.results) ? body.results.length : 0;
+    const started = Date.now();
+    let outcome;
+    const write = (line) => {
+      const block = line.e?.type === "content_block_start" && line.e.content_block;
+      const name = line.tool?.name ?? (block?.type === "tool_use" ? block.name : null);
+      if (typeof name === "string" && name) {
+        log(`turn ${tag} tool ${JSON.stringify({ plug: plugName, tool: logText(name).slice(0, 80) })}`);
+      }
+      if (typeof line.error === "string") {
+        const error = redact(line.error).slice(0, 400);
+        outcome = { status: "error", error: logText(error) };
+        line = { ...line, error };
+      } else if (line.done && !outcome) {
+        outcome = { status: "done" };
+      }
+      sendOn(ws, { t: "line", id, line });
+    };
     running.set(id, stop);
+    log(`turn ${tag} start ${JSON.stringify({ plug: plugName, messages, results })}`);
     try {
       if (!engine || !offered.up.includes(plug) || !body || typeof body !== "object") {
         const why = offered.down[plug] ? `: ${offered.down[plug]}` : "";
-        send({ t: "line", id, line: { error: `this box cannot serve ${String(plug).slice(0, 20)} now${why}` } });
+        write({ error: `this box cannot serve ${plugName} now${why}` });
+      } else {
+        await engine.turn(body, write, stop.signal);
       }
-      else await engine.turn(body, (line) => send({ t: "line", id, line }), stop.signal);
     } catch (error) {
-      send({ t: "line", id, line: { error: String(error?.message ?? error).slice(0, 400) } });
+      write({ error: String(error?.message ?? error) });
     } finally {
       running.delete(id);
-      send({ t: "end", id });
+      sendOn(ws, { t: "end", id });
+      const end = outcome ?? { status: "error", error: stop.signal.aborted ? "aborted" : "the helper ended without a result" };
+      log(`turn ${tag} end ${JSON.stringify({ plug: plugName, ...end, ms: Date.now() - started })}`);
     }
   }
 
@@ -102,7 +132,7 @@ export function runLink({ url, token, name, engines, secrets = () => [], WebSock
     ws.onopen = () => {
       openedAt = Date.now();
       wait = backoff.min;
-      send({ t: "hello", proto: PROTOCOL, name, plugs: now.up, down: now.down });
+      sendOn(ws, { t: "hello", proto: PROTOCOL, name, plugs: now.up, down: now.down });
       log(`connected; plugs: ${now.up.join(", ") || "none"}${Object.keys(now.down).length ? `; unavailable: ${Object.entries(now.down).map(([p, w]) => `${p} (${w})`).join("; ")}` : ""}`);
       timers = [
         setInterval(() => {
@@ -132,7 +162,7 @@ export function runLink({ url, token, name, engines, secrets = () => [], WebSock
         return;
       }
       if (!frame || typeof frame !== "object" || Array.isArray(frame)) return;
-      if (frame.t === "turn" && only(frame, TURN_FIELDS) && typeof frame.id === "string" && !running.has(frame.id)) void turn(frame);
+      if (frame.t === "turn" && only(frame, TURN_FIELDS) && typeof frame.id === "string" && !running.has(frame.id)) void turn(frame, ws);
       else if (frame.t === "cancel" && only(frame, CANCEL_FIELDS)) running.get(frame.id)?.abort();
     };
     /** The socket is gone, however that was reported: the first report counts, the rest change nothing. */

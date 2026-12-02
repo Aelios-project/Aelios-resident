@@ -131,12 +131,19 @@ export function kiroFetch(turn: KiroTurn): typeof fetch {
   const plug = turn.plug ?? "kiro";
   const { label } = PLUG_CONFIG[plug];
   const friendly = (message: string) => acpError(message, plug);
+  const logFailure = (status: number, message: string, boxStatus?: number) => {
+    console.error("box: turn failed", { plug, status, ...(boxStatus === undefined ? {} : { boxStatus }), error: message });
+  };
+  const fail = (status: number, message: string, boxStatus?: number) => {
+    logFailure(status, message, boxStatus);
+    return refusal(status, message);
+  };
   return async (_input, init) => {
-    if (typeof init?.body !== "string") return refusal(400, `${label} takes conversation only`);
+    if (typeof init?.body !== "string") return fail(400, `${label} takes conversation only`);
     const body = JSON.parse(init.body) as Record<string, unknown>;
     const model = String(body.model ?? "");
     const messages = Array.isArray(body.messages) ? (body.messages as Message[]) : [];
-    if (messages.at(-1)?.role !== "user") return refusal(400, "Nothing new to reply to");
+    if (messages.at(-1)?.role !== "user") return fail(400, "Nothing new to reply to");
     const { said, before, hers, goesOn } = turnOf(messages);
     // Recalled once, when the user's turn begins.
     const note = hers && !goesOn && turn.recall ? await turn.recall(said).catch(() => "") : "";
@@ -163,7 +170,7 @@ export function kiroFetch(turn: KiroTurn): typeof fetch {
       response = await turn.send(request, init.signal ?? undefined);
     } catch (error) {
       if (init.signal?.aborted) abandon();
-      return refusal(503, `${label} box not reachable: ${friendly(error instanceof Error ? error.message : String(error))}`);
+      return fail(503, `${label} box not reachable: ${friendly(error instanceof Error ? error.message : String(error))}`);
     }
     if (!response.ok || !response.body) {
       const text = await response.text().catch(() => "");
@@ -173,7 +180,7 @@ export function kiroFetch(turn: KiroTurn): typeof fetch {
       } catch {
         // Not JSON: the text as it is.
       }
-      return refusal(response.status >= 500 ? 503 : 400, `${label} box refused the turn (${response.status}): ${friendly(reason).slice(0, 300)}`);
+      return fail(response.status >= 500 ? 503 : 400, `${label} box refused the turn (${response.status}): ${friendly(reason).slice(0, 300)}`, response.status);
     }
     const stop = new AbortController();
     init.signal?.addEventListener("abort", () => stop.abort(init.signal?.reason), { once: true });
@@ -207,48 +214,54 @@ export function kiroFetch(turn: KiroTurn): typeof fetch {
       const text = `${before}${saidIn(messageOf(all).content)}`;
       if (text) turn.record(said, text);
     };
+    let streaming = false;
     try {
       if (body.stream !== true) {
         for (let line = await stream.next(); !line.done; line = await stream.next()) {
           const { error } = take(line.value);
-          if (error) return refusal(400, error);
+          if (error) return fail(400, error, response.status);
           if (finished) break;
         }
         if (init.signal?.aborted) abandon();
-        if (!finished || !reply.opened) return refusal(503, `${label} box ended without a reply`);
+        if (!finished || !reply.opened) return fail(503, `${label} box ended without a reply`, response.status);
         finish();
         return Response.json(messageOf(all));
       }
       // The first line decides: a turn the box turned down before saying anything is a refused call.
       const first = await stream.next();
-      if (first.done) return refusal(503, `${label} box sent nothing`);
+      if (init.signal?.aborted) abandon();
+      if (first.done) return fail(503, `${label} box sent nothing`, response.status);
       const opening = take(first.value);
-      if (opening.error) return refusal(400, opening.error);
-      return new Response(
+      if (opening.error) return fail(400, opening.error, response.status);
+      const output = new Response(
         new ReadableStream<Uint8Array>({
           async start(controller) {
             const send = (items: StreamEvent[]) => items.forEach((event) => controller.enqueue(sse(event)));
-            send(opening.events);
+            const streamError = (message: string) => {
+              logFailure(200, message, response.status);
+              controller.enqueue(sse({ type: "error", error: { type: "api_error", message } }));
+            };
             try {
+              send(opening.events);
               for (let line = finished ? { done: true as const, value: undefined } : await stream.next(); !line.done; line = await stream.next()) {
                 const next = take(line.value);
                 send(next.events);
-                if (next.error) {
-                  controller.enqueue(sse({ type: "error", error: { type: "api_error", message: next.error } }));
-                  break;
-                }
+                if (next.error) return streamError(next.error);
                 if (finished) break;
               }
-              if (!finished && !stop.signal.aborted) controller.enqueue(sse({ type: "error", error: { type: "api_error", message: `${label} box ended before the reply was complete` } }));
-              else finish();
+              if (!stop.signal.aborted) {
+                if (finished) finish();
+                else streamError(`${label} box ended before the reply was complete`);
+              }
             } catch (error) {
-              if (!stop.signal.aborted) controller.enqueue(sse({ type: "error", error: { type: "api_error", message: friendly(String(error)) } }));
-            }
-            await stream.return(undefined);
-            try {
-              controller.close();
-            } catch {
-              // Already cancelled by the reader.
+              if (!stop.signal.aborted) streamError(friendly(String(error)));
+            } finally {
+              await stream.return(undefined);
+              try {
+                controller.close();
+              } catch {
+                // Already cancelled by the reader.
+              }
             }
           },
           cancel(reason) {
@@ -257,11 +270,13 @@ export function kiroFetch(turn: KiroTurn): typeof fetch {
         }),
         { headers: { "content-type": "text/event-stream" } }
       );
+      streaming = true;
+      return output;
     } catch (error) {
       if (init.signal?.aborted) abandon();
-      return refusal(503, `${label} box connection broke: ${friendly(String(error))}`);
+      return fail(503, `${label} box connection broke: ${friendly(String(error))}`, response.status);
     } finally {
-      if (body.stream !== true) await stream.return(undefined);
+      if (!streaming) await stream.return(undefined);
     }
   };
 }
