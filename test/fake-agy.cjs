@@ -3,6 +3,7 @@
 const { appendFileSync, existsSync, readdirSync, readFileSync } = require("node:fs");
 const { join } = require("node:path");
 const { createInterface } = require("node:readline");
+const { setTimeout: delay } = require("node:timers/promises");
 
 const args = process.argv.slice(2);
 if (args[0] === "--version") {
@@ -38,7 +39,7 @@ const configPath = ".agents/mcp_config.json";
 const mcpConfig = existsSync(configPath) ? JSON.parse(readFileSync(configPath, "utf8")) : null;
 const log = (entry) => appendFileSync(process.env.FAKE_AGY_LOG, `${JSON.stringify(entry)}\n`);
 log({ start: {
-  args, cwd, home: process.env.HOME, system, agentName, agentPath, agentFile, hasGeminiMd, mcpConfig,
+  pid: process.pid, args, cwd, home: process.env.HOME, system, agentName, agentPath, agentFile, hasGeminiMd, mcpConfig,
   hasOtherKey: Boolean(process.env.KIRO_API_KEY || process.env.CLAUDE_CODE_OAUTH_TOKEN)
 } });
 const send = (message) => process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
@@ -73,6 +74,7 @@ async function handle({ id, method, params, result: answer }) {
       }
       const { mcpServers } = params;
       log({ newSession: { mcpServers } });
+      if (system === "HANG OPEN") return;
       residentUrl = mcpServers.find((server) => server.name === "resident")?.url;
       if (residentUrl) {
         await mcp(1, "initialize", { protocolVersion: "2025-11-25" });
@@ -100,6 +102,25 @@ async function handle({ id, method, params, result: answer }) {
       const files = existsSync("attachments") ? Object.fromEntries(readdirSync("attachments", { withFileTypes: true })
         .filter((entry) => entry.isFile()).map(({ name }) => [name, readFileSync(join("attachments", name), "utf8")])) : {};
       log({ prompt: { text, images, files } });
+      if (text.endsWith("User: hang forever")) return;
+      if (text.endsWith("User: slow updates")) {
+        await delay(80);
+        send({ method: "session/update", params: { sessionId, update: { sessionUpdate: "tool_call", toolCallId: "slow", status: "in_progress" } } });
+        await delay(80);
+        send({ method: "session/update", params: { sessionId, update: { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Thinking" } } } });
+        await delay(80);
+        chunk(sessionId, "Hello from the agent");
+        return result(id, { stopReason: "end_turn" });
+      }
+      if (text.endsWith("User: hang after tool")) {
+        await mcp(3, "tools/call", { name: "memory_recall", arguments: { query: "hello" } });
+        log({ receivedToolResult: true });
+        return;
+      }
+      if (text.endsWith("User: stream failure")) {
+        chunk(sessionId, "partial reply");
+        return failure(id, `MCP failed at ${mcpConfig.mcpServers.resident.url}`);
+      }
       const answer = await new Promise((resolve) => {
         permissionAnswer = resolve;
         send({ id: "permission", method: "session/request_permission", params: {

@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, sym
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
 import { createEngines } from "../acp-box/engines.mjs";
@@ -24,7 +25,7 @@ writeFileSync(join(home, "login-fixture"), "synthetic login");
 writeFileSync(log, "");
 const fake = fileURLToPath(new URL("./fake-agy.cjs", import.meta.url));
 writeFileSync(bin, `#!/bin/sh\nFAKE_AGY_LOG=${shellArg(log)} exec ${shellArg(process.execPath)} ${shellArg(fake)} "$@"\n`, { mode: 0o755 });
-const oldEnv = Object.fromEntries(["HOME", "AGY_BIN", "KIRO_BIN", "CLAUDE_CODE_OAUTH_TOKEN"].map((key) => [key, process.env[key]]));
+const oldEnv = Object.fromEntries(["HOME", "AGY_BIN", "KIRO_BIN", "CLAUDE_CODE_OAUTH_TOKEN", "BOX_STALL_MS"].map((key) => [key, process.env[key]]));
 Object.assign(process.env, { HOME: home, AGY_BIN: bin, KIRO_BIN: bin, CLAUDE_CODE_OAUTH_TOKEN: "other-plug-fixture" });
 let local;
 try {
@@ -47,10 +48,28 @@ try {
   const load = (value) => ({ type: "text/plain", bytes: new TextEncoder().encode(value) });
   const login = (message) => assert.match(message, /Antigravity.*sign-in.*agy acp --login/);
   const quota = (message) => assert.match(message, /Antigravity.*quota or rate limit reached/);
-  async function engineTurn(body, helper = "agy") {
+  const stalled = { error: "agy stopped responding; the session was restarted, please try again" };
+  const normalReply = [{ text: "Hello from the agent" }, { done: { credits: null } }];
+  async function until(check) {
+    const deadline = Date.now() + 3000;
+    while (!check()) {
+      assert.ok(Date.now() < deadline, "timed out waiting for fake agy");
+      await delay(10);
+    }
+  }
+  const processGone = (pid) => until(() => {
+    try {
+      process.kill(pid, 0);
+      return false;
+    } catch (error) {
+      if (error.code !== "ESRCH") throw error;
+      return true;
+    }
+  });
+  async function engineTurn(body, helper = "agy", { signal = new AbortController().signal, onLine } = {}) {
     const lines = [];
     await engines[helper].turn({ model: helper === "agy" ? "default" : "auto", system: "SYSTEM", messages: [said("hi", "m1")], ...body },
-      (line) => lines.push(line), new AbortController().signal);
+      (line) => { lines.push(line); onLine?.(line); }, signal);
     return lines;
   }
 
@@ -227,6 +246,95 @@ try {
     assert.doesNotMatch(last("prompt").text, /old.txt/);
   });
 
+  await test("an unresponsive agy process is stopped and the next turn opens a fresh session", { timeout: 7000 }, async () => {
+    const previous = process.env.BOX_STALL_MS;
+    process.env.BOX_STALL_MS = "150";
+    try {
+      const conversation = "stall";
+      const turn = engineTurn({ conversation, messages: [said("hang forever", "m1")] });
+      await until(() => last("prompt")?.text.endsWith("User: hang forever"));
+      const stuck = byConversation.get("agy:stall");
+      const pid = last("start").pid;
+      assert.deepEqual(await turn, [stalled]);
+      await stuck.drop("cleanup");
+      assert.equal(byConversation.has("agy:stall"), false);
+      assert.equal(byAddress.has(stuck.id), false);
+      assert.equal(existsSync(stuck.home), false);
+      await processGone(pid);
+      assert.deepEqual(await engineTurn({ conversation, messages: [said("back again", "m2")] }), normalReply);
+      assert.notEqual(last("start").pid, pid);
+    } finally {
+      if (previous === undefined) delete process.env.BOX_STALL_MS;
+      else process.env.BOX_STALL_MS = previous;
+    }
+  });
+
+  await test("ACP updates reset the timeout and resident tool waits pause it until results arrive", { timeout: 7000 }, async () => {
+    const previous = process.env.BOX_STALL_MS;
+    process.env.BOX_STALL_MS = "150";
+    try {
+      assert.deepEqual(await engineTurn({ messages: [said("slow updates", "m1")] }), [{ thought: "Thinking" }, ...normalReply]);
+      const conversation = "stall-after-tool";
+      const messages = [said("hang after tool", "m1")];
+      const first = await engineTurn({ conversation, tools, messages });
+      const call = first[0]?.tool;
+      assert.equal(call?.name, "memory_recall");
+      const session = byConversation.get(`agy:${conversation}`);
+      const pid = last("start").pid;
+      await delay(220);
+      assert.equal(byConversation.get(`agy:${conversation}`), session);
+      assert.equal(session.dropped, false);
+      assert.deepEqual(await engineTurn({ conversation, tools, messages: [...messages, said("result", "m2")],
+        results: [{ tool_use_id: call.id, content: "remembered" }] }), [stalled]);
+      assert.equal(last("receivedToolResult"), true);
+      await session.drop("cleanup");
+      await processGone(pid);
+    } finally {
+      if (previous === undefined) delete process.env.BOX_STALL_MS;
+      else process.env.BOX_STALL_MS = previous;
+    }
+  });
+
+  await test("a new turn replaces a busy prompt even if writing its error fails", { timeout: 7000 }, async () => {
+    for (const throwOnWrite of [false, true]) {
+      const conversation = `busy-${throwOnWrite}`;
+      const seen = logged().length;
+      const first = engineTurn({ conversation, messages: [said("hang forever", "m1")] }, "agy", {
+        onLine: (line) => {
+          if (throwOnWrite && line.error) throw new Error("old reply transport broke");
+        }
+      });
+      await until(() => logged().slice(seen).some((entry) => entry.prompt?.text.endsWith("User: hang forever")));
+      assert.equal(byConversation.get(`agy:${conversation}`).busy, true);
+      const pid = last("start").pid;
+      const next = engineTurn({ conversation, messages: [said("hang forever", "m1"), said("back again", "m2")] });
+      assert.deepEqual(await first, [{ error: "replaced" }]);
+      assert.deepEqual(await next, normalReply);
+      await processGone(pid);
+      assert.notEqual(last("start").pid, pid);
+      assert.match(last("prompt").text, /User: hang forever[\s\S]*User: back again/);
+    }
+  });
+
+  await test("opening an ACP session can be replaced or cancelled before the first prompt", { timeout: 7000 }, async () => {
+    for (const cancel of [false, true]) {
+      const conversation = `opening-${cancel}`;
+      const stop = new AbortController();
+      const seen = logged().length;
+      const first = engineTurn({ conversation, system: "HANG OPEN" }, "agy", { signal: stop.signal });
+      await until(() => logged().slice(seen).some((entry) => entry.newSession));
+      assert.equal(byConversation.get(`agy:${conversation}`)?.busy, true);
+      const pid = last("start").pid;
+      if (cancel) stop.abort();
+      const next = engineTurn({ conversation });
+      assert.deepEqual(await first, [{ error: cancel ? "cancelled" : "replaced" }]);
+      assert.deepEqual(await next, normalReply);
+      await processGone(pid);
+      assert.notEqual(last("start").pid, pid);
+      assert.equal(logged().slice(seen).filter((entry) => entry.prompt).length, 1);
+    }
+  });
+
   await test("auth, quota and custom agent errors reach the resident with actionable labels and no MCP secret", async () => {
     const fetch = worker.kiroFetch({ plug: "agy", send: async (body) => new Response((await engineTurn(JSON.parse(body))).map((line) => JSON.stringify(line)).join("\n") + "\n") });
     const ask = async (system, words) => {
@@ -245,6 +353,49 @@ try {
     const failure = (await engineTurn({ tools, messages: [said("echo endpoint", "m1")] })).at(-1).error;
     assert.match(failure, /\/\[key\]$/);
     assert.ok(!failure.includes(last("start").mcpConfig.mcpServers.resident.url.split("/").at(-1)));
+  });
+
+  await test("resident logs the HTTP status and each scrubbed box error once", async () => {
+    const logs = [];
+    const logError = console.error;
+    console.error = (...entry) => logs.push(entry);
+    try {
+      const options = (words, stream = false) => ({
+        body: JSON.stringify({ model: "default", system: "SYSTEM", tools, messages: [user(text(words))], stream })
+      });
+      const refusal = worker.kiroFetch({ plug: "agy", send: async () => Response.json({ error: "no box is online for agy" }, { status: 503 }) });
+      const refused = await refusal("ignored", options("hi"));
+      assert.equal(refused.status, 503);
+      assert.deepEqual(logs.splice(0), [["box: turn failed", {
+        plug: "agy", status: 503, boxStatus: 503, error: (await refused.json()).error.message
+      }]]);
+
+      const fetch = worker.kiroFetch({ plug: "agy", send: async (body) => {
+        const lines = await engineTurn(JSON.parse(body));
+        return new Response(lines.map((line) => `${JSON.stringify(line)}\n`).join(""));
+      } });
+      const early = await fetch("ignored", options("echo endpoint", true));
+      assert.equal(early.status, 400);
+      const earlyError = (await early.json()).error.message;
+      assert.match(earlyError, /MCP failed at .*\/\[key\]/);
+      assert.deepEqual(logs.splice(0), [["box: turn failed", { plug: "agy", status: 400, boxStatus: 200, error: earlyError }]]);
+
+      const response = await fetch("ignored", options("stream failure", true));
+      assert.equal(response.status, 200);
+      const events = await response.text();
+      assert.match(events, /partial reply/);
+      assert.equal((events.match(/^event: error$/gm) ?? []).length, 1);
+      assert.equal(logs.length, 1);
+      const [[label, detail]] = logs;
+      assert.equal(label, "box: turn failed");
+      assert.equal(detail.plug, "agy");
+      assert.equal(detail.status, 200);
+      assert.match(detail.error, /MCP failed at .*\/\[key\]/);
+      const secret = last("start").mcpConfig.mcpServers.resident.url.split("/").at(-1);
+      assert.ok(!JSON.stringify(logs).includes(secret) && !events.includes(secret));
+    } finally {
+      console.error = logError;
+    }
   });
 } finally {
   await Promise.all([...byAddress.values()].map((session) => session.drop("done")));

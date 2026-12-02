@@ -20,8 +20,15 @@ const GRACE_MS = 300;
 // How long a turn that stopped at the resident's calls waits for their results before the session is dropped.
 export const WAIT_MS = Number(process.env.BOX_WAIT_MS || 9 * 60_000);
 const TURN_MS = Number(process.env.BOX_TURN_MS || 30 * 60_000);
+export const DEFAULT_STALL_MS = 180_000;
 // A session nobody talked to for this long is dropped (its process and files go).
 const IDLE_MS = Number(process.env.BOX_IDLE_MS || 60 * 60_000);
+
+function stallMs() {
+  const value = Number(process.env.BOX_STALL_MS);
+  return Number.isFinite(value) && value >= 1 && value <= 2_147_483_647 ? value : DEFAULT_STALL_MS;
+}
+
 const UNANSWERED = { content: [{ type: "text", text: "No result came back for this call." }], isError: true };
 const LATE = { content: [{ type: "text", text: "Call this tool again once the other results are in." }], isError: true };
 
@@ -46,6 +53,8 @@ export function fingerprintOf(turn, exclude = null) {
 }
 
 export class Session {
+  #dropping = null;
+
   constructor({ plug, turn, key, ctx }) {
     this.id = randomUUID();
     // Any program on this machine can reach the loopback port, so the session's MCP server also wants a key only its helper has.
@@ -59,37 +68,64 @@ export class Session {
     this.parked = new Map();
     this.credits = null;
     this.dropped = false;
+    this.dropReason = null;
+    this.opening = false;
     this.collecting = false;
     this.timer = null;
+    this.turnTimer = null;
+    this.stallTimer = null;
     // What the helper has been told: { count, hash } of the resident's messages up to its last request.
     this.sync = null;
   }
 
-  /** Whether a turn waits on the resident's tool results, or a reply is streaming. */
+  /** Whether the helper is opening, a reply is streaming, or a turn is waiting on results. */
   get busy() {
-    return Boolean(this.reply) || this.asked.length > 0;
+    return this.opening || Boolean(this.reply) || this.asked.length > 0;
+  }
+
+  #armStall() {
+    this.#clearStall();
+    const reply = this.reply;
+    if (this.dropped || !reply || reply.calls.length) return;
+    this.stallTimer = setTimeout(() => {
+      if (this.reply !== reply || reply.calls.length) return;
+      void this.drop(`${this.plug.name} stopped responding; the session was restarted, please try again`);
+    }, stallMs());
+    this.stallTimer.unref?.();
+  }
+
+  #clearStall() {
+    clearTimeout(this.stallTimer);
+    this.stallTimer = null;
   }
 
   /** Starts the helper and opens its session. Throws what went wrong. */
-  async open() {
-    byAddress.set(this.id, this);
-    // The box owns this directory even when the helper uses the machine's actual home.
-    this.home = await realpath(await mkdtemp(join(tmpdir(), "acp-box-")));
-    this.work = join(this.home, "work");
-    await mkdir(this.work, { mode: 0o700 });
-    const home = this.plug.realHome ? (process.env.HOME || homedir()) : this.home;
-    const endpoint = this.plug.mcpPathSecret ? `${this.id}/${this.secret}` : this.id;
-    const tool = this.tools.length ? { url: `${this.ctx.base()}/mcp/${endpoint}`, secret: this.secret, timeoutMs: WAIT_MS + 60_000 } : null;
-    const run = { home, work: this.work, key: this.apiKey, system: this.system, model: this.model, tool };
-    await this.plug.setup(run);
-    this.conn = new AcpConnection(this.plug.launch(run), {
-      onNotification: (method, params) => this.#update(method, params),
-      onRequest: async (method, params) => {
-        if (method !== "session/request_permission") throw new AcpError("method not found", -32601);
-        return this.plug.permission?.(params) ?? { outcome: { outcome: "cancelled" } };
-      }
-    }).start();
+  async open(signal) {
+    const cancel = () => void this.drop("cancelled");
+    if (signal?.aborted) cancel();
+    else signal?.addEventListener("abort", cancel, { once: true });
     try {
+      if (this.dropped) throw new Error(this.dropReason);
+      byAddress.set(this.id, this);
+      // The box owns this directory even when the helper uses the machine's actual home.
+      this.home = await mkdtemp(join(tmpdir(), "acp-box-"));
+      this.home = await realpath(this.home);
+      this.work = join(this.home, "work");
+      await mkdir(this.work, { mode: 0o700 });
+      const home = this.plug.realHome ? (process.env.HOME || homedir()) : this.home;
+      const endpoint = this.plug.mcpPathSecret ? `${this.id}/${this.secret}` : this.id;
+      const tool = this.tools.length ? { url: `${this.ctx.base()}/mcp/${endpoint}`, secret: this.secret, timeoutMs: WAIT_MS + 60_000 } : null;
+      const run = { home, work: this.work, key: this.apiKey, system: this.system, model: this.model, tool };
+      await this.plug.setup(run);
+      if (this.dropped) throw new Error(this.dropReason);
+      this.conn = new AcpConnection(this.plug.launch(run), {
+        onNotification: (method, params) => this.#update(method, params),
+        onRequest: async (method, params) => {
+          if (method !== "session/request_permission") throw new AcpError("method not found", -32601);
+          this.#armStall();
+          return this.plug.permission?.(params) ?? { outcome: { outcome: "cancelled" } };
+        }
+      }).start();
       const initialized = await this.conn.request("initialize", { protocolVersion: PROTOCOL_VERSION, clientCapabilities: {}, clientInfo: { name: "acp-box", version: "1" } }, 30_000);
       this.supportsImages = initialized.agentCapabilities?.promptCapabilities?.image === true;
       const mcpServers = this.plug.mcpServers?.(tool) ?? [];
@@ -98,12 +134,19 @@ export class Session {
       this.sessionId = created.sessionId;
       await this.plug.configureSession?.(this.conn, created, { model: this.model, effort: this.effort });
     } catch (error) {
+      if (this.dropped) {
+        // Cancellation can come before the temporary directory exists.
+        if (!this.conn && this.home) await rm(this.home, { recursive: true, force: true }).catch(() => {});
+        throw new Error(this.dropReason);
+      }
       throw new Error(scrub(this.#failure(error), this.apiKey, this.secret).slice(0, 400));
+    } finally {
+      signal?.removeEventListener("abort", cancel);
     }
   }
 
   #failure(error, fallback = String(error)) {
-    const lines = this.conn.stderr.trim().split("\n");
+    const lines = this.conn?.stderr.trim().split("\n") ?? [];
     if (this.plug.name === "agy") {
       if (error instanceof AcpError && error.message) return error.message;
       const detail = lines.find((line) => /unknown agent|agent\b.*not found|unknown flag|flag provided but not defined|failed to resolve components|unknown component/i.test(line));
@@ -116,8 +159,10 @@ export class Session {
     if (!this.collecting) return;
     const credits = this.plug.credits(method, params);
     if (credits !== null) this.credits = credits;
+    if (method !== "session/update") return;
+    this.#armStall();
     const update = params?.update;
-    if (method !== "session/update" || update.content?.type !== "text" || !update.content.text) return;
+    if (update?.content?.type !== "text" || !update.content.text) return;
     // Thought chunks come from models that think (Kiro sends them when the model's reasoning is on).
     if (update.sessionUpdate === "agent_message_chunk") this.reply?.write({ text: update.content.text });
     else if (update.sessionUpdate === "agent_thought_chunk") this.reply?.write({ thought: update.content.text });
@@ -128,11 +173,14 @@ export class Session {
     clearTimeout(this.timer);
     this.sync = sync;
     return new Promise((resolve) => {
-      const reply = { write, resolve, calls: [], timer: null };
+      const reply = { write, resolve, calls: [], timer: null, signal, cancel: null };
       this.reply = reply;
-      const cancel = () => this.reply === reply && void this.drop("cancelled");
-      if (signal.aborted) cancel();
-      else signal.addEventListener("abort", cancel, { once: true });
+      reply.cancel = () => this.reply === reply && void this.drop("cancelled");
+      if (signal.aborted) reply.cancel();
+      else {
+        signal.addEventListener("abort", reply.cancel, { once: true });
+        this.#armStall();
+      }
     });
   }
 
@@ -145,11 +193,14 @@ export class Session {
       return this.drop("image prompts unsupported");
     }
     const replied = this.#attach(write, signal, sync);
+    if (this.dropped) return replied;
     this.collecting = true;
-    const stuck = setTimeout(() => void this.drop("the turn took too long"), TURN_MS);
+    const stuck = this.turnTimer = setTimeout(() => void this.drop("the turn took too long"), TURN_MS);
+    stuck.unref?.();
     this.conn
       .request("session/prompt", { sessionId: this.sessionId, prompt })
       .then((result) => {
+        if (this.dropped) return;
         const reason = String(result.stopReason ?? "end_turn");
         if (reason !== "end_turn") return this.drop(reason === "cancelled" ? "cancelled" : `the helper stopped (${reason})`);
         this.finish(null);
@@ -159,7 +210,10 @@ export class Session {
         this.timer.unref?.();
       })
       .catch((error) => this.drop(`the helper stopped: ${this.#failure(error, "no answer")}`))
-      .finally(() => clearTimeout(stuck));
+      .finally(() => {
+        clearTimeout(stuck);
+        if (this.turnTimer === stuck) this.turnTimer = null;
+      });
     return replied;
   }
 
@@ -168,9 +222,16 @@ export class Session {
     if (!reply) return;
     this.reply = null;
     clearTimeout(reply.timer);
-    reply.write(failure ? { error: scrub(failure, this.apiKey, this.secret).slice(0, 400) } : { done: { credits: this.credits } });
-    this.credits = null;
-    reply.resolve();
+    reply.signal.removeEventListener("abort", reply.cancel);
+    this.#clearStall();
+    try {
+      reply.write(failure ? { error: scrub(failure, this.apiKey, this.secret).slice(0, 400) } : { done: { credits: this.credits } });
+    } catch {
+      // A broken reply transport must not keep this turn or its helper alive.
+    } finally {
+      this.credits = null;
+      reply.resolve();
+    }
   }
 
   /** The helper called a tool (an MCP tools/call): its result, once the resident has sent it. */
@@ -180,6 +241,7 @@ export class Session {
     if (!reply) return Promise.resolve(LATE);
     const id = `toolu_${randomBytes(12).toString("hex")}`;
     reply.calls.push({ id, name: String(params?.name ?? ""), input: params?.arguments ?? {} });
+    this.#clearStall();
     reply.timer ??= setTimeout(() => this.#stopAt(reply), GRACE_MS);
     return new Promise((resolve) => this.parked.set(id, resolve));
   }
@@ -218,10 +280,19 @@ export class Session {
   }
 
   /** Ends the session: the process stops, its files go, and a reply still streaming ends with the reason. */
-  async drop(reason) {
-    if (this.dropped) return;
+  drop(reason) {
+    if (this.#dropping) return this.#dropping;
     this.dropped = true;
+    this.dropReason = reason;
+    this.opening = false;
+    this.#dropping = this.#dropNow(reason);
+    return this.#dropping;
+  }
+
+  async #dropNow(reason) {
     clearTimeout(this.timer);
+    clearTimeout(this.turnTimer);
+    this.#clearStall();
     for (const use of this.asked) if (byCall.get(use.id) === this) byCall.delete(use.id);
     for (const resolve of this.parked.values()) resolve(UNANSWERED);
     this.parked.clear();

@@ -52,23 +52,36 @@ export async function takeTurn(turn, write, signal, ctx) {
   const live = key ? byConversation.get(key) : null;
   // The live session carries on only if nothing it cannot change differs, and the conversation is what it was told.
   const next = live && !live.busy && live.fingerprint === fingerprintOf(turn, plug.excludeTools) ? plan(turn.messages, live.sync, turn.note) : null;
-  const session = next?.resume ? live : new Session({ plug, turn, key, ctx });
+  const resume = next?.resume === true;
+  if (!resume && signal.aborted) {
+    write({ error: "cancelled" });
+    return;
+  }
+  const session = resume ? live : new Session({ plug, turn, key, ctx });
+  // Claim the conversation before doing any asynchronous work, including writing attachments for a reused session.
+  session.opening = true;
+  if (key && !resume) byConversation.set(key, session);
+  const checkActive = () => {
+    if (session.dropped || signal.aborted) throw new Error(session.dropReason ?? "cancelled");
+  };
   try {
-    if (!next?.resume) {
-      // A compacted or edited conversation starts with a new session.
+    if (!resume) {
+      // A compacted, edited or busy conversation starts with a new session.
       await live?.drop("replaced");
-      await session.open();
+      checkActive();
+      await session.open(signal);
     }
-    const resume = next?.resume === true;
     const planned = next ?? plan(turn.messages, null, turn.note);
     const messages = resume ? planned.fresh : planned.spoken;
     const input = plug.acceptsFiles && messages.some((message) => message.files?.length)
       ? await withFiles(session, messages, turn.note, !resume)
       : planned.input;
-    if (key) byConversation.set(key, session);
+    checkActive();
+    session.opening = false;
     return session.prompt(input, write, signal, sync);
   } catch (error) {
-    await session.drop("failed");
-    write({ error: scrub(error instanceof Error ? error.message : String(error), session.apiKey, session.secret).slice(0, 400) });
+    const reason = session.dropReason ?? (signal.aborted ? "cancelled" : null);
+    await session.drop(reason ?? "failed");
+    write({ error: scrub(reason ?? (error instanceof Error ? error.message : String(error)), session.apiKey, session.secret).slice(0, 400) });
   }
 }
