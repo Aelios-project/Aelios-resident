@@ -98,7 +98,7 @@ function filesByMessage(messages: Message[], loadFile: FileLoader, remainingRaw:
 /** Each mark covers every message up to and including its own. */
 export async function boxMessages(
   messages: Message[], loadFile?: FileLoader,
-  { maxTurnBytes = BOX_FILES_TURN_MAX_BYTES, maxWireBytes = BOX_TURN_MAX_BYTES, reservedBytes = 0 } = {}
+  { maxTurnBytes = BOX_FILES_TURN_MAX_BYTES, maxWireBytes = BOX_TURN_MAX_BYTES, reservedBytes = 0, markSalt = "" } = {}
 ): Promise<BoxMessage[]> {
   const entries = messages.map((message): BoxMessage => {
     const who = message.role === "assistant" ? "You" : "User";
@@ -115,7 +115,7 @@ export async function boxMessages(
     }
     for (const [index, files] of filesByMessage(messages, loadFile, maxTurnBytes, maxWireBytes - baseBytes)) entries[index].files = files;
   }
-  let mark = "";
+  let mark = markSalt;
   for (const entry of entries) {
     const { who, text, images, files } = entry;
     // Text-only marks stay compatible. Changed media invalidates what the live session has seen.

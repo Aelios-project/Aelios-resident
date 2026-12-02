@@ -284,7 +284,7 @@ fresh mcp-cimd "node test/run.mjs mcp-cimd" --local-upstream resident.test --ups
 for stage in voice-design sites; do fresh "$stage" "node test/run.mjs $stage"; done
 fresh migrate "node test/run.mjs migrate" --var MODEL:fake
 fresh no-model "node test/run.mjs no-model" --var AELIOS_URL:
-for stage in history-worker box-worker chat-stop-worker chat-permissions-worker; do fresh "$stage" "node test/$stage.mjs"; done
+for stage in history-worker box-worker chat-stop-worker chat-permissions-worker context-window-worker; do fresh "$stage" "node test/$stage.mjs"; done
 fresh native-push-worker "node test/native-push-worker.mjs" --var FCM_SERVICE_ACCOUNT:not-json
 fresh mini-app-worker "node test/mini-app.mjs worker"
 fresh home-screen-worker "node test/home-screen.mjs worker"

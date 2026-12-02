@@ -161,6 +161,7 @@ WeCom (optional) ──▶ Worker (signature, decrypt, allowlist) ────�
 Open the Worker's address and enter `WEB_KEY`. It is the same conversation as Telegram and WeCom: what you say there appears here within 5 seconds, and what you say on the web is answered only on the web, never sent to the other doors. Its buttons are small icons; hover over one, or press and hold it on a phone, to see its name (the names in 「」 below).
 
 - **Saying something**: type, or tap **+** for pictures (up to 4 at a time, from the album or the camera), files (PDF, text and code, Office documents; up to 3 at a time, 4 MB each; a thread on your machine can take them too), a handoff letter or another model; the smiley in the box opens your stickers. Hold the microphone to record a voice message (up to a minute); it is heard like one on Telegram.
+- **New window**. Tap **+** → **New window** (「开新窗口」) and confirm. A divider marks the start of a fresh context across all three chat doors. Earlier chats and letters stay on the web, and chat search can still find older messages. The prompt cache starts fresh, and `/status` and future handoff letters use the new window. Opening a window preserves Aelios long-term memory, persona, settings and kept voices.
 - **Unsent text** stays with each resident, group or thread when you switch pages, and comes back after a refresh. It is stored on this device in the browser or Mini App, including after signing out, and is not synced to other devices. Clearing site data removes it; pictures, files and quotes are not saved as drafts.
 - **Several messages in a row** are answered as one turn, as on Telegram: it waits until you have been quiet for 3 seconds (`DEBOUNCE_SECONDS`). What you send while it is replying is answered after that reply, all of it in one turn. The desktop app posts to the same door, so the same holds there.
 - **Listen while it replies**. When voice replies are enabled for a web turn, tap the voice bubble as soon as it appears. The rest plays in order as its audio arrives, and the completed voice is available for replay.
@@ -196,6 +197,7 @@ Open the Worker's address and enter `WEB_KEY`. It is the same conversation as Te
 | `/status` | The current model and persona, how long the conversation is, how many letters it has written, how much of the last turn came from the cache, and the state of stickers and voice |
 | `/letter` | Shows the latest handoff letter |
 | `/handoff` | Writes a handoff letter now, regardless of the token threshold, as long as there is older chat to fold (see [Handoff letters](#handoff-letters)) |
+| `/new` | Opens a fresh context. Send `/new` again from the same chat within 60 seconds to confirm. Another message or command cancels confirmation. |
 
 ### WeCom (WeChat)
 
@@ -218,7 +220,7 @@ The **WeCom** line of `/status`, and the WeCom card under Chat channels on the s
 
 - Text both ways; pictures you send; voice messages both ways with `--media`. Without `--media` its voice replies go out as text, and it may not be able to hear yours.
 - Stickers, as still pictures, once you turn on **Send stickers on WeCom** (「在企业微信上发表情包」; off by default). WeCom has no sticker message, only pictures, and it plays no animation and turns a see-through background black. So an animated GIF goes as a PNG of its fullest frame, what was see-through is filled with **Sticker background** (「表情包垫的底色」, `#EDEDED` by default, WeChat's light-mode chat grey, so the sticker looks set on the chat; pick dark mode's or type your own colour), and a small one is enlarged with its pixels kept sharp. PNG stickers are filled the same way, JPEG goes as it is, and Telegram's WebP and WebM stickers need `--media`. When off, the stickers it sends are left out there, and still show on the web and Telegram.
-- `/status`, `/letter` and `/handoff`, as on Telegram.
+- `/status`, `/letter`, `/handoff` and `/new`, as on Telegram.
 - Check-ins, heartbeats, alarms and cloud jobs report to the chat you last wrote from, so if that was WeCom, they come to WeCom.
 
 **Limits**: WeCom shows plain text, so Markdown is taken off (a link becomes its text and address); a reply longer than 2048 bytes is split; there is no typing indicator; a voice message is at most 60 seconds; WeCom lets an app send about 30 messages a minute to one person; stickers do not move.

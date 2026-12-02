@@ -234,6 +234,9 @@ document.addEventListener('alpine:init', function () {
           <template x-if="row.type === 'day' || row.type === 'notice'">
             <div class="divider" x-text="row.text"></div>
           </template>
+          <template x-if="row.type === 'window'">
+            <div class="window-divider" role="separator" :aria-label="row.text"><span x-text="row.text"></span></div>
+          </template>
           <template x-if="row.type === 'why'">
             <div class="divider"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5l2 5.5 5.5 2-5.5 2-2 5.5-2-5.5-5.5-2 5.5-2z"/></svg><span x-text="row.text"></span></div>
           </template>
@@ -530,6 +533,7 @@ document.addEventListener('alpine:init', function () {
             <button class="tile" type="button" x-show="alarms.on" @click="prefill('到时候提醒我')"><span class="sq"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15z"/><path d="M10 20.5a2 2 0 0 0 4 0"/></svg></span>提醒我</button>
             <button class="tile" type="button" @click="startCall()"><span class="sq"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4.5h3.5l1.5 4-2 1.5a11 11 0 0 0 6 6l1.5-2 4 1.5V19a1.5 1.5 0 0 1-1.6 1.5A16 16 0 0 1 3.5 6.1 1.5 1.5 0 0 1 5 4.5z"/></svg></span>打电话</button>
             <button class="tile" type="button" @click="handoff()"><span class="sq"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5.5" width="18" height="13" rx="2"/><path d="M3.5 7l8.5 6 8.5-6"/></svg></span>写交接信</button>
+            <button class="tile" type="button" @click="newWindow()"><span class="sq"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M12 8.5v7M8.5 12h7"/></svg></span>开新窗口</button>
             <button class="tile" type="button" @click="openPicker()"><span class="sq"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 8h12l-3-3"/><path d="M20 16H8l3 3"/></svg></span>换模型</button>
           </div>
         </template>

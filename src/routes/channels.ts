@@ -56,9 +56,11 @@ export async function handleWebhook(request: Request, env: Env, ctx: ExecutionCo
   const command = commandOf(message.text);
   if (command) {
     // The Think messenger ignores slash commands; the Worker answers them without a model turn.
-    ctx.waitUntil(agent.telegramCommand(command, String(chatId)).catch((error) => console.error("tg: command failed", { command, error: String(error) })));
+    const messageId = message.message_id != null ? String(message.message_id) : update.update_id != null ? `u:${update.update_id}` : undefined;
+    ctx.waitUntil(agent.telegramCommand(command, String(chatId), messageId).catch((error) => console.error("tg: command failed", { command, error: String(error) })));
     return new Response("ok");
   }
+  await agent.clearNewWindowConfirm();
   return agent.fetch(new Request(url.href, { method: "POST", headers: request.headers, body }));
 }
 

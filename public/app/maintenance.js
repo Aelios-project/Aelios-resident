@@ -24,6 +24,21 @@ function residentMaintenancePage() {
       }
     },
 
+    async newWindow() {
+      this.panel = '';
+      if (this.replying()) { this.notify('它还在说，等它说完'); return; }
+      if (!confirm('开一个新窗口？\n\n旧聊天会留在网页上，可以翻看和搜索。接下来的聊天从新的上下文开始，仍可使用 Aelios 的长期记忆。')) return;
+      try {
+        var result = await this.api('/web/command', { method: 'POST', body: { name: 'new' } });
+        await this.refresh(true).catch(function () {});
+        this.nearBottom = true;
+        this.scrollSoon(true);
+        this.notify(result.text || '已开新窗口');
+      } catch (error) {
+        this.notify(error.message);
+      }
+    },
+
     // ---- alarms: cards in the chat, and moving one ----
     editAlarm(alarm) {
       if (!alarm || !alarm.edit) return;

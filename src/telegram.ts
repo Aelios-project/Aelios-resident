@@ -300,7 +300,8 @@ export async function sendBubbles(
 export const COMMANDS = [
   { command: "status", description: "看模型、对话长度和交接信" },
   { command: "letter", description: "看最近一封交接信" },
-  { command: "handoff", description: "现在就写交接信，把旧聊天收起来" }
+  { command: "handoff", description: "现在就写交接信，把旧聊天收起来" },
+  { command: "new", description: "开新窗口，清空前面的上下文（需确认）" }
 ];
 
 /** The text on the bot's menu button that opens the web page as a Mini App. */

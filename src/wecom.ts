@@ -540,7 +540,9 @@ export type WecomAdapterOptions = {
   /** Keeps the work a push starts going after the push is answered. */
   waitUntil: (work: Promise<unknown>) => void;
   /** A slash command (/status, /letter, …): its answer, sent as text. */
-  command: (name: string) => Promise<string>;
+  command: (name: string, caller?: { key: string; messageId?: string }) => Promise<string>;
+  /** An accepted chat message cancels confirmation before the messenger's debounce. */
+  onUserMessage?: () => void;
   /** Someone not in WECOM_ALLOWED wrote: no reply, but the settings page shows their UserID. */
   refused: (user: string) => Promise<void>;
 };
@@ -599,8 +601,9 @@ export class WecomAdapter implements Adapter<{ user: string }, WecomPush> {
       // Answered without a model turn, as on Telegram.
       this.options.waitUntil(
         this.options
-          .command(command)
+          .command(command, { key: `wecom:${user}`, messageId: fields.MsgId || `${user}:${fields.CreateTime}:${fields.MsgType}` })
           .then(async (text) => {
+            if (!text.trim()) return;
             for (const chunk of byteChunks(plainText(text))) await this.options.api.sendText(user, chunk);
           })
           .catch((error) => console.error("wecom: command failed", { command, error: wecomProblem(error) }))
@@ -608,6 +611,7 @@ export class WecomAdapter implements Adapter<{ user: string }, WecomPush> {
       return ok();
     }
     if (!this.#chat) return ok();
+    this.options.onUserMessage?.();
     const message = this.toMessage(fields, read);
     this.options.waitUntil(
       this.#chat.processMessage(this, message.threadId, message, options).catch((error) => console.error("wecom: message not handled", { error: String(error) }))
