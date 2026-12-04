@@ -104,6 +104,11 @@ export async function handleWeb(request: Request, env: Env, url: URL, at: At): P
           all?: boolean;
           item?: string;
           allow?: boolean;
+          manifest?: unknown;
+          repo?: string;
+          commit?: string;
+          path?: string;
+          keep?: string[];
         })
       : {};
   switch (`${request.method} ${url.pathname}`) {
@@ -321,6 +326,33 @@ export async function handleWeb(request: Request, env: Env, url: URL, at: At): P
       return Response.json(await agent.webRemoveSite(String(body.host ?? "")));
     case "POST /web/mcp/remove":
       return Response.json(await agent.webRemoveMcp(String(body.id ?? "")));
+    case "GET /web/playground":
+      return Response.json(await agent.webPlayground());
+    case "POST /web/playground/install": {
+      const installed = await agent.webInstallPlayground({
+        manifest: body.manifest,
+        repo: body.repo,
+        commit: body.commit,
+        path: body.path,
+        key: body.key
+      });
+      return Response.json(installed, { status: "error" in installed ? 400 : 200 });
+    }
+    case "POST /web/playground/toggle": {
+      const toggled = await agent.webTogglePlayground(String(body.id ?? ""), body.on === true);
+      return Response.json(toggled, { status: "error" in toggled ? 400 : 200 });
+    }
+    case "GET /web/playground/mementos": {
+      const found = await agent.webPlaygroundMementos(url.searchParams.get("id") ?? "");
+      return Response.json(found, { status: "error" in found ? 404 : 200 });
+    }
+    case "POST /web/playground/uninstall": {
+      const removed = await agent.webUninstallPlayground(
+        String(body.id ?? ""),
+        Array.isArray(body.keep) ? body.keep.map(String) : []
+      );
+      return Response.json(removed, { status: "error" in removed ? 400 : 200 });
+    }
     case "GET /web/stickers":
       return Response.json(await agent.webStickers());
     case "POST /web/stickers/import": {

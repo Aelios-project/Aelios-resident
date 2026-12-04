@@ -147,7 +147,7 @@ export function trimSchema(schema: unknown): unknown {
   return out;
 }
 
-function inputSchemaOf(tool: CatalogTool): Record<string, unknown> {
+export function inputSchemaOf(tool: CatalogTool): Record<string, unknown> {
   const trimmed = trimSchema(tool.inputSchema);
   const schema = trimmed && typeof trimmed === "object" ? (trimmed as Record<string, unknown>) : {};
   return { ...schema, type: "object" };

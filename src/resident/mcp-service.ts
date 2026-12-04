@@ -2,6 +2,7 @@ import type { OAuthDiscoveryState } from "@modelcontextprotocol/client";
 import type { Agent, AgentMcpOAuthProvider } from "agents";
 import { tool, type ToolSet } from "ai";
 import { z } from "zod";
+import { isParkServerId } from "../playground";
 import type { SqlTag } from "./types";
 import {
   MAX_MCP_SERVERS,
@@ -73,9 +74,12 @@ export class McpService {
         .map(([id]) => id)
     );
     const ids = servers.map((server) => server.id);
-    const catalog = catalogOf(ids, ready, this.host.mcp.listTools() as CatalogTool[], this.keptMcpTools(ids, ready));
+    const kept = this.keptMcpTools(ids, ready);
+    // Playground packages are connected through the same client but exposed by the playground, whitelisted, not here.
+    const exposed = ids.filter((id) => !isParkServerId(id));
+    const catalog = catalogOf(exposed, ready, this.host.mcp.listTools() as CatalogTool[], kept);
     if (!catalog.length) return {};
-    const names = Object.fromEntries(servers.map((server) => [server.id, server.name]));
+    const names = Object.fromEntries(servers.filter((server) => !isParkServerId(server.id)).map((server) => [server.id, server.name]));
     return mcpToolSet(catalog, (serverId, name, args) => this.callMcp(serverId, name, args), names).tools;
   }
 
@@ -118,7 +122,7 @@ export class McpService {
 
   /** Connecting and disconnecting a server from the chat, when they ask for it (see connectRefusal). */
   manageTools(): ToolSet {
-    const servers = this.host.mcp.listServers();
+    const servers = this.host.mcp.listServers().filter((server) => !isParkServerId(server.id));
     const connected = servers.map((server) => (server.name === server.id ? server.id : `${server.name} (${server.id})`)).join(", ");
     return {
       connect_mcp_server: tool({
@@ -183,7 +187,7 @@ export class McpService {
       if (key?.trim()) return { error: "ElevenLabs MCP 用浏览器登录。请清空 MCP 的 Key，接上后点「去授权」。" };
     }
     const id = serverIdFor(name, checked.url);
-    const servers = this.host.mcp.listServers();
+    const servers = this.host.mcp.listServers().filter((server) => !isParkServerId(server.id));
     const same = servers.find((server) => server.id === id);
     if (same && new URL(same.server_url).href !== checked.url) return { error: `已经有一个叫 ${id} 的了（${new URL(same.server_url).host} 上的），换个名字` };
     const twin = servers.find((server) => server.id !== id && new URL(server.server_url).href === checked.url);
@@ -239,7 +243,7 @@ export class McpService {
   webMcp(): { servers: McpServerView[] } {
     const state = this.host.getMcpServers();
     return {
-      servers: this.host.mcp.listServers().map((row) => {
+      servers: this.host.mcp.listServers().filter((row) => !isParkServerId(row.id)).map((row) => {
         const live = state.servers[row.id];
         const tools = state.tools.filter((item) => item.serverId === row.id) as CatalogTool[];
         const authUrl = live?.state === "authenticating" ? (live.auth_url ?? row.auth_url) : null;
@@ -272,7 +276,7 @@ export class McpService {
   }
 
   async webRemoveMcp(id: string): Promise<{ servers: McpServerView[] }> {
-    if (this.host.mcp.listServers().some((server) => server.id === id)) await this.host.removeMcpServer(id);
+    if (!isParkServerId(id) && this.host.mcp.listServers().some((server) => server.id === id)) await this.host.removeMcpServer(id);
     return this.webMcp();
   }
 }

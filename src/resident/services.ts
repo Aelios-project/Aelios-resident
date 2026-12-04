@@ -26,6 +26,7 @@ import { McpService } from "./mcp-service";
 import { MediaLifecycleService } from "./media-lifecycle-service";
 import { ModelService } from "./model-service";
 import { ProactiveCallService } from "./proactive-call-service";
+import { PlaygroundService } from "./playground-service";
 import { PushService } from "./push-service";
 import { ResidentRegistryService } from "./registry-service";
 import { StickerService } from "./stickers-service";
@@ -77,6 +78,7 @@ export class ResidentServices {
   #mediaLifecycle?: MediaLifecycleService;
   #stickerService?: StickerService;
   #mcpService?: McpService;
+  #playgroundService?: PlaygroundService;
   #letters?: LettersService;
   #webHistoryService?: WebHistoryService;
   #webChatService?: WebChatService;
@@ -431,6 +433,17 @@ export class ResidentServices {
       removeMcpServer: (id) => this.host.removeMcpServer(id),
       getMcpServers: () => this.host.getMcpServers(),
       noteOrigin: (origin) => this.noteOrigin(origin)
+    });
+  }
+
+  playground(): PlaygroundService {
+    return this.#playgroundService ??= new PlaygroundService({
+      sql: this.host.sql,
+      mcp: this.host.mcp,
+      addMcpServer: this.host.addMcpServer,
+      removeMcpServer: (id) => this.host.removeMcpServer(id),
+      aelios: () => aeliosConfig(this.host.env),
+      now: () => Date.now()
     });
   }
 

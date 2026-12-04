@@ -43,6 +43,7 @@ import type { AlarmsService } from "./resident/alarms-service";
 import type { LettersService } from "./resident/letters-service";
 import type { MachineService } from "./resident/machine-service";
 import { wrapMcpOAuthProvider } from "./resident/mcp-service";
+import type { PlaygroundService } from "./resident/playground-service";
 import { ResidentServices } from "./resident/services";
 import type { TasksService } from "./resident/tasks-service";
 import type { WebIdentity } from "./resident/types";
@@ -176,7 +177,8 @@ export class Resident extends Think<Env> {
   // Think asks for this on every turn (nothing freezes it), so a persona saved on the web applies to the next message.
   override getSystemPrompt(): string {
     const voice = voiceRules(this.cfg);
-    return `${this.#services.config().personas(1)[0]?.text || DEFAULT_PERSONA}\n\n${CHAT_RULES}${voice ? `\n${voice}` : ""}`;
+    const park = this.#services.playground().promptLine();
+    return `${this.#services.config().personas(1)[0]?.text || DEFAULT_PERSONA}\n\n${CHAT_RULES}${voice ? `\n${voice}` : ""}${park ? `\n\n${park}` : ""}`;
   }
 
   override getMessengers(): ThinkMessengers { return this.#services.channels().getMessengers(); }
@@ -220,7 +222,8 @@ export class Resident extends Think<Env> {
       this.alarmsService().alarmTools(),
       this.#services.config().ownPersonaTools(),
       this.#services.mcp().manageTools(),
-      this.#services.mcp().tools()
+      this.#services.mcp().tools(),
+      this.#services.playground().tools()
     );
     return tools;
   }
@@ -437,6 +440,12 @@ export class Resident extends Think<Env> {
   async webAddMcp(name: string, url: string, key: string, origin: string) { return this.#services.mcp().webAddMcp(name, url, key, origin); }
   async webRetryMcp(id: string) { return this.#services.mcp().webRetryMcp(id); }
   async webRemoveMcp(id: string) { return this.#services.mcp().webRemoveMcp(id); }
+
+  webPlayground() { return this.#services.playground().webList(); }
+  async webInstallPlayground(input: Parameters<PlaygroundService["install"]>[0]) { return this.#services.playground().install(input); }
+  async webTogglePlayground(id: string, on: boolean) { return this.#services.playground().toggle(id, on); }
+  webPlaygroundMementos(id: string) { return this.#services.playground().mementos(id); }
+  async webUninstallPlayground(id: string, keep: string[]) { return this.#services.playground().uninstall(id, keep); }
 
   webStickers() { return this.#services.stickers().webStickers(); }
   async webImportStickerZip(bytes: Uint8Array, name: string) { return this.#services.stickers().webImportStickerZip(bytes, name); }

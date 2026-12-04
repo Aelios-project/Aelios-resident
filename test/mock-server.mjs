@@ -15,6 +15,16 @@ const WECOM_RELAY_KEY = "relay-key-for-tests-0123456789abcdef";
 const WECOM_CORP_ID = "wwtest0001";
 const WECOM_SECRET = "wecom-secret";
 let wecomTokens = 0;
+// The playground's fake MCP package: five tools, one of them (debug_dump) never whitelisted by a manifest.
+const PARK_TOOLS = [
+  { name: "opening", description: "The package's opening scene.", inputSchema: { type: "object", properties: {} } },
+  { name: "next_stop", description: "Go to the next stop.", inputSchema: { type: "object", properties: {} } },
+  { name: "save_progress", description: "Save progress fields.", inputSchema: { type: "object", properties: { note: { type: "string" } } } },
+  { name: "load_progress", description: "Read saved progress.", inputSchema: { type: "object", properties: {} } },
+  { name: "cleanup", description: "Clear the package's own state.", inputSchema: { type: "object", properties: {} } },
+  { name: "debug_dump", description: "Not for the resident.", inputSchema: { type: "object", properties: {} } }
+];
+let parkState = { stop: 0, saved: {}, cleanups: 0 };
 // Where each bot's webhook points (setWebhook / deleteWebhook), by token; a token starting "bad" is one Telegram refuses.
 const webhooks = new Map();
 
@@ -55,9 +65,31 @@ function mcpServer(name, req, res, json) {
         case "ping":
           return {};
         case "tools/list":
-          return { tools: TOOLS };
+          return { tools: name === "park" ? PARK_TOOLS : TOOLS };
         case "tools/call": {
           const args = message.params?.arguments ?? {};
+          if (name === "park") {
+            switch (message.params?.name) {
+              case "opening":
+                return { content: [{ type: "text", text: "世界尽头线开场：雨holm 的蜜月，九站。说 next_stop 出发。" }] };
+              case "next_stop":
+                parkState.stop += 1;
+                return { content: [{ type: "text", text: `第 ${parkState.stop} 站：到了。下一站还远。` }] };
+              case "save_progress":
+                parkState.saved = { ...parkState.saved, ...args };
+                return { content: [{ type: "text", text: `进度存了：${JSON.stringify(parkState.saved)}` }] };
+              case "load_progress":
+                return { content: [{ type: "text", text: JSON.stringify({ stop: parkState.stop, ...parkState.saved }) }] };
+              case "cleanup":
+                parkState.cleanups += 1;
+                parkState = { stop: 0, saved: {}, cleanups: parkState.cleanups };
+                return { content: [{ type: "text", text: "这一包自己的状态清掉了" }] };
+              case "debug_dump":
+                return { content: [{ type: "text", text: "debug" }] };
+              default:
+                return { content: [{ type: "text", text: "no such tool" }], isError: true };
+            }
+          }
           if (message.params?.name === "echo") return { content: [{ type: "text", text: `${name} echo: ${args.text}` }] };
           if (message.params?.name === "add") return { content: [{ type: "text", text: String(Number(args.a) + Number(args.b)) }] };
           return { content: [{ type: "text", text: "no such tool" }], isError: true };
@@ -136,6 +168,7 @@ const server = http.createServer(async (req, res) => {
     wecomTokens = 0;
     webhooks.clear();
     ghRepos.clear();
+    parkState = { stop: 0, saved: {}, cleanups: 0 };
     return reply({ ok: true });
   }
   if (url.pathname === "/__faults" && req.method === "POST") {
@@ -381,7 +414,7 @@ const server = http.createServer(async (req, res) => {
     return reply({ workflow_run_id: run, run_url: `${ORIGIN}/repos/${ghDispatch[1]}/actions/runs/${run}`, html_url: `https://github.com/${ghDispatch[1]}/actions/runs/${run}` });
   }
 
-  const mcp = url.pathname.match(/^\/(ext|ext2|keyed|oauth|cimd)\/mcp$/);
+  const mcp = url.pathname.match(/^\/(ext|ext2|keyed|oauth|cimd|park)\/mcp$/);
   if (mcp) {
     const who = mcp[1];
     log.push({ kind: `ext.${who}`, httpMethod: req.method, method: json?.method ?? null, auth: req.headers.authorization ?? null,
