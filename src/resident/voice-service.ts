@@ -2,7 +2,7 @@ import type { SessionMessage } from "@cloudflare/think";
 import { tool, type ToolSet } from "ai";
 import { z } from "zod";
 import { aeliosConfig, findMoment, keepMoment } from "../aelios";
-import { CallEchoGuard, CallTimingTracker, callPlayback, type CallInputTiming, type CallStt, type SttProvider } from "../call-guard";
+import { CallEchoGuard, CallTimingTracker, callActivity, callPlayback, type CallInputTiming, type CallStt, type SttProvider } from "../call-guard";
 import { KeptVoices, MEMORY_UNSURE, type KeptBucket } from "../kept-voices";
 import { MEDIA_MAX_BYTES, type KeptVoice, type MediaFile, type MediaStore } from "../media-store";
 import { stamp } from "../prompts";
@@ -32,6 +32,8 @@ type VoiceHost = {
   message(id: string): Promise<SessionMessage | null>;
   textOf(message: SessionMessage): string;
   userVoiceText(message: SessionMessage): string;
+  onCallAudioExposed?(turnId: string): void;
+  onCallSpeaking?(callId: string, speaking: boolean): void;
   webChanged(): void;
   waitUntil(work: Promise<unknown>): void;
 };
@@ -54,6 +56,8 @@ export class VoiceService {
   #lastReply = new Map<string, { id: string; at: number }>();
   #finishingVoices = new Map<string, ReplyVoice>();
   readonly #liveStreams = new Map<string, LiveAudioStream>();
+  readonly #liveStreamTurns = new Map<string, string>();
+  readonly #spokenClipTurns = new Map<string, string>();
   readonly #echo = new CallEchoGuard();
   readonly callTiming = new CallTimingTracker();
 
@@ -79,7 +83,8 @@ export class VoiceService {
     return voice;
   }
 
-  clearTurnVoice(): void {
+  clearTurnVoice(release = false): void {
+    if (release && this.#turnVoice) this.host.media().remove(this.#turnVoice);
     this.#turnVoice = null;
   }
 
@@ -106,16 +111,28 @@ export class VoiceService {
   }
 
   webMediaStream(key: string): ReadableStream<Uint8Array> | null {
-    return this.#liveStreams.get(key)?.open() ?? null;
+    const stream = this.#liveStreams.get(key);
+    if (!stream) return null;
+    const turnId = this.#liveStreamTurns.get(key);
+    if (turnId) this.host.onCallAudioExposed?.(turnId);
+    return stream.open();
   }
 
   webRealtimeSttToken() { return realtimeSttToken(this.host.cfg()); }
 
   webCallTiming(value: unknown): { ok: true } | { error: string } {
+    const activity = callActivity(value);
+    if (activity) {
+      this.host.onCallSpeaking?.(activity.callId, activity.speaking);
+      return { ok: true };
+    }
     const played = callPlayback(value);
     if (!played) return { error: "缺少通话播放时间或语音编号" };
     this.#echo.played(played.callId, played.key);
-    if (played.turnId) this.callTiming.markPlayStart(played.callId, played.turnId, played.playStartAt);
+    if (played.turnId) {
+      this.host.onCallAudioExposed?.(played.turnId);
+      this.callTiming.markPlayStart(played.callId, played.turnId, played.playStartAt);
+    }
     return { ok: true };
   }
 
@@ -149,14 +166,28 @@ export class VoiceService {
       call,
       speakStream: call ? streamSpeaker(this.host.cfg()) ?? undefined : undefined,
       liveAudio: {
-        register: (key, stream) => this.#liveStreams.set(key, stream),
-        release: (key) => this.#liveStreams.delete(key)
+        register: (key, stream) => {
+          this.#liveStreams.set(key, stream);
+          if (turnId) this.#liveStreamTurns.set(key, turnId);
+        },
+        release: (key) => {
+          this.#liveStreams.delete(key);
+          this.#liveStreamTurns.delete(key);
+        }
       },
       maxBytes: MEDIA_MAX_BYTES,
       keep: (spoken, key) => this.keepSpoken(spoken, key),
       firstAudio: turnId ? () => this.callTiming.markTtsFirstAudio(turnId) : undefined,
-      clipReady: (key, text) => this.#echo.speech(key, text),
-      release: (key) => this.host.media().remove(key),
+      clipReady: (key, text) => {
+        this.#echo.speech(key, text);
+        if (!turnId) return;
+        if (this.#spokenClipTurns.size >= 64) this.#spokenClipTurns.delete(this.#spokenClipTurns.keys().next().value!);
+        this.#spokenClipTurns.set(key, turnId);
+      },
+      release: (key) => {
+        this.#spokenClipTurns.delete(key);
+        this.host.media().remove(key);
+      },
       changed: () => this.host.webChanged(),
       waitUntil: (work) => this.host.waitUntil(work)
     });
@@ -331,6 +362,8 @@ export class VoiceService {
     const media = this.host.media();
     const kind = media.kindOf(key);
     if (kind !== "voice" && kind !== "spoken") return null;
+    const turnId = this.#spokenClipTurns.get(key);
+    if (turnId) this.host.onCallAudioExposed?.(turnId);
     const clips = kind === "spoken" && !part ? media.spokenParts(key) : null;
     // A kept voice may be in the R2 bucket rather than here.
     const kept = this.keptVoices();

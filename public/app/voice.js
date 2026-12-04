@@ -318,6 +318,7 @@ function residentVoicePage(getEpoch) {
       c.preroll = [];
       c.utterance = { chunks: chunks, samples: chunks.reduce(function (n, part) { return n + part.length; }, 0),
         lastLoud: now, loud: started, overlapped: over || (c.lastPlaybackEndAt > 0 && now - c.lastPlaybackEndAt <= CALL_ECHO_TAIL_MS), turnState: 'idle' };
+      if (c.known) this.api('/web/call/timing', { method: 'POST', body: { callId: c.id, speaking: true } }).catch(function () {});
       for (var part of chunks) c.realtime?.push(part, c.rate);
       this.setCallPhase('hearing');
     },
@@ -354,6 +355,7 @@ function residentVoicePage(getEpoch) {
       var seconds = u.samples / c.rate;
       if ((u.loud * 4096) / c.rate < CALL_MIN_SECONDS) {
         c.realtime?.discard();
+        if (c.known) this.api('/web/call/timing', { method: 'POST', body: { callId: c.id, speaking: false } }).catch(function () {});
         this.setCallPhase(playback ? 'speaking' : c.known ? 'thinking' : 'listening');
         return;
       }
@@ -365,6 +367,7 @@ function residentVoicePage(getEpoch) {
       if (transcript) timing.sttDoneAt = Date.now();
       var wav = encodeWav(u.chunks, c.rate, 16000);
       var url = URL.createObjectURL(new Blob([wav], { type: 'audio/wav' }));
+      var prevKnown = c.known, prevTurnId = c.turnId;
       c.known = new Set(this.lines.map(function (line) { return line.id; }));
       c.turnId = timing.turnId;
       c.expectId = null;
@@ -373,9 +376,12 @@ function residentVoicePage(getEpoch) {
       var result = await this.send({ voice: { data: base64Of(wav), transcript: transcript, sttMode: transcript ? 'realtime' : 'batch' },
         call: true, callTiming: timing }, { voice: { url: url, seconds: seconds } });
       if (call === c && c.turnId === timing.turnId && result?.status === 'echo_dropped') {
-        c.known = null;
-        c.turnId = null;
-        this.setCallPhase('listening');
+        c.known = prevTurnId ? prevKnown : null;
+        c.turnId = prevTurnId || null;
+        if (!c.utterance && !c.committing) {
+          if (prevTurnId) this.api('/web/call/timing', { method: 'POST', body: { callId: c.id, speaking: false } }).catch(function () {});
+          this.setCallPhase(playback ? 'speaking' : prevTurnId ? 'thinking' : 'listening');
+        }
       }
     },
     // Whether its reply has a voice to play yet, and whether it has finished playing.

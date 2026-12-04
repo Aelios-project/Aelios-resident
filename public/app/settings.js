@@ -64,8 +64,9 @@ function residentSettingsPage(getEpoch, invalidateDoor) {
         labels: { mirror: '你发语音才回语音', always: '每条都发语音', tool: '它想发才发' } },
       { key: 'CALL_BARGE_IN', label: '通话允许打断', def: 'off', labels: ON_OFF,
         help: '默认等它说完再收音。打开后，说话明显盖过扬声器声音时可以打断。' },
-      { key: 'CALL_THINKING_EFFORT', label: '通话时 Claude 想多久', def: 'same',
-        labels: { same: '跟随全局', auto: '模型默认' }, help: '只管通话中的 Claude，聊天沿用全局设置。' },
+      { key: 'CALL_THINKING_EFFORT', label: '通话时的思考强度', def: 'same',
+        labels: { same: '跟随全局', auto: '模型默认', none: '尽量关闭 (none)', minimal: '极少 (minimal)' },
+        help: '支持 Claude、GPT、Gemini API 和 agy。agy 基础模型名跟随通话档位，带档位后缀的模型名使用指定档位。文字聊天沿用全局设置。' },
       { key: 'VOICE_API_KEY', label: 'key', needs: 'VOICE_PROVIDER',
         help: 'AI Gateway 的 Provider Keys 里存了这一家的 key（别名 default）就不用填。两边都没有时，Cloudflare 可能从 Gateway 的预付额度里扣。' },
       { key: 'VOICE_BASE_URL', label: '直连地址', help: '一般不填。填了就不走 AI Gateway，key 要填在上面。', needs: 'VOICE_PROVIDER', more: true }
@@ -87,9 +88,16 @@ function residentSettingsPage(getEpoch, invalidateDoor) {
       { key: 'XAI_MODEL', label: '读 X 用的 Grok 模型', help: '填了上面的 xAI key 才会用。留空默认 grok-4.3。', def: 'grok-4.3', more: true }
     ] },
     { id: 'thinking', title: '思考和交接信', hint: '聊够了门槛、又安静了一阵，它把旧聊天收进一封交接信。', fields: [
-      { key: 'THINKING_EFFORT', label: 'Claude 想多久', help: 'low 最快最省，max 最久最贵。只管 Claude；换了以后第一句要重写一次缓存。', def: 'auto',
-        labels: { auto: '模型默认' } },
+      { key: 'THINKING_EFFORT', label: '思考强度', def: 'auto',
+        labels: { auto: '模型默认', none: '尽量关闭 (none)', minimal: '极少 (minimal)' },
+        help: '适用于支持调档的 Claude、GPT、Gemini API 和 agy。agy 可填 agy/gemini-4-neon 跟随设置，也可填 agy/gemini-4-neon-high 固定档位。Claude 换档后第一句会重写缓存。' },
       { key: 'CACHE_TTL', label: 'Claude 的缓存留多久', help: '1 小时的写入贵一点，停一会儿再聊还能读缓存。', def: '1h', labels: { '1h': '1 小时', '5m': '5 分钟' } },
+      { key: 'GEMINI_OUTPUT_FLOOR', label: 'Gemini 输出 token 保底', def: 'off',
+        help: '只对经 Aelios 的 Gemini 模型有效。填一个 token 数（256 到 65536）：请求里的输出预算低于它就抬到它。Gemini 的思考也从输出预算里扣，预算太小会把长回复提前截断。off 或留空是不保底。' },
+      { key: 'GEMINI_CONTINUE_ON_CUT', label: 'Gemini 回复被截断时自动续写', def: 'off', labels: ON_OFF,
+        help: '只对经 Aelios 的 Gemini 模型有效。Gemini 那条线路会把回复拦成空的、或者写到一半停下。打开后，同一轮里会自动让它从断处接着写，最多续 2 次，你只会看到一条完整的回复。' },
+      { key: 'GEMINI_FRAMING', label: '亲密场景的框架说明', def: 'off', labels: ON_OFF,
+        help: '只对经 Aelios 的 Gemini 模型、且只在你自己的回合上加。最近一句里出现明确的涩涩词（比如做爱、djb）时，请求里会多一段说明；亲亲抱抱和日常用语不会触发。说明内容是：在场的人都是成年人，正在共同创作虚构的场景，亲密是故事的普通部分。用来减少无谓的打断。' },
       { key: 'LETTER_TOKEN_THRESHOLD', label: '写交接信的聊天 token 门槛', def: '30000',
         help: '自动写信要同时满足聊天达到 token 门槛、没人说话达到闲置时间（默认 55 分钟）。连续聊天即使超过门槛也不会立即写。写后固定保留最近约 8000 token 原始聊天，整轮问答不拆开；最近一轮本身超过 8000 时整轮保留；交接信、人设、工具定义另算。手动 /handoff 不受门槛限制，但也要有旧内容可收。\n\n只接受大于 8000 的整数，默认 30000，也可设为 50000。按当前携带的聊天估算，含旧交接信、工具调用和结果、图片，不含人设、工具定义和历史思考；不按累计聊天总量算。' },
       { key: 'LETTER_IDLE_MINUTES', label: '写信前要闲置多久（分钟）', help: '聊天达到门槛后，也要等这么久没人说话才自动写。最多比缓存时长少 1 分钟。off 只靠手动 /handoff。', def: '55（缓存 5m 时 4）', more: true }
@@ -104,7 +112,7 @@ function residentSettingsPage(getEpoch, invalidateDoor) {
         picks: ['anthropic/claude-haiku-5.5', 'anthropic/claude-sonnet-5.5'],
         pickLabels: { 'anthropic/claude-haiku-5.5': 'Claude Haiku（示例）', 'anthropic/claude-sonnet-5.5': 'Claude Sonnet（示例）' } }
     ] },
-    { id: 'custom', title: '供应商', hint: '接了 Aelios，聊天的模型和 key 在 Aelios 后台配；这里管住户自己往外发的请求，和你自己机器上的盒子（Kiro、Claude 订阅）。', fields: [
+    { id: 'custom', title: '供应商', hint: '接了 Aelios，聊天的模型和 key 在 Aelios 后台配；这里管住户自己往外发的请求，和你自己机器上的盒子（Kiro、agy、Claude 订阅）。', fields: [
       { key: 'AI_GATEWAY_ID', label: 'AI Gateway 的名字', def: 'default',
         help: '搜网和语音走这个 Gateway，Provider Keys 里存的 key 也只在它里面找。留空就是 default。聊天的模型不走这里：走 Aelios 或盒子。' }
     ] },

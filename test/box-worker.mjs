@@ -38,12 +38,12 @@ const engines = (label) => ({
   kiro: { check: async () => null, turn: async (body, write) => (turns.push({ label, body }), write({ text: `来自盒子${label}` }), write({ done: { credits: 0.1 } })) },
   claude: { check: async () => "No Claude setup token on this machine", turn: async () => {} }
 });
-async function pairAndConnect(label) {
+async function pairAndConnect(label, offered = engines(label)) {
   const { code } = await json("/web/boxes/code", {});
   const response = await fetch(`${WORKER}/box/v1/pair`, { method: "POST", body: JSON.stringify({ code, name: label }) });
   assert.equal(response.status, 200);
   const { token } = await response.json();
-  const link = runLink({ url: `${WORKER.replace("http", "ws")}/box/v1/link`, token, name: label, engines: engines(label), backoff: { min: 200, max: 1000 } });
+  const link = runLink({ url: `${WORKER.replace("http", "ws")}/box/v1/link`, token, name: label, engines: offered, backoff: { min: 200, max: 1000 } });
   return { code, token, link };
 }
 const lastReply = async () => {
@@ -113,6 +113,52 @@ await step("with no box online the turn runs on the default model and the chat s
   assert.ok(after.data.length > before);
   assert.doesNotMatch(await lastReply(), /来自盒子/);
   assert.match(JSON.stringify(after), /盒子不在线/);
+});
+
+await step("an agy/ model routes attachments and chat or call effort to the agy plug", async () => {
+  const turns = [];
+  const { link } = await pairAndConnect("Antigravity box", {
+    agy: { check: async () => null, turn: async (body, write) => {
+      turns.push(body);
+      write({ text: "来自 Antigravity" });
+      write({ done: { credits: null } });
+    } }
+  });
+  try {
+    await until(async () => (await json("/web/boxes")).boxes.find((box) => box.online && box.serves.includes("agy")));
+    assert.ok((await json("/web/model")).recent.includes("agy/default"));
+    const set = await json("/web/model", { text: "agy/default" });
+    assert.equal(set.model, "agy/default", JSON.stringify(set));
+    assert.equal(set.recent.filter((id) => id === "agy/default").length, 1);
+    const setting = async (key, text) => {
+      const response = await web("/web/config", { key, text });
+      assert.equal(response.status, 200, await response.text());
+    };
+    await setting("THINKING_EFFORT", "xhigh");
+    const files = [{ name: "notes.txt", data: Buffer.from("attachment fixture").toString("base64") }];
+    const response = await web("/web/say", { text: "请读附件", files });
+    assert.equal(response.status, 200, await response.text());
+    assert.match(await lastReply(), /来自 Antigravity/);
+    const turn = turns.at(-1);
+    assert.equal(turn.model, "default");
+    assert.equal(turn.effort, "xhigh");
+    assert.deepEqual(turn.messages.at(-1).files, [{ ...files[0], mimeType: "text/plain" }]);
+    assert.ok(!["key", "token", "apiKey", "helper"].some((name) => name in turn));
+
+    const wav = Buffer.alloc(64);
+    wav.write("RIFF", 0);
+    wav.write("WAVE", 8);
+    await setting("CALL_THINKING_EFFORT", "low");
+    const call = await web("/web/say", { call: true, text: "通话用低档", voice: { data: wav.toString("base64") } });
+    assert.equal(call.status, 200, await call.text());
+    assert.equal(turns.at(-1).effort, "low");
+    await setting("THINKING_EFFORT", "auto");
+    const next = await web("/web/say", { text: "聊天用默认档" });
+    assert.equal(next.status, 200, await next.text());
+    assert.ok(!("effort" in turns.at(-1)));
+  } finally {
+    link.stop();
+  }
 });
 
 console.log(failed ? `${failed} failed` : "all passed");

@@ -4,9 +4,9 @@
 // test/run.mjs. Usage: node test/box-link.mjs
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { mock } from "node:test";
 import { pathToFileURL } from "node:url";
 import { build } from "esbuild";
@@ -137,6 +137,7 @@ await step("the wire: only the frames the protocol names, with exactly their fie
   assert.equal(protocol.parseBoxFrame("not json"), null);
   assert.equal(protocol.parseBoxFrame(new ArrayBuffer(2)), null);
   assert.equal(protocol.plugOfModel("kiro/auto"), "kiro");
+  assert.equal(protocol.plugOfModel("agy/gemini-test"), "agy");
   assert.equal(protocol.plugOfModel("claude-code/claude-opus-5-5"), "claude");
   assert.equal(protocol.plugOfModel("anthropic/claude-opus-5-5"), null);
 });
@@ -268,6 +269,50 @@ await step("no credential crosses the socket, whatever an engine or a turn says"
   link.stop();
 });
 
+await step("turn logs carry correlation, counts, tool names and scrubbed errors", async () => {
+  const net = hubSide();
+  const logs = [];
+  const sent = [];
+  const key = "ksk_fixture_secret";
+  const token = "bt_fixture_secret";
+  const secret = "a".repeat(64);
+  const endpoint = `http://127.0.0.1:1/mcp/12345678-1234-1234-1234-123456789abc/${secret}`;
+  const padding = "x".repeat(175);
+  const error = `failed ${key} ${token}\n${padding} ${endpoint}`;
+  assert.ok(error.length > 240);
+  const engines = { agy: { check: async () => null, turn: async (body, write) => {
+    if (body.fail) throw new Error(error);
+    write({ tool: { id: "call", name: "memory_recall", input: { query: "private arguments" } } });
+    write({ done: { credits: null } });
+  } } };
+  class SpySocket extends net.Socket {
+    send(data) {
+      const frame = protocol.parseBoxFrame(data);
+      if (frame?.t === "end") sent.push(frame.id);
+      super.send(data);
+    }
+  }
+  const link = runLink({ url: "wss://r", token, name: "M", engines, secrets: () => [key],
+    WebSocketImpl: SpySocket, backoff: FAST, log: (line) => logs.push(line) });
+  try {
+    await tick(20);
+    await read(net.turn("agy", { messages: ["private message", "more private text"], results: ["private result"] }));
+    const lines = await read(net.turn("agy", { fail: true }));
+    const [done, failed] = sent.map((id) => `turn ${id.slice(0, 8)} `);
+    assert.deepEqual(logRecord(logs, `${done}start `), { plug: "agy", messages: 2, results: 1 });
+    assert.deepEqual(logRecord(logs, `${done}tool `), { plug: "agy", tool: "memory_recall" });
+    const end = logRecord(logs, `${done}end `);
+    assert.deepEqual(end, { plug: "agy", status: "done", ms: end.ms });
+    const failure = logRecord(logs, `${failed}end `);
+    const scrubbed = `failed [key] [key]\n${padding} http://127.0.0.1:1/mcp/[key]`;
+    assert.deepEqual(failure, { plug: "agy", status: "error", error: scrubbed, ms: failure.ms });
+    assert.deepEqual(lines, [{ error: scrubbed }]);
+    assert.ok(logs.every((line) => !line.includes(key) && !line.includes(token) && !line.includes(secret) && !/private|\n/.test(line)));
+  } finally {
+    link.stop();
+  }
+});
+
 await step("the box's engines use the machine's key; a key or helper in the turn is replaced", async () => {
   const creds = { kiro: "ksk_local_0123456789abcdef" };
   const { createEngines: make } = await at("acp-box/engines.mjs");
@@ -298,27 +343,84 @@ await step("Kiro without IPv4 egress is announced as down with a one-line reason
   }
 });
 
-await step("a lost box ends its turn with the reason; the box reconnects with backoff; unknown frames are ignored", async () => {
+await step("agy checks its executable and reports missing Google sign-in", async () => {
+  const bin = process.env.AGY_BIN;
+  const engine = createEngines({}, { base: () => "" }).agy;
+  const fake = join(dir, "fake-agy");
+  const script = `#!/bin/sh
+if [ "$1" = "--version" ]; then
+  echo 1.5.20
+  exit 0
+fi
+`;
+  try {
+    process.env.AGY_BIN = join(dir, "not-installed");
+    assert.match(await engine.check(), /agy is not installed/);
+    process.env.AGY_BIN = resolve(fake);
+    writeFileSync(fake, `${script}echo 'Authentication required' >&2\nexit 1\n`, { mode: 0o755 });
+    assert.match(await engine.check(), /agy acp --login.*sign in with Google/);
+    writeFileSync(fake, `${script}echo gemini-test\n`);
+    assert.equal(await engine.check(), null);
+  } finally {
+    if (bin === undefined) delete process.env.AGY_BIN;
+    else process.env.AGY_BIN = bin;
+  }
+});
+
+await step("a lost box ends its turn with the reason and only the new turn replies on reconnect", async () => {
   const net = hubSide();
   const logs = [];
-  const engines = { kiro: { check: async () => null, turn: (body, write, signal) => new Promise((resolve) => (write({ text: "half" }), signal.addEventListener("abort", resolve, { once: true }))) } };
-  const link = runLink({ url: "wss://r/box/v1/link", token: "bt_test", name: "M", engines, WebSocketImpl: net.Socket, backoff: FAST, log: (line) => logs.push(line) });
-  await tick(20);
-  const reply = net.turn("kiro", { model: "auto" });
-  net.state.sockets[0].peer.send(JSON.stringify({ t: "turn", id: "b".repeat(32), plug: "kiro", body: {}, extra: "refused" }));
-  net.state.sockets[0].peer.send(JSON.stringify({ t: "hello" }));
-  await tick(5);
-  net.state.sockets[0].peer.close(1006);
-  const lines = await read(reply);
-  assert.deepEqual(lines, [{ text: "half" }, { error: "the box disconnected" }]);
-  const closed = logRecord(logs, "disconnected; ");
-  assert.deepEqual(closed, { code: 1006, reason: null, wasClean: false, localClose: null, openMs: closed.openMs,
-    lastPingAgoMs: null, lastPongAgoMs: null, activeTurns: 1 });
-  assert.ok(closed.openMs >= 0);
-  await tick(80);
-  assert.equal(net.state.hellos.length, 2, "it dialed again and said hello again");
-  assert.equal(net.turns.open, 0);
-  link.stop();
+  const frames = [];
+  const finishOld = Promise.withResolvers();
+  let aborted = false;
+  let oldId;
+  const engines = { agy: { check: async () => null, turn: async (body, write, signal) => {
+    if (body.hang) {
+      write({ text: "half" });
+      signal.addEventListener("abort", () => { aborted = true; }, { once: true });
+      await finishOld.promise;
+      write({ error: "old turn ended" });
+      return;
+    }
+    write({ text: "new reply" });
+    write({ done: { credits: null } });
+  } } };
+  class SpySocket extends net.Socket {
+    send(data) {
+      const frame = protocol.parseBoxFrame(data);
+      if (frame?.t === "line" || frame?.t === "end") {
+        if (frame.line?.text === "half") oldId = frame.id;
+        frames.push({ owner: this.owner, id: frame.id });
+      }
+      super.send(data);
+    }
+  }
+  const link = runLink({ url: "wss://r/box/v1/link", token: "bt_test", name: "M", engines, WebSocketImpl: SpySocket, backoff: FAST, log: (line) => logs.push(line) });
+  try {
+    await tick(20);
+    const reply = net.turn("agy", { model: "default", hang: true });
+    net.state.sockets[0].peer.send(JSON.stringify({ t: "turn", id: "b".repeat(32), plug: "agy", body: {}, extra: "refused" }));
+    net.state.sockets[0].peer.send(JSON.stringify({ t: "hello" }));
+    net.state.sockets[0].peer.close(1006);
+    assert.deepEqual(await read(reply), [{ text: "half" }, { error: "the box disconnected" }]);
+    const closed = logRecord(logs, "disconnected; ");
+    assert.deepEqual(closed, { code: 1006, reason: null, wasClean: false, localClose: null, openMs: closed.openMs,
+      lastPingAgoMs: null, lastPongAgoMs: null, activeTurns: 1 });
+    assert.ok(closed.openMs >= 0);
+    assert.equal(aborted, true);
+    await tick(80);
+    assert.equal(net.state.hellos.length, 2, "it dialed again and said hello again");
+    assert.deepEqual(await read(net.turn("agy", { model: "default" })), [{ text: "new reply" }, { done: { credits: null } }]);
+    finishOld.resolve();
+    await tick();
+    assert.ok(oldId);
+    assert.deepEqual(frames.filter((frame) => frame.id === oldId), [{ owner: "box.1", id: oldId }]);
+    assert.equal(logRecord(logs, `turn ${oldId.slice(0, 8)} end `).error, "old turn ended");
+    assert.equal(net.turns.open, 0);
+  } finally {
+    finishOld.resolve();
+    link.stop();
+  }
 });
 
 await step("a silent link records its last ping and pong and its local close request", async () => {

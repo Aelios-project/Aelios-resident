@@ -1,0 +1,156 @@
+#!/usr/bin/env node
+// A stand-in for agy used over stdio. Its settings and all input are synthetic.
+const { appendFileSync, existsSync, readdirSync, readFileSync } = require("node:fs");
+const { join } = require("node:path");
+const { createInterface } = require("node:readline");
+const { setTimeout: delay } = require("node:timers/promises");
+
+const args = process.argv.slice(2);
+if (args[0] === "--version") {
+  console.log("1.5.20");
+  process.exit(0);
+}
+if (args[0] === "models") {
+  if (process.env.FAKE_AGY_AUTH_FAIL === "1") {
+    console.error("Authentication required");
+    process.exit(1);
+  }
+  console.log("gemini-test");
+  process.exit(0);
+}
+if (!args.includes("acp")) process.exit(2);
+
+const cwd = process.cwd();
+const isKiro = args.some((arg) => arg.startsWith("--trust-tools="));
+const agentIndex = args.indexOf("--agent");
+const agentName = !isKiro && agentIndex >= 0 ? args[agentIndex + 1] : null;
+const agentPath = agentName ? join(".agents", "agents", `${agentName}.md`) : null;
+const hasGeminiMd = existsSync("GEMINI.md");
+const unknownAgent = `unknown agent "${agentName ?? ""}"`;
+function failAgent() {
+  process.stderr.write(`error: ${unknownAgent} (available: )\nRun 'agy acp --help' for usage.\n`);
+  process.exit(1);
+}
+if (!isKiro && (!agentPath || !existsSync(agentPath))) failAgent();
+const agentFile = agentPath ? readFileSync(agentPath, "utf8") : null;
+const system = agentFile?.replace(/^---\n[\s\S]*?\n---\n\n/, "") ?? "";
+if (system === "UNKNOWN AGENT EXIT") failAgent();
+const configPath = ".agents/mcp_config.json";
+const mcpConfig = existsSync(configPath) ? JSON.parse(readFileSync(configPath, "utf8")) : null;
+const log = (entry) => appendFileSync(process.env.FAKE_AGY_LOG, `${JSON.stringify(entry)}\n`);
+log({ start: {
+  pid: process.pid, args, cwd, home: process.env.HOME, system, agentName, agentPath, agentFile, hasGeminiMd, mcpConfig,
+  hasOtherKey: Boolean(process.env.KIRO_API_KEY || process.env.CLAUDE_CODE_OAUTH_TOKEN)
+} });
+const send = (message) => process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
+const result = (id, value) => send({ id, result: value });
+const failure = (id, message) => send({ id, error: { code: -32000, message } });
+const chunk = (sessionId, text) => send({ method: "session/update", params: { sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } } });
+const sessionId = "fake-agy-session";
+let permissionAnswer;
+let permissionNumber = 0;
+
+let residentUrl;
+async function mcp(id, method, params) {
+  const response = await fetch(residentUrl, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id, method, params }) });
+  if (!response.ok) throw new Error(`MCP request failed (${response.status})`);
+  return (await response.json()).result;
+}
+
+async function handle({ id, method, params, result: answer }) {
+  if (id === "permission" && answer) return permissionAnswer?.(answer);
+  switch (method) {
+    case "initialize":
+      log({ initialized: params });
+      return result(id, { protocolVersion: 1, agentCapabilities: {
+        loadSession: true, promptCapabilities: { image: true, embeddedContext: true },
+        ...(args.includes("--process-per-session") ? { mcpCapabilities: { http: true } } : {})
+      } });
+    case "session/new": {
+      if (system === "UNKNOWN AGENT RPC") return failure(id, unknownAgent);
+      if (system === "LOGIN REQUIRED") {
+        process.stderr.write("ACP session requested\n");
+        return failure(id, "Authentication required");
+      }
+      const { mcpServers } = params;
+      log({ newSession: { mcpServers } });
+      if (system === "HANG OPEN") return;
+      residentUrl = mcpServers.find((server) => server.name === "resident")?.url;
+      if (residentUrl) {
+        await mcp(1, "initialize", { protocolVersion: "2025-11-25" });
+        const listed = await mcp(2, "tools/list");
+        log({ tools: listed.tools.map((tool) => tool.name) });
+      }
+      const currentModelId = "gemini-default-high";
+      const modelIds = [currentModelId, "gemini-default-low", "gemini-test-low", "gemini-4-neon-low", "gemini-4-neon-medium",
+        "gemini-4-neon-high", "gemini-4-neon-xhigh", "gemini-4-carbon-low", "gemini-4-carbon-medium", "gemini-4-carbon-high",
+        "gemini-pro-orchestrator"];
+      return result(id, {
+        sessionId,
+        models: { currentModelId, availableModels: modelIds.map((modelId) => ({ modelId })) },
+        configOptions: [{ id: "model", category: "model", type: "select", currentValue: "gemini-default",
+          options: ["gemini-default", "gemini-test", "gemini-4-neon", "gemini-4-carbon"].map((value) => ({ value })) }]
+      });
+    }
+    case "session/set_config_option":
+    case "session/set_model":
+      log({ select: { method, params } });
+      return result(id, {});
+    case "session/prompt": {
+      const text = params.prompt.map((block) => block.text ?? "").join("");
+      const images = params.prompt.filter((block) => block.type === "image");
+      const files = existsSync("attachments") ? Object.fromEntries(readdirSync("attachments", { withFileTypes: true })
+        .filter((entry) => entry.isFile()).map(({ name }) => [name, readFileSync(join("attachments", name), "utf8")])) : {};
+      log({ prompt: { text, images, files } });
+      if (text.endsWith("User: hang forever")) return;
+      if (text.endsWith("User: slow updates")) {
+        await delay(80);
+        send({ method: "session/update", params: { sessionId, update: { sessionUpdate: "tool_call", toolCallId: "slow", status: "in_progress" } } });
+        await delay(80);
+        send({ method: "session/update", params: { sessionId, update: { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Thinking" } } } });
+        await delay(80);
+        chunk(sessionId, "Hello from the agent");
+        return result(id, { stopReason: "end_turn" });
+      }
+      if (text.endsWith("User: hang after tool")) {
+        await mcp(3, "tools/call", { name: "memory_recall", arguments: { query: "hello" } });
+        log({ receivedToolResult: true });
+        return;
+      }
+      if (text.endsWith("User: stream failure")) {
+        chunk(sessionId, "partial reply");
+        return failure(id, `MCP failed at ${mcpConfig.mcpServers.resident.url}`);
+      }
+      const answer = await new Promise((resolve) => {
+        permissionAnswer = resolve;
+        send({ id: "permission", method: "session/request_permission", params: {
+          sessionId, toolCall: { toolCallId: `call-${++permissionNumber}`, title: "Open a file" }, options: [
+            { kind: "reject_once", optionId: "reject", name: "Reject" },
+            { kind: "allow_once", optionId: "once", name: "Allow once" },
+            { kind: "allow_always", optionId: "always", name: "Always allow" }
+          ]
+        } });
+      });
+      log({ permission: answer });
+      if (text.includes("quota problem")) return failure(id, "RESOURCE_EXHAUSTED (429)");
+      if (text.includes("echo endpoint")) return failure(id, `MCP failed at ${mcpConfig.mcpServers.resident.url}`);
+      if (text.includes("use memory")) {
+        const memory = await mcp(3, "tools/call", { name: "memory_recall", arguments: { query: "hello" } });
+        chunk(sessionId, `Memory: ${memory.content[0].text}`);
+      } else {
+        chunk(sessionId, "Hello from the agent");
+      }
+      return result(id, { stopReason: "end_turn" });
+    }
+    default:
+      if (id !== undefined) failure(id, `Unexpected method ${method}`);
+  }
+}
+
+const input = createInterface({ input: process.stdin });
+input.on("line", (line) => {
+  if (!line.trim()) return;
+  const message = JSON.parse(line);
+  void handle(message).catch((error) => failure(message.id, error.message));
+});
+input.on("close", () => process.exit(0));

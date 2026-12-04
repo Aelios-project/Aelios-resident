@@ -80,6 +80,12 @@ export function keptFrom(messages: SessionMessage[], keepRecentTokens = LETTER_K
   return cut;
 }
 
+/** The original chat outside the retained recent exchanges, within the supplied history. */
+export function olderRange(messages: SessionMessage[], keepRecentTokens = LETTER_KEEP_TOKENS) {
+  const older = messages.slice(0, keptFrom(messages, keepRecentTokens)).filter((message) => !isLetter(message));
+  return older.length ? { fromMessageId: older[0].id, toMessageId: older[older.length - 1].id } : null;
+}
+
 /**
  * Everything before the fixed recent-chat window goes into the letter, including the conversation's start.
  * Earlier letters are already in the model's context, but their synthetic ids cannot be compaction endpoints.
@@ -90,8 +96,8 @@ export function foldIntoLetter(
   short?: () => void
 ): CompactionFunction {
   return async (messages) => {
-    const older = messages.slice(0, keptFrom(messages)).filter((message) => !isLetter(message));
-    if (!older.length) {
+    const range = olderRange(messages);
+    if (!range) {
       console.log("letter: nothing older than the kept part to fold yet", {
         carried: chatTokens(messages),
         keepRecentTokens: LETTER_KEEP_TOKENS
@@ -99,7 +105,6 @@ export function foldIntoLetter(
       short?.();
       return null;
     }
-    const range = { fromMessageId: older[0].id, toMessageId: older[older.length - 1].id };
     const letter = await write(range);
     if (!letter.trim()) return null;
     return { ...range, summary: letter };

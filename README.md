@@ -81,7 +81,13 @@ Whichever door you use, it is one conversation, and all of it shows on the web p
 
 ## Getting started
 
-### Let an AI set it up (recommended)
+### Easiest: one-click install on the web
+
+Open **<https://install.dan9.si>** on a phone or computer and follow its two steps: get a key from Cloudflare, paste it back. It installs the resident together with the [Aelios](https://git.dan9.si/Aelios-project/Aelios) it needs into your own Cloudflare account, connects them, starts you on a free Workers AI model, tries one message, and hands you the web key. No GitHub, no terminal. The page is in Chinese.
+
+If you already have them, running it again upgrades in place; conversations, settings and keys stay. The key you paste is used once and deleted afterwards. The page's code is public at [Aelios-installer](https://git.dan9.si/Aelios-project/Aelios-installer).
+
+### Let an AI set it up
 
 If you use an AI that can run commands, such as Claude Code or Codex, send it the message below. It deploys the resident, connects Aelios (and Telegram, if you want it) and picks a model; you only click a few things in the browser, and create a bot if you want Telegram. The guide it reads is in Chinese, which these assistants follow fine.
 
@@ -155,6 +161,7 @@ WeCom (optional) ──▶ Worker (signature, decrypt, allowlist) ────�
 Open the Worker's address and enter `WEB_KEY`. It is the same conversation as Telegram and WeCom: what you say there appears here within 5 seconds, and what you say on the web is answered only on the web, never sent to the other doors. Its buttons are small icons; hover over one, or press and hold it on a phone, to see its name (the names in 「」 below).
 
 - **Saying something**: type, or tap **+** for pictures (up to 4 at a time, from the album or the camera), files (PDF, text and code, Office documents; up to 3 at a time, 4 MB each; a thread on your machine can take them too), a handoff letter or another model; the smiley in the box opens your stickers. Hold the microphone to record a voice message (up to a minute); it is heard like one on Telegram.
+- **New window**. Tap **+** → **New window** (「开新窗口」) and confirm. A divider marks the start of a fresh context across all three chat doors. Earlier chats and letters stay on the web, and chat search can still find older messages. The prompt cache starts fresh, and `/status` and future handoff letters use the new window. Opening a window preserves Aelios long-term memory, persona, settings and kept voices.
 - **Unsent text** stays with each resident, group or thread when you switch pages, and comes back after a refresh. It is stored on this device in the browser or Mini App, including after signing out, and is not synced to other devices. Clearing site data removes it; pictures, files and quotes are not saved as drafts.
 - **Several messages in a row** are answered as one turn, as on Telegram: it waits until you have been quiet for 3 seconds (`DEBOUNCE_SECONDS`). What you send while it is replying is answered after that reply, all of it in one turn. The desktop app posts to the same door, so the same holds there.
 - **Listen while it replies**. When voice replies are enabled for a web turn, tap the voice bubble as soon as it appears. The rest plays in order as its audio arrives, and the completed voice is available for replay.
@@ -190,6 +197,7 @@ Open the Worker's address and enter `WEB_KEY`. It is the same conversation as Te
 | `/status` | The current model and persona, how long the conversation is, how many letters it has written, how much of the last turn came from the cache, and the state of stickers and voice |
 | `/letter` | Shows the latest handoff letter |
 | `/handoff` | Writes a handoff letter now, regardless of the token threshold, as long as there is older chat to fold (see [Handoff letters](#handoff-letters)) |
+| `/new` | Opens a fresh context. Send `/new` again from the same chat within 60 seconds to confirm. Another message or command cancels confirmation. |
 
 ### WeCom (WeChat)
 
@@ -212,7 +220,7 @@ The **WeCom** line of `/status`, and the WeCom card under Chat channels on the s
 
 - Text both ways; pictures you send; voice messages both ways with `--media`. Without `--media` its voice replies go out as text, and it may not be able to hear yours.
 - Stickers, as still pictures, once you turn on **Send stickers on WeCom** (「在企业微信上发表情包」; off by default). WeCom has no sticker message, only pictures, and it plays no animation and turns a see-through background black. So an animated GIF goes as a PNG of its fullest frame, what was see-through is filled with **Sticker background** (「表情包垫的底色」, `#EDEDED` by default, WeChat's light-mode chat grey, so the sticker looks set on the chat; pick dark mode's or type your own colour), and a small one is enlarged with its pixels kept sharp. PNG stickers are filled the same way, JPEG goes as it is, and Telegram's WebP and WebM stickers need `--media`. When off, the stickers it sends are left out there, and still show on the web and Telegram.
-- `/status`, `/letter` and `/handoff`, as on Telegram.
+- `/status`, `/letter`, `/handoff` and `/new`, as on Telegram.
 - Check-ins, heartbeats, alarms and cloud jobs report to the chat you last wrote from, so if that was WeCom, they come to WeCom.
 
 **Limits**: WeCom shows plain text, so Markdown is taken off (a link becomes its text and address); a reply longer than 2048 bytes is split; there is no typing indicator; a voice message is at most 60 seconds; WeCom lets an app send about 30 messages a minute to one person; stickers do not move.
@@ -228,7 +236,7 @@ Tap the line under its name at the top of the web door (it shows the model in us
 - A model saved from the removed own-provider option (`custom/…`) is ignored: the default stands, and the picker says the old choice was removed.
 - Write Claude models like `anthropic/claude-opus-5.5`. Every turn carries a cache marker, and the cache is kept for 1 hour by default (`CACHE_TTL`). Claude 5 and later think on every turn; a summary of the thinking shows under 「想了一下」. Set how long it thinks under **Thinking & letters** (「思考和交接信」).
 - ChatGPT-plan models (`chatgpt/…`) display upstream reasoning summaries under 「想了一下」 when Aelios returns them. A `think` token count in Usage can exist without a readable summary; request default-effort GPT-6.2 summaries with an Aelios version that supports them. These calls carry a stable `x-aelios-session-id` based on the resident's Durable Object ID. Compatible Aelios versions scope it to the identity and use it for upstream cache affinity.
-- With Aelios connected, every model goes through Aelios, using the keys configured there. The exception is `claude-code/…`, which runs on your own Claude subscription (see [Boxes](#boxes-your-claude-plan-and-your-kiro-credits)).
+- Models on Aelios use the keys configured there. `claude-code/…`, `kiro/…` and `agy/…` use your own account on a [box](#boxes-your-claude-plan-and-your-kiro-credits).
 
 ### Persona
 
@@ -552,13 +560,13 @@ On GitHub, a follow-up starts afresh with the earlier result as context.
 
 ### Providers
 
-The resident needs Aelios: its chat models and keys are set up there. The other option is a box: [`claude-code/…` or `kiro/…`](#boxes-your-claude-plan-and-your-kiro-credits). There is no other route to a model, and without Aelios or a box the resident says so and does not fall back to anything.
+The resident needs Aelios: its chat models and keys are set up there. The other option is a box: [`claude-code/…`, `kiro/…` or `agy/…`](#boxes-your-claude-plan-and-your-kiro-credits). There is no other route to a model, and without Aelios or a box the resident says so and does not fall back to anything.
 
 - **AI Gateway name** (`AI_GATEWAY_ID`, `default` when empty): search and voice go through this Gateway, and keys are looked up only in its Provider Keys.
 
 ### Boxes: your Claude plan and your Kiro credits
 
-The chat can run on your own Claude Pro or Max plan (`claude-code/…`, such as `claude-code/claude-opus-5-5`) or on your own Kiro credits (`kiro/auto`, or `kiro/` plus any id `kiro-cli chat --list-models` shows). Those turns go to a **box**: a small program (`acp-box/`) you run on a machine of your own. Everything else stays the resident's: the conversation, persona, letters, heartbeats, channels and tools.
+The chat can run on your own Claude Pro or Max plan (`claude-code/…`, such as `claude-code/claude-opus-5-5`), on your own Kiro credits (`kiro/auto`, or `kiro/` plus any id `kiro-cli chat --list-models` shows), or on your Antigravity account (`agy/…`). Those turns go to a **box**: a small program (`acp-box/`) you run on a machine of your own. Everything else stays the resident's: the conversation, persona, letters, heartbeats, channels and tools.
 
 **The box dials out.** It opens one WebSocket to the resident and keeps it (reconnecting with backoff). The resident pushes turns down that socket, and the box streams replies and tool calls back up it. There is no tunnel, no box address and no domain, and the box opens no port to the outside. An idle connection costs nothing: the resident holds the sockets in a Durable Object with the WebSocket Hibernation API. The resident connection works over IPv6 only.
 
@@ -567,11 +575,12 @@ The chat can run on your own Claude Pro or Max plan (`claude-code/…`, such as 
 - **Install** on any machine with Node.js 22+: a home computer, or a free cloud VM (Google Cloud's e2-micro is enough). `cd acp-box && npm ci`, or on Linux with systemd `sudo acp-box/install.sh --resident <address> --code <code>` to run it as a service.
 - **Pair**: on the settings page, **Providers** (「供应商」) → the link button under 盒子 ("Pair a box") shows a one-time code (10 minutes). On the box machine: `node main.mjs --resident https://<your worker> --code ABCD-EFGH`. The box trades the code for its own token and keeps it in `~/.config/aelios-box/` (mode 0600). After that it starts with just `node main.mjs`.
 - **Several boxes** may be paired. The settings page lists each with its name (the machine's name), the plugs it offers, online or not, last seen, and **Revoke** (the socket closes at once and the token stops working). If two boxes offer the same plug, you pick which serves it; by default the most recently connected does.
-- **Plugs**: on connect a box announces what it can serve now (`kiro`, `claude`), and the resident sends a model to a connected box by its prefix (`kiro/…` to a `kiro` plug, `claude-code/…` to `claude`). A plug that cannot work is announced as unavailable with a one-line reason, which the settings page shows.
+- **Plugs**: on connect a box announces what it can serve now (`kiro`, `agy`, `claude`), and the resident sends a model to a connected box by its prefix (`kiro/…` to `kiro`, `agy/…` to `agy`, `claude-code/…` to `claude`). A plug that cannot work is announced as unavailable with a one-line reason, which the settings page shows.
 - **Offline**: when no box is connected for the chosen model, the turn runs on the default Aelios model and the chat shows one short line saying the box is offline.
 - **Where the helper can run**: the resident connection is IPv6-friendly, but the helper must reach its own provider. **The Claude plug works on an IPv6-only machine. The Kiro plug needs IPv4 egress**: Kiro's endpoints have no IPv6 address, so it needs a home computer, or an IPv6-only VM with Cloudflare WARP or another IPv4 egress. A box with the kiro plug checks `q.us-east-1.amazonaws.com` on start (and every few minutes) and, if it is unreachable, announces the plug as unavailable instead of failing every turn.
 - **Claude**: the `claude` plug runs the official Claude Agent SDK, signed in with your `claude setup-token`. Tools work as on any model: Claude Code calls the resident's tools through the box's loopback MCP server, the reply stops there, the resident runs them, and the same Claude Code goes on. Claude Code's own tools (commands, files, the web) stay off. Step by step (in Chinese): [docs/claude-box.md](docs/claude-box.md). It is your plan and your account: one setup token is for one person's own resident.
 - **Kiro**: the `kiro` plug runs `kiro-cli acp` on a machine with [Kiro CLI](https://kiro.dev/docs/cli/) installed, signed in with an API key for headless mode (starts with `ksk_`, made in the Kiro dashboard; see [Kiro headless mode](https://kiro.dev/docs/cli/headless/)). It serves the resident's tools to Kiro through its own MCP server, the only one in Kiro's agent. Each Kiro session gets a custom agent whose prompt is the resident's own, no built-in tools, no other MCP servers, no resources, an empty working folder and a home deleted with the session. The box keeps one live session per conversation and sends it only what is new; a session that is gone is seeded again from the resident's conversation. Nothing of the conversation is written down on the box. Pictures are sent as ACP image blocks alongside their message; Kiro CLI must advertise image support. A new session gets at most the newest 100,000 text characters and pictures belonging to that retained history. Update both the resident and the box for image forwarding; older boxes ignore the image data.
+- **Antigravity (`agy`)** runs the official `agy acp --process-per-session` agent with its own tools and registers the resident’s MCP server when opening the session. Install it on the box with `curl -fsSL https://antigravity.google/cli/install.sh | bash` and sign in to Google once as the user running the box. `agy acp --login` works over SSH and the agent reuses that user's sign-in. Use your own account for your own resident. Pick `agy/default` for the CLI default, or enter a model ID from `agy models` that is available in your ACP session, such as `agy/gemini-4-carbon-low`. You can also use a base ID from the ACP model picker, such as `agy/gemini-4-carbon`. Base IDs and `agy/default` follow the chat or call effort using agy's available suffixes. A complete ID with a suffix pins its level. The box writes the persona to `.agents/agents/resident.md` and starts it with `agy acp --agent resident`. This custom agent skips the default prompt sections and keeps native tools for web search, files, and shell commands. The box writes the endpoint for the resident's tools into `.agents/mcp_config.json`, sends pictures as ACP image blocks, and saves files (up to 10 MB each, newest first within the turn's limit) in `attachments/` for the agent to open. Run the box on a dedicated machine, VM, or sandbox because `agy` runs with `--dangerously-skip-permissions`. [Antigravity ACP](https://antigravity.google/docs/ide/extensions/acp) · [Antigravity terms](https://antigravity.google/terms/)
 - **It uses your credits or plan**, and each pick of the model in the picker makes one small trial turn. Kiro's credits per turn are added up in the resident's storage; the usage timeline shows the turn with no token counts.
 - **Moving from the tunnel box**: the old settings (`CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_BOX_URL`, `CLAUDE_BOX_KEY`, `KIRO_API_KEY`, `KIRO_BOX_URL`, `KIRO_BOX_KEY`) are deleted from the resident when it starts and no longer read. Pair the box as above and put the keys on the box machine; the Cloudflare Tunnel is no longer needed.
 - **Test switch**: `KIRO_BOX_LOCAL_LOGIN=1` (off by default) lets a box with no API key use a copy of the machine's own `kiro-cli login`, to try it locally.
@@ -607,7 +616,10 @@ Everything is changed on the settings page, except `WEB_KEY` (a Cloudflare secre
 | `LETTER_TOKEN_THRESHOLD` | `30000` | The letter threshold (estimated tokens of the chat it carries), a whole number above `8000`. A letter also waits for the quiet time; afterwards the latest ~8000 tokens of chat are kept word for word |
 | `LETTER_IDLE_MINUTES` | `55` (`4` with `CACHE_TTL=5m`) | Minutes of quiet before an automatic letter, at most 1 minute less than the cache lifetime; `off` leaves only `/handoff` |
 | `CACHE_TTL` | `1h` | How long Claude's cache is kept: `1h` or `5m` |
-| `THINKING_EFFORT` | `auto` | How long Claude thinks: `low`, `medium`, `high`, `xhigh`, `max`; `auto` uses the model's own default. Claude only; the first message after a change rewrites the cache once |
+| `THINKING_EFFORT` | `auto` | Reasoning effort for supported Claude, GPT (o-series and GPT-5 onward), Gemini API (2.5 onward), and base IDs on the `agy` box. Choose `none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`. `auto` uses the model's default. The model's supported levels determine the actual effort. Changing Claude's effort rewrites its cache once |
+| `GEMINI_OUTPUT_FLOOR` | `off` | Gemini models through Aelios only. A token count (256 to 65536): a Gemini request whose output budget is below it is raised to it. Gemini thinks out of the same budget, so a small one ends long replies early. `off` leaves requests as they are |
+| `GEMINI_CONTINUE_ON_CUT` | `off` | Gemini models through Aelios only. Gemini's route can return a reply empty or stop it mid-sentence (a content-filter or length finish). `on` asks the model, inside the same turn, to continue from the exact words it stopped at, up to 2 extra attempts; you see one whole reply |
+| `GEMINI_FRAMING` | `off` | Gemini models through Aelios only, and only on your own turns. When the latest line on either side contains an explicitly sexual word (such as 做爱 or djb; kisses, hugs and everyday words like 开车 do not count), the request gains one note stating the facts of the scene — adults, fiction written together, consent — so the story is not interrupted over a misunderstanding |
 | `WEB_SEARCH` | `on` | `off` turns search off; `ceramic`, `exa` or `linkup` picks which Cloudflare Web Search backend to use once your own keys have all failed |
 | `TAVILY_API_KEY` / `BRAVE_API_KEY` / `PERPLEXITY_API_KEY` | empty | Your own search keys, used in this order |
 | `READING_NOTES` | `on` | Lets you request annotations in the text and Markdown file reader |
@@ -623,7 +635,7 @@ Everything is changed on the settings page, except `WEB_KEY` (a Cloudflare secre
 | `VOICE_MODEL` | `eleven_v4` / `sonic-3.6` | The voice model; required for OpenRouter, such as `minimax/speech-2.8-hd` |
 | `VOICE_REPLY` | `mirror` | `mirror` answers voice with voice; `always` makes every reply a voice message; `tool` lets it choose |
 | `CALL_BARGE_IN` | `off` | Allow interrupting the resident during a call. When off, it listens again 400 ms after playback stops. |
-| `CALL_THINKING_EFFORT` | `same` | Claude effort on calls. `same` follows `THINKING_EFFORT`; `auto` lets the model choose. |
+| `CALL_THINKING_EFFORT` | `same` | Reasoning effort during calls for the same models, including base IDs on the `agy` box. `same` follows `THINKING_EFFORT`. `auto` uses the model's default during calls. |
 | `VOICE_API_KEY` | empty | That provider's key; not needed if stored in AI Gateway's Provider Keys |
 | `VOICE_BASE_URL` | empty | Usually left empty; when set, voice requests go straight to this address instead of through AI Gateway |
 | `CLOUD_TASKS` | `off` | `on` turns on background help: jobs go to threads |

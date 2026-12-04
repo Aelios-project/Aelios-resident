@@ -59,8 +59,9 @@ interface TurnLifecycleHost {
   mediaLifecycle(): Pick<MediaLifecycleService, "markBeforeSwapped" | "swapPictures" | "noteOpenedPictures" | "learn">;
   voice(): Pick<VoiceService, "noteHeardVoice" | "startTurn" | "webSpeech" | "speakTo" | "setFinishingVoice" | "isFinishingVoice" | "clearTurnVoice" | "dropWebVoice" | "consumeTurnVoice" | "rememberMessengerReply" | "finishWebVoice">;
   voiceDesign(): Pick<VoiceDesignService, "isRecoveredDesignTurn" | "markDesignTurn">;
-  webHistory(): Pick<WebHistoryService, "afterToolCall" | "resetTurn" | "startDraft" | "clearDraft" | "webTurn" | "clearWebTurn">;
-  webChat(): Pick<WebChatService, "startTurn" | "finishTurn">;
+  clearNewWindowConfirm?: () => void;
+  webHistory(): Pick<WebHistoryService, "afterToolCall" | "resetTurn" | "startDraft" | "clearDraft" | "webTurn" | "clearWebTurn" | "activeDraft">;
+  webChat(): Pick<WebChatService, "startTurn" | "finishTurn" | "currentTurn">;
   stickers(): Pick<StickerService, "promptList" | "startTurn" | "discardRequest" | "finishProactive">;
   tasks(): Pick<TasksService, "startTurn" | "clearTurn">;
   proactiveCall(): Pick<ProactiveCallService, "startTurn" | "cancelRingingCalls" | "clearTurn" | "commit" | "isWebAway">;
@@ -141,26 +142,37 @@ export class TurnLifecycleService {
     return [...this.#turnThread].findLast(([, thread]) => thread === threadId)?.[0];
   }
 
+  #preparingTurns = 0;
+
+  turnBusy(): boolean {
+    return this.#preparingTurns > 0 || Boolean(this.host.activeTurn() || this.host.webHistory().activeDraft() || this.host.webChat().currentTurn());
+  }
+
   async prepareMessengerMessage(userMessage: string | UIMessage, context: MessengerContext): Promise<string | UIMessage> {
-    const wecom = context.messengerId === "wecom";
-    const download = this.host.channels().download(wecom);
-    this.host.voice().noteHeardVoice(false);
-    let message = userMessage;
-    if (typeof message !== "string" && download) {
-      const listened = await heard(context, download, wecom ? byWhatItIs(hearing(this.host.cfg())) : hearing(this.host.cfg()));
-      if (listened) {
-        this.host.voice().noteHeardVoice(true);
-        message = { ...message, parts: this.host.toMessengerUserMessage(listened).parts };
+    this.#preparingTurns += 1;
+    try {
+      this.host.clearNewWindowConfirm?.();
+      const wecom = context.messengerId === "wecom";
+      const download = this.host.channels().download(wecom);
+      this.host.voice().noteHeardVoice(false);
+      let message = userMessage;
+      if (typeof message !== "string" && download) {
+        const listened = await heard(context, download, wecom ? byWhatItIs(hearing(this.host.cfg())) : hearing(this.host.cfg()));
+        if (listened) {
+          this.host.voice().noteHeardVoice(true);
+          message = { ...message, parts: this.host.toMessengerUserMessage(listened).parts };
+        }
+        const shrink = this.host.shrinkWith(this.host.env.IMAGES);
+        const pictured = await this.host.takePictures(message, listened ?? context, download, shrink);
+        message = await this.host.withMessengerFiles(pictured.message, pictured.remainingContext, {
+          download, shrink, failedDownloads: pictured.failedDownloads, media: () => this.host.media(), ai: this.host.env.AI,
+          aux: () => this.host.models().compressor("file"), pictureReader: () => this.host.models().attachmentPictureReader()
+        });
       }
-      const shrink = this.host.shrinkWith(this.host.env.IMAGES);
-      const pictured = await this.host.takePictures(message, listened ?? context, download, shrink);
-      message = await this.host.withMessengerFiles(pictured.message, pictured.remainingContext, {
-        download, shrink, failedDownloads: pictured.failedDownloads, media: () => this.host.media(), ai: this.host.env.AI,
-        aux: () => this.host.models().compressor("file"), pictureReader: () => this.host.models().attachmentPictureReader()
-      });
+      return typeof message === "string" ? message : await this.host.models().prepareIncoming(message);
+    } finally {
+      this.#preparingTurns -= 1;
     }
-    if (typeof message !== "string") message = await this.host.models().prepareIncoming(message);
-    return message;
   }
 
   async beforeTurn(ctx: TurnContext): Promise<TurnConfig> {
@@ -201,7 +213,8 @@ export class TurnLifecycleService {
     const lastSaid = this.host.messages().findLast((message) => message.role === "user")?.metadata as WebSaidMeta | undefined;
     const onCall = !ctx.messenger && !proactive && !voiceDesign && !this.host.letters().writing() && lastSaid?.call === true
       && /\[voice(?: \d+:\d\d)?(?:, could not be heard)?, on a call\]/.test(askedForThisTurn);
-    const callTurnId = onCall ? lastSaid?.callTurnId : undefined;
+    const call = onCall ? { callId: lastSaid?.callId, callTurnId: lastSaid?.callTurnId } : undefined;
+    const callTurnId = call?.callTurnId;
     this.host.voice().startTurn(callTurnId);
     // A turn in a group chat shows on the group's page, not in this chat.
     if (ctx.requestId && !this.host.letters().writing() && !lastSaid?.group) {
@@ -218,8 +231,8 @@ export class TurnLifecycleService {
       // activeTurn is async-context-local; a separate history RPC must check it inside the captured turn.
       const withinTurn = AsyncLocalStorage.snapshot();
       const active = () => withinTurn(() => this.host.activeTurn()?.requestId === ctx.requestId);
-      webHistory.startDraft(ctx.requestId, via, prefix, () => voiceDesign ? undefined : this.host.voice().webSpeech(Boolean(lastSaid?.voice), onCall, callTurnId), active, callTurnId);
-      this.host.webChat().startTurn(ctx.requestId, active);
+      webHistory.startDraft(ctx.requestId, via, prefix, () => voiceDesign ? undefined : this.host.voice().webSpeech(Boolean(lastSaid?.voice), onCall, callTurnId), active, call);
+      this.host.webChat().startTurn(ctx.requestId, active, call);
       this.host.webChanged();
     }
     const thread = ctx.messenger?.thread;
@@ -240,6 +253,7 @@ export class TurnLifecycleService {
       // Cleared as a turn starts, never during one: a turn's count of tasks cannot be reset under it.
       this.host.tasks().startTurn();
       if (!voiceDesign && !proactive && !this.host.letters().writing() && asked && !isNote(asked)) {
+        this.host.clearNewWindowConfirm?.();
         this.markTurn(ctx.requestId, "their");
         // When they last wrote, from the start of their turn: a heartbeat due while it runs sees it and passes.
         await this.host.storage.put("their_last_at", Date.now());
@@ -343,7 +357,7 @@ export class TurnLifecycleService {
       }
       if (await this.host.webChat().finishTurn(result)) {
         if (result.requestId) this.host.stickers().discardRequest(result.requestId);
-        this.host.voice().clearTurnVoice();
+        this.host.voice().clearTurnVoice(true);
         this.host.voice().dropWebVoice(result.message.id);
         this.host.webChanged();
         return;

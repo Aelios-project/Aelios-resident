@@ -85,6 +85,12 @@ export function callInputTiming(value: unknown, now = Date.now()): CallInputTimi
   return { callId, turnId, vadEndAt, lastSpeechAt, sttDoneAt, overlapped: data.overlapped === true };
 }
 
+export function callActivity(value: unknown): { callId: string; speaking: boolean } | null {
+  const data = record(value);
+  const callId = id(data.callId);
+  return callId && typeof data.speaking === "boolean" ? { callId, speaking: data.speaking } : null;
+}
+
 export function callPlayback(value: unknown, now = Date.now()) {
   const data = record(value);
   const callId = id(data.callId);
@@ -101,6 +107,8 @@ type Timing = Omit<CallInputTiming, "sttDoneAt"> & {
   llmFirstTokenAt?: number;
   ttsFirstAudioAt?: number;
   playStartAt?: number;
+  merged?: number;
+  superseded?: boolean;
 };
 
 /** Keep a small set of in-flight turns for the browser's playback confirmation. */
@@ -112,6 +120,14 @@ export class CallTimingTracker {
     this.#turns.set(timing.turnId, timing);
     this.log(timing, "stt");
   }
+
+  annotateTurn(turnId: string, meta: { merged: number; superseded: boolean }, dropTurnIds: readonly string[] = []): void {
+    const turn = this.#turns.get(turnId);
+    if (turn) Object.assign(turn, meta);
+    for (const id of dropTurnIds) if (id !== turnId) this.drop(id);
+  }
+
+  drop(turnId: string): void { this.#turns.delete(turnId); }
 
   markLlmFirstToken(turnId: string, at = Date.now()): void {
     const turn = this.#turns.get(turnId);
@@ -136,7 +152,7 @@ export class CallTimingTracker {
   private log(turn: Timing, stage: string): void {
     const { vadEndAt, lastSpeechAt, sttDoneAt, llmFirstTokenAt, ttsFirstAudioAt, playStartAt } = turn;
     const ms = (start?: number, end?: number) => start === undefined || end === undefined || end < start ? null : end - start;
-    console.log("call-timing:", JSON.stringify({ ...turn, stage,
+    console.log("call-timing:", JSON.stringify({ ...turn, stage, merged: turn.merged ?? 1, superseded: turn.superseded ?? false,
       llmFirstTokenAt: llmFirstTokenAt ?? null, ttsFirstAudioAt: ttsFirstAudioAt ?? null, playStartAt: playStartAt ?? null,
       silenceToVadMs: ms(lastSpeechAt, vadEndAt), silenceToSttMs: ms(lastSpeechAt, sttDoneAt), vadToSttMs: ms(vadEndAt, sttDoneAt), sttToLlmMs: ms(sttDoneAt, llmFirstTokenAt),
       llmToTtsMs: ms(llmFirstTokenAt, ttsFirstAudioAt), ttsToPlayMs: ms(ttsFirstAudioAt, playStartAt), totalMs: ms(vadEndAt, playStartAt) }));

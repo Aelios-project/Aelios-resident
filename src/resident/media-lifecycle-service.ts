@@ -69,6 +69,10 @@ export class MediaLifecycleService {
     };
   }
 
+  async clearPictureCacheHints(): Promise<void> {
+    await this.host.storage.delete([SWAPPED_PICTURES, OPENED_PICTURES]);
+  }
+
   #takingOut: Promise<void> = Promise.resolve();
 
   noteRefusal(error: unknown): void {

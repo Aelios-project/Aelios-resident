@@ -85,6 +85,7 @@ function residentChatPage(getEpoch, pollMs) {
           }
         }
         if (line.kind === 'notice') { out.push({ key: line.id, type: 'notice', text: line.text }); return; }
+        if (line.kind === 'window') { out.push({ key: line.id, type: 'window', text: line.text }); lastVia = null; return; }
         if (line.kind === 'letter') { out.push({ key: line.id, type: 'letter', line: line }); lastVia = null; return; }
         // A message it wrote without being asked says so once, above it.
         if (line.role === 'assistant' && (line.via === 'checkin' || line.via === 'task') && lastVia !== line.via) {

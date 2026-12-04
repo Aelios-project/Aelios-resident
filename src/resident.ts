@@ -406,7 +406,8 @@ export class Resident extends Think<Env> {
   telegramGate(given: string): boolean { return this.#services.channels().telegramGate(given); }
 
   telegramToken(): string { return this.#services.channels().telegramToken(); }
-  async telegramCommand(name: string, chatId: string): Promise<void> { return this.#services.channels().telegramCommand(name, chatId); }
+  clearNewWindowConfirm(): void { this.#services.channels().clearNewWindowConfirm(); }
+  async telegramCommand(name: string, chatId: string, messageId?: string): Promise<void> { return this.#services.channels().telegramCommand(name, chatId, messageId); }
   async telegramSetup(given: string, origin: string) { return this.#services.channels().telegramSetup(given, origin); }
   async webTelegramConnect() { return this.#services.channels().webTelegramConnect(); }
   private async repairMenuButton(): Promise<void> { return this.#services.channels().repairMenuButton(); }
@@ -488,6 +489,8 @@ export class Resident extends Think<Env> {
       schedule: (when, callback, payload, options) => this.schedule(when, callback, payload, options),
       cancelSchedule: (id) => this.cancelSchedule(id),
       saveMessages: (messages) => this.saveMessages(messages),
+      syncMessagesFromStorage: () => this.syncMessagesFromStorage(),
+      runBetweenTurns: (work) => this._runDetachedDelivery(work, { serialize: true }),
       addMessages: (messages) => this.addMessages(messages),
       submitMessages: (messages, options) => this.submitMessages(messages, options),
       inspectSubmission: (id) => this.inspectSubmission(id),

@@ -453,6 +453,30 @@ export async function main() {
     assert.equal(response.status, 200);
   });
 
+  await step("settings apply reasoning effort on GPT and Gemini chat requests", async () => {
+    const config = (key, text) => web("/web/config", "test-web-key", { key, text });
+    const choose = (text) => web("/web/model", "test-web-key", { text });
+    const lastChat = async () => (await log()).findLast((entry) => entry.kind === "aelios.chat");
+    try {
+      for (const [model, first, top] of [["openai/gpt-5", "minimal", "high"],
+        ["chatgpt/gpt-6.2-sol", "low", "max"], ["google-ai-studio/gemini-4-hydrogen", "low", "xhigh"]]) {
+        assert.equal((await config("THINKING_EFFORT", "minimal")).status, 200);
+        assert.equal((await choose(model)).status, 200);
+        const trial = await lastChat();
+        assert.deepEqual([trial.body.model, trial.body.reasoning_effort, trial.purpose], [model, first, "auxiliary"]);
+        assert.equal((await config("THINKING_EFFORT", "max")).status, 200);
+        const before = (await sent()).length;
+        await post("请认真想想");
+        await waitForSends(before, 1);
+        const chat = await lastChat();
+        assert.deepEqual([chat.body.model, chat.body.reasoning_effort, chat.purpose], [model, top, null]);
+      }
+    } finally {
+      await config("THINKING_EFFORT", "");
+      await choose("@cf/test/glm");
+    }
+  });
+
   await step("the usage timeline has a row for every call, with the cache split and a list price, and no chat", async () => {
     assert.equal((await web("/web/usage", "wrong")).status, 401);
     const usage = await (await web("/web/usage", "test-web-key")).json();

@@ -210,7 +210,7 @@ export async function webSuite() {
     assert.deepEqual((await json("/web/voice/keep", { id: its.id, on: false })).data, { kept: false });
   });
 
-  await step("calls transcribe live or fall back, filter playback echo and respect the separate Claude effort", async () => {
+  await step("calls transcribe live or fall back, filter playback echo and respect the separate thinking effort", async () => {
     const callId = crypto.randomUUID();
     const timing = (overlapped = false) => {
       const now = Date.now();
@@ -273,6 +273,23 @@ export async function webSuite() {
       assert.equal(await effort(), "low");
       await say({ text: "网页打字问候" });
       assert.equal(await effort(), "xhigh", "ordinary chat keeps the global effort");
+
+      const chatEffort = async () => (await log()).findLast((item) => item.kind === "aelios.chat").body.reasoning_effort;
+      for (const [model, callLevel, chatLevel] of [["openai/gpt-5", "minimal", "high"],
+        ["google-ai-studio/gemini-4-hydrogen", "low", "xhigh"]]) {
+        assert.equal((await json("/web/model", { text: model })).status, 200);
+        await set({ CALL_THINKING_EFFORT: "same" });
+        await call("通话跟随全局设置", timing());
+        assert.equal(await chatEffort(), chatLevel, model);
+        await set({ CALL_THINKING_EFFORT: "minimal" });
+        await call("通话使用自己的设置", timing());
+        assert.equal(await chatEffort(), callLevel, model);
+        await say({ text: "网页聊天使用全局设置" });
+        assert.equal(await chatEffort(), chatLevel, model);
+      }
+      await set({ CALL_THINKING_EFFORT: "auto" });
+      await call("通话使用模型默认档位", timing());
+      assert.equal(await chatEffort(), undefined);
     } finally {
       await json("/web/model", { text: "fake" });
       await set({ VOICE_PROVIDER: "", VOICE_ID: "", VOICE_API_KEY: "", VOICE_BASE_URL: "", VOICE_REPLY: "", THINKING_EFFORT: "", CALL_THINKING_EFFORT: "", CALL_BARGE_IN: "" });
@@ -324,6 +341,122 @@ export async function webSuite() {
       console.log("call-stream-fixture:", JSON.stringify({ turnId, beforeWholeClipMs: wholeClipAt - playStartAt }));
     } finally {
       await faults(0);
+      await set({ VOICE_PROVIDER: "", VOICE_ID: "", VOICE_API_KEY: "", VOICE_BASE_URL: "", VOICE_REPLY: "" });
+    }
+  });
+
+  await step("call bursts answer consecutive utterances together and replace only an unheard reply", async () => {
+    const audio = wav(1);
+    const startCall = () => {
+      const callId = crypto.randomUUID();
+      return (text) => {
+        const turnId = crypto.randomUUID();
+        const vadEndAt = Date.now();
+        const result = say({ voice: { data: audio, transcript: text, sttMode: "realtime" }, call: true,
+          callTiming: { callId, turnId, vadEndAt, sttDoneAt: vadEndAt } });
+        return { callId, turnId, result };
+      };
+    };
+    const wait = async (find) => {
+      const deadline = Date.now() + 15_000;
+      while (Date.now() < deadline) {
+        const { data } = await json("/web/messages");
+        const match = find(data);
+        if (match) return match;
+        await sleep(40);
+      }
+      assert.fail("the expected call state did not arrive");
+    };
+    const usage = async () => (await json("/web/usage")).data.rows[0]?.id ?? 0;
+    const faults = async (body) => {
+      const response = await fetch(`${MOCK}/__faults`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+      assert.equal(response.status, 200);
+    };
+    const drafts = (state, turn) => state.data.filter((line) => line.role === "assistant" && line.callTurnId === turn.turnId);
+    const combined = async (first, second, oldStatus, count, firstText, secondText) => {
+      assert.deepEqual(await Promise.all([first.result, second.result]), [{ status: oldStatus }, { status: "completed" }]);
+      const { voice } = await wait((state) => drafts(state, second).find((line) => line.voice?.key));
+      const added = (await lines()).slice(count);
+      assert.deepEqual(added.map(({ role, text, callTurnId }) => [role, text, callTurnId]), [
+        ["user", firstText, first.turnId], ["user", secondText, second.turnId],
+        ["assistant", `这一轮收到 2 条：${firstText} / ${secondText}`, second.turnId]
+      ]);
+      assert.ok(added.every((line) => !line.pending && !line.liveVoice && !line.voicePending));
+      assert.equal((await web(`/web/media?key=${voice.key}`, KEY)).status, 200);
+      assert.equal((await json("/web/call/timing", { callId: second.callId, turnId: second.turnId, key: voice.key, playStartAt: Date.now() })).status, 200);
+    };
+
+    await set({ VOICE_BASE_URL: `${MOCK}/voice`, VOICE_API_KEY: "test-voice-key", VOICE_PROVIDER: "elevenlabs", VOICE_ID: "voice-123", VOICE_REPLY: "tool" });
+    try {
+      let call = startCall();
+      let count = (await lines()).length;
+      let used = await usage();
+      let first = call("连发第一句");
+      await sleep(400);
+      await combined(first, call("连发第二句"), "completed", count, "连发第一句", "连发第二句");
+      assert.equal(await usage(), used + 1, "one model call for a burst");
+
+      const speaking = async (turn, active) => {
+        assert.deepEqual(await json("/web/call/timing", { callId: turn.callId, speaking: active }), { status: 200, data: { ok: true } });
+      };
+      call = startCall();
+      count = (await lines()).length;
+      used = await usage();
+      first = call("窗口内先说一句");
+      await sleep(1100);
+      await speaking(first, true);
+      await sleep(1000);
+      const held = (await json("/web/messages")).data;
+      assert.equal(held.turn, null);
+      assert.equal(held.data.length, count, "the burst stays open while the second sentence is still being recorded");
+      await combined(first, call("连发开口后说完"), "completed", count, "窗口内先说一句", "连发开口后说完");
+      assert.equal(await usage(), used + 1, "speech started inside the window still makes one model call");
+
+      first = startCall()("咳嗽之后再回这句");
+      await sleep(400);
+      await speaking(first, true);
+      await sleep(1600);
+      await speaking(first, false);
+      assert.deepEqual(await Promise.race([first.result, sleep(2500).then(() => null)]), { status: "completed" }, "discarding a cough releases the burst immediately");
+
+      call = startCall();
+      count = (await lines()).length;
+      used = await usage();
+      first = call("先想想再说第一句");
+      await wait((state) => state.turn && state.data.some((line) => line.role === "user" && line.callTurnId === first.turnId));
+      await combined(first, call("连发补充第二句"), "aborted", count, "先想想再说第一句", "连发补充第二句");
+      assert.equal(await usage(), used + 1, "the aborted stream added no usage row");
+
+      await faults({ slowRecallMs: 4000 });
+      call = startCall();
+      count = (await lines()).length;
+      first = call("帮我查记忆");
+      await wait((state) => state.turn && drafts(state, first).some((line) => line.pending && !line.text.trim() && !line.liveVoice
+        && line.activity?.some((item) => item.type === "tool" && item.name === "memory_recall")));
+      await combined(first, call("连发补一句"), "aborted", count, "帮我查记忆", "连发补一句");
+      await faults({ slowRecallMs: 0 });
+
+      for (const play of [false, true]) {
+        call = startCall();
+        count = (await lines()).length;
+        first = call("流式语音测试");
+        const exposed = await wait((state) => state.turn && drafts(state, first).find((line) => line.pending && line.text.trim() && (!play || line.liveVoice?.key)));
+        if (play) {
+          const key = exposed.liveVoice.key;
+          const response = await web(`/web/media?key=${key}&part=1`, KEY);
+          assert.equal(response.status, 200);
+          await response.arrayBuffer();
+          assert.equal((await json("/web/call/timing", { callId: first.callId, turnId: first.turnId, key, playStartAt: Date.now() })).status, 200);
+        } else assert.equal(exposed.liveVoice, undefined, "text alone has already been delivered");
+        const second = call("连发另起一句");
+        assert.deepEqual(await Promise.all([first.result, second.result]), [{ status: "completed" }, { status: "completed" }]);
+        assert.deepEqual((await lines()).slice(count).map(({ role, callTurnId }) => [role, callTurnId]), [
+          ["user", first.turnId], ["assistant", first.turnId], ["user", second.turnId], ["assistant", second.turnId]
+        ]);
+        assert.equal((await lines()).at(-1).text, "这一轮收到 1 条：连发另起一句");
+      }
+    } finally {
+      await faults({ slowRecallMs: 0 });
       await set({ VOICE_PROVIDER: "", VOICE_ID: "", VOICE_API_KEY: "", VOICE_BASE_URL: "", VOICE_REPLY: "" });
     }
   });

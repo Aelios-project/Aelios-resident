@@ -10,7 +10,7 @@ const dir = mkdtempSync(join("node_modules/.cache", "resident-via-aelios-"));
 const out = join(dir, "via-aelios.mjs");
 await build({ entryPoints: ["src/via-aelios.ts", "src/thinking.ts"], bundle: true, platform: "node", format: "esm", outdir: dir, outExtension: { ".js": ".mjs" }, logLevel: "error" });
 const { aeliosBase, aeliosModel, aeliosName, isAuxiliary, listModels, modelsOf, onMessages, takesCompletionTokens } = await import(pathToFileURL(join(process.cwd(), out)).href);
-const { claudeOf, effortOf, withThinking } = await import(pathToFileURL(join(process.cwd(), dir, "thinking.mjs")).href);
+const { claudeEffort, claudeOf, effortOf, reasoningEffortFor, withReasoningEffort, withThinking } = await import(pathToFileURL(join(process.cwd(), dir, "thinking.mjs")).href);
 rmSync(dir, { recursive: true, force: true });
 
 // One at a time: the async ones swap globalThis.fetch.
@@ -134,18 +134,152 @@ test("thinking: read from the model name; older names and other models are not C
   assert.equal(effortOf(undefined), null);
 });
 
-test("thinking: shown on the models that hide it, effort only where it is taken", () => {
+test("thinking: request adaptive summaries on supported Claude models", () => {
   const shown = { type: "adaptive", display: "summarized" };
   assert.deepEqual(withThinking({ model: "anthropic/claude-opus-5-5" }, null), { model: "anthropic/claude-opus-5-5", thinking: shown });
   assert.deepEqual(withThinking({ model: "claude-haiku-5-5" }, "low"), { model: "claude-haiku-5-5", thinking: shown, output_config: { effort: "low" } });
-  // Thinks only when asked: no thinking switched on, but effort is taken.
-  assert.deepEqual(withThinking({ model: "claude-opus-4-6" }, "max"), { model: "claude-opus-4-6", output_config: { effort: "max" } });
-  // Takes neither.
-  assert.deepEqual(withThinking({ model: "claude-sonnet-4-5" }, "high"), { model: "claude-sonnet-4-5" });
-  assert.deepEqual(withThinking({ model: "openai/gpt-5" }, "high"), { model: "openai/gpt-5" });
-  // What the request already says is kept.
+  for (const model of ["claude-opus-4-6", "anthropic/claude-sonnet-4.6", "claude-opus-4-7", "claude-opus-4-8", "claude-sonnet-4-8"]) {
+    assert.deepEqual(withThinking({ model }, null), { model, thinking: shown });
+    assert.deepEqual(withThinking({ model }, "high"), { model, thinking: shown, output_config: { effort: "high" } });
+  }
+  assert.deepEqual(withThinking({ model: "claude-opus-4-5" }, "max"), { model: "claude-opus-4-5", output_config: { effort: "max" } });
+  for (const model of ["claude-sonnet-4-5", "claude-haiku-4-5", "claude-haiku-4-6", "claude-3-7-sonnet-20250219", "openai/gpt-5"]) {
+    assert.deepEqual(withThinking({ model }, "high"), { model });
+  }
+  for (const thinking of [{ type: "adaptive", display: "omitted" }, { type: "disabled" }, { type: "enabled", budget_tokens: 1024 }]) {
+    assert.deepEqual(withThinking({ model: "claude-opus-4-6", thinking }, null).thinking, thinking);
+  }
   assert.deepEqual(withThinking({ model: "claude-fable-5-1", thinking: { type: "adaptive", display: "omitted" } }, null).thinking, { type: "adaptive", display: "omitted" });
   assert.deepEqual(withThinking({ model: "claude-opus-5-5", output_config: { format: { type: "json_schema" } } }, "high").output_config, { format: { type: "json_schema" }, effort: "high" });
+});
+
+test("Claude 4.6 requests a summary through Aelios and the adapter returns it as reasoning", async () => {
+  const real = globalThis.fetch;
+  const sent = [];
+  const model = "anthropic/claude-sonnet-4.6";
+  globalThis.fetch = async (url, init) => {
+    assert.equal(String(url), "https://a.example/v1/messages");
+    sent.push(JSON.parse(init.body));
+    return Response.json({ id: "m", type: "message", role: "assistant", model, stop_reason: "end_turn", usage: { input_tokens: 1, output_tokens: 2 },
+      content: [{ type: "thinking", thinking: "Checked the alternatives.", signature: "fixture" }, { type: "text", text: "OK" }] });
+  };
+  try {
+    const memory = { url: "https://a.example", key: "k", namespace: "default", identity: "" };
+    const prompt = [{ role: "user", content: [{ type: "text", text: "Which option fits?" }] }];
+    const result = await aeliosModel(memory, model, { thinking: { effort: null } }).doGenerate({ prompt });
+    assert.deepEqual(sent[0].thinking, { type: "adaptive", display: "summarized" });
+    assert.equal(sent[0].output_config, undefined);
+    assert.equal(result.content.find((part) => part.type === "reasoning")?.text, "Checked the alternatives.");
+    await aeliosModel(memory, model, { auxiliary: true }).doGenerate({ prompt });
+    assert.equal(sent[1].thinking, undefined);
+  } finally { globalThis.fetch = real; }
+});
+
+test("thinking: low and high settings use levels the selected model supports", () => {
+  const effort = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+  assert.deepEqual(effort.map(level => effortOf(` ${level.toUpperCase()} `)), effort);
+  assert.equal(effortOf("huge"), null);
+  assert.deepEqual(effort.map(claudeEffort), ["low", "low", "low", "medium", "high", "xhigh", "max"]);
+  assert.equal(claudeEffort(null), null);
+  for (const level of ["none", "minimal"]) {
+    assert.deepEqual(withThinking({ model: "anthropic/claude-opus-5.5" }, level).output_config, { effort: "low" });
+  }
+
+  const byRange = [
+    [["openai/o3", "openai/o4-mini", "google/gemini-3.8-flash", "google-vertex-ai/gemini-4-carbon", "openrouter/google/gemini-4-argon", "google/gemini-2.5-pro"],
+      ["low", "low", "low", "medium", "high", "high", "high"]],
+    [["openai/gpt-5", "google/gemini-3.5-flash-lite", "google/gemini-3.6-flash", "google/gemini-3-flash-preview"],
+      ["minimal", "minimal", "low", "medium", "high", "high", "high"]],
+    [["openai/gpt-5.1"], ["none", "low", "low", "medium", "high", "high", "high"]],
+    [["openai/gpt-5.4", "openrouter/openai/gpt-5.2:floor"], ["none", "low", "low", "medium", "high", "xhigh", "xhigh"]],
+    [["custom-relay/openai/gpt-6.1-sol"], ["none", "low", "low", "medium", "high", "xhigh", "max"]],
+    [["chatgpt/gpt-6.2-sol", "chatgpt/gpt-6.2-astra-2026-11-18"], ["low", "low", "low", "medium", "high", "xhigh", "max"]],
+    [["google-ai-studio/gemini-4-hydrogen", "google/gemini-4-neon"], ["low", "low", "low", "medium", "high", "xhigh", "xhigh"]],
+    [["google/gemini-3-pro-preview"], ["low", "low", "low", "low", "high", "high", "high"]],
+    [["google/gemini-3.1-pro-preview"], ["low", "low", "low", "medium", "high", "high", "high"]],
+    [["google/gemini-2.5-flash", "google/gemini-2.5-flash-lite"], ["none", "minimal", "low", "medium", "high", "high", "high"]]
+  ];
+  for (const [models, levels] of byRange) {
+    for (const model of models) assert.deepEqual(effort.map(level => reasoningEffortFor(model, level)), levels, model);
+  }
+  for (const model of ["openai/gpt-5-chat-latest", "openai/gpt-4.1", "openai/gpt-4o", "openai/gpt-5.4-tts",
+    "google/gemini-2.0-flash", "google/gemini-3-pro-image", "google/gemini-4-argon-live", "workers-ai/@cf/zai-org/glm-4.7-flash", "deepseek/deepseek-v4"]) {
+    const body = { model };
+    assert.equal(withReasoningEffort(body, "high"), body);
+  }
+  const body = { model: "openai/gpt-5.4", reasoning_effort: "low" };
+  assert.equal(withReasoningEffort(body, "high"), body);
+  assert.deepEqual(withReasoningEffort({ model: body.model }, "max"), { ...body, reasoning_effort: "xhigh" });
+});
+
+const reasoningMemory = { url: "https://a.example", key: "k", namespace: "default", identity: "res" };
+const reasoningPrompt = [{ role: "user", content: [{ type: "text", text: hers }] }];
+const chatReply = () => Response.json({
+  id: "c", object: "chat.completion", created: 0, model: "m",
+  choices: [{ index: 0, message: { role: "assistant", content: "ok" }, finish_reason: "stop" }],
+  usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 }
+}, { headers: { "x-aelios-memory": "injected" } });
+
+test("GPT and Gemini requests carry the selected effort, while default and background calls omit it", async () => {
+  const real = globalThis.fetch;
+  const sent = [];
+  globalThis.fetch = async (_url, init) => {
+    sent.push({ body: JSON.parse(init.body), purpose: new Headers(init.headers).get("x-aelios-purpose") });
+    return chatReply();
+  };
+  try {
+    for (const [id, top] of [["openai/gpt-5.4", "xhigh"], ["chatgpt/gpt-6.2-sol", "max"], ["google-ai-studio/gemini-4-hydrogen", "xhigh"]]) {
+      let effort = "max";
+      const send = model => model.doGenerate({ prompt: reasoningPrompt });
+      const model = aeliosModel(reasoningMemory, id, { thinking: { effort: () => effort } });
+      await send(model);
+      effort = null;
+      await send(model);
+      await send(aeliosModel(reasoningMemory, id, { auxiliary: true }));
+      await send(aeliosModel(reasoningMemory, id, { auxiliary: true, thinking: { effort: "low" } }));
+      assert.ok(sent.every(({ body }) => body.model === id));
+      assert.deepEqual(sent.map(({ body, purpose }) => [body.reasoning_effort, purpose]),
+        [[top, null], [undefined, null], [undefined, "auxiliary"], ["low", "auxiliary"]]);
+      sent.length = 0;
+    }
+  } finally { globalThis.fetch = real; }
+});
+
+test("only a rejected effort added by the resident gets a bounded step down", async () => {
+  const real = globalThis.fetch;
+  try {
+    const cases = [
+      { id: "chatgpt/gpt-6.2-sol", choice: "max", levels: ["max", "xhigh", "high", undefined], param: "reasoning.effort" },
+      { id: "google/gemini-4-hydrogen", choice: "max", levels: ["xhigh", "high", undefined], param: "thinking_level" },
+      { id: "openai/gpt-5.4", choice: "none", levels: ["none", "low"], param: "reasoning_effort" },
+      { id: "openai/gpt-5.4", choice: "high", levels: ["high"], param: "temperature" },
+      { id: "openai/gpt-5.4", choice: "high", levels: ["medium"], param: "reasoning_effort", explicit: "medium" }
+    ];
+    for (const { id, choice, levels, param, explicit } of cases) {
+      const sent = [];
+      const memoryReports = [];
+      const signal = new AbortController().signal;
+      const fails = param === "temperature" || explicit !== undefined;
+      globalThis.fetch = async (_url, init) => {
+        const body = JSON.parse(init.body);
+        sent.push(body.reasoning_effort);
+        assert.equal(body.model, id);
+        assert.equal(body.messages.at(-1).content, hers);
+        assert.equal(init.signal, signal);
+        assert.equal(init.redirect, "manual");
+        assert.equal(new Headers(init.headers).get("x-aelios-request-id"), "retry-test");
+        if (!fails && sent.length === levels.length) return chatReply();
+        return Response.json({ error: { message: "Unsupported value", param } }, { status: 400, headers: { "x-aelios-memory": "off" } });
+      };
+      const model = aeliosModel(reasoningMemory, id, { thinking: { effort: choice }, redo: () => "retry-test", report: status => memoryReports.push(status) });
+      const result = model.doGenerate({ prompt: reasoningPrompt, abortSignal: signal,
+        ...(explicit ? { providerOptions: { openai: { reasoningEffort: explicit } } } : {}) });
+      if (fails) await assert.rejects(result, error => error.statusCode === 400);
+      else await result;
+      assert.deepEqual(sent, levels, id);
+      assert.deepEqual(memoryReports, [fails ? "off" : "injected"]);
+    }
+  } finally { globalThis.fetch = real; }
 });
 
 test("Aelios' model list: an id once, who it is from, and whether it gets memory only when Aelios says", () => {
@@ -229,5 +363,49 @@ test("a reply asked for again goes to Aelios with a request id of its own, so it
     redo = "again-1";
     await call();
     assert.deepEqual(ids, [null, "again-1"]);
+  } finally { globalThis.fetch = real; }
+});
+
+test("Gemini requests carry the output floor the owner set; other models and unset guards do not", async () => {
+  const real = globalThis.fetch;
+  const sent = [];
+  globalThis.fetch = async (_url, init) => { sent.push(JSON.parse(init.body)); return chatReply(); };
+  try {
+    const guards = () => ({ outputFloor: 8192, continueOnCut: false, framing: false });
+    const gemini = aeliosModel(reasoningMemory, "google-ai-studio/gemini-4-neon", { guards });
+    await gemini.doGenerate({ prompt: reasoningPrompt });
+    assert.equal(sent.at(-1).max_tokens, 8192);
+    await gemini.doGenerate({ prompt: reasoningPrompt, maxOutputTokens: 1024 });
+    assert.equal(sent.at(-1).max_tokens, 8192);
+    await gemini.doGenerate({ prompt: reasoningPrompt, maxOutputTokens: 16384 });
+    assert.equal(sent.at(-1).max_tokens, 16384);
+    const plain = aeliosModel(reasoningMemory, "google-ai-studio/gemini-4-neon");
+    await plain.doGenerate({ prompt: reasoningPrompt });
+    assert.equal(sent.at(-1).max_tokens, undefined);
+    const gpt = aeliosModel(reasoningMemory, "openai/gpt-5.4", { guards });
+    await gpt.doGenerate({ prompt: reasoningPrompt });
+    assert.equal(sent.at(-1).max_tokens, undefined);
+  } finally { globalThis.fetch = real; }
+});
+
+test("the framing note joins her adult turns on Gemini only: not daily talk, not background calls", async () => {
+  const real = globalThis.fetch;
+  const sent = [];
+  globalThis.fetch = async (_url, init) => { sent.push(JSON.parse(init.body)); return chatReply(); };
+  const noted = (body) => body.messages.some((m) => m.role === "system" && String(m.content).includes("everyone taking part is an adult"));
+  try {
+    const guards = () => ({ outputFloor: 0, continueOnCut: false, framing: true });
+    const gemini = aeliosModel(reasoningMemory, "google-ai-studio/gemini-4-neon", { guards });
+    const adult = [{ role: "user", content: [{ type: "text", text: "今晚想和你做爱" }] }];
+    await gemini.doGenerate({ prompt: adult });
+    assert.equal(noted(sent.at(-1)), true);
+    await gemini.doGenerate({ prompt: reasoningPrompt });
+    assert.equal(noted(sent.at(-1)), false);
+    const background = aeliosModel(reasoningMemory, "google-ai-studio/gemini-4-neon", { guards, auxiliary: true });
+    await background.doGenerate({ prompt: adult });
+    assert.equal(noted(sent.at(-1)), false);
+    const off = aeliosModel(reasoningMemory, "google-ai-studio/gemini-4-neon", { guards: () => ({ outputFloor: 0, continueOnCut: false, framing: false }) });
+    await off.doGenerate({ prompt: adult });
+    assert.equal(noted(sent.at(-1)), false);
   } finally { globalThis.fetch = real; }
 });

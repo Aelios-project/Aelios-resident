@@ -134,11 +134,15 @@ await step("the Worker side: thought lines become a thinking block before the te
   const ask = (lines, stream) => worker.kiroFetch(reply(lines))("x", { method: "POST", body: JSON.stringify({ model: "auto", stream, system: "SYS", messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }] }) });
   const lines = [{ thought: "Let me " }, { thought: "see." }, { text: "Hi" }, { done: { credits: 0.1, extra: "ignored" } }];
   const ok = await (await ask(lines, false)).json();
-  assert.deepEqual(ok.content, [{ type: "thinking", thinking: "Let me see." }, { type: "text", text: "Hi" }]);
+  assert.deepEqual(ok.content, [{ signature: "", type: "thinking", thinking: "Let me see." }, { type: "text", text: "Hi" }]);
   const streamed = await (await ask(lines, true)).text();
   assert.match(streamed, /"type":"thinking"[\s\S]*thinking_delta[\s\S]*content_block_stop[\s\S]*"type":"text"/);
   const thoughtOnly = await (await ask([{ thought: "Hm" }, { done: { credits: null } }], false)).json();
-  assert.deepEqual(thoughtOnly.content, [{ type: "thinking", thinking: "Hm" }]);
+  assert.deepEqual(thoughtOnly.content, [{ signature: "", type: "thinking", thinking: "Hm" }]);
+  // The probe on the model picker is a whole reply through the AI SDK: a model that thinks must still pass it.
+  const { generateText } = await import("ai");
+  const tried = await generateText({ model: worker.kiroModel("kiro/amazon-ergo", reply(lines)), prompt: "x", maxOutputTokens: 64 });
+  assert.equal(tried.text, "Hi");
 });
 
 await step("the key is never echoed back, even when kiro-cli prints it", async () => {

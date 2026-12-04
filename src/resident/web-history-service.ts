@@ -1,10 +1,11 @@
-import type { ThinkSession, ToolCallResultContext } from "@cloudflare/think";
+import type { SessionMessage, ThinkSession, ToolCallResultContext } from "@cloudflare/think";
 import type { UIMessage } from "ai";
 import { ATTACH_MARK, attachedFileOf } from "../attachments";
 import type { ChatTurn } from "../chat-stop";
 import { chatPermissions } from "../chat-permissions";
 import { AROUND, SEARCH_PAGE, SEARCH_ROWS, hitIn, searchQuery, searchable, storedLike, type ChatHit, type ChatLine } from "../chat-search";
 import { taskOfNote, type TaskCard } from "../cloud-tasks";
+import { NEW_WINDOW_DIVIDER_TEXT, rowSeq, type ContextWindow } from "../context-window";
 import { GROUP_HEAD } from "../group";
 import type { MadeFile, MadeFiles } from "../made-files";
 import type { MediaStore } from "../media-store";
@@ -35,7 +36,7 @@ export type WebLine = {
   id: string;
   role: "user" | "assistant";
   /** notice: a line of the web page's own (the model was changed), not part of the conversation. */
-  kind: "chat" | "letter" | "notice";
+  kind: "chat" | "letter" | "notice" | "window";
   text: string;
   at: number | null;
   via: "telegram" | "wecom" | "web" | "checkin" | "task" | "group" | null;
@@ -79,6 +80,7 @@ export type WebSaidMeta = {
   voice?: { key: string; seconds: number | null };
   /** That voice message was said on a call. */
   call?: boolean;
+  callId?: string;
   callTurnId?: string;
   /** A sticker she sent, by its key. */
   sticker?: string;
@@ -148,7 +150,9 @@ type WebHistoryHost = {
   sql: Sql;
   execSql(query: string, values: SqlStorageValue[]): SqlStorageCursor<Record<string, SqlStorageValue>>;
   residentId(): string;
-  session(): Pick<ThinkSession, "sessionId" | "getMessage" | "getRecentHistory">;
+  session(): Pick<ThinkSession, "sessionId" | "getMessage" | "getRecentHistory"> & Partial<Pick<ThinkSession, "getCompactions">>;
+  fullHistory?: () => Promise<SessionMessage[]>;
+  contextWindows?: () => readonly ContextWindow[];
   hydrationByteBudget(): number;
   stickers(): Pick<StickerService, "byKey" | "sentStickers">;
   media(): Pick<MediaStore, "spokenOf" | "keptAmong">;
@@ -161,7 +165,13 @@ type WebHistoryHost = {
   chatTurn(): ChatTurn | null;
 };
 
-type WebTurn = { speech?: ReplyVoice; callTurnId?: string };
+type WebTurn = {
+  speech?: ReplyVoice;
+  callTurnId?: string;
+  callId?: string;
+  onCall: boolean;
+  exposed: boolean;
+};
 
 /** The web poll's revision, cached projections and live overlay. Think owns the transcript. */
 export class WebHistoryService {
@@ -179,14 +189,17 @@ export class WebHistoryService {
     this.#draftActive = null;
   }
 
-  startDraft(id: string, via: "web" | "telegram" | "wecom" | "checkin", prefix: string, speechForTurn: () => ReplyVoice | undefined, active: () => boolean, callTurnId?: string): void {
+  startDraft(
+    id: string, via: "web" | "telegram" | "wecom" | "checkin", prefix: string,
+    speechForTurn: () => ReplyVoice | undefined, active: () => boolean, call?: Pick<WebSaidMeta, "callId" | "callTurnId">
+  ): void {
     const draft = new WebDraft(`live_${id}`, Date.now(), via);
     if (prefix) draft.chunk({ type: "text-delta", text: prefix });
     this.#drafts.set(id, draft);
     if (via === "web") {
       const speech = speechForTurn();
       if (prefix) speech?.push(prefix);
-      this.#webTurns.set(id, { speech, callTurnId });
+      this.#webTurns.set(id, { speech, ...call, onCall: call !== undefined, exposed: Boolean(prefix) });
     }
     this.#draftActive = active;
   }
@@ -195,6 +208,17 @@ export class WebHistoryService {
   webTurn(id: string): WebTurn | undefined { return this.#webTurns.get(id); }
   clearWebTurn(id: string): void { this.#webTurns.delete(id); }
   cancelSpeech(id: string): void { this.#webTurns.get(id)?.speech?.cancel(); }
+
+  canSupersedeCallTurn(requestId: string, callId?: string): boolean {
+    const turn = this.#webTurns.get(requestId);
+    return turn?.onCall === true && !turn.exposed && turn.callId === callId;
+  }
+
+  markCallTurnExposed(callTurnId: string): void {
+    for (const turn of this.#webTurns.values()) {
+      if (turn.callTurnId === callTurnId) turn.exposed = true;
+    }
+  }
 
   clearDraft(id: string | undefined): void {
     if (id && this.#drafts.delete(id)) this.webChanged();
@@ -208,7 +232,11 @@ export class WebHistoryService {
       if (turn?.callTurnId && chunk.text.trim()) this.host.voice().callTiming.markLlmFirstToken(turn.callTurnId);
       turn?.speech?.push(chunk.text);
     }
-    if (chunk.type === "tool-call" && chunk.toolName === "send_voice") turn?.speech?.cancel();
+    if (turn && chunk.type === "tool-call" && chunk.toolName === "send_voice") {
+      // The tool can deliver a voice message straight to a messenger.
+      turn.exposed = true;
+      turn.speech?.cancel();
+    }
   }
 
   afterToolCall(ctx: ToolCallResultContext): void {
@@ -222,6 +250,38 @@ export class WebHistoryService {
     });
   }
 
+  /** Insert dividers in transcript order, including when a boundary message is folded or hidden. */
+  private async withWindowDividers(messages: SessionMessage[]): Promise<(SessionMessage | { window: ContextWindow })[]> {
+    const windows = this.host.contextWindows?.() ?? [];
+    if (!windows.length || !messages.length) return messages;
+    const session = this.host.session();
+    const compactions = await session.getCompactions?.() ?? [];
+    const bounds = new Map(compactions.map((record) => [`compaction_${record.id}`, record]));
+    const first = messages[0];
+    const start = rowSeq(this.host.sql, session.sessionId, bounds.get(first.id)?.fromMessageId ?? first.id);
+    // The web history's own byte budget can trim the start of the transcript.
+    let next = start === null ? 0 : windows.findIndex((window) => window.afterSeq >= start);
+    if (next < 0) return messages;
+    const transcript: (SessionMessage | { window: ContextWindow })[] = [];
+    for (const message of messages) {
+      if (next < windows.length) {
+        const folded = bounds.get(message.id);
+        const from = rowSeq(this.host.sql, session.sessionId, folded?.fromMessageId ?? message.id);
+        while (next < windows.length && from !== null && windows[next].afterSeq < from) transcript.push({ window: windows[next++] });
+        const endId = folded?.toMessageId ?? message.id;
+        const to = folded ? rowSeq(this.host.sql, session.sessionId, endId) : from;
+        transcript.push(message);
+        while (next < windows.length && (windows[next].afterMessageId === endId || (to !== null && windows[next].afterSeq <= to))) {
+          transcript.push({ window: windows[next++] });
+        }
+      } else {
+        transcript.push(message);
+      }
+    }
+    for (const window of windows.slice(next)) transcript.push({ window });
+    return transcript;
+  }
+
   /** Read the stored branch once, keeping the light web projection in memory instead of the SDK's raw messages. */
   private async readWebHistory(): Promise<StoredWebHistory> {
     const lines: WebLine[] = [];
@@ -230,7 +290,17 @@ export class WebHistoryService {
     let callTurnId: string | undefined;
     // The task the latest note was about: its card goes with the reply to it.
     let about: string | null = null;
-    for (const message of (await this.host.session().getRecentHistory(this.host.hydrationByteBudget())).messages) {
+    const messages = this.host.fullHistory ? await this.host.fullHistory()
+      : (await this.host.session().getRecentHistory(this.host.hydrationByteBudget())).messages;
+    for (const message of await this.withWindowDividers(messages)) {
+      if ("window" in message) {
+        const { id, at } = message.window;
+        lines.push({ id: `window_${id}`, role: "assistant", kind: "window", text: NEW_WINDOW_DIVIDER_TEXT, at, via: null });
+        via = null;
+        about = null;
+        callTurnId = undefined;
+        continue;
+      }
       const text = textOf(message).trim();
       const meta = message.metadata as { at?: number; messenger?: { messengerId?: string; message?: { createdAt?: string } } } | undefined;
       const sentAt = meta?.messenger?.message?.createdAt;
@@ -388,8 +458,10 @@ export class WebHistoryService {
         if (text) partial.text = text;
         if (stickers) partial.stickers = stickers;
         if (tasks) partial.tasks = tasks;
+        if (turn && (partial.text.trim() || partial.liveVoice || partial.stickers?.length)) turn.exposed = true;
         lines[partialIndex] = partial;
-      } else if (text || activity.length || stickers) {
+      } else if (text || activity.length || stickers || voice) {
+        if (turn && (text.trim() || voice || stickers?.length)) turn.exposed = true;
         lines.push({ id: draft.id, role: "assistant", kind: "chat", text, at: draft.at, via: draft.via, activity, pending: true, ...(voice ? { liveVoice: voice } : {}), ...(turn?.callTurnId ? { callTurnId: turn.callTurnId } : {}), ...(stickers ? { stickers } : {}), ...(tasks ? { tasks } : {}) });
       }
     }
@@ -411,7 +483,7 @@ export class WebHistoryService {
    * Up to `page` hits for `query`, newest first, before the message at `before` (seq) if given; `next` continues.
    * `skip`: a message left out (the one a turn that searches with find answers, which has the words in it).
    */
-  async chatHits(query: string, before: number | undefined, page: number, skip = ""): Promise<{ results: ChatHit[]; next: number | null }> {
+  async chatHits(query: string, before: number | undefined, page: number, skip = "", minSeq = 0): Promise<{ results: ChatHit[]; next: number | null }> {
     const sessionId = this.host.session().sessionId;
     // Long messages keep the rest of their JSON in continuation rows: those are read whole and checked here.
     const rows = this.host.sql<{ id: string; seq: number; content: string; chunks: number; created_at: number }>`
@@ -424,7 +496,8 @@ export class WebHistoryService {
       )
       SELECT m.id, m.seq, m.content, m.content_chunks AS chunks, m.created_at FROM path p
       JOIN cf_agents_session_messages m ON m.session_id = ${sessionId} AND m.id = p.id
-      WHERE m.seq < ${before ?? Number.MAX_SAFE_INTEGER} AND (m.content_chunks > 0 OR m.content LIKE ${storedLike(query)} ESCAPE '\\')
+      WHERE m.seq > ${minSeq} AND m.seq < ${before ?? Number.MAX_SAFE_INTEGER}
+        AND (m.content_chunks > 0 OR m.content LIKE ${storedLike(query)} ESCAPE '\\')
       ORDER BY m.seq DESC LIMIT ${SEARCH_ROWS}`;
     const results: ChatHit[] = [];
     for (const row of rows) {
@@ -440,9 +513,9 @@ export class WebHistoryService {
   }
 
   /** A hit opened on the web page: the messages around it on the current branch, it marked. */
-  async webChatAround(id: string): Promise<{ lines: ChatLine[] } | { error: string }> {
+  async webChatAround(id: string, minSeq = 0): Promise<{ lines: ChatLine[] } | { error: string }> {
     const sessionId = this.host.session().sessionId;
-    const path = this.host.sql<{ id: string; depth: number }>`
+    const path = this.host.sql<{ id: string }>`
       WITH RECURSIVE path(id, depth) AS (
         SELECT id, 0 FROM cf_agents_session_messages WHERE session_id = ${sessionId}
           AND seq = (SELECT MAX(seq) FROM cf_agents_session_messages WHERE session_id = ${sessionId})
@@ -450,7 +523,8 @@ export class WebHistoryService {
         SELECT m.parent_id, p.depth + 1 FROM path p JOIN cf_agents_session_messages m ON m.session_id = ${sessionId} AND m.id = p.id
         WHERE m.parent_id IS NOT NULL AND p.depth < ${PATH_MAX}
       )
-      SELECT id, depth FROM path ORDER BY depth DESC`;
+      SELECT p.id FROM path p JOIN cf_agents_session_messages m ON m.session_id = ${sessionId} AND m.id = p.id
+      WHERE m.seq > ${minSeq} ORDER BY p.depth DESC`;
     const at = path.findIndex((row) => row.id === id);
     if (at < 0) return { error: "这条已经不在现在的聊天里了" };
     // Notes and empty turns are left out, so a few more are read than are shown.

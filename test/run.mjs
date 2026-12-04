@@ -40,9 +40,10 @@
 //   residents  more than one resident (src/residents.ts): added and listed, its own addresses under /r/<id>, its
 //            own settings, conversation, Aelios identity, Telegram bot, avatar and task reports, one push key for
 //            all, deleted and added again empty
-//   apply-all  one-time copying of WEB_FETCH_MODEL and the Xiaohongshu cookie from one resident to all the
-//            others: preview names who is overwritten, the copy is independent afterwards, and no cookie value
-//            is echoed
+//   apply-all  one-time copying of the settings that opt in (shared web/search settings and keys, AI Gateway,
+//            background-task settings, voice provider/model/key/base URL, WEB_FETCH_MODEL and the Xiaohongshu
+//            cookie): preview names who is overwritten, the copy is independent afterwards, voice model/key only
+//            copy to the same provider, and no key or cookie value is echoed
 //   group    group chats (src/group.ts): made of some residents, who answers, @, what each member is handed and
 //            keeps in its own chat, rounds, pictures and stickers, the settings and icon, stop, a member on Aelios,
 //            a group removed

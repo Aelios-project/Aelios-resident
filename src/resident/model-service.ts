@@ -2,16 +2,18 @@ import type { StepContext, Think, ThinkModel } from "@cloudflare/think";
 import { generateText, type LanguageModel, type ToolSet, type UIMessage } from "ai";
 import { aeliosConfig, ingest, recall, type AeliosConfig } from "../aelios";
 import { localOf } from "../alarms";
+import { plugOfModel } from "../box-protocol";
 import { BOX_OFFLINE_NOTICE, boxOnline, boxTurn } from "../box-use";
 import type { CacheControl } from "../cache-window";
 import { claudeCodeModel, isClaudeCode, type Segment } from "../claude-code";
 import { fakeModel } from "../fake-model";
-import { isKiro, kiroModel } from "../kiro-box";
+import { agyModel, isAgy, isKiro, kiroModel } from "../kiro-box";
 import { pictureReader, seesPictures, videoDescriber } from "../media-describe";
 import type { MediaStore } from "../media-store";
 import { noModel } from "../no-model";
 import { capturePicture, pictureTools } from "../picture-summary";
 import type { Sql } from "../sticker-store";
+import { geminiGuardsOf } from "../gemini-guards";
 import { effortOf } from "../thinking";
 import { USAGE_KEEP_DAYS, UsageStore, creditsEntry, entryOf, usageSpans, type StepLike, type UsageLabel, type UsageRow, type UsageTotals } from "../usage";
 import { MEMORY_HEADER, aeliosModel, onMessages, type Thinking } from "../via-aelios";
@@ -29,12 +31,14 @@ type ModelHost = {
   cfg(): Env;
   timeZone(): string;
   sessionId(): string;
+  windowMarkSalt?: () => string;
   residentId(): string;
   currentModel(): string;
   defaultModel(): string;
   isVoiceDesignTurn(): boolean;
   redoId(): string | null;
   requestId(): string | undefined;
+  isStopped?(requestId: string): boolean;
   cacheOptions(): { anthropic: { cacheControl: CacheControl } };
   resolveModel(model: ThinkModel): LanguageModel;
   getGateway(model: string): ReturnType<Think<Env>["getGateway"]>;
@@ -64,7 +68,7 @@ export class ModelService {
   }
 
   /**
-   * The model the conversation runs on: a box (claude-code/…, kiro/…), or Aelios, which recalls and records
+   * The model the conversation runs on: a box (claude-code/…, kiro/…, agy/…), or Aelios, which recalls and records
    * (via-aelios.ts). With neither set up it fails with NO_MODEL.
    * `thinking: false` for work outside the conversation, which keeps the model's own way of thinking.
    */
@@ -76,6 +80,7 @@ export class ModelService {
     // Claude on her own subscription goes to the Claude box, with or without Aelios (claude-code.ts).
     if (isClaudeCode(id)) return this.claudeCode(id, { auxiliary, thinking });
     if (isKiro(id)) return this.kiro(id, auxiliary);
+    if (isAgy(id)) return this.agy(id, { auxiliary, thinking });
     const memory = aeliosConfig(this.host.cfg());
     if (!memory) return noModel();
     // What Aelios did about memory on her turn, kept so the web page and /status can say when it is off.
@@ -88,7 +93,8 @@ export class ModelService {
       report,
       thinking,
       redo: () => this.host.redoId(),
-      session: () => this.host.sessionId()
+      session: () => this.host.sessionId(),
+      guards: () => geminiGuardsOf(this.host.cfg())
     });
   }
 
@@ -128,10 +134,25 @@ export class ModelService {
   private kiro(id: string, auxiliary: boolean): ThinkModel {
     const memory = auxiliary || this.host.isVoiceDesignTurn() ? null : aeliosConfig(this.host.cfg());
     return kiroModel(id, {
-      // The box keeps one live Kiro session for the resident's own conversation, none for work outside it.
-      ...(auxiliary ? {} : { conversation: this.host.residentId() }),
+      // The box keeps one helper per resident. A new window invalidates the helper's transcript marks.
+      ...(auxiliary ? {} : { conversation: this.host.residentId(), markSalt: this.host.windowMarkSalt?.() }),
       send: (body) => boxTurn(this.host.env, this.host.residentId(), "kiro", body),
       credits: (credits) => this.recordCredits(credits, id),
+      ...(memory ? this.memoryHooks(memory, id) : {})
+    });
+  }
+
+  /** Antigravity runs its native agent on the box and reads attached files in its workspace. */
+  private agy(id: string, { auxiliary, thinking }: { auxiliary: boolean; thinking?: Thinking }): ThinkModel {
+    const memory = auxiliary || this.host.isVoiceDesignTurn() ? null : aeliosConfig(this.host.cfg());
+    return agyModel(id, {
+      ...(auxiliary ? {} : { conversation: this.host.residentId(), markSalt: this.host.windowMarkSalt?.() }),
+      thinking,
+      send: (body) => boxTurn(this.host.env, this.host.residentId(), "agy", body),
+      file: (key) => {
+        const media = this.host.media();
+        return media.kindOf(key) === "file" ? media.get(key) : null;
+      },
       ...(memory ? this.memoryHooks(memory, id) : {})
     });
   }
@@ -139,6 +160,11 @@ export class ModelService {
   /** What the Claude box holds of the conversation, message by message (claude-code.ts). */
   private ensureClaudeSegments(): void {
     this.host.sql`CREATE TABLE IF NOT EXISTS res_claude_code (pos INTEGER PRIMARY KEY, fp TEXT NOT NULL, entries TEXT)`;
+  }
+
+  clearClaudeCodeSegments(): void {
+    this.ensureClaudeSegments();
+    this.host.sql`DELETE FROM res_claude_code`;
   }
 
   private claudeCodeHeld(): Segment[] {
@@ -219,7 +245,7 @@ export class ModelService {
    */
   pictureTools(inChat: boolean): ToolSet {
     const model = this.host.currentModel();
-    const box = isClaudeCode(model) || isKiro(model);
+    const box = Boolean(plugOfModel(model));
     const sees = inChat && (model === "fake" || (onMessages(model) && !box));
     const follows = inChat && !sees && !box && seesPictures(model);
     return pictureTools(() => this.host.media(), { sees: () => sees, follows: () => follows, reader: () => pictureReader(this.compressor()) });
@@ -231,7 +257,7 @@ export class ModelService {
     const compressor = this.compressor();
     const name = compressor?.name;
     // A box model's web reader uses the box, which has no video input route.
-    const memory = name && !isClaudeCode(name) && !isKiro(name) ? aeliosConfig(this.host.cfg()) : null;
+    const memory = name && !plugOfModel(name) ? aeliosConfig(this.host.cfg()) : null;
     const pictures = pictureReader(compressor);
     return readerFor(this.host.cfg(), compressor, this.host.pageCache(), keys, {
       picture: (picture, signal) => capturePicture(this.host.media(), pictures, picture, signal),
@@ -268,6 +294,7 @@ export class ModelService {
    */
   async onStepFinish(step: StepContext): Promise<void> {
     const requestId = this.host.requestId();
+    if (requestId && this.host.isStopped?.(requestId)) return;
     this.recordUsage(step, (requestId && this.#usageLabels.get(requestId)) || { kind: "chat", via: "" });
     const usage = step.usage;
     if (!usage?.inputTokens) return;
@@ -299,6 +326,7 @@ export class ModelService {
   private recordCredits(credits: number, model: string): void {
     try {
       const requestId = this.host.requestId();
+      if (requestId && this.host.isStopped?.(requestId)) return;
       const entry = creditsEntry(credits, model, (requestId && this.#usageLabels.get(requestId)) || { kind: "chat", via: "" }, Date.now());
       if (entry) this.usageStore().add(entry);
     } catch (error) {

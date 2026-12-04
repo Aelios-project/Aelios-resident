@@ -9,7 +9,12 @@ import { noteId, parseXhsNote, xhsMediaUrl, xhsStateIssue, xhsUrl, type XhsNote 
 
 const HTML_BYTES = 4 * 1024 * 1024;
 const IMAGE_BYTES = 3 * 1024 * 1024;
-const VIDEO_BYTES = 12 * 1024 * 1024;
+const VIDEO_BYTES = 20 * 1024 * 1024;
+// A video comes from Xiaohongshu's CDN in China to a Worker abroad: 8 s rarely fetched more than a few MB.
+const IMAGE_TIMEOUT_MS = 15_000;
+const VIDEO_TIMEOUT_MS = 30_000;
+// The CDN refuses hotlinks: media goes out as a browser on the site would ask for it.
+const MEDIA_REFERER = "https://www.xiaohongshu.com/";
 export const XHS_MAX_IMAGES = 18;
 const IMAGE_CONCURRENCY = 3;
 const MAX_REDIRECTS = 5;
@@ -195,7 +200,8 @@ async function get(
   throw new Unavailable(UNREADABLE);
 }
 
-async function notePage(start: URL, browser: BrowserRun | undefined, keys: readonly SiteKey[], signal: AbortSignal): Promise<{ url: URL; note: XhsNote }> {
+async function notePage(start: URL, browser: BrowserRun | undefined, keys: readonly SiteKey[], signal: AbortSignal,
+  sent: { cookie: boolean } = { cookie: false }): Promise<{ url: URL; note: XhsNote }> {
   const requested = noteId(start);
   let url = start;
   let preview: { url: URL; note: XhsNote } | undefined;
@@ -205,6 +211,7 @@ async function notePage(start: URL, browser: BrowserRun | undefined, keys: reado
   try {
     const page = await get(start, xhsUrl, (target) => {
       const cookie = cookieFor(keys, target);
+      if (cookie) sent.cookie = true;
       return { accept: "text/html,application/xhtml+xml", "user-agent": WEB_USER_AGENT, ...(cookie ? { cookie } : {}) };
     }, AbortSignal.any([signal, AbortSignal.timeout(NOTE_FETCH_TIMEOUT_MS)]), (hop) => trace("hop", hop));
     url = page.url;
@@ -304,20 +311,38 @@ export function reopenable(source: URL): string {
 async function mediaAt(link: string, kind: "image" | "video", signal: AbortSignal): Promise<MediaInput | null> {
   const url = xhsMediaUrl(link);
   if (!url) return null;
-  const { response } = await get(url, xhsMediaUrl, () => ({ accept: `${kind}/*` }), AbortSignal.any([signal, AbortSignal.timeout(8_000)]));
+  const began = Date.now();
+  const note = (outcome: Record<string, unknown>) => {
+    if (kind === "video") trace("video-fetch", { at: url.hostname, ms: Date.now() - began, ...outcome });
+  };
+  const headers = () => ({ accept: `${kind}/*`, "user-agent": WEB_USER_AGENT, referer: MEDIA_REFERER });
+  const timeout = kind === "image" ? IMAGE_TIMEOUT_MS : VIDEO_TIMEOUT_MS;
+  let response: Response;
+  try {
+    ({ response } = await get(url, xhsMediaUrl, headers, AbortSignal.any([signal, AbortSignal.timeout(timeout)])));
+  } catch (error) {
+    note({ error: error instanceof Error ? error.name : "failed" });
+    throw error;
+  }
   if (!response.ok || response.status === 206) {
+    note({ status: response.status });
     await response.body?.cancel().catch(() => {});
     return null;
   }
   const bytes = await boundedBody(response, kind === "image" ? IMAGE_BYTES : VIDEO_BYTES);
-  if (!bytes?.length) return null;
+  if (!bytes?.length) {
+    note({ status: response.status, length: response.headers.get("content-length"), error: "empty or over the size limit" });
+    return null;
+  }
   if (kind === "image") {
     const type = sniff(bytes);
     return type && /^image\/(jpeg|png|gif|webp)$/.test(type) ? { type, bytes } : null;
   }
-  if (String.fromCharCode(...bytes.subarray(4, 8)) === "ftyp") return { type: "video/mp4", bytes };
-  return response.headers.get("content-type")?.startsWith("video/webm") && bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3
-    ? { type: "video/webm", bytes } : null;
+  const video = String.fromCharCode(...bytes.subarray(4, 8)) === "ftyp" ? { type: "video/mp4", bytes }
+    : response.headers.get("content-type")?.startsWith("video/webm") && bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3
+      ? { type: "video/webm", bytes } : null;
+  note({ status: response.status, bytes: bytes.length, ...(video ? {} : { error: "not mp4 or webm" }) });
+  return video;
 }
 
 type NotePicture = { line: string; captured?: CapturedPicture };
@@ -349,19 +374,50 @@ async function picturesOf(note: XhsNote, capture: XhsMedia["picture"], signal: A
 }
 
 async function videoOf(note: XhsNote, describe: DescribeMedia | undefined, signal: AbortSignal): Promise<string | null> {
-  if (!describe) return null;
+  if (!note.hasVideo) return null;
+  if (!describe) {
+    trace("video-skip", { reason: "the web reader does not take video" });
+    return null;
+  }
+  if (!note.videos.length) trace("video-skip", { reason: "the page gave no video address" });
   for (const link of note.videos.slice(0, 3)) {
     if (signal.aborted) break;
     const video = await mediaAt(link, "video", signal).catch(() => null);
-    if (video) return describe(video, signal).catch(() => null);
+    if (!video) continue;
+    const began = Date.now();
+    try {
+      const text = await describe(video, signal);
+      trace("video-read", { ms: Date.now() - began, chars: text?.length ?? 0 });
+      return text;
+    } catch (error) {
+      trace("video-read", { ms: Date.now() - began, error: error instanceof Error ? error.message.slice(0, 200) : "failed" });
+      return null;
+    }
   }
   return null;
+}
+
+// A read that failed before any request carried the cookie is tried once more after a short pause. On 2026-11-30 the
+// share host left two requests and the browser hanging; the same link read in full a minute later. A signed-in request
+// is never sent twice, and a restriction (FinalUnavailable) stays a failure.
+const READ_RETRY_PAUSE_MS = 1_500;
+
+async function notePageOrRetry(url: URL, browser: BrowserRun | undefined, keys: readonly SiteKey[], signal: AbortSignal) {
+  const sent = { cookie: false };
+  try {
+    return await notePage(url, browser, keys, signal, sent);
+  } catch (error) {
+    if (signal.aborted || sent.cookie || error instanceof FinalUnavailable) throw error;
+    trace("retry", { after: error instanceof Unavailable ? "unavailable" : error instanceof Error ? error.name : "failed" });
+    await pause(READ_RETRY_PAUSE_MS, signal);
+    return notePage(url, browser, keys, signal);
+  }
 }
 
 export async function readXhs(
   url: URL, browser: BrowserRun | undefined, keys: readonly SiteKey[], media: XhsMedia, signal: AbortSignal
 ): Promise<{ url: string; title?: string; content: string; cacheable: boolean; untruncated: boolean }> {
-  const { note, url: source } = await notePage(url, browser, keys, signal);
+  const { note, url: source } = await notePageOrRetry(url, browser, keys, signal);
   const mediaSignal = AbortSignal.any([signal, AbortSignal.timeout(75_000)]);
   const [pictures, video] = await Promise.all([picturesOf(note, media.picture, mediaSignal), videoOf(note, media.video?.read, mediaSignal)]);
   const summarized = pictures.filter(({ captured }) => captured?.summarized).length;

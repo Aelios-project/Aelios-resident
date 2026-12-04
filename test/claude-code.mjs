@@ -164,6 +164,43 @@ await step("a whole turn through boxFetch: her words with what memory brought up
   assert.deepEqual(recorded, [["[10-28 21:01] 生日是哪天？", "春天。"]]);
 });
 
+await step("the Claude box requests adaptive summaries for Opus and Sonnet 4.6", async () => {
+  for (const [model, adaptive] of [["claude-opus-4-6", true], ["claude-sonnet-4-6", true], ["claude-opus-4-5", false]]) {
+    const send = async (body) => {
+      const turn = JSON.parse(body);
+      assert.equal(turn.thinking, adaptive ? "summarized" : null, model);
+      const lines = [];
+      await claudeRun.turn(turn, (line) => lines.push(line), new AbortController().signal, {
+        credential: () => "",
+        async *query({ options }) {
+          assert.deepEqual(options.thinking, adaptive ? { type: "adaptive", display: "summarized" } : undefined, model);
+          const events = [
+            { type: "message_start", message: { id: "m", role: "assistant", model, usage: { input_tokens: 1 } } },
+            ...(adaptive ? [
+              { type: "content_block_start", index: 0, content_block: { type: "thinking", thinking: "", signature: "" } },
+              { type: "content_block_delta", index: 0, delta: { type: "thinking_delta", thinking: "Checked both options." } },
+              { type: "content_block_delta", index: 0, delta: { type: "signature_delta", signature: "fixture" } },
+              { type: "content_block_stop", index: 0 }
+            ] : []),
+            { type: "content_block_start", index: 1, content_block: text("OK") },
+            { type: "content_block_stop", index: 1 },
+            { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 2 } },
+            { type: "message_stop" }
+          ];
+          for (const event of events) yield { type: "stream_event", event };
+        }
+      });
+      return new Response(lines.map((line) => `${JSON.stringify(line)}\n`).join(""));
+    };
+    const response = await code.boxFetch({ send }, { effort: null })("u", {
+      body: JSON.stringify({ model, messages: [user(text("Which option fits?"))] })
+    });
+    assert.equal(response.status, 200, await response.clone().text());
+    const { content } = await response.json();
+    assert.equal(content.find((part) => part.type === "thinking")?.thinking, adaptive ? "Checked both options." : undefined);
+  }
+});
+
 await step("the system's notes and work outside the conversation are not recalled, recorded or kept", async () => {
   let sent;
   let saved = null;

@@ -6,6 +6,7 @@
 import { MAX_HEARTBEATS } from "./prompts";
 import { LETTER_KEEP_TOKENS } from "./fold";
 import { quietHoursProblem } from "./quiet-hours";
+import { EFFORTS } from "./thinking";
 import { VOICE_PROVIDERS, VOICE_REPLIES } from "./voice";
 
 type Kind = "text" | "secret" | "choice";
@@ -43,6 +44,10 @@ const letterThreshold = (value: string) =>
 const times = (value: string) =>
   /^(on|off)$/i.test(value) || (/^\d+$/.test(value) && Number(value) <= MAX_HEARTBEATS) ? null : `填 0 到 ${MAX_HEARTBEATS} 次，0 是不问`;
 const minutes = (value: string) => (value.toLowerCase() === "off" || (Number.isFinite(Number(value)) && Number(value) >= 0) ? null : "填分钟数，或者 off");
+const outputFloor = (value: string) =>
+  value.toLowerCase() === "off" || (Number.isSafeInteger(Number(value)) && Number(value) >= 256 && Number(value) <= 65536)
+    ? null
+    : "填 off，或者 256 到 65536 之间的整数 token 数";
 
 export const FIELDS: readonly Field[] = [
   { key: "RESIDENT_NAME", kind: "text", check: (value) => (value.length <= 20 ? null : "名字最多 20 个字") },
@@ -76,7 +81,11 @@ export const FIELDS: readonly Field[] = [
   { key: "PERSONA_EDIT", kind: "choice", choices: ["on", "off"] },
   { key: "LETTER_IDLE_MINUTES", kind: "text", check: minutes },
   { key: "LETTER_TOKEN_THRESHOLD", kind: "text", check: letterThreshold },
-  { key: "THINKING_EFFORT", kind: "choice", choices: ["auto", "low", "medium", "high", "xhigh", "max"] },
+  { key: "THINKING_EFFORT", kind: "choice", choices: ["auto", ...EFFORTS] },
+  // Gemini turn guards (gemini-guards.ts, gemini-continue.ts); they only touch Gemini models reached through Aelios.
+  { key: "GEMINI_OUTPUT_FLOOR", kind: "text", check: outputFloor },
+  { key: "GEMINI_CONTINUE_ON_CUT", kind: "choice", choices: ["on", "off"] },
+  { key: "GEMINI_FRAMING", kind: "choice", choices: ["on", "off"] },
   { key: "CACHE_TTL", kind: "choice", choices: ["1h", "5m"] },
   { key: "WEB_SEARCH", kind: "choice", choices: ["on", "off", "ceramic", "exa", "linkup"], applyAll: true },
   { key: "TAVILY_API_KEY", kind: "secret", applyAll: true },
@@ -97,7 +106,7 @@ export const FIELDS: readonly Field[] = [
   { key: "VOICE_REPLY", kind: "choice", choices: VOICE_REPLIES },
   { key: "VOICE_BASE_URL", kind: "text", check: address, applyAll: true },
   { key: "CALL_BARGE_IN", kind: "choice", choices: ["off", "on"] },
-  { key: "CALL_THINKING_EFFORT", kind: "choice", choices: ["same", "auto", "low", "medium", "high", "xhigh", "max"] },
+  { key: "CALL_THINKING_EFFORT", kind: "choice", choices: ["same", "auto", ...EFFORTS] },
   { key: "CLOUD_TASKS", kind: "choice", choices: ["on", "off"], applyAll: true },
   // A GitHub token with repo and workflow: the resident sets up a private repository and runs jobs there on Actions.
   { key: "CLOUD_TASK_GITHUB_TOKEN", kind: "secret" },

@@ -79,7 +79,13 @@ Aelios-resident 是一个家，你的每一个 AI 都是住在里面的住户。
 
 ## 上线
 
-### 让 AI 帮你装（推荐）
+### 最省事：在网页上一键装
+
+用手机或电脑打开 **<https://install.dan9.si>**，照页面上的两步做：去 Cloudflare 拿一把钥匙，粘回来。它会把住户和它要接的 [Aelios](https://git.dan9.si/Aelios-project/Aelios) 一起装进你自己的 Cloudflare 账号，接好、先用上 Workers AI 的免费模型、试着说一句，最后把网页钥匙交给你。不用 GitHub，也不用敲命令。
+
+已经装过的，在这里再跑一次就是升级，聊天记录、设置和钥匙都不动。你粘的钥匙只用这一次，装完就删掉。安装页的代码公开在 [Aelios-installer](https://git.dan9.si/Aelios-project/Aelios-installer)。
+
+### 让 AI 帮你装
 
 用 Claude Code、Codex 这类能跑命令的 AI 的话，把下面这段话发给它。部署、接 Aelios（要 Telegram 的话也接上）、选模型都交给它，你只要在浏览器里点几下；要 Telegram 的再建个 bot：
 
@@ -153,6 +159,7 @@ Telegram（选装）──▶ Worker（验 secret、白名单、命令）──�
 打开 Worker 的网址，填 `WEB_KEY` 进门。它跟 Telegram、企业微信是同一段对话：那边说的话 5 秒内出现在这里；在网页上说的话只在网页上回，不发到别的门。页面上的按钮都是小图标，鼠标放上去或手机上长按能看到名字（下面「」里写的就是）。
 
 - **说话**：打字，或者点「＋」：发图（一次最多 4 张，相册或拍照）、发文件（PDF、文本和代码、Office 文档，一次最多 3 个、每个 4 MB，机器上的线程也收得到）、写交接信、换模型；输入框里的小笑脸发表情包。按住话筒录语音条（最长一分钟），跟 Telegram 上的一样先听成文字。
+- **开新窗口**。点「＋」→「开新窗口」，确认后，三扇门共用的聊天从新的上下文开始。分割线上方的旧聊天和交接信仍可在网页上翻看，旧消息也能搜到。提示词缓存重新开始，`/status` 和之后的交接信都从新窗口算起。Aelios 的长期记忆、人设、设置和语音收藏照常可用。
 - **没发出去的字**：切换页面后，各个住户、群聊和线程都保留自己输入的字，刷新回来也在。草稿存在这台设备的浏览器或 Mini App 里，退出登录后仍保留，不会同步到其他设备；清除网站数据会删掉草稿。图片、文件和引用不作为草稿保存。
 - **连着发几条**，跟 Telegram 上一样并成一轮回：等你停下 3 秒（`DEBOUNCE_SECONDS`）再回。它正在回的时候你发的，等这条回完，一起在下一轮回。桌面端走的是同一扇门，也一样。
 - **边写边听**。本轮会回语音时，语音条一出现就可以点开，后面的片段生成后会按顺序接着播。回复写完后整条语音也能重听。
@@ -188,6 +195,7 @@ Telegram（选装）──▶ Worker（验 secret、白名单、命令）──�
 | `/status` | 现在用的模型、人设、对话多长、写过几封交接信、上一轮缓存读了多少、表情包和语音的状态 |
 | `/letter` | 看最近一封交接信 |
 | `/handoff` | 现在就写一封交接信，不受 token 门槛限制，但要有旧内容可收（见「交接信」） |
+| `/new` | 开新窗口。从同一个聊天在 60 秒内再发一次 `/new` 确认。发其他消息或命令会取消确认。 |
 
 ### 企业微信
 
@@ -210,7 +218,7 @@ Telegram（选装）──▶ Worker（验 secret、白名单、命令）──�
 
 - 文字来回；你发的图片；装了 `--media` 后语音条来回都行。没装的话，它的语音回复改成文字，你发的语音它可能听不了。
 - 表情包要在「聊天渠道」的企业微信卡上打开「在企业微信上发表情包」（默认关），发出去是静图。企业微信没有表情包这一类消息，只能发图片，它不放动图，还会把透明底变成黑底。所以动图挑最完整的那一帧转成 PNG，透明的地方垫上「表情包垫的底色」（默认 `#EDEDED`，微信浅色模式的聊天背景，看着就像贴在聊天里；深色模式选「深色模式」，也能自己填颜色），小图放大一倍、像素照样清楚。PNG 表情一样垫底，JPG 直接发，Telegram 包里的 WebP、WebM 要转发机装了 `--media`。关着时它发的表情包在这里不发，网页和 Telegram 上照常显示。
-- `/status`、`/letter`、`/handoff`，跟 Telegram 一样。
+- `/status`、`/letter`、`/handoff` 和 `/new`，跟 Telegram 一样。
 - 定时找你、心跳、闹钟、云端干完活的回报，都发到你最后说话的那扇门：最后在企业微信说的话，就发到企业微信。
 
 **限制**：企业微信只显示纯文字，Markdown 会去掉（链接变成文字加网址）；超过 2048 字节的回复会拆开；没有「正在输入」；语音条最长 60 秒；企业微信每分钟给同一个人最多发 30 条左右；表情包不会动。
@@ -226,7 +234,7 @@ Telegram（选装）──▶ Worker（验 secret、白名单、命令）──�
 - 以前存的自己的供应商模型（`custom/…`）不再支持：会用默认模型，选择器里有一行说明旧的选择已经去掉了。
 - Claude 填 `anthropic/claude-opus-5.5` 这种写法。每轮都带缓存标记，缓存默认留 1 小时（`CACHE_TTL`）。Claude 5 以后的模型每轮都会想，想的内容以摘要形式显示在「想了一下」里；想多久在设置页「思考和交接信」里调。
 - ChatGPT 套餐模型（`chatgpt/…`）收到 Aelios 返回的思考摘要时，会显示在「想了一下」里。用量中的 `think` token 数可以存在而没有可读摘要；GPT-6.2 默认思考强度下请求摘要，需要配合支持它的 Aelios 版本。这条线路会用住户的 Durable Object ID 作为稳定的 `x-aelios-session-id`。支持它的 Aelios 版本会按身份隔离，并用于上游缓存路由。
-- 接了 Aelios 时，选的模型都从 Aelios 过，用 Aelios 那边配好的 key。只有 `claude-code/…` 例外，它用你自己的 Claude 订阅（见[盒子](#盒子用自己的-claude-订阅和-kiro-额度)）。
+- 走 Aelios 的模型用 Aelios 那边配好的 key。`claude-code/…`、`kiro/…` 和 `agy/…` 用你在[盒子](#盒子用自己的-claude-订阅和-kiro-额度)上自己的账号。
 
 ### 人设
 
@@ -550,13 +558,13 @@ GitHub 那边接着做时，每次都是新开的，上一单的结果只是参�
 
 ### 供应商
 
-住户要接 Aelios：聊天用的模型和 key 在 Aelios 后台配。另一条路是盒子：[`claude-code/…` 或 `kiro/…`](#盒子用自己的-claude-订阅和-kiro-额度)。模型没有别的路；没接 Aelios、也没装盒子时，住户会直接说这件事，不会退回别的地方。
+住户要接 Aelios：聊天用的模型和 key 在 Aelios 后台配。另一条路是盒子：[`claude-code/…`、`kiro/…` 或 `agy/…`](#盒子用自己的-claude-订阅和-kiro-额度)。模型没有别的路；没接 Aelios、也没装盒子时，住户会直接说这件事，不会退回别的地方。
 
 - **AI Gateway 的名字**（`AI_GATEWAY_ID`，留空就是 `default`）：搜网和语音走这个 Gateway；Provider Keys 里存的 key 也只在它里面找。
 
 ### 盒子：用自己的 Claude 订阅和 Kiro 额度
 
-聊天可以用你自己的 Claude Pro 或 Max 订阅（`claude-code/…`，比如 `claude-code/claude-opus-5-5`），也可以用你自己的 Kiro 额度（`kiro/auto`，或 `kiro/` 加 `kiro-cli chat --list-models` 里的任一 id）。这两种的每一轮都交给**盒子**：一个你在自己机器上跑的小程序（`acp-box/`）。其余都还是住户自己的：对话、人设、交接信、心跳、各个渠道和工具。
+聊天可以用你自己的 Claude Pro 或 Max 订阅（`claude-code/…`，比如 `claude-code/claude-opus-5-5`），也可以用你自己的 Kiro 额度（`kiro/auto`，或 `kiro/` 加 `kiro-cli chat --list-models` 里的任一 id），还可以用你自己的 Antigravity 账号（`agy/…`）。这些回合都交给**盒子**：一个你在自己机器上跑的小程序（`acp-box/`）。其余都还是住户自己的：对话、人设、交接信、心跳、各个渠道和工具。
 
 **盒子主动连出去。** 它向住户开一条 WebSocket 并一直连着（断了按退避重连）。住户把一轮话从这条线推下去，盒子把回复和工具调用从这条线送回来。不用 Tunnel、不用盒子的网址、不用域名，盒子也不对外开任何端口。连着不说话不花钱：住户用 WebSocket Hibernation API 把这些连接放在一个 Durable Object 里。连住户这一段只有 IPv6 也行。
 
@@ -565,11 +573,12 @@ GitHub 那边接着做时，每次都是新开的，上一单的结果只是参�
 - **装**：任何有 Node.js 22+ 的机器都行，家里的电脑，或者免费的云主机（Google Cloud 的 e2-micro 够用）。`cd acp-box && npm ci`；Linux 加 systemd 的话 `sudo acp-box/install.sh --resident <地址> --code <配对码>` 装成服务。
 - **配对**：设置页「供应商」→「盒子」那行的链接按钮会给一个一次性的配对码（10 分钟）。在盒子那台机器上运行 `node main.mjs --resident https://<你的 Worker> --code ABCD-EFGH`。盒子用配对码换到自己的 token，存在 `~/.config/aelios-box/`（权限 0600）。以后直接 `node main.mjs` 就行。
 - **可以配好几台**。设置页列出每一台的名字（机器的名字）、它有的插头、在不在线、上次见到的时间，和「撤销」（连接马上断，token 作废）。两台有同一个插头时，你选哪台来管；不选就是最近连上的那台。
-- **插头**：盒子连上时报它现在能做的（`kiro`、`claude`），住户按模型名的前缀把话送给连着的盒子（`kiro/…` 送 `kiro` 插头，`claude-code/…` 送 `claude`）。做不了的插头会报「用不了」，附一句原因，设置页上看得到。
+- **插头**：盒子连上时报它现在能做的（`kiro`、`agy`、`claude`），住户按模型名的前缀把话送给连着的盒子（`kiro/…` 送 `kiro`，`agy/…` 送 `agy`，`claude-code/…` 送 `claude`）。做不了的插头会报「用不了」，附一句原因，设置页上看得到。
 - **不在线**：选的模型没有盒子连着时，这一轮用 Aelios 的默认模型回，聊天里留一行说盒子不在线。
 - **帮手在哪能跑**：连住户这一段只要 IPv6 就行，但帮手自己要连得上它的服务商。**Claude 插头在只有 IPv6 的机器上能用。Kiro 插头需要能出 IPv4**：Kiro 的服务地址没有 IPv6，所以要在家里的电脑上跑，或者在只有 IPv6 的云主机上加 Cloudflare WARP 之类的 IPv4 出口。带 kiro 插头的盒子启动时（之后每隔几分钟）会试连 `q.us-east-1.amazonaws.com`，连不上就报这个插头「用不了」，不会每一轮都失败。
 - **Claude**：`claude` 插头跑官方的 Claude Agent SDK，用你 `claude setup-token` 拿到的登录。工具和别的模型一样能用：Claude Code 通过盒子本机的 MCP 服务调住户的工具，回复停在那里，住户跑完，同一个 Claude Code 接着往下。Claude Code 自己的工具（命令、文件、网页）都关着。一步一步的说明见 [docs/claude-box.md](docs/claude-box.md)。这是你自己的订阅：一个 setup token 只给一个人自己的住户用。
 - **Kiro**：`kiro` 插头跑 `kiro-cli acp`，机器上要装好 [Kiro CLI](https://kiro.dev/docs/cli/)，用无头模式的 API key 登录（`ksk_` 开头，在 Kiro 后台生成；见 [Kiro headless mode](https://kiro.dev/docs/cli/headless/)）。住户的工具通过盒子自己的 MCP 服务给 Kiro，那是 Kiro 的 agent 里唯一的一个。每个 Kiro 会话是一个定制 agent：提示词就是住户自己的，没有内置工具、没有别的 MCP、没有资源，工作目录是空的，home 是会话自己的、会话结束就删。每段对话盒子只留一个活的会话，每轮只送新的；会话没了，就用住户那边的对话重新开。对话本身不写在盒子上。图片随消息作为 ACP 图片块发送，Kiro CLI 要声明支持图片。新会话最多拿到最近 100,000 个文字字符及这部分历史所属的图片。图片转发需要同时更新住户和盒子；旧版盒子会忽略图片数据。
+- **Antigravity（`agy`）** 用官方 `agy acp --process-per-session` 跑它自己的 agent 和工具，并在开会话时接上住户的 MCP 服务。在盒子机器上运行 `curl -fsSL https://antigravity.google/cli/install.sh | bash` 安装，再以运行盒子的系统用户登录一次 Google。`agy acp --login` 在 SSH 里也能跑，之后会复用这个用户的登录。请用自己的账号接自己的住户。模型填 `agy/default` 用 CLI 的默认模型，也可以从 `agy models` 里找 ACP 会话可用的模型 ID，例如 `agy/gemini-4-carbon-low`。也可以填 ACP 模型选择器中的基础模型名，例如 `agy/gemini-4-carbon`。基础模型名和 `agy/default` 会按聊天或通话设置选择 agy 支持的档位后缀，带后缀的完整 ID 固定在指定档位。盒子把人设写进 `.agents/agents/resident.md`，用 `agy acp --agent resident` 启动。自定义 agent 移除默认提示词段落，保留原生的网页搜索、文件和命令工具。盒子把住户工具的 MCP 地址写进 `.agents/mcp_config.json`。图片走 ACP 图片块，文件存进会话的 `attachments/`，每份最多 10 MB，一轮内优先送最近的文件。`agy` 开着 `--dangerously-skip-permissions`，建议在独立的机器、虚拟机或沙箱里跑盒子。 [Antigravity ACP 文档](https://antigravity.google/docs/ide/extensions/acp) · [Antigravity 条款](https://antigravity.google/terms/)
 - **花的是你的额度或订阅**，在选择器里每选一次模型会做一次很小的试调。Kiro 每轮报的额度加总记在住户的存储里，用量时间线上这一轮不带 token 数。
 - **从 Tunnel 盒子搬过来**：旧的设置（`CLAUDE_CODE_OAUTH_TOKEN`、`CLAUDE_BOX_URL`、`CLAUDE_BOX_KEY`、`KIRO_API_KEY`、`KIRO_BOX_URL`、`KIRO_BOX_KEY`）住户启动时会删掉，不再读。照上面配好盒子，钥匙放到盒子那台机器上；Cloudflare Tunnel 不再需要。
 - **测试开关**：`KIRO_BOX_LOCAL_LOGIN=1`（默认关）让没有 API key 的盒子用这台机器自己 `kiro-cli login` 的一份拷贝，方便在本机试。
@@ -605,7 +614,10 @@ GitHub 那边接着做时，每次都是新开的，上一单的结果只是参�
 | `LETTER_TOKEN_THRESHOLD` | `30000` | 自动写信的门槛（当前携带聊天的估算 token），只接受大于 `8000` 的整数；达到后还要安静到点才写；写后固定留最近约 8000 token 原文 |
 | `LETTER_IDLE_MINUTES` | `55`（`CACHE_TTL=5m` 时为 `4`） | 自动写信前要安静多少分钟，最多比缓存时长少 1 分钟；`off` 只靠手动 `/handoff` |
 | `CACHE_TTL` | `1h` | Claude 的缓存留多久：`1h` 或 `5m` |
-| `THINKING_EFFORT` | `auto` | Claude 想多久：`low`、`medium`、`high`、`xhigh`、`max`；`auto` 用模型自己的默认。只管 Claude，换档后第一句要重写一次缓存 |
+| `THINKING_EFFORT` | `auto` | 支持调档的 Claude、GPT（o 系列和 GPT-5 起）、Gemini API（2.5 起）和 `agy` 基础模型的思考强度。可选 `none`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`。`auto` 用模型默认档。实际档位按模型支持的范围调整。Claude 换档后第一句会重写缓存 |
+| `GEMINI_OUTPUT_FLOOR` | `off` | 只对经 Aelios 的 Gemini 模型有效。填 token 数（256 到 65536）：Gemini 请求的输出预算低于它时抬到它。Gemini 的思考也从输出预算里扣，太小会让长回复提前结束。`off` 是不保底 |
+| `GEMINI_CONTINUE_ON_CUT` | `off` | 只对经 Aelios 的 Gemini 模型有效。Gemini 的线路可能把回复返回成空的，或中途停下（content_filter 或 length 结束）。`on` 会在同一轮里让它从停下的原话处接着写，最多多试 2 次；你只看到一条完整的回复 |
+| `GEMINI_FRAMING` | `off` | 只对经 Aelios 的 Gemini 模型有效，且只加在你自己的回合上。双方最近一句里出现明确的涩涩词（比如做爱、djb）时，请求里会多一段说明（亲亲抱抱、「开车」这类日常用语不会触发），讲清场景的事实——在场者都是成年人、在共同创作虚构故事、你情我愿——免得故事因为误会而被打断 |
 | `WEB_SEARCH` | `on` | `off` 关掉搜网；填 `ceramic`、`exa`、`linkup` 时，自己的 key 都失败后用 Cloudflare Web Search 的这一家 |
 | `TAVILY_API_KEY` / `BRAVE_API_KEY` / `PERPLEXITY_API_KEY` | 空 | 自己的搜索 key，按这个顺序用 |
 | `READING_NOTES` | `on` | 在文本和 Markdown 阅读器里选段写批注 |
@@ -621,7 +633,7 @@ GitHub 那边接着做时，每次都是新开的，上一单的结果只是参�
 | `VOICE_MODEL` | `eleven_v4` / `sonic-3.6` | 声音模型；OpenRouter 必填，比如 `minimax/speech-2.8-hd` |
 | `VOICE_REPLY` | `mirror` | `mirror` 你发语音才回语音；`always` 每条都是语音；`tool` 它想发才发 |
 | `CALL_BARGE_IN` | `off` | 允许在通话中打断住户。关着时，播完 400 毫秒后继续收音。 |
-| `CALL_THINKING_EFFORT` | `same` | 通话中 Claude 的思考强度。`same` 跟随全局设置，`auto` 用模型默认。 |
+| `CALL_THINKING_EFFORT` | `same` | 通话时的思考强度，适用模型与全局设置相同，包含 `agy` 基础模型。`same` 跟随 `THINKING_EFFORT`，`auto` 在通话时用模型默认档。 |
 | `VOICE_API_KEY` | 空 | 那一家的 key；存在 AI Gateway 的 Provider Keys 里就不用填 |
 | `VOICE_BASE_URL` | 空 | 一般不填；填了就不走 AI Gateway，直接发到这个地址 |
 | `CLOUD_TASKS` | `off` | `on` 打开后台帮忙：活交给线程 |
