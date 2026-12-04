@@ -78,7 +78,7 @@ console.log('PASS voice settings show once a provider is picked, with that provi
 console.log('PASS switching voice providers loads only their own saved profile and keeps keys out of input fields');
 page.config = { fields: [...voiceFields('elevenlabs'), { key: 'STICKERS', kind: 'choice', value: '', fromWorker: '', choices: ['on', 'off'] }, { key: 'TG_ALLOWED', kind: 'text', value: '', fromWorker: '@her' }], voice: { hears: 'whisper', gap: 'VOICE_ID' } };
 page.stickers = { on: true, packs: [{ id: 'a' }, { id: 'b' }], left: 0 };
-assert.deepEqual(Array.from(page.CONFIG_MENU, (item) => item.id), ['aelios', 'im', 'push', 'voice', 'stickers', 'web', 'tasks', 'mcp', 'heartbeat', 'thinking', 'custom']);
+assert.deepEqual(Array.from(page.CONFIG_MENU, (item) => item.id), ['aelios', 'im', 'push', 'voice', 'stickers', 'web', 'tasks', 'mcp', 'playground', 'heartbeat', 'thinking', 'custom']);
 assert.deepEqual(Array.from(page.CONFIG_MENU, (item) => item.title).slice(1, 3), ['聊天渠道', '通知']);
 assert.ok(page.CONFIG_MENU.every((item) => item.title), 'every row has a title');
 assert.deepEqual(copy(page.SETTINGS_HOME.flatMap((group) => group.rows)).sort(), Array.from(page.CONFIG_MENU, (item) => item.id).sort(), 'the settings list shows each section once');

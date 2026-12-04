@@ -8,6 +8,13 @@ function emptySiteDraft() {
     mcpDraft: { name: '', url: '', key: '' },
     mcpBusy: '',
     mcpError: '',
+    playground: { packages: [], max: 8 },
+    playgroundDraft: { repo: '', commit: '', key: '', manifest: '' },
+    playgroundBusy: '',
+    playgroundError: '',
+    playgroundOpen: '',
+    playgroundMementos: { id: '', name: '', notes: [], keep: {} },
+    playgroundResult: '',
     sites: [],
     siteDraft: emptySiteDraft(),
     siteBusy: '',
@@ -77,6 +84,93 @@ function emptySiteDraft() {
         this.mcpError = error.message;
       } finally {
         this.mcpBusy = '';
+      }
+    },
+
+    // ---- the amusement park: play packages that are MCP services elsewhere ----
+    async loadPlayground() {
+      this.playground = await this.api('/web/playground');
+    },
+    playgroundText(pkg) {
+      var state = !pkg.enabled ? '关着' : pkg.state === 'ready' ? '开着 · ' + pkg.tools.length + ' 个工具' : '开着 · 连不上';
+      return state + ' · ' + pkg.notes + ' 条记忆' + (pkg.moments ? '（' + pkg.moments + ' 个瞬间）' : '');
+    },
+    async installPlayground() {
+      if (this.playgroundBusy) return;
+      var draft = this.playgroundDraft;
+      var body = { key: draft.key.trim() };
+      if (draft.manifest.trim()) {
+        try {
+          body.manifest = JSON.parse(draft.manifest);
+        } catch (error) {
+          this.playgroundError = '清单不是 JSON';
+          return;
+        }
+      } else {
+        if (!draft.repo.trim()) return;
+        body.repo = draft.repo.trim();
+        if (draft.commit.trim()) body.commit = draft.commit.trim();
+      }
+      this.playgroundBusy = 'install';
+      this.playgroundError = '';
+      this.playgroundResult = '';
+      try {
+        var result = await this.api('/web/playground/install', { method: 'POST', body: body });
+        this.playground = { packages: result.packages, max: this.playground.max };
+        this.playgroundDraft = { repo: '', commit: '', key: '', manifest: '' };
+        this.notify('装上了，默认关着；打开才挂工具');
+      } catch (error) {
+        this.playgroundError = error.message;
+      } finally {
+        this.playgroundBusy = '';
+      }
+    },
+    async togglePlayground(pkg) {
+      if (this.playgroundBusy) return;
+      this.playgroundBusy = pkg.id;
+      this.playgroundError = '';
+      try {
+        var result = await this.api('/web/playground/toggle', { method: 'POST', body: { id: pkg.id, on: !pkg.enabled } });
+        this.playground.packages = this.playground.packages.map(function (item) { return item.id === result.package.id ? result.package : item; });
+        this.notify(result.package.enabled ? '开了，下一句开始挂工具' : '关了，工具和提示都撤下，进度留着');
+      } catch (error) {
+        this.playgroundError = error.message;
+      } finally {
+        this.playgroundBusy = '';
+      }
+    },
+    async openUninstall(pkg) {
+      if (this.playgroundOpen === pkg.id) { this.playgroundOpen = ''; return; }
+      this.playgroundError = '';
+      this.playgroundResult = '';
+      try {
+        var data = await this.api('/web/playground/mementos?id=' + encodeURIComponent(pkg.id));
+        this.playgroundMementos = { id: pkg.id, name: data.package.name, notes: data.notes, keep: {} };
+        this.playgroundOpen = pkg.id;
+      } catch (error) {
+        this.playgroundError = error.message;
+      }
+    },
+    async uninstallPlayground(pkg, keepChosen) {
+      if (this.playgroundBusy) return;
+      var mementos = this.playgroundMementos;
+      var keep = keepChosen && mementos.id === pkg.id
+        ? mementos.notes.filter(function (note) { return mementos.keep[note.id]; }).map(function (note) { return note.id; })
+        : [];
+      if (!keepChosen && !confirm('卸掉「' + pkg.name + '」？这一包的记忆会全部删掉。')) return;
+      this.playgroundBusy = pkg.id;
+      this.playgroundError = '';
+      try {
+        var result = await this.api('/web/playground/uninstall', { method: 'POST', body: { id: pkg.id, keep: keep } });
+        this.playgroundOpen = '';
+        this.playgroundResult = '卸掉了：留下 ' + result.kept + ' 条纪念；读回 notes ' + result.remaining.notes
+          + '、tools ' + result.remaining.tools + '、packages ' + result.remaining.packages + '。';
+        await this.loadPlayground();
+        this.notify('卸掉了');
+      } catch (error) {
+        this.playgroundError = error.message;
+      } finally {
+        this.playgroundBusy = '';
       }
     },
 

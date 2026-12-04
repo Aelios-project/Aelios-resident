@@ -263,6 +263,7 @@ pair() { queue_stage "$@"; }
 # Start longer stages first so a short stage can fill a free slot while they run.
 for stage in web tasks main; do fresh "$stage" "node test/run.mjs $stage"; done
 pair mcp "node test/run.mjs mcp" "node test/run.mjs mcp-2"
+fresh playground "node test/run.mjs playground"
 fresh proactive-call-worker "node test/proactive-call-worker.mjs" --var ALARM_MINUTE_SECONDS:0.5 --var PROACTIVE_CALL_RING_SECONDS:3 --var PROACTIVE_CALL_ONLINE_SECONDS:2
 pair native-tasks "node test/native-tasks.mjs first" "node test/native-tasks.mjs restart"
 for stage in voice wecom residents apply-all group stickers tasks-roles; do fresh "$stage" "node test/run.mjs $stage"; done

@@ -327,6 +327,25 @@ function decide(options: LanguageModelV4CallOptions, mockOrigin: string): { text
     return { text: `这一轮收到 ${hers.length} 条：${hers.join(" / ")}` };
   }
   if (said.includes("用MCP")) return { tool: "mcp_demo_echo", input: { text: "hi", title: "t" } };
+  // The amusement park (playground): its tools, the line it adds to the system prompt, a call, its namespace.
+  if (said.includes("游乐园工具有哪些")) {
+    const tools = (options.tools ?? []).filter((t) => t.type === "function" && /^park_/.test(t.name)).map((t) => t.name);
+    return { text: tools.join("|") || "没有" };
+  }
+  if (said.includes("游乐园提示")) {
+    const line = system.split("\n").find((line) => line.includes("[游乐园]")) ?? "";
+    return { text: line || "没有" };
+  }
+  if (said.includes("用游乐园")) {
+    const next = (options.tools ?? []).find((t) => t.type === "function" && /^park_.*_next_stop$/.test(t.name));
+    return next ? { tool: next.name, input: {} } : { text: "没有下一站工具" };
+  }
+  if (said.includes("游乐园进度")) {
+    const load = (options.tools ?? []).find((t) => t.type === "function" && /^park_.*_load_progress$/.test(t.name));
+    return load ? { tool: load.name, input: {} } : { text: "没有读进度工具" };
+  }
+  if (said.includes("记游乐园")) return { tool: "park_remember", input: { content: "在世界尽头线第 1 站签下名字" } };
+  if (said.includes("读游乐园")) return { tool: "park_recall", input: {} };
   // Which tools it was given: name, description length and parameters, for the tests to read.
   if (said.includes("MCP工具有哪些")) {
     const tools = (options.tools ?? []).filter((t) => t.type === "function" && /^(mcp_|connect_|disconnect_)/.test(t.name)) as {
