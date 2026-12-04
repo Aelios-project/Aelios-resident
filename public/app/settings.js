@@ -125,14 +125,14 @@ function residentSettingsPage(getEpoch, invalidateDoor) {
     ] }
   ];
   // The rows of the settings page, in order: the groups above, and the sections with their own cards.
-  var CONFIG_MENU = ['aelios', 'im', 'push', 'voice', 'stickers', 'web', 'tasks', 'mcp', 'heartbeat', 'thinking', 'custom'].map(function (id) {
+  var CONFIG_MENU = ['aelios', 'im', 'push', 'voice', 'stickers', 'web', 'tasks', 'mcp', 'playground', 'heartbeat', 'thinking', 'custom'].map(function (id) {
     var group = CONFIG_GROUPS.find(function (g) { return g.id === id; });
-    return { id: id, title: group ? group.title : { stickers: '表情包', mcp: '别的工具（MCP）' }[id] };
+    return { id: id, title: group ? group.title : { stickers: '表情包', mcp: '别的工具（MCP）', playground: '游乐园' }[id] };
   });
   // The settings page's list, in groups.
   var SETTINGS_HOME = [
     { title: '连接', rows: ['aelios', 'im', 'push'] },
-    { title: '它会做的', rows: ['voice', 'stickers', 'web', 'tasks', 'mcp'] },
+    { title: '它会做的', rows: ['voice', 'stickers', 'web', 'tasks', 'mcp', 'playground'] },
     { title: '节奏', rows: ['heartbeat'] },
     { title: '其他', rows: ['thinking', 'custom'] }
   ];
@@ -293,6 +293,7 @@ function residentSettingsPage(getEpoch, invalidateDoor) {
       var box = this.$refs && this.$refs.config;
       if (box) box.scrollTop = 0;
       if (id === 'push') this.loadPushState().catch(function () {});
+      if (id === 'playground') this.loadPlayground().catch(function () {});
     },
     // Back one step: from a section to the list, from the list to the chat.
     configBack() {
@@ -506,6 +507,7 @@ function residentSettingsPage(getEpoch, invalidateDoor) {
       var voice = this.config.voice || {};
       if (id === 'tasks') return this.inEffect(this.metaOf('CLOUD_TASKS')) === 'on' && (!this.cloud.configured || Boolean(this.cloud.github && this.cloud.github.problem));
       if (id === 'im') return this.doorNeeds('telegram') || this.doorNeeds('wecom');
+      if (id === 'playground') return this.playground.packages.some(function (pkg) { return pkg.enabled && pkg.state !== 'ready'; });
       return id === 'voice' && Boolean(voice.gap) && voice.gap !== 'off';
     },
     // The one line on the right of each row of the list.
@@ -549,6 +551,12 @@ function residentSettingsPage(getEpoch, invalidateDoor) {
             + (this.sites.length && (this.inEffect(this.metaOf('WEB_FETCH')) !== 'off' || this.threadApis()) ? ' · ' + this.sites.length + ' 个网站带钥匙' : '');
         case 'mcp':
           return this.mcp.servers.length ? this.mcp.servers.map(function (server) { return server.name; }).join('、') : '没接';
+        case 'playground': {
+          var packs = this.playground.packages;
+          if (!packs.length) return '还没装';
+          var open = packs.filter(function (pkg) { return pkg.enabled; }).length;
+          return packs.length + ' 个包' + (open ? ' · ' + open + ' 开着' : ' · 都关着');
+        }
         case 'tasks':
           if (this.inEffect(this.metaOf('CLOUD_TASKS')) !== 'on') return '关';
           var hands = { local: '自己的线程', linux: '自己的线程 + GitHub Actions' }[this.cloud.mode] || '开';
@@ -580,10 +588,13 @@ function residentSettingsPage(getEpoch, invalidateDoor) {
       this.helpOpen = {};
       this.stepOpen = {};
       this.mcpError = '';
+      this.playgroundError = '';
+      this.playgroundResult = '';
       this.stickerError = '';
       this.stickerSkipped = [];
       this.view = 'config';
       this.loadMcp().catch(function () {});
+      this.loadPlayground().catch(function () {});
       if (!this.miniApp && !section) this.loadUpdate(false);
       this.loadSites().catch(function () {});
       this.loadStickers().catch(function () {});

@@ -271,7 +271,7 @@ One Worker can house several residents, each with its own persona, model, settin
 
 ### The settings page
 
-Tap **···** at the top right of the web door. It opens on a list of sections in four groups: Long-term memory (「长期记忆」), Chat channels (「聊天渠道」, Telegram and WeCom) and Notifications (「通知」); Voice (「语音」), Stickers (「表情包」), Search & web pages (「搜网和读网页」), Background help (「后台帮忙」) and Other tools (「别的工具（MCP）」); Reaching out & alarms (「主动找你和闹钟」); Thinking & letters (「思考和交接信」) and Providers (「供应商」). A short line beside each shows its current state. Open one to see only that section; the explanation of a setting is behind the **?** beside it, and settings you rarely change are under **More settings** (「更多设置」). Telegram and WeCom are set up as numbered steps: the step to do is open, finished ones fold away with a summary.
+Tap **···** at the top right of the web door. It opens on a list of sections in four groups: Long-term memory (「长期记忆」), Chat channels (「聊天渠道」, Telegram and WeCom) and Notifications (「通知」); Voice (「语音」), Stickers (「表情包」), Search & web pages (「搜网和读网页」), Background help (「后台帮忙」), Other tools (「别的工具（MCP）」) and Playground (「游乐园」); Reaching out & alarms (「主动找你和闹钟」); Thinking & letters (「思考和交接信」) and Providers (「供应商」). A short line beside each shows its current state. Open one to see only that section; the explanation of a setting is behind the **?** beside it, and settings you rarely change are under **More settings** (「更多设置」). Telegram and WeCom are set up as numbered steps: the step to do is open, finished ones fold away with a summary.
 
 - Click **Save** (「保存」) and the change applies from the next message.
 - Where a value comes from: a value saved here wins; otherwise the Cloudflare variable of the same name; otherwise the default, which is shown in grey in the input box.
@@ -499,6 +499,16 @@ Enter a server's HTTPS address under **Other tools** (「别的工具（MCP）�
 - It acts only in a turn that you started yourself: if that turn has already read a web page, searched the web, opened a thread's file or called another MCP server, it does not connect, so that a "connect …" on some web page cannot decide for you.
 - Tool descriptions go to the model on every turn, so they are shortened; at most 8 servers, at most 40 tools per turn.
 - When the resident wakes from sleep, connected servers take a few seconds to come back. One that has not reconnected yet keeps its last tool list (a call to it just waits a little longer), so the tool list does not change and the cache is not broken.
+
+### The playground
+
+**Playground** (「游乐园」) is for other people's play packages. A package is not code inside the resident: it is an MCP service running elsewhere (a Mac mini, someone's server, a separate Worker). A manifest registers it — the MCP address, how to authenticate, the whitelist of tools the resident may use, the author, the license, and the source repository locked to one commit. Only the manifest is read; nothing in the package's repository is executed, and its words are data, never a change to the resident's own rules or permissions.
+
+- Install from a repository (its root `aelios-playground.json`) or paste a manifest. The commit is locked, so a later change by the author does not arrive on its own; installing the same id again is the manual upgrade.
+- A package starts off. On mounts only the whitelisted tools and adds one line to the system prompt; off removes both completely, while the package's own progress and its namespace stay for next time.
+- What happens in a package is written to that package's own namespace, not to Aelios' formal memory. `park_remember` keeps a moment there; `park_recall` reads it back.
+- Uninstall offers the namespace's moments and doings: pick which to keep as mementos in Aelios' precious memories; the rest is deleted and read back as zero.
+- A work without a license can be installed for local testing only; it is not listed in Aelios commu.
 
 ### Background help
 

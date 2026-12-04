@@ -170,7 +170,7 @@ console.log('PASS retry sends only POST /web/letter/retry, handles paused target
 const configPage = vm.runInContext('testPage()', context);
 const configCalls = [];
 configPage.notify = () => {};
-for (const name of ['loadMcp', 'loadSites', 'loadStickers', 'loadTasks', 'loadAlarms', 'loadPushState', 'loadUpdate']) configPage[name] = async () => {};
+for (const name of ['loadMcp', 'loadPlayground', 'loadSites', 'loadStickers', 'loadTasks', 'loadAlarms', 'loadPushState', 'loadUpdate']) configPage[name] = async () => {};
 let failRead = false;
 configPage.api = async (path, options) => {
   configCalls.push(path);

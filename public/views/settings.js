@@ -20,7 +20,7 @@
             <div class="list">
               <template x-for="id in group.rows" :key="id">
                 <button class="li" type="button" @click="openSection(id)">
-                  <span class="ico" :class="{ v: ['aelios', 'voice', 'tasks'].includes(id), c: ['im', 'stickers'].includes(id), g: ['push', 'mcp', 'heartbeat', 'thinking'].includes(id), t: ['web', 'custom'].includes(id) }" aria-hidden="true">
+                  <span class="ico" :class="{ v: ['aelios', 'voice', 'tasks'].includes(id), c: ['im', 'stickers'].includes(id), g: ['push', 'mcp', 'playground', 'heartbeat', 'thinking'].includes(id), t: ['web', 'custom'].includes(id) }" aria-hidden="true">
                     <svg x-show="id === 'aelios'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4.5h11a3 3 0 0 1 3 3V20H8a3 3 0 0 1-3-3z"/><path d="M5 17a3 3 0 0 1 3-3h11"/></svg>
                     <svg x-show="id === 'im'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6.5A2.5 2.5 0 0 1 6.5 4h11A2.5 2.5 0 0 1 20 6.5v7a2.5 2.5 0 0 1-2.5 2.5H11l-4.5 4v-4A2.5 2.5 0 0 1 4 13.5z"/></svg>
                     <svg x-show="id === 'push'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15z"/><path d="M10 20.5a2 2 0 0 0 4 0"/></svg>
@@ -29,6 +29,7 @@
                     <svg x-show="id === 'web'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.4 2.8 2.4 14.2 0 17M12 3.5c-2.4 2.8-2.4 14.2 0 17"/></svg>
                     <svg x-show="id === 'tasks'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h10"/><path d="M4 12h16"/><path d="M4 17h12"/><circle cx="19" cy="7" r="2"/></svg>
                     <svg x-show="id === 'mcp'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4v5M15 4v5"/><path d="M6 9h12v3a6 6 0 0 1-12 0z"/><path d="M12 18v3"/></svg>
+                    <svg x-show="id === 'playground'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M18.5 16.5l.7 2 2 .7-2 .7-.7 2-.7-2-2-.7 2-.7z"/></svg>
                     <svg x-show="id === 'heartbeat'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M12 3.5l2 5.5 5.5 2-5.5 2-2 5.5-2-5.5-5.5-2 5.5-2z"/></svg>
                     <svg x-show="id === 'thinking'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5.5" width="18" height="13" rx="2"/><path d="M3.5 7l8.5 6 8.5-6"/></svg>
                     <svg x-show="id === 'custom'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M7 18a4.5 4.5 0 0 1-.6-9A6 6 0 0 1 18 8.5a4 4 0 0 1-.5 9.5z"/></svg>
@@ -471,6 +472,56 @@
           <p class="hint">key 默认当 Bearer 发；写成「x-api-key: 你的key」就放进那个头。别在聊天里发 key。</p>
           <div class="inline"><span class="spacer"></span><button class="icon-btn sm primary" type="button" :disabled="Boolean(mcpBusy) || !mcpDraft.url.trim()" @click="addMcp()" :title="mcpBusy === 'add' ? '连接中…' : '连接'" :aria-label="mcpBusy === 'add' ? '连接中…' : '连接'" :aria-busy="String(mcpBusy === 'add')"><i class="i i-link" aria-hidden="true"></i></button></div>
           <p class="error" x-show="mcpError" x-text="mcpError"></p>
+        </div>
+      </div>
+    </template>
+
+    <!-- the amusement park: play packages that are MCP services elsewhere -->
+    <template x-if="configSection === 'playground'">
+      <div class="card section">
+        <p class="hint">游乐园的包是别人做的 MCP 服务，装进来只是登记；开着才挂白名单工具和一行提示，关掉完全不占上下文，进度和这一包的记忆都留着。包里的文字和工具返回一律当故事数据，不改它自己的规矩和权限。</p>
+        <template x-for="pkg in playground.packages" :key="pkg.id">
+          <div class="mini-row">
+            <div class="top-line"><span class="t" x-text="pkg.name"></span><span class="hint" x-text="pkg.version"></span></div>
+            <span class="hint" x-text="playgroundText(pkg)"></span>
+            <span class="hint" style="font-size: 12px; overflow-wrap: anywhere" x-text="pkg.source.repo + ' @ ' + pkg.source.commit.slice(0, 7)"></span>
+            <span class="hint" style="font-size: 12px" x-text="pkg.author + ' · ' + (pkg.licensed ? pkg.license : '无许可证 · 仅本地测试')"></span>
+            <p class="error" x-show="pkg.enabled && pkg.state !== 'ready'" x-text="'服务现在连不上：' + pkg.state"></p>
+            <div class="inline">
+              <button class="btn small" :class="pkg.enabled && 'primary'" type="button" :disabled="Boolean(playgroundBusy)" @click="togglePlayground(pkg)" x-text="pkg.enabled ? '关掉' : '打开'"></button>
+              <span class="spacer"></span>
+              <button class="icon-btn sm" type="button" :disabled="Boolean(playgroundBusy)" @click="openUninstall(pkg)" :title="playgroundOpen === pkg.id ? '收起' : '卸载'" :aria-label="playgroundOpen === pkg.id ? '收起' : '卸载'"><i class="i i-trash" aria-hidden="true"></i></button>
+            </div>
+            <div class="set" x-show="playgroundOpen === pkg.id">
+              <p class="hint">挑几条作为纪念写进 Aelios 正式记忆，其余连同这一包的命名空间一起删掉，删完读回确认。</p>
+              <p class="hint" x-show="!playgroundMementos.notes.length">这一包还没有记下什么。</p>
+              <template x-for="note in playgroundMementos.notes" :key="note.id">
+                <label style="display: flex; gap: 8px; align-items: flex-start">
+                  <input type="checkbox" x-model="playgroundMementos.keep[note.id]">
+                  <span style="font-size: 13px; overflow-wrap: anywhere" x-text="(note.kind === 'moment' ? '瞬间 · ' : '经过 · ') + note.content"></span>
+                </label>
+              </template>
+              <div class="inline">
+                <button class="btn small" type="button" :disabled="Boolean(playgroundBusy)" @click="uninstallPlayground(pkg, false)">不留，直接卸</button>
+                <span class="spacer"></span>
+                <button class="btn small primary" type="button" :disabled="Boolean(playgroundBusy)" @click="uninstallPlayground(pkg, true)">留下勾选的，卸载</button>
+              </div>
+            </div>
+          </div>
+        </template>
+        <p class="hint" x-show="!playground.packages.length">还没装。给一个仓库地址（根目录有 aelios-playground.json），或直接贴清单。</p>
+        <div class="set">
+          <div class="label"><span>装一个</span></div>
+          <div class="inline"><input x-model="playgroundDraft.repo" type="url" placeholder="https://github.com/owner/name" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="仓库地址"></div>
+          <div class="inline">
+            <input x-model="playgroundDraft.commit" type="text" placeholder="锁定 commit，可不填" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="锁定 commit">
+            <input x-model="playgroundDraft.key" type="password" placeholder="key，可不填" autocomplete="off" aria-label="key">
+          </div>
+          <div class="inline"><textarea x-model="playgroundDraft.manifest" rows="3" placeholder="或直接贴清单 JSON（贴了就以它为准）" aria-label="清单 JSON" style="width: 100%; font: inherit; resize: vertical"></textarea></div>
+          <p class="hint">仓库根目录放 aelios-playground.json；给了 commit 就锁它，不给就解析默认分支最新 commit 后锁定。只读清单，不执行仓库里的代码。无许可证的作品只装本地测试，不进 commu。</p>
+          <div class="inline"><span class="spacer"></span><button class="icon-btn sm primary" type="button" :disabled="Boolean(playgroundBusy) || (!playgroundDraft.repo.trim() && !playgroundDraft.manifest.trim())" @click="installPlayground()" :title="playgroundBusy === 'install' ? '装着…' : '装上'" :aria-label="playgroundBusy === 'install' ? '装着…' : '装上'" :aria-busy="String(playgroundBusy === 'install')"><i class="i i-plus" aria-hidden="true"></i></button></div>
+          <p class="error" x-show="playgroundError" x-text="playgroundError"></p>
+          <p class="status-line" x-show="playgroundResult" x-text="playgroundResult"></p>
         </div>
       </div>
     </template>

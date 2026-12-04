@@ -1,6 +1,7 @@
 // Run the browser scenarios in order on the same fixture.
 await import('./web-ui/chat-rendering.mjs');
 await import('./web-ui/settings.mjs');
+await import('./web-ui/playground.mjs');
 await import('./web-ui/task-cards.mjs');
 await import('./web-ui/thread-files-and-voice.mjs');
 await import('./web-ui/sites-and-alarms.mjs');
