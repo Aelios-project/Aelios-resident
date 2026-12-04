@@ -16,6 +16,7 @@ import { isVoiceProfileKey, migrateLegacyVoice, parseVoiceOwner, parseVoiceProfi
   VOICE_PROFILE_PREFIX, VOICE_WORKER_OWNER_KEY, withVoiceProfile } from "../voice-profiles";
 import type { Page, PageCache } from "../web/fetch";
 import { SiteKeyStore, type SiteKey } from "../web/site-keys";
+import { cookieOf, isXhsCookieHost } from "../web/xhs-cookie";
 import type { TelegramState, WecomState } from "./channels-service";
 import type { LastUsage, SqlTag, WebIdentity } from "./types";
 
@@ -208,6 +209,43 @@ export class ConfigService {
     this.siteStore().remove(host);
     this.forgetPages();
     return this.webSites();
+  }
+
+  // ---- one-time "apply to all residents" copies (the route calls these on the source and each target) ----
+
+  /** The source resident's own saved value. Worker/default values are not copied as if they were its own. */
+  webConfigForApplyAll(key: string): { value: string } | { error: string } {
+    const field = fieldOf(key);
+    if (!field?.applyAll) return { error: "这一项不能应用到全部住户" };
+    const saved = this.settings(`env:${key}`)?.value;
+    if (!saved) return { error: "当前住户还没有保存这一项" };
+    return { value: saved };
+  }
+
+  /** Write the source value as this resident's own. The source's value is never returned to the page. */
+  webApplyConfigFrom(key: string, value: string, dryRun = false): { overwritten: boolean } | { error: string } {
+    const field = fieldOf(key);
+    if (!field?.applyAll) return { error: "这一项不能应用到全部住户" };
+    const result = cleaned(field, value);
+    if ("error" in result) return result;
+    if (!result.value) return { error: "当前住户这一项是空的" };
+    const overwritten = this.settings(`env:${key}`) !== undefined;
+    if (!dryRun) this.storeConfig(key, result.value);
+    return { overwritten };
+  }
+
+  /** The source resident's Xiaohongshu cookie. Only the route sees it, to hand to the target residents. */
+  webXhsCookieForApplyAll(host: string): { host: string; cookie: string } | { error: string } {
+    if (!isXhsCookieHost(host)) return { error: "只能应用小红书的 Cookie" };
+    const key = this.siteStore().get(host);
+    const cookie = key ? cookieOf(key.headers) : undefined;
+    if (!key || cookie === undefined) return { error: "当前住户这个网站没有 Cookie" };
+    return { host: key.host, cookie };
+  }
+
+  /** Replace this resident's Xiaohongshu cookie, keeping its other headers. No read or retry is triggered. */
+  webApplyXhsCookieFrom(host: string, cookie: string, dryRun = false): { overwritten: boolean } | { error: string } {
+    return this.siteStore().applyXhsCookie(host, cookie, dryRun);
   }
 
   /**

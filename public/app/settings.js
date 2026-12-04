@@ -82,7 +82,7 @@ function residentSettingsPage(getEpoch, invalidateDoor) {
       { key: 'TAVILY_API_KEY', label: 'Tavily key', help: '自己的搜索 key，有几个填几个，按 Tavily、Brave、Perplexity 的顺序用。', more: true },
       { key: 'BRAVE_API_KEY', label: 'Brave key', more: true },
       { key: 'PERPLEXITY_API_KEY', label: 'Perplexity key', more: true },
-      { key: 'WEB_FETCH_MODEL', label: '读网页用的模型', help: '用于压长网页。模型 ID 含 gemini、qwen、muse 或 dots 时，也用同一个模型尝试读小红书视频。填 off 时，长网页只截断，视频跳过。', def: '@cf/zai-org/glm-4.7-flash', more: true },
+      { key: 'WEB_FETCH_MODEL', label: '读网页用的模型', help: '用于压长网页。模型 ID 含 gemini、qwen、muse 或 dots 时，也用同一个模型尝试读小红书视频。填 off 时，长网页只截断，视频跳过。保存后可点「应用到全部住户」，一次性复制给其他住户；之后各自独立。', def: '@cf/zai-org/glm-4.7-flash', more: true },
       { key: 'XAI_API_KEY', label: 'xAI key（读 X）', help: '填了以后，遇到 X / Twitter 链接直接用 Grok API（x_search，支持看图和视频）来读，不走无头浏览器。不填就走普通读网页。', more: true },
       { key: 'XAI_MODEL', label: '读 X 用的 Grok 模型', help: '填了上面的 xAI key 才会用。留空默认 grok-4.3。', def: 'grok-4.3', more: true }
     ] },
@@ -155,6 +155,7 @@ function residentSettingsPage(getEpoch, invalidateDoor) {
     configDraft: {},
     configError: {},
     configBusy: '',
+    applyAllBusy: '',
     voiceDesign: null,
     voiceDesignBusy: false,
     voiceDesignError: '',
@@ -590,6 +591,44 @@ function residentSettingsPage(getEpoch, invalidateDoor) {
       if (dirty && !confirm('有没存的，不要了吗？')) return;
       this.view = 'chat';
       this.scrollSoon(true);
+    },
+    // Copy one setting to every other resident once. The confirmation names who will be overwritten;
+    // afterwards each resident keeps its own value, and changing one never changes another.
+    async applyToAll(query, body, label) {
+      if (this.applyAllBusy) return;
+      this.applyAllBusy = body.key ? 'config:' + body.key : 'site:' + body.host;
+      try {
+        var preview = await this.api('/web/residents/apply-all?' + query);
+        var residents = preview.residents || [];
+        if (!residents.length) {
+          this.notify('还没有其他住户');
+          return;
+        }
+        if (!this.confirmApplyAll(label, residents)) return;
+        var done = await this.api('/web/residents/apply-all', { method: 'POST', body: body });
+        this.notify('已应用到全部 ' + done.residents.length + ' 个其他住户');
+      } catch (error) {
+        if (!error.moved) this.notify(error.message);
+      } finally {
+        this.applyAllBusy = '';
+      }
+    },
+    confirmApplyAll(label, residents) {
+      var overwritten = residents.filter(function (r) { return r.overwritten; }).map(function (r) { return r.name; });
+      var added = residents.filter(function (r) { return !r.overwritten; }).map(function (r) { return r.name; });
+      var lines = ['把当前住户的「' + label + '」一次性复制给其他住户。'];
+      if (overwritten.length) lines.push('会覆盖这些住户自己的设置：' + overwritten.join('、'));
+      else lines.push('没有住户有自己的设置会被覆盖。');
+      if (added.length) lines.push('会新增到：' + added.join('、'));
+      lines.push('之后各住户各自独立，改一个不影响别的。');
+      return confirm(lines.join('\n'));
+    },
+    applyConfigToAll(meta) {
+      if (this.configDirty(meta.key)) {
+        this.notify('先保存这一项，再应用到全部住户');
+        return;
+      }
+      return this.applyToAll('key=' + encodeURIComponent(meta.key), { key: meta.key }, meta.label);
     },
     async saveConfig(key, value) {
       if (this.configBusy) return;

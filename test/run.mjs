@@ -40,6 +40,9 @@
 //   residents  more than one resident (src/residents.ts): added and listed, its own addresses under /r/<id>, its
 //            own settings, conversation, Aelios identity, Telegram bot, avatar and task reports, one push key for
 //            all, deleted and added again empty
+//   apply-all  one-time copying of WEB_FETCH_MODEL and the Xiaohongshu cookie from one resident to all the
+//            others: preview names who is overwritten, the copy is independent afterwards, and no cookie value
+//            is echoed
 //   group    group chats (src/group.ts): made of some residents, who answers, @, what each member is handed and
 //            keeps in its own chat, rounds, pictures and stickers, the settings and icon, stop, a member on Aelios,
 //            a group removed
@@ -59,6 +62,7 @@ import { telegram, menu } from "./run/telegram.mjs";
 import { stall, crash1, crash2 } from "./run/turn-recovery.mjs";
 import { webSuite } from "./run/web.mjs";
 import { residents } from "./run/residents.mjs";
+import { applyAll } from "./run/apply-all.mjs";
 import { group } from "./run/group.mjs";
 
 const stages = {
@@ -89,6 +93,7 @@ const stages = {
   "crash-2": crash2,
   "web": webSuite,
   residents,
+  "apply-all": applyAll,
   group,
 };
 

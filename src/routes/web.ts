@@ -6,10 +6,12 @@ import { MAX_ZIP_BYTES } from "../stickers";
 import { detectTurnComplete, SMART_TURN_MAX_BYTES } from "../voice";
 import { AUDIO_EXTENSIONS, AVATAR_UPLOAD_MAX, JSON_MAX_BYTES, NO_STORE, SAY_MAX_BYTES, privateFile, readBoundedBytes, residentOf, tooLargeByHeader, webCaller, type At } from "./http";
 import { handleGroup, handleResidents, handleUpdate } from "./web-admin";
+import { handleApplyAll } from "./apply-all";
 
 export async function handleWeb(request: Request, env: Env, url: URL, at: At): Promise<Response> {
   const who = await webCaller(env, request, at);
   if (!who) return new Response("unauthorized", { status: 401 });
+  if (url.pathname === "/web/residents/apply-all") return handleApplyAll(request, env, url, who, at);
   if (url.pathname === "/web/residents" || url.pathname === "/web/residents/remove") return handleResidents(request, env, url, who);
   if (url.pathname === "/web/groups" || url.pathname === "/web/group" || url.pathname.startsWith("/web/group/")) return handleGroup(request, env, url);
   if (url.pathname === "/web/update" || url.pathname.startsWith("/web/update/")) return handleUpdate(request, env, url, who);

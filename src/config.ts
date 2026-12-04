@@ -14,6 +14,8 @@ type Field = {
   key: keyof Env & string;
   kind: Kind;
   choices?: readonly string[];
+  /** Offers the settings page's one-time "apply to all residents" copy. The value stays per-resident. */
+  applyAll?: boolean;
   /** Why a value cannot be saved, or null when it can. */
   check?: (value: string) => string | null;
 };
@@ -84,7 +86,7 @@ export const FIELDS: readonly Field[] = [
   { key: "WEB_FETCH", kind: "choice", choices: ["on", "off"] },
   { key: "XHS_READ", kind: "choice", choices: ["on", "off"] },
   { key: "READING_NOTES", kind: "choice", choices: ["on", "off"] },
-  { key: "WEB_FETCH_MODEL", kind: "text" },
+  { key: "WEB_FETCH_MODEL", kind: "text", applyAll: true },
   { key: "XAI_API_KEY", kind: "secret" },
   { key: "XAI_MODEL", kind: "text" },
   { key: "STICKERS", kind: "choice", choices: ["on", "off"] },
@@ -117,6 +119,8 @@ export type ConfigField = {
   /** Secrets: whether one is saved on the web door, and whether the Worker has one. */
   saved?: boolean;
   workerHas?: boolean;
+  /** This setting can be copied once to every other resident from its settings row. */
+  applyAll?: boolean;
 };
 
 export function fieldOf(key: string): Field | undefined {
@@ -152,6 +156,6 @@ export function describe(env: Env, saved: Record<string, string>): ConfigField[]
     if (field.kind === "secret") {
       return { key: field.key, kind: field.kind, value: "", fromWorker: "", saved: Boolean(saved[field.key]), workerHas: Boolean(own) };
     }
-    return { key: field.key, kind: field.kind, ...(field.choices ? { choices: field.choices } : {}), value: saved[field.key] ?? "", fromWorker: own };
+    return { key: field.key, kind: field.kind, ...(field.choices ? { choices: field.choices } : {}), ...(field.applyAll ? { applyAll: true } : {}), value: saved[field.key] ?? "", fromWorker: own };
   });
 }

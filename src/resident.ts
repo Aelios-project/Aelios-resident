@@ -397,6 +397,10 @@ export class Resident extends Think<Env> {
   async webSetPersona(text: string) { return this.#services.config().webSetPersona(text); }
   async webConfig() { return this.#services.config().webConfig(); }
   async webSetConfig(key: string, raw: string, provider?: string) { return this.#services.config().webSetConfig(key, raw, provider); }
+  webConfigForApplyAll(key: string) { return this.#services.config().webConfigForApplyAll(key); }
+  webApplyConfigFrom(key: string, value: string, dryRun = false) { return this.#services.config().webApplyConfigFrom(key, value, dryRun); }
+  webXhsCookieForApplyAll(host: string) { return this.#services.config().webXhsCookieForApplyAll(host); }
+  webApplyXhsCookieFrom(host: string, cookie: string, dryRun = false) { return this.#services.config().webApplyXhsCookieFrom(host, cookie, dryRun); }
 
   telegramAllowed(): string { return this.#services.channels().telegramAllowed(); }
   telegramGate(given: string): boolean { return this.#services.channels().telegramGate(given); }

@@ -88,3 +88,24 @@ assert.deepEqual(JSON.parse(JSON.stringify(calls)), [['/web/alarms/remove', { id
 assert.equal(page.alarms.alarms.length, 0);
 assert.ok(html.includes('x-if="configSection === \'heartbeat\' && alarms.alarms.length"') && html.includes('removeAlarm(alarm)'));
 console.log('PASS heartbeat three times and alarms off by default; alarms counted in the 心跳和闹钟 row and deleted from the settings page');
+// Only a Xiaohongshu/rednote site key that actually has a Cookie offers the one-time copy. The request carries
+// the host only; the cookie value stays on the server.
+assert.match(html, /applySiteToAll\(site\)/);
+assert.equal(page.isXhsCookie({ host: 'www.xiaohongshu.com', names: ['Cookie'] }), true);
+assert.equal(page.isXhsCookie({ host: 'xiaohongshu.com', names: ['cookie', 'X-Other'] }), true);
+assert.equal(page.isXhsCookie({ host: 'www.rednote.com', names: ['Cookie'] }), true);
+assert.equal(page.isXhsCookie({ host: 'www.xiaohongshu.com', names: ['Authorization'] }), false);
+assert.equal(page.isXhsCookie({ host: 'example.com', names: ['Cookie'] }), false);
+{
+  const calls = [];
+  page.api = async (path, options) => {
+    calls.push([path, options && options.body]);
+    return { residents: [{ id: 'mochi', name: '麻薯', overwritten: true }] };
+  };
+  page.notify = () => {};
+  await page.applySiteToAll({ host: 'www.xiaohongshu.com', names: ['Cookie'] });
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0][0], '/web/residents/apply-all?host=www.xiaohongshu.com');
+  assert.deepEqual(JSON.parse(JSON.stringify(calls[1])), ['/web/residents/apply-all', { host: 'www.xiaohongshu.com' }]);
+}
+console.log('PASS apply to all residents: only the Xiaohongshu Cookie row offers it, and no cookie value is sent');
