@@ -7,6 +7,7 @@
 
 import type { Sql } from "../sticker-store";
 import { validateUrl } from "./validate-url";
+import { cookieOf, isXhsCookieHost, withCookie } from "./xhs-cookie";
 
 export const MAX_SITES = 10;
 const MAX_HEADERS = 6;
@@ -105,6 +106,48 @@ export class SiteKeyStore {
   /** The sites as the settings page shows them: the host and which headers the key sets, never their values. */
   list(): { host: string; names: string[] }[] {
     return this.all().map((key) => ({ host: key.host, names: Object.keys(key.headers) }));
+  }
+
+  /** A site's key as stored, for server-side copying. Never exposed by the settings page's list. */
+  get(host: string): SiteKey | undefined {
+    const wanted = host.trim().toLowerCase();
+    return this.all().find((key) => key.host === wanted);
+  }
+
+  /**
+   * Copy one Xiaohongshu cookie to this resident, keeping every other header. A target that already has a
+   * cookie on any alias has it replaced there; otherwise the source host is used (an existing alias without
+   * a cookie is preferred over adding a site). The value never appears in the settings list.
+   */
+  applyXhsCookie(sourceHost: string, cookie: string, dryRun = false): { overwritten: boolean } | { error: string } {
+    const host = sourceHost.trim().toLowerCase();
+    if (!isXhsCookieHost(host)) return { error: "只能应用小红书的 Cookie" };
+    const checked = keyHeaders(`Cookie: ${cookie}`);
+    if ("error" in checked) return { error: checked.error };
+    const value = checked.headers.Cookie;
+    if (value === undefined || Object.keys(checked.headers).length !== 1) return { error: "Cookie 里有发不出去的字" };
+
+    const keys = this.all();
+    const aliases = keys.filter((key) => isXhsCookieHost(key.host));
+    const withCookies = aliases.filter((key) => cookieOf(key.headers) !== undefined);
+    const overwritten = withCookies.length > 0;
+    const targets = withCookies.length ? withCookies : aliases.length ? [aliases[0]] : [];
+    const writes = targets.map((key) => ({ host: key.host, headers: withCookie(key.headers, value) }));
+    if (!targets.length) writes.push({ host, headers: { Cookie: value } });
+
+    for (const write of writes) {
+      if (Object.keys(write.headers).length > MAX_HEADERS) return { error: `一个网站最多 ${MAX_HEADERS} 个请求头` };
+    }
+    if (keys.length + writes.filter((write) => !keys.some((key) => key.host === write.host)).length > MAX_SITES) {
+      return { error: `最多 ${MAX_SITES} 个网站` };
+    }
+    if (!dryRun) {
+      const at = Date.now();
+      for (const write of writes) {
+        this.sql`INSERT OR REPLACE INTO res_site_keys (host, headers, at) VALUES (${write.host}, ${JSON.stringify(write.headers)}, ${at})`;
+      }
+    }
+    return { overwritten };
   }
 
   /** Adds a site's key, or replaces it. */

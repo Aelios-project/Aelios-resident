@@ -50,7 +50,7 @@ const set = (config, values) => {
 };
 
 function assertKeyState(view, saved, workerHas = false) {
-  assert.deepEqual(field(view, "VOICE_API_KEY"), { key: "VOICE_API_KEY", kind: "secret", value: "", fromWorker: "", saved, workerHas });
+  assert.deepEqual(field(view, "VOICE_API_KEY"), { key: "VOICE_API_KEY", kind: "secret", applyAll: true, value: "", fromWorker: "", saved, workerHas });
   for (const value of [eleven.VOICE_API_KEY, cartesia.VOICE_API_KEY]) assert.ok(!JSON.stringify(view).includes(value));
 }
 

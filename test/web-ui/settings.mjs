@@ -193,3 +193,42 @@ console.log('PASS the settings page opens on a list with a line of state per sec
   delete context.window.location;
 }
 console.log('PASS the MCP address form opens only the requested server’s sign-in and stays put if the user leaves the section');
+// "Apply to all residents" is a one-time copy: the preview names who will be overwritten, then the same item is
+// posted once. Unsaved edits are not copied.
+assert.match(html, /applyConfigToAll\(meta\)/);
+{
+  const settings = vm.runInContext('testPage()', context);
+  const meta = { key: 'WEB_FETCH_MODEL', label: '读网页用的模型' };
+  settings.config = { fields: [{ key: 'WEB_FETCH_MODEL', kind: 'text', value: 'model-a', fromWorker: '', applyAll: true }] };
+  settings.configDraft = { WEB_FETCH_MODEL: 'model-a' };
+  const calls = [];
+  const notes = [];
+  settings.api = async (path, options) => {
+    calls.push([path, options && options.body]);
+    return { residents: [{ id: 'mochi', name: '麻薯', overwritten: true }, { id: 'momo', name: '默默', overwritten: false }] };
+  };
+  settings.notify = (text) => notes.push(text);
+  let asked = '';
+  const originalConfirm = context.confirm;
+  context.confirm = (text) => { asked = text; return true; };
+  try {
+    await settings.applyConfigToAll(meta);
+    assert.equal(calls.length, 2);
+    assert.equal(calls[0][0], '/web/residents/apply-all?key=WEB_FETCH_MODEL');
+    assert.equal(calls[0][1], undefined);
+    assert.deepEqual(JSON.parse(JSON.stringify(calls[1])), ['/web/residents/apply-all', { key: 'WEB_FETCH_MODEL' }]);
+    assert.match(asked, /会覆盖这些住户自己的设置：麻薯/);
+    assert.match(asked, /会新增到：默默/);
+    assert.match(asked, /之后各住户各自独立/);
+    assert.match(notes[0], /已应用到全部 2 个其他住户/);
+
+    calls.length = 0;
+    settings.configDraft.WEB_FETCH_MODEL = 'unsaved-model';
+    await settings.applyConfigToAll(meta);
+    assert.equal(calls.length, 0, 'an unsaved draft is not copied');
+    assert.match(notes[1], /先保存这一项/);
+  } finally {
+    context.confirm = originalConfirm;
+  }
+}
+console.log('PASS apply to all residents: the confirmation lists who is overwritten, then one copy is posted');

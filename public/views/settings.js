@@ -79,7 +79,7 @@
           <p class="error" role="alert" x-show="update.error" x-text="update.error"></p>
           <button class="more" type="button" x-show="update.info && update.info.connected && update.info.state !== 'running'" :disabled="Boolean(update.busy)" @click="forgetUpdate()">换一把钥匙</button>
         </div>
-        <p class="hint">这里存的优先；空着的用 Cloudflare 里同名的变量，再没有就用默认。key 和 bot token 只能填不能看。</p>
+        <p class="hint">这里存的优先；空着的用 Cloudflare 里同名的变量，再没有就用默认。key 和 bot token 只能填不能看。带「应用到全部住户」的项，可一次性复制到其他住户，之后各自独立。</p>
         <button class="icon-btn sm danger" type="button" @click="logout()" title="锁上网页门" aria-label="锁上网页门"><i class="i i-lock" aria-hidden="true"></i></button>
       </div>
     </template>
@@ -147,6 +147,7 @@
               <span x-text="meta.label"></span>
               <button class="qmark" type="button" x-show="helpFor(meta)" @click="toggleHelp(meta.key)" :aria-expanded="Boolean(helpOpen[meta.key])" :aria-label="'说明：' + meta.label">?</button>
               <span class="spacer"></span>
+              <button class="btn small" type="button" x-show="!miniApp && field(meta.key) && field(meta.key).applyAll" :disabled="Boolean(configBusy) || Boolean(applyAllBusy) || !savedHere(meta.key) || configDirty(meta.key)" @click="applyConfigToAll(meta)" :title="configDirty(meta.key) || !savedHere(meta.key) ? '先保存这一项' : '一次性复制给所有其他住户'" x-text="applyAllBusy === 'config:' + meta.key ? '应用中…' : '应用到全部住户'"></button>
               <span class="pill" x-show="tagText(meta)" :class="tagClass(meta)" x-text="tagText(meta)"></span>
             </div>
             <p class="help" x-show="helpOpen[meta.key]" x-text="helpFor(meta)"></p>
@@ -211,9 +212,12 @@
             <div class="label"><span>带钥匙的网站</span><button class="qmark" type="button" @click="toggleHelp('sites')" :aria-expanded="Boolean(helpOpen.sites)" aria-label="说明：带钥匙的网站">?</button></div>
             <p class="help" x-show="helpOpen.sites">跟云端环境的网络密钥一样：钥匙挂在一个网站上，读那个网站、线程调它的 API 时自动带上，模型看不到，别的网站也拿不到。只认 https。
 
-左边名字、右边值，不够就点 ＋ 加一行。Cloudflare 门禁：点「Cloudflare 门禁」，服务令牌的 Client ID 和 Client Secret 各粘一格，还要在那个应用里加一条动作是 Service Auth 的策略。GitHub 私库：网站填 raw.githubusercontent.com，点「一串 token」，粘一个 Contents 只读的 fine-grained token。别在聊天里发钥匙。</p>
+左边名字、右边值，不够就点 ＋ 加一行。Cloudflare 门禁：点「Cloudflare 门禁」，服务令牌的 Client ID 和 Client Secret 各粘一格，还要在那个应用里加一条动作是 Service Auth 的策略。GitHub 私库：网站填 raw.githubusercontent.com，点「一串 token」，粘一个 Contents 只读的 fine-grained token。别在聊天里发钥匙。
+
+小红书 Cookie 那一行可以点「应用到全部住户」：确认后把当前住户的 Cookie 一次性复制给其他住户，不复制别的请求头；之后各住户各自独立。</p>
             <template x-for="site in sites" :key="site.host">
               <div class="inline"><span style="font-size: 14px; overflow-wrap: anywhere" x-text="site.host"></span><span class="pill" x-text="site.names.join('、')"></span><span class="spacer"></span>
+                <button class="btn small" type="button" x-show="!miniApp && isXhsCookie(site)" :disabled="Boolean(siteBusy) || Boolean(applyAllBusy)" @click="applySiteToAll(site)" x-text="applyAllBusy === 'site:' + site.host ? '应用中…' : '应用到全部住户'"></button>
                 <button class="icon-btn sm" type="button" :disabled="Boolean(siteBusy)" @click="editSite(site)" title="换钥匙" aria-label="换钥匙"><i class="i i-pencil" aria-hidden="true"></i></button>
                 <button class="icon-btn sm" type="button" :disabled="Boolean(siteBusy)" @click="removeSite(site)" title="拿掉" aria-label="拿掉"><i class="i i-trash" aria-hidden="true"></i></button></div>
             </template>

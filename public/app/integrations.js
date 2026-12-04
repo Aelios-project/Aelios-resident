@@ -122,6 +122,14 @@ function emptySiteDraft() {
       var host = this.siteDraft.site.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '');
       return Boolean(host) && this.sites.some(function (site) { return site.host === host; });
     },
+    // Only the Xiaohongshu/rednote Cookie row gets the one-time copy button; other site keys stay as they are.
+    isXhsCookie(site) {
+      var hosts = ['www.xiaohongshu.com', 'xiaohongshu.com', 'www.rednote.com', 'rednote.com'];
+      return hosts.includes(String(site.host).toLowerCase()) && (site.names || []).some(function (name) { return name.toLowerCase() === 'cookie'; });
+    },
+    applySiteToAll(site) {
+      return this.applyToAll('host=' + encodeURIComponent(site.host), { host: site.host }, '小红书 Cookie');
+    },
     async addSite() {
       if (this.siteBusy) return;
       var replacing = this.siteReplacing();
