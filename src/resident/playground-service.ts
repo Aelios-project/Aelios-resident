@@ -232,7 +232,9 @@ export class PlaygroundService {
     const wasEnabled = existing?.enabled === 1;
     if (wasEnabled) {
       const before = this.manifestOf(existing);
-      if (before.mcp.url !== manifest.mcp.url || JSON.stringify(before.mcp.auth) !== JSON.stringify(manifest.mcp.auth)) {
+      // A new key changes the connection as much as a new address: the open one would keep sending the old key.
+      const keyChanged = (existing.auth_secret ?? null) !== secret;
+      if (before.mcp.url !== manifest.mcp.url || JSON.stringify(before.mcp.auth) !== JSON.stringify(manifest.mcp.auth) || keyChanged) {
         await this.host.removeMcpServer(parkServerId(existing.id)).catch(() => undefined);
         this.host.sql`DELETE FROM playground_tools WHERE package_id = ${existing.id}`;
       }
@@ -499,7 +501,11 @@ export class PlaygroundService {
     if (config) {
       for (const note of chosen as NoteRow[]) {
         const memoryId = await keepMoment(config, note.content, undefined, `playground:${id}:${note.id}`);
-        if (memoryId === null) return { error: "把纪念写进 Aelios 失败了，这一包先没动，等会儿再卸" };
+        if (memoryId === null) {
+          // The ones already written stay in Aelios; a retry keeps them only once (the same source key).
+          const saved = kept ? `，前 ${kept} 条已经存进 Aelios 了，重试不会重复` : "";
+          return { error: `把纪念写进 Aelios 失败了${saved}。这一包还没卸，等会儿再卸` };
+        }
         kept += 1;
       }
     }

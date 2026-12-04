@@ -185,4 +185,17 @@ export async function playground() {
     assert.ok(!listed.includes("secret-key"), "the key is never sent back");
     await web("/web/playground/uninstall", KEY, { id: "keyedpark", keep: [] });
   });
+
+  await step("a new key for a package that is on reconnects it with that key", async () => {
+    const keyed = manifest({ id: "keyedpark", mcp: { url: `${MOCK}/park/mcp`, auth: { type: "bearer" } } });
+    const authsSince = async (from) => (await log()).slice(from).filter((e) => e.kind === "ext.park" && e.method === "initialize").map((e) => e.auth);
+    assert.equal((await web("/web/playground/install", KEY, { manifest: keyed, key: "old-key" })).status, 200);
+    let mark = (await log()).length;
+    assert.equal((await web("/web/playground/toggle", KEY, { id: "keyedpark", on: true })).status, 200);
+    assert.deepEqual([...new Set(await authsSince(mark))], ["Bearer old-key"]);
+    mark = (await log()).length;
+    assert.equal((await web("/web/playground/install", KEY, { manifest: keyed, key: "new-key" })).status, 200);
+    assert.deepEqual([...new Set(await authsSince(mark))], ["Bearer new-key"], "the open connection takes the new key");
+    await web("/web/playground/uninstall", KEY, { id: "keyedpark", keep: [] });
+  });
 }
