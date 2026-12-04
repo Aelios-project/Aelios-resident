@@ -29,7 +29,7 @@ function fixture(t, env = {}) {
   t.after(() => {
     for (const db of dbs) db.close();
   });
-  const open = () => {
+  const open = (calls = { canCall: true, cancelled: 0 }) => {
     const db = new DatabaseSync(":memory:");
     dbs.push(db);
     const sql = (strings, ...params) => {
@@ -58,8 +58,10 @@ function fixture(t, env = {}) {
       telegramTokenChanged: async () => {},
       reconcileSchedules: async () => {},
       rearmAlarms: async () => {},
-      canOfferProactiveCall: () => true,
-      cancelProactiveCalls: async () => {},
+      canOfferProactiveCall: () => calls.canCall,
+      cancelProactiveCalls: async () => {
+        calls.cancelled += 1;
+      },
       resetWecom: async () => {},
       forgetAeliosBoot: async () => {},
       retryLetterDelivery: () => {}
@@ -71,7 +73,7 @@ function fixture(t, env = {}) {
 
 const MODEL = "WEB_FETCH_MODEL";
 
-test("a model is copied once and then each resident keeps its own value", (t) => {
+test("a model is copied once and then each resident keeps its own value", async (t) => {
   const { open } = fixture(t);
   const source = open();
   const target = open();
@@ -79,10 +81,10 @@ test("a model is copied once and then each resident keeps its own value", (t) =>
   target.storeConfig(MODEL, "old-model");
 
   assert.deepEqual(source.webConfigForApplyAll(MODEL), { value: "openai/gpt-4.1-mini" });
-  assert.deepEqual(target.webApplyConfigFrom(MODEL, "openai/gpt-4.1-mini", true), { overwritten: true });
+  assert.deepEqual(await target.webApplyConfigFrom(MODEL, "openai/gpt-4.1-mini", true), { overwritten: true });
   assert.equal(target.cfg[MODEL], "old-model", "a dry run writes nothing");
 
-  assert.deepEqual(target.webApplyConfigFrom(MODEL, "openai/gpt-4.1-mini"), { overwritten: true });
+  assert.deepEqual(await target.webApplyConfigFrom(MODEL, "openai/gpt-4.1-mini"), { overwritten: true });
   assert.equal(target.cfg[MODEL], "openai/gpt-4.1-mini");
   source.storeConfig(MODEL, "new-source-model");
   assert.equal(target.cfg[MODEL], "openai/gpt-4.1-mini", "no inheritance after the copy");
@@ -90,7 +92,7 @@ test("a model is copied once and then each resident keeps its own value", (t) =>
   const empty = open();
   assert.match(empty.webConfigForApplyAll(MODEL).error, /还没有保存/);
   assert.match(source.webConfigForApplyAll("TG_BOT_TOKEN").error, /不能应用/);
-  assert.match(source.webApplyConfigFrom("TG_BOT_TOKEN", "x").error, /不能应用/);
+  assert.match((await source.webApplyConfigFrom("TG_BOT_TOKEN", "x")).error, /不能应用/);
 });
 
 test("the Xiaohongshu cookie is copied as this resident's own site key, without other headers", (t) => {
@@ -157,8 +159,8 @@ test("a secret setting is copied server-side and never appears in the settings v
   source.storeConfig("XAI_API_KEY", "xai-secret");
   target.storeConfig("XAI_API_KEY", "old-secret");
   assert.deepEqual(source.webConfigForApplyAll("XAI_API_KEY"), { value: "xai-secret" });
-  assert.deepEqual(target.webApplyConfigFrom("XAI_API_KEY", "xai-secret", true), { overwritten: true });
-  assert.deepEqual(target.webApplyConfigFrom("XAI_API_KEY", "xai-secret"), { overwritten: true });
+  assert.deepEqual(await target.webApplyConfigFrom("XAI_API_KEY", "xai-secret", true), { overwritten: true });
+  assert.deepEqual(await target.webApplyConfigFrom("XAI_API_KEY", "xai-secret"), { overwritten: true });
   assert.equal(target.cfg.XAI_API_KEY, "xai-secret");
   const view = await target.webConfig();
   const field = view.fields.find((item) => item.key === "XAI_API_KEY");
@@ -182,13 +184,13 @@ test("voice model and key copy only to a resident on the same provider", async (
 
   const model = source.webConfigForApplyAll("VOICE_MODEL");
   assert.deepEqual(model, { value: "eleven_v3", provider: "elevenlabs" });
-  assert.deepEqual(target.webApplyConfigFrom("VOICE_MODEL", model.value, false, model.provider), { overwritten: true });
+  assert.deepEqual(await target.webApplyConfigFrom("VOICE_MODEL", model.value, false, model.provider), { overwritten: true });
   assert.equal(target.cfg.VOICE_MODEL, "eleven_v3");
-  assert.match(other.webApplyConfigFrom("VOICE_MODEL", model.value, false, model.provider).error, /语音供应商/);
+  assert.match((await other.webApplyConfigFrom("VOICE_MODEL", model.value, false, model.provider)).error, /语音供应商/);
 
   const key = source.webConfigForApplyAll("VOICE_API_KEY");
   assert.deepEqual(key, { value: "eleven-secret", provider: "elevenlabs" });
-  assert.deepEqual(target.webApplyConfigFrom("VOICE_API_KEY", key.value, false, key.provider), { overwritten: false });
+  assert.deepEqual(await target.webApplyConfigFrom("VOICE_API_KEY", key.value, false, key.provider), { overwritten: false });
   assert.equal(target.cfg.VOICE_API_KEY, "eleven-secret");
 
   const view = await target.webConfig();
@@ -197,4 +199,21 @@ test("voice model and key copy only to a resident on the same provider", async (
   assert.equal(field.value, "");
   assert.equal(field.applyAll, true);
   assert.ok(!JSON.stringify(view).includes("eleven-secret"), "the copied voice key is not echoed");
+});
+
+test("a copied voice setting that leaves no way to call cancels the target's planned calls, as saving it does", async (t) => {
+  const { open } = fixture(t);
+  const source = open();
+  const calls = { canCall: false, cancelled: 0 };
+  const target = open(calls);
+  source.storeConfig("VOICE_PROVIDER", "elevenlabs");
+  target.storeConfig("VOICE_PROVIDER", "cartesia");
+  const provider = source.webConfigForApplyAll("VOICE_PROVIDER");
+  assert.deepEqual(await target.webApplyConfigFrom("VOICE_PROVIDER", provider.value, true), { overwritten: true });
+  assert.equal(calls.cancelled, 0, "a preview changes nothing");
+  assert.deepEqual(await target.webApplyConfigFrom("VOICE_PROVIDER", provider.value), { overwritten: true });
+  assert.equal(calls.cancelled, 1);
+  calls.canCall = true;
+  await target.webApplyConfigFrom("VOICE_PROVIDER", provider.value);
+  assert.equal(calls.cancelled, 1, "a voice that can still call keeps the calls");
 });

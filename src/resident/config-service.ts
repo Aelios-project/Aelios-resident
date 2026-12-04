@@ -232,7 +232,7 @@ export class ConfigService {
    * Write the source value as this resident's own. The source's value is never returned to the page.
    * Voice model/key belong to a provider's profile, so they only copy to a resident using that same provider.
    */
-  webApplyConfigFrom(key: string, value: string, dryRun = false, provider?: string): { overwritten: boolean } | { error: string } {
+  async webApplyConfigFrom(key: string, value: string, dryRun = false, provider?: string): Promise<{ overwritten: boolean } | { error: string }> {
     const field = fieldOf(key);
     if (!field?.applyAll) return { error: "这一项不能应用到全部住户" };
     const result = cleaned(field, value);
@@ -248,7 +248,11 @@ export class ConfigService {
     } else {
       overwritten = this.settings(`env:${key}`) !== undefined;
     }
-    if (!dryRun) this.storeConfig(key, result.value);
+    if (!dryRun) {
+      this.storeConfig(key, result.value);
+      // The same follow-up as saving it on this resident's own page: a voice that can no longer call cancels calls.
+      if (key.startsWith("VOICE_") && !this.host.canOfferProactiveCall()) await this.host.cancelProactiveCalls();
+    }
     return { overwritten };
   }
 
