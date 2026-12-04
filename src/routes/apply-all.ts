@@ -38,14 +38,14 @@ export async function handleApplyAll(request: Request, env: Env, url: URL, who: 
     const residents: ApplyTarget[] = [];
     for (const target of targets) {
       const agent = await getAgentByName(env.RESIDENT, target.id);
-      const state = await agent.webApplyConfigFrom(key, value.value, true);
+      const state = await agent.webApplyConfigFrom(key, value.value, true, value.provider);
       if ("error" in state) return bad(`${target.name}：${state.error}`);
       residents.push({ id: target.id, name: target.name, overwritten: state.overwritten });
     }
     if (request.method === "POST") {
       for (const target of targets) {
         const agent = await getAgentByName(env.RESIDENT, target.id);
-        const applied = await agent.webApplyConfigFrom(key, value.value);
+        const applied = await agent.webApplyConfigFrom(key, value.value, false, value.provider);
         if ("error" in applied) return bad(`${target.name}：${applied.error}`);
       }
     }

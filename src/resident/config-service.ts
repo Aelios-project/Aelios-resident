@@ -214,22 +214,39 @@ export class ConfigService {
   // ---- one-time "apply to all residents" copies (the route calls these on the source and each target) ----
 
   /** The source resident's own saved value. Worker/default values are not copied as if they were its own. */
-  webConfigForApplyAll(key: string): { value: string } | { error: string } {
+  webConfigForApplyAll(key: string): { value: string; provider?: string } | { error: string } {
     const field = fieldOf(key);
     if (!field?.applyAll) return { error: "这一项不能应用到全部住户" };
-    const saved = this.settings(`env:${key}`)?.value;
-    if (!saved) return { error: "当前住户还没有保存这一项" };
-    return { value: saved };
+    const { saved, active } = this.resolvedConfig();
+    const value = saved[key];
+    if (!value) return { error: "当前住户还没有保存这一项" };
+    if (isVoiceProfileKey(key)) {
+      if (!active) return { error: "当前住户还没选语音供应商" };
+      return { value, provider: active };
+    }
+    return { value };
   }
 
-  /** Write the source value as this resident's own. The source's value is never returned to the page. */
-  webApplyConfigFrom(key: string, value: string, dryRun = false): { overwritten: boolean } | { error: string } {
+  /**
+   * Write the source value as this resident's own. The source's value is never returned to the page.
+   * Voice model/key belong to a provider's profile, so they only copy to a resident using that same provider.
+   */
+  webApplyConfigFrom(key: string, value: string, dryRun = false, provider?: string): { overwritten: boolean } | { error: string } {
     const field = fieldOf(key);
     if (!field?.applyAll) return { error: "这一项不能应用到全部住户" };
     const result = cleaned(field, value);
     if ("error" in result) return result;
     if (!result.value) return { error: "当前住户这一项是空的" };
-    const overwritten = this.settings(`env:${key}`) !== undefined;
+    let overwritten: boolean;
+    if (isVoiceProfileKey(key)) {
+      const { active } = this.resolvedConfig();
+      if (!provider) return { error: "来源住户还没选语音供应商" };
+      if (!active) return { error: "目标住户还没选语音供应商" };
+      if (active !== provider) return { error: `目标住户的语音供应商是 ${active}，先应用语音供应商` };
+      overwritten = this.settings(voiceProfileSettingKey(active, key)) !== undefined;
+    } else {
+      overwritten = this.settings(`env:${key}`) !== undefined;
+    }
     if (!dryRun) this.storeConfig(key, result.value);
     return { overwritten };
   }

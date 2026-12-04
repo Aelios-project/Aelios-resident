@@ -47,7 +47,7 @@ const minutes = (value: string) => (value.toLowerCase() === "off" || (Number.isF
 export const FIELDS: readonly Field[] = [
   { key: "RESIDENT_NAME", kind: "text", check: (value) => (value.length <= 20 ? null : "名字最多 20 个字") },
   { key: "WEB_PUSH", kind: "choice", choices: ["on", "always", "off"] },
-  { key: "AI_GATEWAY_ID", kind: "text" },
+  { key: "AI_GATEWAY_ID", kind: "text", applyAll: true },
   { key: "AELIOS_URL", kind: "text", check: address },
   { key: "AELIOS_API_KEY", kind: "secret" },
   { key: "AELIOS_NAMESPACE", kind: "text" },
@@ -78,33 +78,33 @@ export const FIELDS: readonly Field[] = [
   { key: "LETTER_TOKEN_THRESHOLD", kind: "text", check: letterThreshold },
   { key: "THINKING_EFFORT", kind: "choice", choices: ["auto", "low", "medium", "high", "xhigh", "max"] },
   { key: "CACHE_TTL", kind: "choice", choices: ["1h", "5m"] },
-  { key: "WEB_SEARCH", kind: "choice", choices: ["on", "off", "ceramic", "exa", "linkup"] },
-  { key: "TAVILY_API_KEY", kind: "secret" },
-  { key: "BRAVE_API_KEY", kind: "secret" },
-  { key: "PERPLEXITY_API_KEY", kind: "secret" },
-  { key: "WEB_LEARN", kind: "choice", choices: ["on", "off"] },
-  { key: "WEB_FETCH", kind: "choice", choices: ["on", "off"] },
-  { key: "XHS_READ", kind: "choice", choices: ["on", "off"] },
-  { key: "READING_NOTES", kind: "choice", choices: ["on", "off"] },
+  { key: "WEB_SEARCH", kind: "choice", choices: ["on", "off", "ceramic", "exa", "linkup"], applyAll: true },
+  { key: "TAVILY_API_KEY", kind: "secret", applyAll: true },
+  { key: "BRAVE_API_KEY", kind: "secret", applyAll: true },
+  { key: "PERPLEXITY_API_KEY", kind: "secret", applyAll: true },
+  { key: "WEB_LEARN", kind: "choice", choices: ["on", "off"], applyAll: true },
+  { key: "WEB_FETCH", kind: "choice", choices: ["on", "off"], applyAll: true },
+  { key: "XHS_READ", kind: "choice", choices: ["on", "off"], applyAll: true },
+  { key: "READING_NOTES", kind: "choice", choices: ["on", "off"], applyAll: true },
   { key: "WEB_FETCH_MODEL", kind: "text", applyAll: true },
-  { key: "XAI_API_KEY", kind: "secret" },
-  { key: "XAI_MODEL", kind: "text" },
+  { key: "XAI_API_KEY", kind: "secret", applyAll: true },
+  { key: "XAI_MODEL", kind: "text", applyAll: true },
   { key: "STICKERS", kind: "choice", choices: ["on", "off"] },
-  { key: "VOICE_PROVIDER", kind: "choice", choices: VOICE_PROVIDERS },
-  { key: "VOICE_API_KEY", kind: "secret" },
-  { key: "VOICE_MODEL", kind: "text" },
+  { key: "VOICE_PROVIDER", kind: "choice", choices: VOICE_PROVIDERS, applyAll: true },
+  { key: "VOICE_API_KEY", kind: "secret", applyAll: true },
+  { key: "VOICE_MODEL", kind: "text", applyAll: true },
   { key: "VOICE_ID", kind: "text" },
   { key: "VOICE_REPLY", kind: "choice", choices: VOICE_REPLIES },
-  { key: "VOICE_BASE_URL", kind: "text", check: address },
+  { key: "VOICE_BASE_URL", kind: "text", check: address, applyAll: true },
   { key: "CALL_BARGE_IN", kind: "choice", choices: ["off", "on"] },
   { key: "CALL_THINKING_EFFORT", kind: "choice", choices: ["same", "auto", "low", "medium", "high", "xhigh", "max"] },
-  { key: "CLOUD_TASKS", kind: "choice", choices: ["on", "off"] },
+  { key: "CLOUD_TASKS", kind: "choice", choices: ["on", "off"], applyAll: true },
   // A GitHub token with repo and workflow: the resident sets up a private repository and runs jobs there on Actions.
   { key: "CLOUD_TASK_GITHUB_TOKEN", kind: "secret" },
   // Which model the threads work with, here and on GitHub Actions. Empty: Workers AI's glm-4.7-flash.
-  { key: "CLOUD_TASK_MODEL", kind: "text" },
+  { key: "CLOUD_TASK_MODEL", kind: "text", applyAll: true },
   // http_request for threads here: they call APIs (pictures, speech, video) with the keys of 带钥匙的网站.
-  { key: "CLOUD_TASK_HTTP", kind: "choice", choices: ["on", "off"] }
+  { key: "CLOUD_TASK_HTTP", kind: "choice", choices: ["on", "off"], applyAll: true }
 ];
 
 /** One setting as the web door shows it. Secrets only say whether they are set, never what they are. */
@@ -154,7 +154,7 @@ export function describe(env: Env, saved: Record<string, string>): ConfigField[]
   return FIELDS.map((field) => {
     const own = String(env[field.key] ?? "").trim();
     if (field.kind === "secret") {
-      return { key: field.key, kind: field.kind, value: "", fromWorker: "", saved: Boolean(saved[field.key]), workerHas: Boolean(own) };
+      return { key: field.key, kind: field.kind, ...(field.applyAll ? { applyAll: true } : {}), value: "", fromWorker: "", saved: Boolean(saved[field.key]), workerHas: Boolean(own) };
     }
     return { key: field.key, kind: field.kind, ...(field.choices ? { choices: field.choices } : {}), ...(field.applyAll ? { applyAll: true } : {}), value: saved[field.key] ?? "", fromWorker: own };
   });

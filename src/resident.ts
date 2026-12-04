@@ -398,7 +398,7 @@ export class Resident extends Think<Env> {
   async webConfig() { return this.#services.config().webConfig(); }
   async webSetConfig(key: string, raw: string, provider?: string) { return this.#services.config().webSetConfig(key, raw, provider); }
   webConfigForApplyAll(key: string) { return this.#services.config().webConfigForApplyAll(key); }
-  webApplyConfigFrom(key: string, value: string, dryRun = false) { return this.#services.config().webApplyConfigFrom(key, value, dryRun); }
+  webApplyConfigFrom(key: string, value: string, dryRun = false, provider?: string) { return this.#services.config().webApplyConfigFrom(key, value, dryRun, provider); }
   webXhsCookieForApplyAll(host: string) { return this.#services.config().webXhsCookieForApplyAll(host); }
   webApplyXhsCookieFrom(host: string, cookie: string, dryRun = false) { return this.#services.config().webApplyXhsCookieFrom(host, cookie, dryRun); }
 

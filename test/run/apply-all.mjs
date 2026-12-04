@@ -49,6 +49,58 @@ export async function applyAll() {
     assert.equal((await field("/r/momo", "WEB_FETCH_MODEL")).value, "openai/gpt-4.1-mini");
   });
 
+  await step("every recommended setting can be applied to all, and secrets never appear in responses", async () => {
+    const config = await json("/web/config");
+    const marked = config.data.fields.filter((item) => item.applyAll).map((item) => item.key).sort();
+    const expected = [
+      "AI_GATEWAY_ID", "WEB_SEARCH", "TAVILY_API_KEY", "BRAVE_API_KEY", "PERPLEXITY_API_KEY", "WEB_LEARN",
+      "WEB_FETCH", "XHS_READ", "READING_NOTES", "WEB_FETCH_MODEL", "XAI_API_KEY", "XAI_MODEL",
+      "CLOUD_TASKS", "CLOUD_TASK_MODEL", "CLOUD_TASK_HTTP", "VOICE_PROVIDER", "VOICE_API_KEY", "VOICE_MODEL",
+      "VOICE_BASE_URL"
+    ].sort();
+    assert.deepEqual(marked, expected);
+
+    const values = {
+      AI_GATEWAY_ID: "gateway",
+      WEB_SEARCH: "exa",
+      WEB_FETCH: "off",
+      XHS_READ: "on",
+      READING_NOTES: "off",
+      WEB_LEARN: "off",
+      XAI_MODEL: "grok-test",
+      CLOUD_TASKS: "on",
+      CLOUD_TASK_MODEL: "task-model",
+      CLOUD_TASK_HTTP: "on",
+      VOICE_PROVIDER: "elevenlabs",
+      VOICE_MODEL: "eleven_v3",
+      VOICE_BASE_URL: "https://voice.example.com"
+    };
+    for (const [key, text] of Object.entries(values)) {
+      assert.equal((await json("/web/config", { key, text })).status, 200, key);
+      const preview = await json(`/web/residents/apply-all?key=${encodeURIComponent(key)}`);
+      assert.equal(preview.status, 200, `${key}: ${preview.text}`);
+      const applied = await json("/web/residents/apply-all", { key });
+      assert.equal(applied.status, 200, `${key}: ${applied.text}`);
+      for (const prefix of ["/r/mochi", "/r/momo"]) assert.equal((await field(prefix, key)).value, text, `${prefix} ${key}`);
+    }
+
+    for (const key of ["TAVILY_API_KEY", "BRAVE_API_KEY", "PERPLEXITY_API_KEY", "XAI_API_KEY", "VOICE_API_KEY"]) {
+      const secret = `${key}-secret`;
+      assert.equal((await json("/web/config", { key, text: secret })).status, 200, key);
+      const applied = await json("/web/residents/apply-all", { key });
+      assert.equal(applied.status, 200, `${key}: ${applied.text}`);
+      assert.ok(!applied.text.includes(secret), `${key} response must not echo the secret`);
+      for (const prefix of ["/r/mochi", "/r/momo"]) {
+        const target = await json(`${prefix}/web/config`);
+        assert.ok(!target.text.includes(secret), `${prefix} ${key} must not echo the secret`);
+        const saved = target.data.fields.find((item) => item.key === key);
+        assert.equal(saved.saved, true, `${prefix} ${key}`);
+        assert.equal(saved.value, "", `${prefix} ${key}`);
+        assert.equal(saved.applyAll, true, `${prefix} ${key}`);
+      }
+    }
+  });
+
   await step("the Xiaohongshu cookie is copied without its value appearing in any response", async () => {
     const secret = "session=secret-cookie-value; token=abc";
     const saved = await json("/web/sites", { site: "www.xiaohongshu.com", key: `Cookie: ${secret}\nAuthorization: Bearer source-other-header` });

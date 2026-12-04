@@ -12,10 +12,10 @@ import { build } from "esbuild";
 mkdirSync("node_modules/.cache", { recursive: true });
 const dir = mkdtempSync("node_modules/.cache/apply-all-");
 const out = resolve(dir, "test.mjs");
-const { ConfigService } = await (async () => {
+const { ConfigService, fieldOf } = await (async () => {
   try {
     await build({
-      stdin: { contents: 'export { ConfigService } from "./src/resident/config-service";', resolveDir: process.cwd() },
+      stdin: { contents: 'export { ConfigService } from "./src/resident/config-service"; export { fieldOf } from "./src/config";', resolveDir: process.cwd() },
       bundle: true, packages: "external", platform: "node", format: "esm", outfile: out, logLevel: "error"
     });
     return await import(pathToFileURL(out).href);
@@ -136,4 +136,65 @@ test("a target without a Xiaohongshu key gets one, and aliases without a cookie 
   ], "every alias that had a cookie now has the copied one");
 
   assert.match(fresh.webApplyXhsCookieFrom("example.com", "a=1").error, /只能应用小红书/);
+});
+test("every recommended setting is opted in, and identity/channel settings are not", () => {
+  const recommended = [
+    "AI_GATEWAY_ID", "WEB_SEARCH", "TAVILY_API_KEY", "BRAVE_API_KEY", "PERPLEXITY_API_KEY", "WEB_LEARN",
+    "WEB_FETCH", "XHS_READ", "READING_NOTES", "WEB_FETCH_MODEL", "XAI_API_KEY", "XAI_MODEL",
+    "CLOUD_TASKS", "CLOUD_TASK_MODEL", "CLOUD_TASK_HTTP", "VOICE_PROVIDER", "VOICE_API_KEY", "VOICE_MODEL",
+    "VOICE_BASE_URL"
+  ];
+  for (const key of recommended) assert.equal(fieldOf(key)?.applyAll, true, key);
+  for (const key of ["RESIDENT_NAME", "AELIOS_IDENTITY", "AELIOS_NAMESPACE", "TG_BOT_TOKEN", "WECOM_SECRET", "VOICE_ID", "CLOUD_TASK_GITHUB_TOKEN"]) {
+    assert.notEqual(fieldOf(key)?.applyAll, true, key);
+  }
+});
+
+test("a secret setting is copied server-side and never appears in the settings view", async (t) => {
+  const { open } = fixture(t);
+  const source = open();
+  const target = open();
+  source.storeConfig("XAI_API_KEY", "xai-secret");
+  target.storeConfig("XAI_API_KEY", "old-secret");
+  assert.deepEqual(source.webConfigForApplyAll("XAI_API_KEY"), { value: "xai-secret" });
+  assert.deepEqual(target.webApplyConfigFrom("XAI_API_KEY", "xai-secret", true), { overwritten: true });
+  assert.deepEqual(target.webApplyConfigFrom("XAI_API_KEY", "xai-secret"), { overwritten: true });
+  assert.equal(target.cfg.XAI_API_KEY, "xai-secret");
+  const view = await target.webConfig();
+  const field = view.fields.find((item) => item.key === "XAI_API_KEY");
+  assert.equal(field.saved, true);
+  assert.equal(field.value, "");
+  assert.equal(field.applyAll, true);
+  assert.ok(!JSON.stringify(view).includes("xai-secret"), "the copied secret is not echoed");
+});
+
+test("voice model and key copy only to a resident on the same provider", async (t) => {
+  const { open } = fixture(t);
+  const source = open();
+  const target = open();
+  const other = open();
+  source.storeConfig("VOICE_PROVIDER", "elevenlabs");
+  source.storeConfig("VOICE_MODEL", "eleven_v3");
+  source.storeConfig("VOICE_API_KEY", "eleven-secret");
+  target.storeConfig("VOICE_PROVIDER", "elevenlabs");
+  target.storeConfig("VOICE_MODEL", "old-model");
+  other.storeConfig("VOICE_PROVIDER", "cartesia");
+
+  const model = source.webConfigForApplyAll("VOICE_MODEL");
+  assert.deepEqual(model, { value: "eleven_v3", provider: "elevenlabs" });
+  assert.deepEqual(target.webApplyConfigFrom("VOICE_MODEL", model.value, false, model.provider), { overwritten: true });
+  assert.equal(target.cfg.VOICE_MODEL, "eleven_v3");
+  assert.match(other.webApplyConfigFrom("VOICE_MODEL", model.value, false, model.provider).error, /语音供应商/);
+
+  const key = source.webConfigForApplyAll("VOICE_API_KEY");
+  assert.deepEqual(key, { value: "eleven-secret", provider: "elevenlabs" });
+  assert.deepEqual(target.webApplyConfigFrom("VOICE_API_KEY", key.value, false, key.provider), { overwritten: false });
+  assert.equal(target.cfg.VOICE_API_KEY, "eleven-secret");
+
+  const view = await target.webConfig();
+  const field = view.fields.find((item) => item.key === "VOICE_API_KEY");
+  assert.equal(field.saved, true);
+  assert.equal(field.value, "");
+  assert.equal(field.applyAll, true);
+  assert.ok(!JSON.stringify(view).includes("eleven-secret"), "the copied voice key is not echoed");
 });

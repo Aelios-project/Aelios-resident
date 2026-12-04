@@ -79,7 +79,7 @@
           <p class="error" role="alert" x-show="update.error" x-text="update.error"></p>
           <button class="more" type="button" x-show="update.info && update.info.connected && update.info.state !== 'running'" :disabled="Boolean(update.busy)" @click="forgetUpdate()">换一把钥匙</button>
         </div>
-        <p class="hint">这里存的优先；空着的用 Cloudflare 里同名的变量，再没有就用默认。key 和 bot token 只能填不能看。</p>
+        <p class="hint">这里存的优先；空着的用 Cloudflare 里同名的变量，再没有就用默认。key 和 bot token 只能填不能看。带「应用到全部住户」的项，可一次性复制到其他住户，之后各自独立。</p>
         <button class="icon-btn sm danger" type="button" @click="logout()" title="锁上网页门" aria-label="锁上网页门"><i class="i i-lock" aria-hidden="true"></i></button>
       </div>
     </template>

@@ -403,7 +403,7 @@ Aelios-resident 是为 Aelios 做的，一定要接 Aelios 才能用。不打算
   - **Cloudflare Access 挡着的网站**：在 Zero Trust → Access controls → Service credentials → Service Tokens 里建一个服务令牌（Client Secret 只显示一次，当场抄下）；给那个应用加一条动作为「Service Auth」、包含这个令牌的策略；设置页点「Cloudflare 门禁」，Client ID 和 Client Secret 各粘一格（连着前面的名字一起粘也行）。详见 [Cloudflare 的说明](https://developers.cloudflare.com/cloudflare-one/access-controls/service-credentials/service-tokens/)。没钥匙或钥匙不对时，它会说是门禁拦的，不会把登录页当正文。
   - **GitHub 私库的文件**：建一个 fine-grained token，只选要读的仓库，Contents 只读；网站填 `raw.githubusercontent.com`，点「一串 token」粘进去（会以 `Authorization: Bearer` 发出去）。之后叫它读 `https://raw.githubusercontent.com/<owner>/<repo>/<分支>/<路径>`。token 没勾上的私库，GitHub 回 404 而不是 403，它会提醒你可能是钥匙看不到。
   - 带钥匙的页面通常直接请求。小红书读取也可以把仅限笔记域名的 Cookie 交给浏览器。存、换、拿掉钥匙时，会清空网页读取缓存，包含曾经经由跳转读到的页面。设置从下一句生效，工具说明更新后会重写一次缓存。
-- **应用到全部住户**（一次性复制，不是全局设置）：`WEB_FETCH_MODEL` 那一行，以及「带钥匙的网站」里的小红书 `Cookie` 那一行，有这个按钮。确认框会列出哪些住户自己的设置会被覆盖；确认后，把当前住户已保存的这一项一次性复制给其他住户。之后各住户各自独立，改一个不影响别的。Cookie 只在服务端按 `Cookie` 请求头复制，不复制别的请求头，页面和日志里都不回显；应用它不会去读小红书，也不改小红书的请求和重试逻辑。
+- **应用到全部住户**（一次性复制，不是全局设置）：搜网/读网页的共用设置、搜索和 xAI 的 key、AI Gateway、后台帮忙的设置、「带钥匙的网站」里的小红书 `Cookie`，以及语音的供应商、模型、key 和直连地址，都有这个按钮。确认框会列出哪些住户自己的设置会被覆盖；确认后，把当前住户已保存的这一项一次性复制给其他住户。之后各住户各自独立，改一个不影响别的。语音模型和 key 按供应商分档案：先应用供应商，再应用模型/key，而且只复制到使用同一供应商的住户。key 只在服务端复制，页面和日志里都不回显；小红书 Cookie 只按 `Cookie` 请求头复制，应用它不会去读小红书，也不改小红书的请求和重试逻辑。
 
 ### 语音条
 
