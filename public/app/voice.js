@@ -24,34 +24,13 @@ function encodeWav(chunks, inRate, outRate) {
   return new Uint8Array(bytes.buffer);
 }
 
-function residentVoicePage(getEpoch) {
+function residentVoicePage() {
   var RECORD_MAX_SECONDS = 60;
-  // A call: the microphone stays open; what she says between pauses goes out as a voice message, and the reply's voice
-  // plays as it comes. Loudness is the RMS of one 4096-sample chunk (about 85 ms).
-  var CALL_SPEECH_RMS = 0.02;
-  // While the reply plays, the speaker leaks into the microphone even with echo cancellation: talking over it has to
-  // be louder, for longer.
-  var CALL_BARGE_RMS = 0.035;
-  var CALL_BARGE_SECONDS = 0.34;
-  var CALL_START_CHUNKS = 2;
-  var CALL_PREROLL_CHUNKS = 5;
-  var CALL_PAUSE_MS = 900;
-  var CALL_SMART_TURN_SILENCE_MS = 500;
-  var CALL_SMART_TURN_MAX_WAIT_MS = 3000;
-  var CALL_SMART_TURN_AUDIO_SECONDS = 8;
-  var CALL_SMART_TURN_TIMEOUT_MS = 1200;
-  var CALL_COOLDOWN_MS = 400;
-  var CALL_ECHO_TAIL_MS = 300;
-  // Less loud audio than this is a cough or a knock, not words: not sent.
-  var CALL_MIN_SECONDS = 0.4;
-  // A reply that came with no voice: back to listening after this long.
-  var CALL_NO_VOICE_MS = 4000;
   var recorder = null;
-  // The call now on (startCall): the microphone, what she is saying, and the reply it waits for.
-  var call = null;
   var player = null;
   var mediaUrls = {};
   var playback = null;
+  var callPlaybackListener = null;
   // Each ask for the kept voices (openKept), so only the latest one's answer is shown.
   var keptAsk = 0;
   // Which resident's page this is, counted up at each switch: a keep or let-go answered for an earlier one is dropped.
@@ -63,7 +42,7 @@ function residentVoicePage(getEpoch) {
   function playbackQuiet(state) {
     if (!state?.started) return;
     state.started = false;
-    if (call && state.call === call) call.lastPlaybackEndAt = Date.now();
+    if (state.call) callPlaybackListener?.onQuiet?.();
   }
 
   function releaseVoiceUrl(state) {
@@ -72,8 +51,15 @@ function residentVoicePage(getEpoch) {
     state.streamUrl = null;
   }
 
+  function partPath(state, key) {
+    return '/web/media?key=' + encodeURIComponent(key) + (state.segmented ? '&part=1' : '');
+  }
+
   return {
-    hasLiveVoice() { return Boolean(playback?.live || call); },
+    hasLiveVoice() { return Boolean(playback?.live || this.calling); },
+    isVoicePlaying() { return Boolean(playback); },
+    isVoiceAudible() { return playback?.started === true; },
+    setCallPlaybackListener(listener) { callPlaybackListener = listener; },
     resetKeptVoices() {
       this.keptVoices = { loaded: false, busy: false, items: [] };
       keptAsk += 1;
@@ -83,8 +69,6 @@ function residentVoicePage(getEpoch) {
     playing: '',
     audioBusy: '',
     recording: null,
-    // A call: { phase: 'listening' | 'hearing' | 'thinking' | 'speaking' }.
-    calling: null,
     // 语音收藏: the voice messages she kept; `keeping` is the message whose star was just pressed.
     keptVoices: { loaded: false, busy: false, items: [] },
     keeping: '',
@@ -137,300 +121,21 @@ function residentVoicePage(getEpoch) {
       this.send(payload, shown);
     },
 
-    // ---- a call: voice messages back and forth, hands free ----
-    callEpoch() {
-      return getEpoch();
-    },
-    prepareCallAudio() {
-      var Context = window.AudioContext || window.webkitAudioContext;
-      if (!Context || typeof Audio !== 'function') return null;
-      var context;
-      try {
-        context = new Context();
-        if (context.state === 'suspended') context.resume().catch(function () {});
-        if (!player) player = new Audio();
-        if (!playback) {
-          player.src = 'data:audio/wav;base64,' + base64Of(encodeWav([new Float32Array(1600)], 16000, 16000));
-          player.play().catch(function () {});
-        }
-        return context;
-      } catch (error) {
-        if (context) context.close().catch(function () {});
-        return null;
+    // ---- playing a voice ----
+    ensureVoicePlayer() {
+      if (typeof Audio !== 'function') return false;
+      if (!player) player = new Audio();
+      if (!playback) {
+        player.src = 'data:audio/wav;base64,' + base64Of(encodeWav([new Float32Array(1600)], 16000, 16000));
+        void player.play().catch(function () {});
       }
-    },
-    async startCall(options) {
-      var context = options && options.context;
-      if (this.calling || this.recording || (this.incomingCallBusy && !context)) {
-        if (context) context.close().catch(function () {});
-        return false;
-      }
-      this.panel = '';
-      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-        if (context) context.close().catch(function () {});
-        this.notify('这个浏览器录不了音');
-        return false;
-      }
-      var epoch = getEpoch();
-      var targetResident = this.resident;
-      // Both made while she is still pressing the button: the reply plays later with no tap of hers, and the
-      // microphone's audio runs (Safari holds back either otherwise).
-      context = context || this.prepareCallAudio();
-      if (!context) {
-        this.notify('这个浏览器录不了音');
-        return false;
-      }
-      var initialWait = options && options.initialWait;
-      try {
-        var config = await this.api('/web/config');
-        if (epoch === getEpoch() && this.resident === targetResident && config?.voice) {
-          this.config = config;
-          this.fillDrafts();
-        }
-      } catch (error) {}
-      if (epoch !== getEpoch() || this.resident !== targetResident) {
-        context.close().catch(function () {});
-        return false;
-      }
-      if (!initialWait) {
-        var gap = this.config.voice && this.config.voice.gap;
-        if (gap) {
-          context.close().catch(function () {});
-          this.notify(gap === 'off' ? '它还不会说话：先在 设置 → 声音 里选一家' : '它的声音还差' + this.voiceGapLabel() + '，在 设置 → 声音 里填好再打');
-          return false;
-        }
-      }
-      var stream;
-      try {
-        stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
-      } catch (error) {
-        context.close().catch(function () {});
-        if (epoch === getEpoch()) this.notify('没拿到麦克风：在浏览器设置里允许这个网页用麦克风');
-        return false;
-      }
-      if (epoch !== getEpoch() || this.resident !== targetResident || this.calling || this.recording) {
-        stream.getTracks().forEach(function (track) { track.stop(); });
-        context.close().catch(function () {});
-        return false;
-      }
-      var source;
-      var node;
-      try {
-        if (context.state === 'suspended') context.resume().catch(function () {});
-        source = context.createMediaStreamSource(stream);
-        node = context.createScriptProcessor(4096, 1, 1);
-        source.connect(node);
-        node.connect(context.destination);
-      } catch (error) {
-        stream.getTracks().forEach(function (track) { track.stop(); });
-        context.close().catch(function () {});
-        this.notify('麦克风开了，但没能开始通话');
-        return false;
-      }
-      var self = this;
-      var initialPhase = initialWait ? 'thinking' : 'listening';
-      var realtime = this.config.voice?.realtimeStt ? createRealtimeStt(this.api.bind(this)) : null;
-      call = { id: crypto.randomUUID(), stream: stream, context: context, source: source, node: node, rate: context.sampleRate, phase: initialPhase,
-        preroll: [], loud: 0, bargeSamples: 0, utterance: null, cooldownUntil: 0, lastPlaybackEndAt: 0, committing: false, turnId: null,
-        bargeIn: this.config.voice?.callBargeIn === true, smartTurn: this.config.voice?.smartTurn === true, realtime: realtime,
-        known: initialWait ? initialWait.known : null,
-        expectId: initialWait ? initialWait.messageId : null,
-        played: new Set(), quietSince: 0,
-        tick: setInterval(function () { self.followCall(); }, 100) };
-      if (realtime) void realtime.connect();
-      node.onaudioprocess = function (event) { self.callHeard(new Float32Array(event.inputBuffer.getChannelData(0))); };
-      this.calling = { phase: initialPhase };
-      this.poll(true);
       return true;
     },
-    endCall() {
-      var c = call;
-      if (!c) return;
-      call = null;
-      clearInterval(c.tick);
-      c.realtime?.close();
-      c.utterance?.turnCheck?.abort();
-      c.node.onaudioprocess = null;
-      try { c.source.disconnect(); c.node.disconnect(); } catch (e) {}
-      c.stream.getTracks().forEach(function (track) { track.stop(); });
-      c.context.close().catch(function () {});
-      if (playback) this.stopPlaying();
-      this.calling = null;
+    resumeVoicePlayback() {
+      if (!playback?.blocked) return;
+      playback.blocked = false;
+      void this.playNextPart(playback);
     },
-    setCallPhase(phase) {
-      if (!call) return;
-      call.phase = phase;
-      this.calling = { phase: phase };
-    },
-    // One chunk from the microphone.
-    callHeard(chunk) {
-      var c = call;
-      if (!c || c.expectId || c.committing) return;
-      var now = Date.now();
-      var over = playback?.started === true;
-      if ((!c.bargeIn && (playback || c.phase === 'speaking')) || now < c.cooldownUntil) {
-        c.preroll = [];
-        c.loud = 0;
-        c.bargeSamples = 0;
-        return;
-      }
-      var sum = 0;
-      for (var i = 0; i < chunk.length; i++) sum += chunk[i] * chunk[i];
-      var rms = Math.sqrt(sum / chunk.length);
-      var u = c.utterance;
-      if (u) {
-        u.chunks.push(chunk);
-        u.samples += chunk.length;
-        c.realtime?.push(chunk, c.rate);
-        if (rms >= CALL_SPEECH_RMS) {
-          u.lastLoud = now;
-          u.loud += 1;
-          u.overlapped ||= over;
-          u.turnCheck?.abort();
-          u.turnCheck = null;
-          u.turnState = 'idle';
-        }
-        var silence = now - u.lastLoud;
-        var smart = c.smartTurn && u.loud * 4096 / c.rate >= CALL_MIN_SECONDS;
-        if (u.samples / c.rate >= RECORD_MAX_SECONDS || silence >= CALL_SMART_TURN_MAX_WAIT_MS ||
-            (silence >= CALL_PAUSE_MS && (!smart || u.turnState === 'fallback'))) {
-          void this.sendCallUtterance();
-        } else if (smart && u.turnState === 'idle' && silence >= CALL_SMART_TURN_SILENCE_MS) {
-          void this.checkSmartTurn(c, u);
-        }
-        return;
-      }
-      if (over !== Boolean(c.bargeSamples) && c.loud) c.loud = 0;
-      c.loud = rms >= (over ? CALL_BARGE_RMS : CALL_SPEECH_RMS) ? c.loud + 1 : 0;
-      c.bargeSamples = over && c.loud ? c.bargeSamples + chunk.length : 0;
-      c.preroll.push(chunk);
-      var preRoll = over ? Math.max(CALL_PREROLL_CHUNKS, Math.ceil(c.rate * CALL_BARGE_SECONDS / chunk.length)) : CALL_PREROLL_CHUNKS;
-      if (c.preroll.length > preRoll) c.preroll.shift();
-      if (over ? c.bargeSamples / c.rate < CALL_BARGE_SECONDS : c.loud < CALL_START_CHUNKS) return;
-      var started = c.loud;
-      var chunks = over ? c.preroll.slice(-started) : c.preroll;
-      if (playback) {
-        this.stopPlaying();
-        c.cooldownUntil = 0;
-      }
-      c.loud = 0;
-      c.bargeSamples = 0;
-      c.preroll = [];
-      c.utterance = { chunks: chunks, samples: chunks.reduce(function (n, part) { return n + part.length; }, 0),
-        lastLoud: now, loud: started, overlapped: over || (c.lastPlaybackEndAt > 0 && now - c.lastPlaybackEndAt <= CALL_ECHO_TAIL_MS), turnState: 'idle' };
-      if (c.known) this.api('/web/call/timing', { method: 'POST', body: { callId: c.id, speaking: true } }).catch(function () {});
-      for (var part of chunks) c.realtime?.push(part, c.rate);
-      this.setCallPhase('hearing');
-    },
-    async checkSmartTurn(c, u) {
-      u.turnState = 'checking';
-      var check = u.turnCheck = new AbortController();
-      var maxChunks = Math.floor(CALL_SMART_TURN_AUDIO_SECONDS * c.rate / 4096);
-      var audio = encodeWav(u.chunks.slice(-maxChunks), c.rate, 16000);
-      var timeout;
-      var result;
-      try {
-        result = await Promise.race([
-          this.api('/web/call/turn', { method: 'POST', body: { data: base64Of(audio) }, signal: check.signal }),
-          new Promise(function (resolve) { timeout = setTimeout(function () { resolve(null); check.abort(); }, CALL_SMART_TURN_TIMEOUT_MS); })
-        ]);
-      } catch (error) {
-        result = null;
-      } finally {
-        clearTimeout(timeout);
-      }
-      if (call !== c || c.utterance !== u || u.turnCheck !== check) return;
-      u.turnCheck = null;
-      u.turnState = result?.complete === false ? 'hold' : 'fallback';
-      if (result?.complete === true || (u.turnState === 'fallback' && Date.now() - u.lastLoud >= CALL_PAUSE_MS)) {
-        void this.sendCallUtterance();
-      }
-    },
-    async sendCallUtterance() {
-      var c = call;
-      var u = c && c.utterance;
-      if (!u) return;
-      c.utterance = null;
-      u.turnCheck?.abort();
-      var seconds = u.samples / c.rate;
-      if ((u.loud * 4096) / c.rate < CALL_MIN_SECONDS) {
-        c.realtime?.discard();
-        if (c.known) this.api('/web/call/timing', { method: 'POST', body: { callId: c.id, speaking: false } }).catch(function () {});
-        this.setCallPhase(playback ? 'speaking' : c.known ? 'thinking' : 'listening');
-        return;
-      }
-      var timing = { callId: c.id, turnId: crypto.randomUUID(), vadEndAt: Date.now(), lastSpeechAt: u.lastLoud, overlapped: u.overlapped };
-      c.committing = true;
-      var transcript = c.realtime ? await c.realtime.commit() : null;
-      if (call !== c) return;
-      c.committing = false;
-      if (transcript) timing.sttDoneAt = Date.now();
-      var wav = encodeWav(u.chunks, c.rate, 16000);
-      var url = URL.createObjectURL(new Blob([wav], { type: 'audio/wav' }));
-      var prevKnown = c.known, prevTurnId = c.turnId;
-      c.known = new Set(this.lines.map(function (line) { return line.id; }));
-      c.turnId = timing.turnId;
-      c.expectId = null;
-      c.quietSince = 0;
-      this.setCallPhase('thinking');
-      var result = await this.send({ voice: { data: base64Of(wav), transcript: transcript, sttMode: transcript ? 'realtime' : 'batch' },
-        call: true, callTiming: timing }, { voice: { url: url, seconds: seconds } });
-      if (call === c && c.turnId === timing.turnId && result?.status === 'echo_dropped') {
-        c.known = prevTurnId ? prevKnown : null;
-        c.turnId = prevTurnId || null;
-        if (!c.utterance && !c.committing) {
-          if (prevTurnId) this.api('/web/call/timing', { method: 'POST', body: { callId: c.id, speaking: false } }).catch(function () {});
-          this.setCallPhase(playback ? 'speaking' : prevTurnId ? 'thinking' : 'listening');
-        }
-      }
-    },
-    // Whether its reply has a voice to play yet, and whether it has finished playing.
-    followCall() {
-      var c = call;
-      if (!c || c.utterance || c.committing) return;
-      if (c.phase === 'speaking') {
-        if (playback) return;
-        this.setCallPhase(c.known ? 'thinking' : 'listening');
-      }
-      if (c.phase !== 'thinking' || !c.known) return;
-      var known = c.known;
-      // Its replies since she spoke, but for ones already played (the live draft and the saved reply share a key).
-      var replies = c.expectId
-        ? this.lines.filter(function (line) {
-            return line.id === c.expectId && line.role === 'assistant' && line.kind === 'chat' && !(line.voice && c.played.has(line.voice.key));
-          })
-        : this.lines.filter(function (line) {
-            return line.role === 'assistant' && line.kind === 'chat' && !known.has(line.id) && (!c.turnId || line.callTurnId === c.turnId) && !(line.voice && c.played.has(line.voice.key));
-          });
-      var spoken = replies.find(function (line) { return line.voice && line.voice.key; });
-      if (spoken) {
-        c.played.add(spoken.voice.key);
-        if (c.expectId && spoken.id === c.expectId) {
-          c.known = null;
-        }
-        this.setCallPhase('speaking');
-        c.expectId = null;
-        void this.play(spoken.voice.key, null, spoken.voice, spoken.callTurnId);
-        return;
-      }
-      var voicePending = replies.some(function (line) { return Boolean(line.voicePending); });
-      var done = !voicePending && !this.replying() && !this.outbox.some(function (item) { return item.state === 'sending'; });
-      if (!done) { c.quietSince = 0; return; }
-      // Its voice is made after the words: a moment more before going back to listening.
-      if (!c.quietSince) c.quietSince = Date.now();
-      if ((replies.length || c.expectId) && Date.now() - c.quietSince < CALL_NO_VOICE_MS) return;
-      if (replies.length) this.notify('这句它没念出来，回在聊天里了');
-      c.expectId = null;
-      c.known = null;
-      c.turnId = null;
-      this.setCallPhase('listening');
-    },
-    callLabel() {
-      var phase = this.calling && this.calling.phase;
-      return { listening: '在听', hearing: '在听你说', thinking: '在想', speaking: '在说' }[phase] || '';
-    },
-
-    // ---- playing a voice ----
     async play(key, url, voice, callTurnId) {
       var id = key || url;
       if (!id) return;
@@ -438,8 +143,9 @@ function residentVoicePage(getEpoch) {
       this.stopPlaying();
       if (wasPlaying) return;
       if (!player) player = new Audio();
-      playback = { id: id, url: url, parts: voice?.parts || [id], segmented: Boolean(voice?.parts || voice?.live),
-        live: Boolean(voice?.live), index: 0, active: false, started: false, call: call, callTurnId: callTurnId };
+      playback = { id: id, url: url, parts: voice?.parts?.slice() || [id], segmented: Boolean(voice?.parts || voice?.live),
+        live: Boolean(voice?.live), index: 0, active: false, started: false, call: Boolean(this.calling),
+        fromCallEvents: voice?.fromCallEvents === true, callTurnId: callTurnId, prefetch: new Map() };
       this.playing = id;
       await this.playNextPart(playback);
     },
@@ -448,38 +154,92 @@ function residentVoicePage(getEpoch) {
       playback = null;
       playbackQuiet(state);
       state?.streamAbort?.abort();
-      if (state && call) {
-        if (call.lastPlaybackEndAt) call.cooldownUntil = call.lastPlaybackEndAt + CALL_COOLDOWN_MS;
-        call.preroll = [];
-        call.loud = 0;
-        call.bargeSamples = 0;
+      if (state) {
+        clearTimeout(state.fadeTimer);
+        for (var pending of state.prefetch.values()) pending.abort.abort();
       }
       if (player) {
         player.onended = player.onerror = player.onplaying = player.onwaiting = null;
         player.pause();
+        if (state?.startVolume !== undefined) {
+          try { player.volume = state.startVolume; } catch (error) {}
+        }
       }
       releaseVoiceUrl(state);
       this.playing = '';
       this.audioBusy = '';
+      if (state?.call) callPlaybackListener?.onEnded?.();
+    },
+    fadeStopPlaying(ms) {
+      var state = playback;
+      if (!ms || !state?.started || typeof player.volume !== 'number' || player.volume === 0) return this.stopPlaying();
+      if (state.fading) return;
+      state.fading = true;
+      state.startVolume = player.volume;
+      var at = Date.now();
+      var page = this;
+      function fade() {
+        if (playback !== state) return;
+        var left = 1 - (Date.now() - at) / ms;
+        if (left <= 0) return page.stopPlaying();
+        try { player.volume = state.startVolume * left; } catch (error) { return page.stopPlaying(); }
+        state.fadeTimer = setTimeout(fade, 12);
+      }
+      state.fadeTimer = setTimeout(fade, 12);
     },
     clearVoicePlayback() {
-      if (call) this.endCall();
+      this.endCall?.(true);
       this.stopPlaying();
       Object.values(mediaUrls).forEach(function (url) { URL.revokeObjectURL(url); });
       mediaUrls = {};
     },
+    prefetchNextPart(state) {
+      var key = state.parts[state.index + 1];
+      if (!state.call || !state.active || state.fading || !key || mediaUrls[key] || state.prefetch.has(key)) return;
+      var abort = new AbortController();
+      var pending = { abort: abort };
+      state.prefetch.set(key, pending);
+      pending.work = this.api(partPath(state, key), { blob: true, signal: abort.signal }).then(function (blob) {
+        if (playback === state && !abort.signal.aborted && !mediaUrls[key]) mediaUrls[key] = URL.createObjectURL(blob);
+      }).catch(function () {}).finally(function () { state.prefetch.delete(key); });
+    },
+    pushCallClip(turnId, key) {
+      var state = playback;
+      if (!state || state.callTurnId !== turnId || state.fading) return false;
+      if (!state.parts.includes(key)) state.parts.push(key);
+      this.prefetchNextPart(state);
+      void this.playNextPart(state);
+      return true;
+    },
+    finishCallClips(turnId, stopped) {
+      var state = playback;
+      if (!state || state.callTurnId !== turnId) return;
+      if (stopped) { this.stopPlaying(); return; }
+      state.live = false;
+      void this.playNextPart(state);
+    },
     syncVoicePlayback() {
       var state = playback;
       if (!state?.live) return;
-      // The draft and the saved reply share the first audio key.
+      // The draft and saved reply share one audio key. Push events can get ahead of the history projection.
       var line = this.lines.find(function (line) { return line.voice?.key === state.id; });
-      if (!line) { this.stopPlaying(); return; }
-      state.parts = line.voice.parts || [state.id];
+      if (!line) {
+        // The call may have received a clip before history caught up, or missed its terminal event on disconnect.
+        var turnSeen = state.callTurnId && this.lines.some(function (item) {
+          return item.role === 'user' && item.callTurnId === state.callTurnId;
+        });
+        var voicePending = this.lines.some(function (item) { return item.callTurnId === state.callTurnId && item.voicePending; });
+        if (!state.fromCallEvents || (turnSeen && !voicePending && !this.replying())) this.stopPlaying();
+        return;
+      }
+      var parts = line.voice.parts || [state.id];
+      if (parts.length > state.parts.length) state.parts = parts.slice();
       state.live = Boolean(line.voice.live);
-      this.playNextPart(state);
+      this.prefetchNextPart(state);
+      void this.playNextPart(state);
     },
     async playNextPart(state) {
-      if (playback !== state || state.active) return;
+      if (playback !== state || state.active || state.fading || state.blocked) return;
       var key = state.parts[state.index];
       if (!key) {
         if (!state.live) this.stopPlaying();
@@ -490,19 +250,15 @@ function residentVoicePage(getEpoch) {
       var current = () => playback === state && state.index === index;
       var began = false;
       function started() {
-        if (!current()) return;
+        if (!current() || state.fading) return;
         state.started = true;
-        if (began) return;
+        if (state.call) callPlaybackListener?.onStarted?.(key, state.callTurnId, index, !began);
         began = true;
-        if (call && state.call === call && /^[a-f0-9]{32}$/.test(key)) {
-          void self.api('/web/call/timing', { method: 'POST', body: {
-            callId: call.id, turnId: index === 0 ? state.callTurnId : undefined, key: key, playStartAt: Date.now()
-          } }).catch(function () {});
-        }
       }
       state.active = true;
       this.audioBusy = state.id;
-      var path = '/web/media?key=' + encodeURIComponent(key) + (state.segmented ? '&part=1' : '');
+      var path = partPath(state, key);
+      this.prefetchNextPart(state);
       player.onerror = null;
       player.onplaying = started;
       player.onwaiting = () => { if (current()) playbackQuiet(state); };
@@ -518,7 +274,14 @@ function residentVoicePage(getEpoch) {
         var src = state.url || mediaUrls[key];
         var Media = state.call && state.segmented && [window.MediaSource, window.ManagedMediaSource]
           .find(function (type) { return type?.isTypeSupported?.('audio/mpeg'); });
+        var pending = state.prefetch.get(key);
+        if (!src && pending && !Media) {
+          await pending.work;
+          if (!current()) return;
+          src = mediaUrls[key];
+        }
         if (!src && Media) {
+          pending?.abort.abort();
           var abort = state.streamAbort = new AbortController();
           try {
             var response = await this.api(path, { stream: true, signal: abort.signal });
@@ -527,7 +290,7 @@ function residentVoicePage(getEpoch) {
             player.disableRemotePlayback = Media === window.ManagedMediaSource;
             state.streamUrl = URL.createObjectURL(media);
             var full = await playVoiceStream(player, media, state.streamUrl, response.body, abort.signal, started);
-            if (current()) mediaUrls[key] = URL.createObjectURL(full);
+            if (current() && !mediaUrls[key]) mediaUrls[key] = URL.createObjectURL(full);
             return;
           } catch (error) {
             if (!current()) return;
@@ -549,7 +312,15 @@ function residentVoicePage(getEpoch) {
         await player.play();
         started();
       } catch (error) {
-        if (current()) { this.stopPlaying(); this.notify('放不出来：' + error.message); }
+        if (!current()) return;
+        if (state.call && error.name === 'NotAllowedError') {
+          state.active = false;
+          state.blocked = true;
+          callPlaybackListener?.onBlocked?.();
+        } else {
+          this.stopPlaying();
+          this.notify('放不出来，' + error.message);
+        }
       } finally {
         if (current()) this.audioBusy = '';
       }

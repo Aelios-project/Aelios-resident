@@ -18,6 +18,7 @@ await import('./web-ui/groups.mjs');
 await import('./web-ui/take-back.mjs');
 await import('./web-ui/sidebar.mjs');
 await import('./web-ui/incoming-call.mjs');
+await import('./web-ui/call-experience.mjs');
 await import('./web-ui/markdown-fallback.mjs');
 await import('./web-ui/kept-voices.mjs');
 await import('./web-ui/update.mjs');

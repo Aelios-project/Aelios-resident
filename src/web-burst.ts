@@ -5,6 +5,7 @@
 import type { UIMessage } from "ai";
 
 export const CALL_BURST_MS = 1500;
+export const CALL_IMMEDIATE_BURST_MS = 0;
 export const CALL_HOLD_MS = 10_000;
 
 export type BurstResult = { status: string };

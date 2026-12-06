@@ -158,7 +158,7 @@ type WebHistoryHost = {
   media(): Pick<MediaStore, "spokenOf" | "keptAmong">;
   madeFiles(): Pick<MadeFiles, "ofReplies">;
   tasks(): Pick<TasksService, "cards">;
-  voice(): Pick<VoiceService, "getFinishingVoice" | "callTiming">;
+  voice(): Pick<VoiceService, "getFinishingVoice" | "callTiming"> & Partial<Pick<VoiceService, "emitCallEvent">>;
   calls(): Pick<ProactiveCallService, "hasTurnCall" | "touchWebSeen" | "noteWebSeen" | "expireOverdueProactiveCalls" | "incoming">;
   machine(): Pick<MachineService, "webWaiting">;
   voiceDesign(): Pick<VoiceDesignService, "view">;
@@ -200,6 +200,11 @@ export class WebHistoryService {
       const speech = speechForTurn();
       if (prefix) speech?.push(prefix);
       this.#webTurns.set(id, { speech, ...call, onCall: call !== undefined, exposed: Boolean(prefix) });
+      if (call?.callId && call.callTurnId) {
+        const ids = { callId: call.callId, turnId: call.callTurnId };
+        this.host.voice().emitCallEvent?.({ type: "turn_start", ...ids, requestId: id });
+        if (prefix) this.host.voice().emitCallEvent?.({ type: "text", ...ids, delta: prefix });
+      }
     }
     this.#draftActive = active;
   }
@@ -230,7 +235,11 @@ export class WebHistoryService {
     const turn = this.#webTurns.get(id);
     if (chunk.type === "text-delta" && typeof chunk.text === "string") {
       if (turn?.callTurnId && chunk.text.trim()) this.host.voice().callTiming.markLlmFirstToken(turn.callTurnId);
+      if (turn?.callId && turn.callTurnId) this.host.voice().emitCallEvent?.({ type: "text", callId: turn.callId, turnId: turn.callTurnId, delta: chunk.text });
       turn?.speech?.push(chunk.text);
+    }
+    if (turn?.callId && turn.callTurnId && chunk.type === "tool-call" && typeof chunk.toolName === "string") {
+      this.host.voice().emitCallEvent?.({ type: "tool", callId: turn.callId, turnId: turn.callTurnId, name: chunk.toolName, state: "start" });
     }
     if (turn && chunk.type === "tool-call" && chunk.toolName === "send_voice") {
       // The tool can deliver a voice message straight to a messenger.
@@ -241,6 +250,10 @@ export class WebHistoryService {
 
   afterToolCall(ctx: ToolCallResultContext): void {
     const draft = ctx.requestId ? this.#drafts.get(ctx.requestId) : undefined;
+    const turn = ctx.requestId ? this.#webTurns.get(ctx.requestId) : undefined;
+    if (turn?.callId && turn.callTurnId) {
+      this.host.voice().emitCallEvent?.({ type: "tool", callId: turn.callId, turnId: turn.callTurnId, name: ctx.toolName, state: "done" });
+    }
     draft?.chunk({
       type: ctx.success ? "tool-result" : "tool-error",
       toolCallId: ctx.toolCallId,

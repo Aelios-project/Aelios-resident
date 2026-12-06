@@ -2,7 +2,7 @@ import type { ChatResponseResult, ThinkSession } from "@cloudflare/think";
 import { generateText, type LanguageModel, type UIMessage } from "ai";
 import { ATTACH_MAX_FILES, attachedFileOf, loadFile } from "../attachments";
 import { base64 } from "../base64";
-import { callInputTiming } from "../call-guard";
+import { callInputTiming, isCallId } from "../call-guard";
 import { ChatStop, type StopResult } from "../chat-stop";
 import { chatLine } from "../file-summary";
 import { extractAndSummarizeFile } from "../pdf-fallback";
@@ -18,7 +18,7 @@ import { sniff } from "../stickers";
 import { takeBack } from "../take-back";
 import type { StepLike, UsageLabel } from "../usage";
 import { VOICE_MARK } from "../voice";
-import { CALL_BURST_MS, CALL_HOLD_MS, WebBurst } from "../web-burst";
+import { CALL_BURST_MS, CALL_HOLD_MS, CALL_IMMEDIATE_BURST_MS, WebBurst } from "../web-burst";
 import type { Compressor } from "../web/compress";
 import { annotationContext, passageIn, readingDocument, readingFile, ReadingNotes } from "../web/reading";
 import { stickerInputMark, type StickerService } from "./stickers-service";
@@ -62,7 +62,8 @@ type WebChatHost = {
   saveMessages(messages: UIMessage[] | (() => Promise<UIMessage[]>)): Promise<{ status: string }>;
   prepareIncoming(message: UIMessage, signal: AbortSignal): Promise<UIMessage>;
   stickers(): Pick<StickerService, "byKey">;
-  voice(): Pick<VoiceService, "hearWebVoice" | "dropWebVoice" | "admitCall" | "callTiming">;
+  voice(): Pick<VoiceService, "hearWebVoice" | "dropWebVoice" | "admitCall" | "callTiming">
+    & Partial<Pick<VoiceService, "emitCallEvent" | "stopFinishingVoice">>;
   media(): MediaStore;
   fileCompressor(): Compressor | null;
   activeDraft(): boolean;
@@ -150,6 +151,7 @@ export class WebChatService {
     const sticker = input.sticker ? this.host.stickers().byKey(String(input.sticker)) : null;
     if (input.sticker && !sticker) return { error: "这张表情包不在开着的包里了" };
     const stored: string[] = [];
+    let immediate = false;
     if (input.voice) {
       const voice = this.host.voice();
       const timing = input.call ? callInputTiming(input.callTiming) : undefined;
@@ -159,6 +161,7 @@ export class WebChatService {
         if (!voice.admitCall(timing, heardIt)) return { status: "echo_dropped" };
         metadata.callId = timing.callId;
         metadata.callTurnId = timing.turnId;
+        immediate = timing.immediate === true;
       }
       stored.push(heardIt.key);
       said = said ? `${said}\n${heardIt.line}` : heardIt.line;
@@ -210,7 +213,7 @@ export class WebChatService {
         parts: [{ type: "text", text: `[${stamp(new Date(), this.host.timeZone())}] ${lead}${said}` }, ...pictures],
         metadata
       },
-      metadata.call ? CALL_BURST_MS : undefined
+      metadata.call ? (immediate ? CALL_IMMEDIATE_BURST_MS : CALL_BURST_MS) : undefined
     );
   }
 
@@ -255,6 +258,7 @@ export class WebChatService {
       this.#chatStop.stop(running.requestId, (id) => {
         this.host.cancelSpeech(id);
         this.host.cancelChat(id, "Superseded by follow-up call utterance.");
+        this.notifyCallStopped(turn);
       });
       this.host.clearDraft(running.requestId);
       // The earlier user messages already live in Think's history. Carry only their count into the new turn.
@@ -443,13 +447,23 @@ export class WebChatService {
     }
   }
 
-  /** Cancels only the current chat turn; queued messages and machine jobs are untouched. */
+  private notifyCallStopped(turn: CallBatch): void {
+    if (!isCallId(turn.callKey) || !turn.callTurnId) return;
+    this.host.voice().emitCallEvent?.({ type: "turn_end", callId: turn.callKey, turnId: turn.callTurnId, hasVoice: false, reason: "stopped" });
+  }
+
+  /** Cancels only the requested chat turn or its pending call audio. */
   webStop(requestId?: string): StopResult {
     const result = this.#chatStop.stop(requestId, (id) => {
       this.host.cancelSpeech(id);
       this.host.cancelChat(id, "Stopped by the user.");
+      const turn = this.#activeCallTurn;
+      if (turn?.requestId === id) this.notifyCallStopped(turn);
     });
     this.host.webChanged();
+    if (requestId && !("status" in result && result.status === "stopping") && this.host.voice().stopFinishingVoice?.(requestId)) {
+      return { status: "stopping", requestId };
+    }
     return result;
   }
 }

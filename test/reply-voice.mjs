@@ -59,14 +59,15 @@ test("first audio can arrive before the model finishes, out-of-order clips stay 
 });
 
 test("a call starts with a short complete clause when it has a natural boundary", async () => {
-  const { job, calls } = fixture({ call: true });
-  const opening = "你刚才说的话我听见了。";
+  const ready = [];
+  const { job, calls } = fixture({ call: true, clipReady: (...clip) => ready.push(clip) });
+  const opening = "嗯，我在呢。";
   job.push(opening);
   assert.equal(calls[0].text, opening);
-  assert.ok(opening.length >= 8 && opening.length <= 12);
   const done = job.finish(opening);
   calls[0].resolve(1);
   assert.equal((await done).length, 1);
+  assert.deepEqual(ready, [["1", opening, 0, false]]);
 });
 
 test("an audio tag at the start stays with its words, and a tag left alone at the end is not sent", async () => {
@@ -87,13 +88,15 @@ test("a streamed clip is playable before it is complete and keeps the same key",
   const available = new Promise(resolve => { register = resolve; });
   const stored = [];
   const released = [];
+  const ready = [];
   let first = 0;
   const { job } = fixture({
     call: true,
     speakStream: async () => new ReadableStream({ start(controller) { provider = controller; } }),
     liveAudio: { register: (key, live) => register({ key, live }), release: (key) => released.push(key) },
     keep: (spoken, key) => { stored.push({ spoken, key }); return key; },
-    firstAudio: () => { first++; }
+    firstAudio: () => { first++; },
+    clipReady: (...clip) => ready.push(clip)
   });
   const opening = "你刚才说的话我听见了。";
   job.push(opening);
@@ -103,6 +106,7 @@ test("a streamed clip is playable before it is complete and keeps the same key",
   const { key, live } = await available;
   const done = job.finish(opening);
   assert.equal(first, 1);
+  assert.deepEqual(ready, [[key, opening, 0, true]]);
   assert.deepEqual(job.live(), { key, seconds: null, live: true });
   const reader = live.open().getReader();
   assert.deepEqual((await reader.read()).value, Uint8Array.of(0x49, 0x44));

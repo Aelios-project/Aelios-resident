@@ -29,15 +29,16 @@ function hasWords(text: string): boolean {
 }
 
 function splitAt(text: string, first: boolean, call: boolean): number {
-  const minimum = first ? (call ? 8 : 16) : 55;
-  const target = first ? (call ? 14 : 55) : 140;
+  const minimum = call ? (first ? 4 : 24) : (first ? 16 : 55);
+  const softMinimum = call && first ? 6 : minimum;
+  const target = call ? (first ? 14 : 70) : (first ? 55 : 140);
   let soft = 0;
   for (const match of text.matchAll(BOUNDARY)) {
     const end = match.index + match[0].length;
     // A tag stays with the words it colours: no cut before any word has been said.
     if (!hasWords(text.slice(0, end))) continue;
     if (match[1] && end >= minimum) return end;
-    if (match[2] && end >= minimum) soft = end;
+    if (match[2] && end >= softMinimum) soft = end;
     if (end >= target && soft) return soft;
   }
   return text.length >= target ? soft : 0;
@@ -54,7 +55,7 @@ type Host = {
   changed: () => void;
   waitUntil: (work: Promise<void>) => void;
   firstAudio?: () => void;
-  clipReady?: (key: string, text: string) => void;
+  clipReady?: (key: string, text: string, index: number, live: boolean) => void;
 };
 
 type Segment = { text: string; clip?: VoiceClip; stream?: LiveAudioStream };
@@ -163,7 +164,8 @@ export class ReplyVoice {
   }
 
   private pump(): void {
-    while (!this.abort.signal.aborted && this.running < CONCURRENCY && this.started < this.segments.length) {
+    const concurrency = this.host.call ? 3 : CONCURRENCY;
+    while (!this.abort.signal.aborted && this.running < concurrency && this.started < this.segments.length) {
       const segment = this.segments[this.started++];
       this.running++;
       this.host.waitUntil(this.make(segment));
@@ -186,7 +188,7 @@ export class ReplyVoice {
       const key = this.host.keep(audio);
       if (!key) throw new Error("could not store a voice segment");
       segment.clip = { key, seconds: audio.seconds || null };
-      this.host.clipReady?.(key, segment.text);
+      this.host.clipReady?.(key, segment.text, this.segments.indexOf(segment), false);
       this.host.changed();
     } catch (error) {
       if (!this.abort.signal.aborted) {
@@ -229,7 +231,7 @@ export class ReplyVoice {
         segment.clip = { key, seconds: null };
         registry.register(key, live);
         first?.();
-        this.host.clipReady?.(key, segment.text);
+        this.host.clipReady?.(key, segment.text, this.segments.indexOf(segment), true);
         this.host.changed();
       }
       if (!ready) throw new Error("the voice provider sent back no MP3 audio");

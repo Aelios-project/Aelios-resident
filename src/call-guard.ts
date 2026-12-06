@@ -58,6 +58,7 @@ export type CallInputTiming = {
   lastSpeechAt?: number;
   sttDoneAt?: number;
   overlapped?: boolean;
+  immediate?: boolean;
 };
 export type CallStt = "realtime" | "batch";
 export type SttProvider = "scribe_v2_realtime" | "scribe_v2" | "whisper-large-v3-turbo" | "unavailable";
@@ -66,7 +67,7 @@ function record(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" ? value as Record<string, unknown> : {};
 }
 
-function id(value: unknown): string | undefined {
+export function isCallId(value: unknown): string | undefined {
   return typeof value === "string" && ID.test(value) ? value : undefined;
 }
 
@@ -76,25 +77,26 @@ function time(value: unknown, now: number): number | undefined {
 
 export function callInputTiming(value: unknown, now = Date.now()): CallInputTiming | undefined {
   const data = record(value);
-  const callId = id(data.callId);
-  const turnId = id(data.turnId);
+  const callId = isCallId(data.callId);
+  const turnId = isCallId(data.turnId);
   const vadEndAt = time(data.vadEndAt, now);
   if (!callId || !turnId || vadEndAt === undefined) return;
   const lastSpeechAt = time(data.lastSpeechAt, now);
   const sttDoneAt = time(data.sttDoneAt, now);
-  return { callId, turnId, vadEndAt, lastSpeechAt, sttDoneAt, overlapped: data.overlapped === true };
+  return { callId, turnId, vadEndAt, lastSpeechAt, sttDoneAt, overlapped: data.overlapped === true,
+    ...(data.immediate === true ? { immediate: true } : {}) };
 }
 
 export function callActivity(value: unknown): { callId: string; speaking: boolean } | null {
   const data = record(value);
-  const callId = id(data.callId);
+  const callId = isCallId(data.callId);
   return callId && typeof data.speaking === "boolean" ? { callId, speaking: data.speaking } : null;
 }
 
 export function callPlayback(value: unknown, now = Date.now()) {
   const data = record(value);
-  const callId = id(data.callId);
-  const turnId = id(data.turnId);
+  const callId = isCallId(data.callId);
+  const turnId = isCallId(data.turnId);
   const playStartAt = time(data.playStartAt, now);
   const key = typeof data.key === "string" && MEDIA_KEY.test(data.key) ? data.key : undefined;
   return callId && playStartAt !== undefined && key ? { callId, turnId, playStartAt, key } : null;
