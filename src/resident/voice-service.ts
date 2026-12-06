@@ -2,7 +2,7 @@ import type { SessionMessage } from "@cloudflare/think";
 import { tool, type ToolSet } from "ai";
 import { z } from "zod";
 import { aeliosConfig, findMoment, keepMoment } from "../aelios";
-import { CallEchoGuard, CallTimingTracker, callActivity, callPlayback, type CallInputTiming, type CallStt, type SttProvider } from "../call-guard";
+import { CallEchoGuard, CallTimingTracker, callActivity, callPlayback, isCallId, type CallInputTiming, type CallStt, type SttProvider } from "../call-guard";
 import { KeptVoices, MEMORY_UNSURE, type KeptBucket } from "../kept-voices";
 import { MEDIA_MAX_BYTES, type KeptVoice, type MediaFile, type MediaStore } from "../media-store";
 import { stamp } from "../prompts";
@@ -14,6 +14,7 @@ import {
   type Speak, type Spoken
 } from "../voice";
 import { voiceWritingGuide } from "../voice-guide";
+import { CallEventHub, type CallStreamEvent } from "../web/call-events";
 import type { LiveAudioStream } from "../web/live-audio";
 import { ReplyVoice, type VoicePlayback } from "../web/reply-voice";
 import { userOf, type WecomApi } from "../wecom";
@@ -47,6 +48,9 @@ type IncomingVoice = {
   sttProvider: SttProvider;
 };
 
+type CallReply = { callId: string; callTurnId: string };
+type FinishingVoice = { speech: ReplyVoice; requestId?: string; call?: CallReply };
+
 /** Voice delivery, playback and collection for a single resident. */
 export class VoiceService {
   #heardVoice = false;
@@ -54,7 +58,9 @@ export class VoiceService {
   #callTurnId: string | undefined;
   #turnVoice: string | null = null;
   #lastReply = new Map<string, { id: string; at: number }>();
-  #finishingVoices = new Map<string, ReplyVoice>();
+  #finishingVoices = new Map<string, FinishingVoice>();
+  #finishingByRequest = new Map<string, string>();
+  readonly #callEvents = new CallEventHub();
   readonly #liveStreams = new Map<string, LiveAudioStream>();
   readonly #liveStreamTurns = new Map<string, string>();
   readonly #spokenClipTurns = new Map<string, string>();
@@ -92,23 +98,39 @@ export class VoiceService {
     this.#lastReply.set(threadId, { id, at: Date.now() });
   }
 
-  setFinishingVoice(messageId: string, speech: ReplyVoice): void {
+  setFinishingVoice(messageId: string, speech: ReplyVoice, requestId?: string, call?: CallReply): void {
     this.dropWebVoice(messageId);
-    this.#finishingVoices.set(messageId, speech);
+    this.#finishingVoices.set(messageId, { speech, requestId, call });
+    if (requestId && call) this.#finishingByRequest.set(requestId, messageId);
   }
 
   getFinishingVoice(messageId: string): ReplyVoice | undefined {
-    return this.#finishingVoices.get(messageId);
+    return this.#finishingVoices.get(messageId)?.speech;
+  }
+
+  stopFinishingVoice(requestId: string): boolean {
+    const id = this.#finishingByRequest.get(requestId);
+    const voice = id && this.#finishingVoices.get(id);
+    if (!id || !voice || !voice.call) return false;
+    this.dropWebVoice(id);
+    this.emitCallEvent({ type: "turn_end", callId: voice.call.callId, turnId: voice.call.callTurnId, messageId: id, hasVoice: false, reason: "stopped" });
+    return true;
   }
 
   isFinishingVoice(messageId: string, speech: ReplyVoice): boolean {
     return this.getFinishingVoice(messageId) === speech;
   }
 
-  webSpeech(heardVoice: boolean, call: boolean, turnId?: string): ReplyVoice | undefined {
+  webSpeech(heardVoice: boolean, call: boolean, turnId?: string, callId?: string): ReplyVoice | undefined {
     const speak = this.webSpeaker(heardVoice, call);
-    return speak ? this.replySpeech(speak, turnId, call) : undefined;
+    return speak ? this.replySpeech(speak, turnId, call, callId) : undefined;
   }
+
+  webCallEvents(callId: string): ReadableStream<Uint8Array> | null {
+    return isCallId(callId) ? this.#callEvents.subscribe(callId) : null;
+  }
+
+  emitCallEvent(event: CallStreamEvent): void { this.#callEvents.emit(event); }
 
   webMediaStream(key: string): ReadableStream<Uint8Array> | null {
     const stream = this.#liveStreams.get(key);
@@ -160,7 +182,7 @@ export class VoiceService {
     this.host.waitUntil(this.finishWebVoice(id, opening, speech));
   }
 
-  private replySpeech(speak: Speak, turnId?: string, call = false): ReplyVoice {
+  private replySpeech(speak: Speak, turnId?: string, call = false, callId?: string): ReplyVoice {
     return new ReplyVoice({
       speak,
       call,
@@ -178,11 +200,12 @@ export class VoiceService {
       maxBytes: MEDIA_MAX_BYTES,
       keep: (spoken, key) => this.keepSpoken(spoken, key),
       firstAudio: turnId ? () => this.callTiming.markTtsFirstAudio(turnId) : undefined,
-      clipReady: (key, text) => {
+      clipReady: (key, text, index, live) => {
         this.#echo.speech(key, text);
         if (!turnId) return;
         if (this.#spokenClipTurns.size >= 64) this.#spokenClipTurns.delete(this.#spokenClipTurns.keys().next().value!);
         this.#spokenClipTurns.set(key, turnId);
+        if (callId) this.emitCallEvent({ type: "clip", callId, turnId, key, index, live });
       },
       release: (key) => {
         this.#spokenClipTurns.delete(key);
@@ -518,25 +541,38 @@ export class VoiceService {
     return call || mode === "always" || (mode === "mirror" && heardVoice) ? speaker(this.host.cfg()) : null;
   }
 
-  dropWebVoice(messageId: string): void {
-    this.#finishingVoices.get(messageId)?.cancel();
+  private forgetFinishingVoice(messageId: string, voice: FinishingVoice): void {
     this.#finishingVoices.delete(messageId);
+    if (voice.requestId && this.#finishingByRequest.get(voice.requestId) === messageId) this.#finishingByRequest.delete(voice.requestId);
   }
 
-  async finishWebVoice(messageId: string, reply: string, speech: ReplyVoice): Promise<void> {
+  dropWebVoice(messageId: string): void {
+    const voice = this.#finishingVoices.get(messageId);
+    if (!voice) return;
+    this.forgetFinishingVoice(messageId, voice);
+    voice.speech.cancel();
+  }
+
+  async finishWebVoice(messageId: string, reply: string, speech: ReplyVoice, call?: CallReply): Promise<void> {
+    let parts: string[] | undefined;
     try {
       const clips = await speech.finish(reply);
-      if (!clips?.length || this.#finishingVoices.get(messageId) !== speech) return;
-      this.host.media().saySpoken(messageId, clips[0].key, clips);
+      if (!clips?.length || !this.isFinishingVoice(messageId, speech)) return;
       await this.host.storage.delete("voice_error");
+      if (!this.isFinishingVoice(messageId, speech)) return;
+      this.host.media().saySpoken(messageId, clips[0].key, clips);
+      parts = clips.map((clip) => clip.key);
     } catch (error) {
       const reason = (error instanceof Error ? error.message : String(error)).slice(0, 300);
       console.error("voice: no voice for a web reply", { error: reason });
       await this.host.storage.put("voice_error", { at: Date.now(), reason });
     } finally {
-      if (this.#finishingVoices.get(messageId) === speech) {
-        this.#finishingVoices.delete(messageId);
+      const voice = this.#finishingVoices.get(messageId);
+      if (voice?.speech === speech) {
+        this.forgetFinishingVoice(messageId, voice);
         this.host.webChanged();
+        if (call) this.emitCallEvent({ type: "turn_end", callId: call.callId, turnId: call.callTurnId, messageId,
+          hasVoice: Boolean(parts), ...(parts ? { parts } : {}) });
       }
     }
   }

@@ -57,11 +57,12 @@ interface TurnLifecycleHost {
   letters(): LettersService;
   models(): Pick<ModelService, "prepareIncoming" | "compressor" | "attachmentPictureReader" | "labelTurn" | "offlineBoxModel" | "clearTurn">;
   mediaLifecycle(): Pick<MediaLifecycleService, "markBeforeSwapped" | "swapPictures" | "noteOpenedPictures" | "learn">;
-  voice(): Pick<VoiceService, "noteHeardVoice" | "startTurn" | "webSpeech" | "speakTo" | "setFinishingVoice" | "isFinishingVoice" | "clearTurnVoice" | "dropWebVoice" | "consumeTurnVoice" | "rememberMessengerReply" | "finishWebVoice">;
+  voice(): Pick<VoiceService, "noteHeardVoice" | "startTurn" | "webSpeech" | "speakTo" | "setFinishingVoice" | "isFinishingVoice" | "clearTurnVoice" | "dropWebVoice" | "consumeTurnVoice" | "rememberMessengerReply" | "finishWebVoice">
+    & Partial<Pick<VoiceService, "emitCallEvent">>;
   voiceDesign(): Pick<VoiceDesignService, "isRecoveredDesignTurn" | "markDesignTurn">;
   clearNewWindowConfirm?: () => void;
   webHistory(): Pick<WebHistoryService, "afterToolCall" | "resetTurn" | "startDraft" | "clearDraft" | "webTurn" | "clearWebTurn" | "activeDraft">;
-  webChat(): Pick<WebChatService, "startTurn" | "finishTurn" | "currentTurn">;
+  webChat(): Pick<WebChatService, "startTurn" | "finishTurn" | "currentTurn"> & Partial<Pick<WebChatService, "isStopped">>;
   stickers(): Pick<StickerService, "promptList" | "startTurn" | "discardRequest" | "finishProactive">;
   tasks(): Pick<TasksService, "startTurn" | "clearTurn">;
   proactiveCall(): Pick<ProactiveCallService, "startTurn" | "cancelRingingCalls" | "clearTurn" | "commit" | "isWebAway">;
@@ -231,7 +232,7 @@ export class TurnLifecycleService {
       // activeTurn is async-context-local; a separate history RPC must check it inside the captured turn.
       const withinTurn = AsyncLocalStorage.snapshot();
       const active = () => withinTurn(() => this.host.activeTurn()?.requestId === ctx.requestId);
-      webHistory.startDraft(ctx.requestId, via, prefix, () => voiceDesign ? undefined : this.host.voice().webSpeech(Boolean(lastSaid?.voice), onCall, callTurnId), active, call);
+      webHistory.startDraft(ctx.requestId, via, prefix, () => voiceDesign ? undefined : this.host.voice().webSpeech(Boolean(lastSaid?.voice), onCall, callTurnId, call?.callId), active, call);
       this.host.webChat().startTurn(ctx.requestId, active, call);
       this.host.webChanged();
     }
@@ -329,12 +330,15 @@ export class TurnLifecycleService {
     const searches = (result.requestId && this.#searches.get(result.requestId)) || [];
     const web = result.requestId ? webHistory.webTurn(result.requestId) : undefined;
     const speech = web?.speech;
+    const call = web?.callId && web.callTurnId ? { callId: web.callId, callTurnId: web.callTurnId } : undefined;
+    const stopNotified = result.requestId && this.host.webChat().isStopped?.(result.requestId);
     if (speech) {
       if (result.status === "completed") {
-        this.host.voice().setFinishingVoice(result.message.id, speech);
+        this.host.voice().setFinishingVoice(result.message.id, speech, result.requestId, call);
       } else speech.cancel();
     }
     let finishingVoice = false;
+    let voiced: string | null = null;
     try {
       const door = result.requestId ? this.#turnThread.get(result.requestId) : undefined;
       if (result.requestId) {
@@ -395,7 +399,7 @@ export class TurnLifecycleService {
         isCheckin(asked) || taskOfNote(asked) !== null || ((trigger === "scheduled" || trigger === "submission") && isNote(asked));
       if (!placedCall && proactive && reply && reply !== SKIP) await this.postProactiveReply(reply, result.message.id);
       // A voice message send_voice sent in this turn shows on the web page with this reply.
-      const voiced = this.host.voice().consumeTurnVoice();
+      voiced = this.host.voice().consumeTurnVoice();
       if (voiced) this.host.media().saySpoken(result.message.id, voiced);
       // A reply to Telegram or WeCom said as a voice message is made after this: it finds its reply here (voiceReply).
       if (door) this.host.voice().rememberMessengerReply(door, result.message.id);
@@ -403,7 +407,7 @@ export class TurnLifecycleService {
       // Not one in a group: it is posted there, where she is.
       if (web && !proactive && !GROUP_HEAD.test(asked.replace(STAMP_PREFIX, "")) && reply && reply !== SKIP) {
         if (!voiced && speech) {
-          this.host.waitUntil(this.host.voice().finishWebVoice(result.message.id, reply, speech));
+          this.host.waitUntil(this.host.voice().finishWebVoice(result.message.id, reply, speech, call));
           finishingVoice = true;
         }
         if (this.host.proactiveCall().isWebAway()) this.host.waitUntil(this.host.pushOut(reply, "reply"));
@@ -423,6 +427,10 @@ export class TurnLifecycleService {
     } finally {
       if (!finishingVoice && speech && this.host.voice().isFinishingVoice(result.message.id, speech)) {
         this.host.voice().dropWebVoice(result.message.id);
+      }
+      if (call && !finishingVoice && !stopNotified) {
+        this.host.voice().emitCallEvent?.({ type: "turn_end", callId: call.callId, turnId: call.callTurnId,
+          messageId: result.message.id, hasVoice: Boolean(voiced), ...(result.status === "completed" ? {} : { reason: result.status }) });
       }
     }
   }

@@ -557,7 +557,8 @@ function resident() {
     }
   },
     residentChatPage(getEpoch, POLL_MS),
-    residentVoicePage(getEpoch),
+    residentVoicePage(),
+    residentCallPage(getEpoch),
     residentModelsPage(FAVORITES),
     residentThreadsPage(FAVORITES, POLL_MS),
     residentUsagePage(),

@@ -153,6 +153,14 @@ export async function handleWeb(request: Request, env: Env, url: URL, at: At): P
       const token = await agent.webRealtimeSttToken();
       return Response.json(token, { status: "error" in token ? 503 : 200, headers: NO_STORE });
     }
+    case "GET /web/call/events": {
+      const stream = await agent.webCallEvents(url.searchParams.get("callId") ?? "");
+      if (!stream) return Response.json({ error: "通话编号无效" }, { status: 400, headers: NO_STORE });
+      const disconnect = () => { void stream.cancel().catch(() => {}); };
+      if (request.signal.aborted) disconnect();
+      else request.signal.addEventListener("abort", disconnect, { once: true });
+      return new Response(stream, { headers: { ...NO_STORE, "content-type": "text/event-stream; charset=utf-8", "x-accel-buffering": "no" } });
+    }
     case "POST /web/call/timing": {
       const timing = await agent.webCallTiming(body);
       return Response.json(timing, { status: "error" in timing ? 400 : 200, headers: NO_STORE });

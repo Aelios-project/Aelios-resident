@@ -589,6 +589,7 @@ export function wavSeconds(bytes: Uint8Array): number {
 /** The reply as it is said: no links, markdown or emoji. The voice model's own marks stay. */
 export function speakable(text: string): string {
   return withoutStickerMarks(text)
+    .replace(/\[([^\]\n]+)\]\(https?:\/\/[^)\n]+\)/g, "$1")
     .replace(/https?:\/\/\S+/g, "")
     .replace(/^\s*(?:#{1,6}|>)\s+/gm, "")
     .replace(/[*`~]+/g, "")
@@ -617,8 +618,9 @@ export function voiceRules(env: Env): string {
   const say = "write it the way you would say it, with no emoji, links or markdown.";
   // A call on the web page is spoken back whatever VOICE_REPLY says.
   const call = (withMarks: boolean) =>
-    "\n- A message marked [voice …, on a call] was said to you on a call: your reply is played to them at once, so answer " +
-    `as you would on the phone, in a sentence or two, with no emoji, links or markdown.${withMarks && marks ? ` ${marks}` : ""}\n${guide}`;
+    "\n- A message marked [voice …, on a call] was said to you on a call. Start with what you would actually say back " +
+    "to them. Use a short sentence or two, with room to pause. A third is fine if the thought needs it. " +
+    `Keep emoji, links, markdown and written stage directions out of the spoken words.${withMarks && marks ? ` ${marks}` : ""}\n${guide}`;
   switch (replyOf(env)) {
     case "always":
       return `- Your replies are sent as voice messages: ${say}${marks ? ` ${marks}` : ""}${call(false)}`;

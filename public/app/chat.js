@@ -277,7 +277,7 @@ function residentChatPage(getEpoch, pollMs) {
       pollTimer = setTimeout(async function () {
         if (self.authed && (!document.hidden || self.hasLiveVoice())) await self.refresh().catch(function () {});
         if (self.authed) self.poll(self.replying());
-      }, self.calling ? CALL_FAST_MS : fast || self.hasLiveVoice() || self.voiceDesignActive() || self.incomingCall ? FAST_MS : pollMs);
+      }, self.calling ? (self.callSseConnected?.() ? 2000 : CALL_FAST_MS) : fast || self.hasLiveVoice() || self.voiceDesignActive() || self.incomingCall ? FAST_MS : pollMs);
     },
     // What /web/messages gave: the lines, or null when nothing has changed since the version the page has.
     took(data, sequence) {

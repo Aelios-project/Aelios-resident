@@ -366,6 +366,7 @@ export class Resident extends Think<Env> {
   async webSpeak(id: string) { return this.#services.voice().webSpeak(id); }
   async webRealtimeSttToken() { return this.#services.voice().webRealtimeSttToken(); }
   webCallTiming(input: unknown) { return this.#services.voice().webCallTiming(input); }
+  webCallEvents(callId: string): ReadableStream<Uint8Array> | null { return this.#services.voice().webCallEvents(callId); }
   async webKeepVoice(id: string, on: boolean) { return this.#services.voice().webKeepVoice(id, on); }
   webKeptVoices() { return this.#services.voice().webKeptVoices(); }
 

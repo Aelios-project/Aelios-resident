@@ -73,6 +73,7 @@ await test("a joined MP3 keeps all audio frames and drops per-clip tags and seek
 
 await test("what is said leaves out links, markdown and emoji, and keeps the voice model's own marks", () => {
   assert.equal(v.speakable("## 好呀 😊\n> 看 **这个** https://a.b/c `代码`"), "好呀\n看 这个 代码");
+  assert.equal(v.speakable("点[这里](https://example.com)看看"), "点这里看看");
   assert.equal(v.speakable('[laughs] 你呀 <break time="500ms"/> 真是'), '[laughs] 你呀 <break time="500ms"/> 真是');
   assert.equal(v.clock(75), "1:15");
   // The marks a voice message leaves, a call's among them, all come off the same way.
@@ -157,6 +158,27 @@ await test("phone replies and send_voice share the writing guide for their confi
       assert.doesNotMatch(text, /半角方括号|\[laughs\]/);
       if (mark) assert.ok(text.includes(mark));
     }
+  }
+});
+
+await test("stopping a finished chat turn cancels only its outstanding call audio", async () => {
+  let cancelled = 0;
+  const call = { callId: crypto.randomUUID(), callTurnId: crypto.randomUUID() };
+  const service = new v.VoiceService({});
+  const reader = service.webCallEvents(call.callId).getReader();
+  const event = async () => JSON.parse(new TextDecoder().decode((await reader.read()).value).split("\n")[1].slice(6));
+  try {
+    assert.equal((await event()).type, "ready");
+    service.setFinishingVoice("spoken-message", { cancel() { cancelled++; } }, "call-request", call);
+    service.setFinishingVoice("text-message", { cancel() { assert.fail("unrelated audio was cancelled"); } }, "text-request");
+    assert.equal(service.stopFinishingVoice("text-request"), false);
+    assert.equal(service.stopFinishingVoice("call-request"), true);
+    assert.equal(service.stopFinishingVoice("call-request"), false);
+    assert.equal(cancelled, 1);
+    assert.deepEqual(await event(), { type: "turn_end", callId: call.callId, turnId: call.callTurnId,
+      messageId: "spoken-message", hasVoice: false, reason: "stopped" });
+  } finally {
+    await reader.cancel();
   }
 });
 

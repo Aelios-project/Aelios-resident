@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { createInterface } from "node:readline";
+import { Readable } from "node:stream";
 import { PNG, zip } from "../zip.mjs";
 import { WORKER, MOCK, sleep, log, sent, web, step } from "./helpers.mjs";
 
@@ -296,26 +298,37 @@ export async function webSuite() {
     }
   });
 
-  await step("a call streams the first MP3 bytes before the provider finishes and saves the complete clip", async () => {
+  await step("a call pushes status and first audio immediately and saves the complete MP3", async () => {
     const faults = (delay) => fetch(`${MOCK}/__faults`, { method: "POST", body: JSON.stringify({ voiceStreamDelayMs: delay }), headers: { "content-type": "application/json" } });
-    const callId = crypto.randomUUID();
-    const turnId = crypto.randomUUID();
-    const now = Date.now();
-    const timing = { callId, turnId, lastSpeechAt: now - 980, vadEndAt: now - 80, sttDoneAt: now - 30 };
+    const callId = crypto.randomUUID(), turnId = crypto.randomUUID();
+    const abort = new AbortController();
     await set({ VOICE_BASE_URL: `${MOCK}/voice`, VOICE_API_KEY: "test-voice-key", VOICE_PROVIDER: "elevenlabs", VOICE_ID: "voice-123", VOICE_REPLY: "tool" });
     await faults(350);
     try {
-      const started = say({ voice: { data: wav(1), transcript: "请慢慢说一段话", sttMode: "realtime" }, call: true, callTiming: timing });
-      const waitForVoice = async (find) => {
-        for (const until = Date.now() + 15_000; Date.now() < until;) {
-          const match = find(await lines());
-          if (match) return match;
-          await sleep(10);
+      const eventsPath = `/web/call/events?callId=${callId}`;
+      assert.equal((await web(eventsPath, "wrong")).status, 401);
+      const events = await fetch(WORKER + eventsPath, { headers: { "x-web-key": KEY }, signal: AbortSignal.any([abort.signal, AbortSignal.timeout(15_000)]) });
+      assert.equal(events.status, 200);
+      assert.match(events.headers.get("content-type"), /^text\/event-stream/);
+      const records = createInterface({ input: Readable.fromWeb(events.body) })[Symbol.asyncIterator]();
+      const readEvent = async (type) => {
+        for (;;) {
+          const { done, value } = await records.next();
+          assert.equal(done, false, `call stream closed before ${type}`);
+          if (!value.startsWith("data: ")) continue;
+          const event = JSON.parse(value.slice(6));
+          if (event.type === type) return event;
         }
-        assert.fail("the call reply did not publish its audio");
       };
-      const forTurn = (line) => line.role === "assistant" && line.callTurnId === turnId;
-      const key = await waitForVoice(all => all.find(line => forTurn(line) && line.liveVoice?.key)?.liveVoice.key);
+      assert.deepEqual(await readEvent("ready"), { type: "ready", callId });
+      const sentAt = Date.now();
+      const started = say({ voice: { data: wav(1), transcript: "请慢慢说一段话", sttMode: "realtime" }, call: true,
+        callTiming: { callId, turnId, vadEndAt: sentAt, immediate: true } });
+      assert.equal((await readEvent("turn_start")).turnId, turnId);
+      const turnStartMs = Date.now() - sentAt;
+      assert.ok(turnStartMs < 1500, `confirmed turns skip the 1500 ms burst window, measured ${turnStartMs} ms`);
+      assert.equal((await readEvent("text")).turnId, turnId);
+      const { key } = await readEvent("clip");
       const part = `/web/media?key=${key}&part=1`;
       assert.equal((await web(part, "wrong")).status, 401);
       const response = await web(part, KEY);
@@ -334,12 +347,14 @@ export async function webSuite() {
       const audio = Buffer.concat(parts);
       assert.ok(audio.length > first.value.length);
       assert.deepEqual(await started, { status: "completed" });
-      await waitForVoice(all => all.find(line => forTurn(line) && line.voice?.key === key)?.voice);
+      const ended = await readEvent("turn_end");
+      assert.deepEqual([ended.turnId, ended.hasVoice, ended.parts?.[0]], [turnId, true, key]);
       const saved = await web(part, KEY);
       assert.deepEqual(Buffer.from(await saved.arrayBuffer()), audio);
       assert.equal((await web(`/web/media?key=${key}`, KEY)).status, 200);
-      console.log("call-stream-fixture:", JSON.stringify({ turnId, beforeWholeClipMs: wholeClipAt - playStartAt }));
+      console.log("call-stream-fixture:", JSON.stringify({ turnStartMs, beforeWholeClipMs: wholeClipAt - playStartAt }));
     } finally {
+      abort.abort();
       await faults(0);
       await set({ VOICE_PROVIDER: "", VOICE_ID: "", VOICE_API_KEY: "", VOICE_BASE_URL: "", VOICE_REPLY: "" });
     }

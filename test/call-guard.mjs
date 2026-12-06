@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { build } from "esbuild";
 
 const compiled = await build({
-  stdin: { contents: 'export * from "./src/call-guard"; export * from "./src/web-burst";', resolveDir: process.cwd() },
+  stdin: { contents: 'export * from "./src/call-guard"; export * from "./src/web-burst"; export * from "./src/web/call-events";', resolveDir: process.cwd() },
   bundle: true, platform: "node", format: "esm", write: false, logLevel: "error"
 });
 const guard = await import(`data:text/javascript;base64,${Buffer.from(compiled.outputFiles[0].text).toString("base64")}`);
@@ -123,6 +123,55 @@ await test("speech can hold a matching open burst past its quiet time and releas
   assert.deepEqual(turns, [[message]]);
 });
 
+await test("immediate dispatch requires an explicit boolean and leaves legacy bursts at 1500 ms", () => {
+  const now = Date.now();
+  const timing = { callId: crypto.randomUUID(), turnId: crypto.randomUUID(), vadEndAt: now };
+  assert.equal(guard.callInputTiming({ ...timing, immediate: true }, now).immediate, true);
+  for (const immediate of [undefined, false, "true"]) {
+    assert.equal(guard.callInputTiming({ ...timing, immediate }, now).immediate, undefined);
+  }
+  assert.equal(guard.CALL_IMMEDIATE_BURST_MS, 0);
+  assert.equal(guard.CALL_BURST_MS, 1500);
+});
+
+await test("call event streams isolate calls and clear their heartbeats on cancel and close", async (t) => {
+  const beats = new Set();
+  t.mock.method(globalThis, "setInterval", (callback, ms) => {
+    assert.equal(ms, 15000);
+    beats.add(callback);
+    return callback;
+  });
+  t.mock.method(globalThis, "clearInterval", (callback) => beats.delete(callback));
+  const hub = new guard.CallEventHub();
+  const callId = crypto.randomUUID(), turnId = crypto.randomUUID();
+  const ours = hub.subscribe(callId).getReader();
+  const other = hub.subscribe("another-call").getReader();
+  const raw = async (reader) => new TextDecoder().decode((await reader.read()).value);
+  const packet = async (reader) => JSON.parse((await raw(reader)).split("\n")[1].slice(6));
+  try {
+    assert.deepEqual(await packet(ours), { type: "ready", callId });
+    assert.equal((await packet(other)).callId, "another-call");
+    for (const data of [
+      { type: "turn_start", requestId: "request" }, { type: "text", delta: "在听。" },
+      { type: "tool", name: "memory_recall", state: "start" }, { type: "clip", key: "audio", index: 0, live: true },
+      { type: "turn_end", hasVoice: true }
+    ]) {
+      const event = { ...data, callId, turnId };
+      hub.emit(event);
+      assert.deepEqual(await packet(ours), event);
+    }
+    for (const beat of beats) beat();
+    assert.equal(await raw(other), ": ping\n\n", "other calls receive no text or clip events");
+    assert.equal(await raw(ours), ": ping\n\n");
+  } finally {
+    await ours.cancel();
+    assert.equal(beats.size, 1);
+    hub.close("another-call");
+  }
+  assert.equal((await other.read()).done, true);
+  assert.equal(beats.size, 0);
+});
+
 function mockScribe() {
   const sockets = [];
   const shortTimers = new Map();
@@ -135,7 +184,7 @@ function mockScribe() {
     receive(message_type, text) { this.onmessage({ data: JSON.stringify({ message_type, text }) }); }
     close() { this.closed = true; }
   }
-  const ctx = vm.createContext({ URL, WebSocket: Socket, btoa, base64Of: (bytes) => Buffer.from(bytes).toString("base64"),
+  const ctx = vm.createContext({ URL, WebSocket: Socket, Date, AbortController, btoa, base64Of: (bytes) => Buffer.from(bytes).toString("base64"),
     setTimeout: (fn, ms) => { shortTimers.set(++timer, [fn, ms]); return timer; }, clearTimeout: (id) => shortTimers.delete(id) });
   for (const file of ["public/app/voice.js", "public/app/call-realtime.js"]) vm.runInContext(readFileSync(file, "utf8"), ctx);
   return { sockets, shortTimers, make: vm.runInContext("createRealtimeStt", ctx) };
@@ -185,4 +234,42 @@ await test("failed token, socket and commit each return null for batch fallback"
     assert.equal(await committing, null);
     assert.equal(socket.closed, true);
   }
+});
+
+await test("a dropped Scribe connection uses WAV for that turn and reconnects with a fresh token", async (t) => {
+  const { make, sockets } = mockScribe();
+  let now = 10_000, tokens = 0;
+  t.mock.method(Date, "now", () => now);
+  const captions = [];
+  const realtime = make(async () => ({ token: `token-${++tokens}`, wsUrl: "wss://stt.example/realtime" }), {
+    onPartial: text => captions.push(text)
+  });
+  const frame = new Float32Array(4800).fill(0.05);
+  await realtime.connect();
+  const first = sockets[0];
+  first.receive("session_started");
+  realtime.push(frame, 48000);
+  first.receive("partial_transcript", "这句还在说");
+  assert.equal(realtime.getPartial(), "这句还在说");
+  assert.deepEqual(captions, ["这句还在说"]);
+  const pending = realtime.commit();
+  first.onerror();
+  assert.equal(await pending, null);
+  assert.equal(realtime.isReady(), false);
+
+  now += 1000;
+  realtime.push(frame, 48000);
+  await new Promise(resolve => setImmediate(resolve));
+  const second = sockets[1];
+  assert.equal(second.url.searchParams.get("token"), "token-2");
+  second.receive("session_started");
+  assert.equal(realtime.isReady(), true);
+  assert.equal(second.messages.length, 1, "only the replacement turn is on the new socket");
+  realtime.discard();
+  await new Promise(resolve => setImmediate(resolve));
+  const third = sockets[2];
+  assert.equal(second.closed, true);
+  third.receive("session_started");
+  assert.equal(third.messages.length, 0, "discard does not leave old microphone audio at the provider");
+  realtime.close();
 });
