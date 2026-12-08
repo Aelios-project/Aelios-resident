@@ -398,6 +398,29 @@ assert.equal(voicePage.playing, '', 'a cancelled request cannot start playing la
   console.log('PASS a call: sends what she says between pauses, plays the reply, stops when talked over, listens again');
 }
 
+// A reply with several voice messages exposes each of them, and the translation button caches by audio key.
+{
+  const multi = vm.runInContext('resident()', context);
+  const line = { id: 'm4', role: 'assistant', kind: 'chat', text: '', voices: [
+    { key: 'v1', seconds: 1, text: 'こんにちは' },
+    { key: 'v2', seconds: 2, text: '二番目' },
+    { key: 'v3', seconds: 3, text: '三番目' },
+    { key: 'v4', seconds: 4, text: '四番目' }
+  ] };
+  assert.deepEqual(copy(multi.voicesOf(line)).map(voice => voice.key), ['v1', 'v2', 'v3', 'v4']);
+  assert.deepEqual(copy(multi.voicesOf({ voice: line.voices[0] })).map(voice => voice.key), ['v1'], 'older single-voice lines still render');
+  assert.equal(multi.canTranslate(line, line.voices[0]), true);
+  assert.equal(multi.canTranslate(line, { key: 'v5', seconds: 1 }), false, 'no words, no translation button');
+  const calls = [];
+  multi.api = async (path, options) => { calls.push([path, options]); return { translation: '第二条' }; };
+  multi.resettle = () => {};
+  await multi.translateVoice(line, line.voices[1]);
+  assert.deepEqual(copy(calls), [['/web/voice/translate', { method: 'POST', body: { id: 'm4', key: 'v2' } }]]);
+  assert.equal(multi.translationOf(line.voices[1]), '第二条');
+  await multi.translateVoice(line, line.voices[1]);
+  assert.equal(calls.length, 1, 'a translated voice is not translated again');
+}
+
 // A file a reply handed over (make_file): fetched by its key, on a page of its own; back closes it.
 assert.ok(html.includes('@click="openChatFile(f)"'), 'a file card under the reply');
 page.closeFile();

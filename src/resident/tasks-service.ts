@@ -157,7 +157,7 @@ export class TasksService {
   /**
    * The threads' model as something to call: through Aelios (marked auxiliary, so nothing is recorded) or a box.
    */
-  threadModelToCall(task: Task) {
+  threadModelToCall(task?: Task) {
     const name = this.threadModel(task);
     if (name === "fake" && this.host.env.FAKE_MODEL === "true") return { name, model: fakeModel() };
     return { name, model: this.host.model(name) };

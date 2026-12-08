@@ -313,7 +313,7 @@ export class TurnLifecycleService {
     if (!thread) return false;
     const sent = await this.host.voice().speakTo(thread, reply);
     if ("error" in sent) return false;
-    if (sent.key) this.host.media().saySpoken(messageId, sent.key);
+    if (sent.key) this.host.media().appendSpoken(messageId, sent.key);
     if (needsText(reply)) for (const bubble of splitIntoBubbles(unmarked(reply, dialectOf(this.host.cfg())))) await this.toHer(bubble);
     return true;
   }
@@ -338,7 +338,7 @@ export class TurnLifecycleService {
       } else speech.cancel();
     }
     let finishingVoice = false;
-    let voiced: string | null = null;
+    let voiced: { key: string; text: string }[] = [];
     try {
       const door = result.requestId ? this.#turnThread.get(result.requestId) : undefined;
       if (result.requestId) {
@@ -398,15 +398,19 @@ export class TurnLifecycleService {
       const proactive =
         isCheckin(asked) || taskOfNote(asked) !== null || ((trigger === "scheduled" || trigger === "submission") && isNote(asked));
       if (!placedCall && proactive && reply && reply !== SKIP) await this.postProactiveReply(reply, result.message.id);
-      // A voice message send_voice sent in this turn shows on the web page with this reply.
-      voiced = this.host.voice().consumeTurnVoice();
-      if (voiced) this.host.media().saySpoken(result.message.id, voiced);
+      // Every voice message send_voice sent in this turn shows on the web page with this reply, in order.
+      voiced = this.host.voice().consumeTurnVoice() ?? [];
+      if (voiced.length) {
+        const [first, ...rest] = voiced;
+        this.host.media().saySpoken(result.message.id, first.key, undefined, first.text);
+        for (const voice of rest) this.host.media().appendSpoken(result.message.id, voice.key, undefined, voice.text);
+      }
       // A reply to Telegram or WeCom said as a voice message is made after this: it finds its reply here (voiceReply).
       if (door) this.host.voice().rememberMessengerReply(door, result.message.id);
       // A reply on the web page: said in the voice too when it should be, and pushed when the page has been left.
       // Not one in a group: it is posted there, where she is.
       if (web && !proactive && !GROUP_HEAD.test(asked.replace(STAMP_PREFIX, "")) && reply && reply !== SKIP) {
-        if (!voiced && speech) {
+        if (!voiced.length && speech) {
           this.host.waitUntil(this.host.voice().finishWebVoice(result.message.id, reply, speech, call));
           finishingVoice = true;
         }
@@ -430,7 +434,7 @@ export class TurnLifecycleService {
       }
       if (call && !finishingVoice && !stopNotified) {
         this.host.voice().emitCallEvent?.({ type: "turn_end", callId: call.callId, turnId: call.callTurnId,
-          messageId: result.message.id, hasVoice: Boolean(voiced), ...(result.status === "completed" ? {} : { reason: result.status }) });
+          messageId: result.message.id, hasVoice: Boolean(voiced.length), ...(result.status === "completed" ? {} : { reason: result.status }) });
       }
     }
   }

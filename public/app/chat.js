@@ -249,6 +249,11 @@ function residentChatPage(getEpoch, pollMs) {
       var s = Math.max(1, Math.round(voice.seconds));
       return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
     },
+    // A reply can carry several independent voice messages; `voice` is the first one for older pages.
+    voicesOf(line) {
+      if (line && Array.isArray(line.voices) && line.voices.length) return line.voices;
+      return line && line.voice ? [line.voice] : [];
+    },
     waveOf(voice) {
       var count = Math.max(10, Math.min(26, Math.round(((voice && voice.seconds) || 6) * 1.6)));
       var bars = [];
@@ -291,7 +296,7 @@ function residentChatPage(getEpoch, pollMs) {
       if (data && this.syncChatTurn && Object.prototype.hasOwnProperty.call(data, 'turn')) this.syncChatTurn(data.turn);
       if (data && data.same) return null;
       var lines = (data && data.data) || [];
-      for (var line of lines) if (line.liveVoice) line.voice = line.liveVoice;
+      for (var line of lines) if (line.liveVoice) { line.voice = line.liveVoice; line.voices = [line.liveVoice]; }
       return lines;
     },
     async refresh(full) {

@@ -68,6 +68,7 @@ function residentVoicePage() {
     },
     playing: '',
     audioBusy: '',
+    translating: {},
     recording: null,
     // 语音收藏: the voice messages she kept; `keeping` is the message whose star was just pressed.
     keptVoices: { loaded: false, busy: false, items: [] },
@@ -340,17 +341,42 @@ function residentVoicePage() {
       }
     },
 
+    // ---- the translation button on a voice message ----
+    translationOf(voice) {
+      return (voice && voice.translation) || '';
+    },
+    canTranslate(line, voice) {
+      return Boolean(line && voice && voice.key && !voice.live && !voice.missed && (voice.text || line.text));
+    },
+    async translateVoice(line, voice) {
+      if (!line || !voice || !voice.key || this.translating[voice.key] || this.translationOf(voice)) return;
+      var key = voice.key;
+      this.translating = Object.assign({}, this.translating, { [key]: true });
+      try {
+        var result = await this.api('/web/voice/translate', { method: 'POST', body: { id: line.id, key: key } });
+        voice.translation = result.translation;
+        this.resettle();
+      } catch (error) {
+        if (!error.moved) this.notify(error.message);
+      } finally {
+        var next = Object.assign({}, this.translating);
+        delete next[key];
+        this.translating = next;
+      }
+    },
+
     // ---- 语音收藏: voice messages she keeps, hers or its (a call's too); never cleared out to make room ----
     // A voice that is all there: not one still being said.
-    keepable(line) {
-      return Boolean(line && line.voice && line.voice.key && !line.voice.live && !line.pending);
+    keepable(line, voice) {
+      var v = voice || (line && line.voice);
+      return Boolean(line && v && v.key && !v.live && !line.pending);
     },
     // Keeps or lets go of a voice. Its answer, or its error, only for the resident it was asked for: null when the
     // page has switched since (even back again), so nothing of it reaches this one.
-    async keptWrite(id, on) {
+    async keptWrite(id, on, key) {
       var turn = keptTurn;
       var resident = this.resident;
-      var write = this.api('/web/voice/keep', { method: 'POST', body: { id: id, on: on } });
+      var write = this.api('/web/voice/keep', { method: 'POST', body: { id: id, on: on, ...(key ? { key: key } : {}) } });
       var settled = write.then(function () {}, function () {});
       (keptWriting[resident] = keptWriting[resident] || []).push(settled);
       settled.then(function () {
@@ -374,15 +400,17 @@ function residentVoicePage() {
       else this.keptVoices.loaded = false;
       this.refresh().catch(function () {});
     },
-    async toggleKept(line) {
-      if (!this.keepable(line) || this.keeping) return;
-      var on = !line.kept;
+    async toggleKept(line, voice) {
+      var target = voice || (line && line.voice);
+      if (!this.keepable(line, target) || this.keeping) return;
+      var on = !(target.kept ?? (line.voice && target.key === line.voice.key ? line.kept : false));
       var turn = keptTurn;
       this.keeping = line.id;
       try {
-        var result = await this.keptWrite(line.id, on);
+        var result = await this.keptWrite(line.id, on, target.key);
         if (!result) return;
-        line.kept = on || undefined;
+        target.kept = on || undefined;
+        if (line.voice && target.key === line.voice.key) line.kept = on || undefined;
         this.keptVoices.loaded = false;
         this.notify(on ? (result.memory ? '收藏好了，说的话也记进了 Aelios' : '收藏好了') : '取消收藏了');
         this.refresh().catch(function () {});

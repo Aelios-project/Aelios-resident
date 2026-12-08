@@ -8,7 +8,7 @@ import { taskOfNote, type TaskCard } from "../cloud-tasks";
 import { NEW_WINDOW_DIVIDER_TEXT, rowSeq, type ContextWindow } from "../context-window";
 import { GROUP_HEAD } from "../group";
 import type { MadeFile, MadeFiles } from "../made-files";
-import type { MediaStore } from "../media-store";
+import type { MediaStore, SpokenVoice } from "../media-store";
 import { isPicturePart, pictureKey } from "../picture-summary";
 import { PIC_SUMMARY, UNCLOSED_PIC_SUMMARY } from "../pic-summaries";
 import { isCheckin, isNote, SKIP } from "../prompts";
@@ -48,7 +48,9 @@ export type WebLine = {
   /** Files she attached: names and sizes. */
   attached?: AttachedFile[];
   /** A voice message: hers (its recording when she made it on the web page), or the voice this reply was said in. */
-  voice?: { key: string | null; seconds: number | null; missed?: boolean; parts?: string[] };
+  voice?: { key: string | null; seconds: number | null; missed?: boolean; parts?: string[]; text?: string; translation?: string };
+  /** Every independent voice message of a reply, in the order it was sent. `voice` is the first for older readers. */
+  voices?: SpokenVoice[];
   liveVoice?: VoicePlayback;
   callTurnId?: string;
   voicePending?: boolean;
@@ -155,7 +157,7 @@ type WebHistoryHost = {
   contextWindows?: () => readonly ContextWindow[];
   hydrationByteBudget(): number;
   stickers(): Pick<StickerService, "byKey" | "sentStickers">;
-  media(): Pick<MediaStore, "spokenOf" | "keptAmong">;
+  media(): Pick<MediaStore, "spokenAllOf" | "keptAmong" | "voiceText">;
   madeFiles(): Pick<MadeFiles, "ofReplies">;
   tasks(): Pick<TasksService, "cards">;
   voice(): Pick<VoiceService, "getFinishingVoice" | "callTiming"> & Partial<Pick<VoiceService, "emitCallEvent">>;
@@ -411,22 +413,40 @@ export class WebHistoryService {
     });
     const replies = lines.filter((line) => line.role === "assistant" && line.kind === "chat").map((line) => line.id);
     const media = this.host.media();
-    const spoken = media.spokenOf(replies);
-    const kept = media.keptAmong(lines.filter((line) => line.voice?.key).map((line) => line.id).concat([...spoken.keys()]));
+    const spoken = media.spokenAllOf(replies);
+    const keptIds = lines.filter((line) => line.role === "user" && line.voice?.key).map((line) => line.id);
+    for (const [id, voices] of spoken) {
+      for (const [index, voice] of voices.entries()) {
+        keptIds.push(`${id}#${voice.key}`);
+        if (index === 0) keptIds.push(id);
+      }
+    }
+    const kept = media.keptAmong(keptIds);
     const files = this.host.madeFiles().ofReplies(replies);
     const cards = new Map(this.host.tasks().cards([...new Set([...taskIds.values()].flat())])?.map((card) => [card.id, card]));
     const decorated = lines.map((line) => {
-      const voice = spoken.get(line.id);
+      const voices = (spoken.get(line.id) ?? []).map((voice, index) => ({
+        ...voice,
+        ...(kept.has(`${line.id}#${voice.key}`) || (index === 0 && kept.has(line.id)) ? { kept: true } : {})
+      }));
+      const voice = voices[0];
       const finishing = voice ? undefined : this.host.voice().getFinishingVoice(line.id);
       const liveVoice = finishing?.live();
       const voicePending = Boolean(finishing);
       const made = files.get(line.id);
       const tasks = taskIds.get(line.id)?.map((id) => cards.get(id)).filter((card) => card !== undefined);
-      const isKept = kept.has(line.id);
-      if (!voice && !liveVoice && !voicePending && !made && !tasks?.length && !isKept) return line;
+      const isKept = kept.has(line.id) || voices.some(item => item.kept);
+      // Her own recordings keep their transcript and any translation by audio key.
+      const own = line.role === "user" && line.voice?.key ? media.voiceText(line.voice.key) : null;
+      const ownVoice = own && line.voice
+        ? { ...line.voice, ...(own.text ? { text: own.text } : {}), ...(own.translation ? { translation: own.translation } : {}) }
+        : line.voice;
+      const ownChanged = ownVoice !== line.voice;
+      if (!voice && !liveVoice && !voicePending && !made && !tasks?.length && !isKept && !ownChanged) return line;
       return {
         ...line,
-        ...(voice ? { voice } : {}),
+        ...(voice ? { voice, voices } : {}),
+        ...(ownVoice && line.role === "user" ? { voice: ownVoice } : {}),
         ...(liveVoice ? { liveVoice } : {}),
         ...(voicePending ? { voicePending } : {}),
         ...(made ? { files: made } : {}),
