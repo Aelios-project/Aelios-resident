@@ -107,6 +107,61 @@ export async function voice() {
     await playsOnWeb(await webVoiceOfLastReply());
   });
 
+  await step("four send_voice calls in one turn are four voice messages on the web page, each with its own translation", async () => {
+    const voices = (await voicesSent()).length;
+    await post("发四条语音");
+    await waitForVoices(voices, 4);
+    let reply = null;
+    for (let i = 0; i < 40; i += 1) {
+      const lines = (await (await web("/web/messages", KEY)).json()).data;
+      reply = lines.findLast((line) => line.role === "assistant" && line.kind === "chat");
+      if (reply?.voices?.length === 4) break;
+      await sleep(250);
+    }
+    assert.ok(reply?.voices?.length === 4, JSON.stringify(reply));
+    assert.deepEqual(reply.voices.map((voice) => voice.text), ["第 1 条：こんにちは", "第 2 条：こんにちは", "第 3 条：こんにちは", "第 4 条：こんにちは"]);
+    assert.equal(new Set(reply.voices.map((voice) => voice.key)).size, 4, "each voice keeps its own audio");
+    for (const voice of reply.voices) {
+      const audio = await web(`/web/media?key=${voice.key}`, KEY);
+      assert.equal(audio.status, 200);
+      assert.equal(audio.headers.get("content-type"), "audio/mpeg");
+    }
+    const second = reply.voices[1];
+    const translated = await web("/web/voice/translate", KEY, { id: reply.id, key: second.key });
+    assert.equal(translated.status, 200, await translated.clone().text());
+    const { translation } = await translated.json();
+    assert.match(translation, /^中文：第 2 条：こんにちは/);
+    const again = (await (await web("/web/messages", KEY)).json()).data.find((line) => line.id === reply.id);
+    assert.equal(again.voices[1].translation, translation, "the translation is cached with the voice");
+    const kept = await web("/web/voice/keep", KEY, { id: reply.id, key: second.key });
+    assert.equal(kept.status, 200, await kept.clone().text());
+    const withKept = (await (await web("/web/messages", KEY)).json()).data.find((line) => line.id === reply.id);
+    assert.deepEqual(withKept.voices.map((voice) => Boolean(voice.kept)), [false, true, false, false], "only the starred voice is kept");
+    assert.deepEqual((await (await web("/web/voice/kept", KEY)).json()).voices.map((voice) => voice.id), [`${reply.id}#${second.key}`]);
+    assert.deepEqual((await (await web("/web/voice/keep", KEY, { id: reply.id, key: second.key, on: false })).json()), { kept: false });
+    const unkept = (await (await web("/web/messages", KEY)).json()).data.find((line) => line.id === reply.id);
+    assert.equal(unkept.voices[1].kept, undefined);
+  });
+
+  await step("a voice recorded on the web page can be translated and keeps the translation", async () => {
+    const n = 16000;
+    const b = Buffer.alloc(44 + n * 2);
+    b.write("RIFF", 0); b.writeUInt32LE(36 + n * 2, 4); b.write("WAVE", 8); b.write("fmt ", 12);
+    b.writeUInt32LE(16, 16); b.writeUInt16LE(1, 20); b.writeUInt16LE(1, 22); b.writeUInt32LE(16000, 24);
+    b.writeUInt32LE(32000, 28); b.writeUInt16LE(2, 32); b.write("data", 36); b.writeUInt32LE(n * 2, 40);
+    const said = await web("/web/say", KEY, { voice: { data: b.toString("base64") } });
+    assert.equal(said.status, 200, await said.clone().text());
+    const lines = (await (await web("/web/messages", KEY)).json()).data;
+    const mine = lines.findLast((line) => line.role === "user" && line.voice?.key);
+    assert.ok(mine?.voice?.key, JSON.stringify(mine));
+    const translated = await web("/web/voice/translate", KEY, { id: mine.id, key: mine.voice.key });
+    assert.equal(translated.status, 200, await translated.clone().text());
+    const { translation } = await translated.json();
+    assert.match(translation, /^中文：/);
+    const again = (await (await web("/web/messages", KEY)).json()).data.find((line) => line.id === mine.id);
+    assert.equal(again.voice.translation, translation);
+  });
+
   await step("an older ElevenLabs model reads no tags, so none are taught", async () => {
     await set({ VOICE_MODEL: "eleven_multilingual_v2" });
     assert.equal(await ask("语音工具有哪些"), "工具:text；提示:没有标记");

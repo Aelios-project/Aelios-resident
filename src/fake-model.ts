@@ -161,6 +161,11 @@ function decide(options: LanguageModelV4CallOptions, mockOrigin: string): { text
   if (said.includes("说完再画")) return { text: "抱抱你，今天辛苦啦。", tool: "make_sticker", input: HEART };
   // A paragraph with a sticker's mark goes out, and a moment later it draws one in the same reply.
   if (said.includes("标记完再画") && last?.role !== "tool") return { text: "先发这张 [sticker: test/wave]\n\n", tool: "make_sticker", input: HEART, delayMs: 1500 };
+  // Four independent send_voice calls in one turn: each is a voice message of its own on the web page.
+  if (said.includes("发四条语音")) {
+    const n = last?.role === "tool" ? toolResultsSince(prompt) : 0;
+    return n < 4 ? { tool: "send_voice", input: { text: `第 ${n + 1} 条：こんにちは` } } : { text: "" };
+  }
   // A voice message sent with send_voice, and nothing written after it.
   if (said.includes("发条语音") && last?.role === "tool") return { text: "" };
   // Cloud tasks: one sent after a web page or a thread's file was read, three in one reply (the third refused). Left
@@ -525,9 +530,10 @@ export function fakeModel(mockOrigin = "http://127.0.0.1:9999"): LanguageModelV4
         };
       }
       const cutAnnotation = system.includes("You are a reading companion") && lastOf(options.prompt, "user").includes('"passage":"去公园"');
+      const translation = system.includes("You are a translator.") ? `中文：${lastOf(options.prompt, "user")}` : null;
       return {
-        content: [{ type: "text", text: cutAnnotation ? "这句还没说完" : "好" }],
-        finishReason: cutAnnotation ? { unified: "length", raw: "length" } : { unified: "stop", raw: "stop" },
+        content: [{ type: "text", text: translation ?? (cutAnnotation ? "这句还没说完" : "好") }],
+        finishReason: cutAnnotation && !translation ? { unified: "length", raw: "length" } : { unified: "stop", raw: "stop" },
         usage: usage(prompt.length, 20),
         warnings: []
       };

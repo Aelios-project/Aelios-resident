@@ -80,6 +80,33 @@ const audio = (size, fill = 1) => new Uint8Array(size).fill(fill);
 const putVoice = (m, size = 5 * MB, fill = 1) => m.put("voice", "audio/wav", audio(size, fill), 3).key;
 const voiceOf = (message, keys) => ({ message, role: "user", text: "今天好累呀", keys, seconds: 3, at: 1000 });
 
+await test("a reply keeps every independently sent voice message, with its words and translation", () => {
+  const m = store();
+  const a = m.put("spoken", "audio/mpeg", audio(100)).key;
+  const b = m.put("spoken", "audio/mpeg", audio(100)).key;
+  const c = m.put("spoken", "audio/mpeg", audio(100)).key;
+  m.saySpoken("reply", a, undefined, "こんにちは");
+  m.appendSpoken("reply", b, undefined, "二番目");
+  m.appendSpoken("reply", c, undefined, "三番目");
+  assert.deepEqual(m.spokenAllFor("reply").map(voice => [voice.key, voice.text]), [[a, "こんにちは"], [b, "二番目"], [c, "三番目"]]);
+  assert.equal(m.spokenFor("reply").key, a, "older readers still get the first voice");
+  m.setVoiceTranslation(b, "第二条");
+  assert.equal(m.spokenAllFor("reply")[1].translation, "第二条");
+  assert.equal(m.voiceText(b).translation, "第二条");
+  // Pruning one of them leaves the other voices on the reply.
+  m.remove(b);
+  assert.deepEqual(m.spokenAllFor("reply").map(voice => voice.key), [a, c]);
+  assert.equal(m.spokenFor("reply").key, a);
+});
+
+await test("a voice row written by an older version is still read", () => {
+  const m = store();
+  const key = m.put("spoken", "audio/mpeg", audio(100)).key;
+  m.db.prepare("INSERT INTO res_media_spoken (message, key, at, parts, voices) VALUES (?, ?, ?, ?, NULL)").run("old-reply", key, 1, null);
+  assert.deepEqual(m.spokenAllFor("old-reply").map(voice => voice.key), [key]);
+  assert.equal(m.spokenFor("old-reply").seconds, null);
+});
+
 await test("without a bucket: a kept voice stays in SQLite, is never pruned and does not count towards the 200 MB", async () => {
   const m = store();
   const voices = new kept.KeptVoices(m, null, "default");

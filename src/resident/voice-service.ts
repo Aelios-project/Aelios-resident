@@ -33,6 +33,7 @@ type VoiceHost = {
   message(id: string): Promise<SessionMessage | null>;
   textOf(message: SessionMessage): string;
   userVoiceText(message: SessionMessage): string;
+  translate(text: string): Promise<string>;
   onCallAudioExposed?(turnId: string): void;
   onCallSpeaking?(callId: string, speaking: boolean): void;
   webChanged(): void;
@@ -56,7 +57,8 @@ export class VoiceService {
   #heardVoice = false;
   #spoke: { id: string; threadId: string } | null = null;
   #callTurnId: string | undefined;
-  #turnVoice: string | null = null;
+  #turnVoice: ({ key: string; text: string } | null)[] = [];
+  #translating = new Map<string, Promise<string>>();
   #lastReply = new Map<string, { id: string; at: number }>();
   #finishingVoices = new Map<string, FinishingVoice>();
   #finishingByRequest = new Map<string, string>();
@@ -83,15 +85,15 @@ export class VoiceService {
     return this.#spoke;
   }
 
-  consumeTurnVoice(): string | null {
-    const voice = this.#turnVoice;
+  consumeTurnVoice(): { key: string; text: string }[] {
+    const voices = this.#turnVoice.filter((voice): voice is { key: string; text: string } => voice !== null);
     this.clearTurnVoice();
-    return voice;
+    return voices;
   }
 
   clearTurnVoice(release = false): void {
-    if (release && this.#turnVoice) this.host.media().remove(this.#turnVoice);
-    this.#turnVoice = null;
+    if (release) for (const voice of this.#turnVoice) if (voice) this.host.media().remove(voice.key);
+    this.#turnVoice = [];
   }
 
   rememberMessengerReply(threadId: string, id: string): void {
@@ -239,7 +241,7 @@ export class VoiceService {
         const reply = this.#lastReply.get(threadId);
         this.#lastReply.delete(threadId);
         if ("error" in sent) return { posted: null, text: asText };
-        if (sent.key && reply && Date.now() - reply.at < 10 * 60_000) this.host.media().saySpoken(reply.id, sent.key);
+        if (sent.key && reply && Date.now() - reply.at < 10 * 60_000) this.host.media().appendSpoken(reply.id, sent.key);
         return { posted: { id: sent.id ?? "", threadId }, text: needsText(text) ? asText : "" };
       }
     };
@@ -268,7 +270,7 @@ export class VoiceService {
     text: string,
     style?: string,
     onFirstAudio?: () => void
-  ): Promise<{ id: string | null; key: string | null } | { error: string }> {
+  ): Promise<{ id: string | null; key: string | null; text: string } | { error: string }> {
     const speak = speaker(this.host.cfg());
     const said = speakable(text);
     if (!speak) return { error: "voice messages are not set up" };
@@ -279,8 +281,12 @@ export class VoiceService {
       const id = threadId ? await this.sendVoiceTo(threadId, voice) : null;
       await this.host.storage.delete("voice_error");
       const key = this.keepSpoken(voice);
-      if (key) this.#echo.speech(key, said);
-      return { id, key };
+      const words = unmarked(said, dialectOf(this.host.cfg()));
+      if (key) {
+        this.#echo.speech(key, said);
+        this.host.media().putVoiceText(key, words);
+      }
+      return { id, key, text: words };
     } catch (error) {
       const reason = (error instanceof Error ? error.message : String(error)).slice(0, 300);
       console.error("voice: no voice message sent", { error: reason });
@@ -308,12 +314,14 @@ export class VoiceService {
         inputSchema: inputSchema as z.ZodType<{ text: string; style?: string }>,
         execute: async ({ text, style: how }) => {
           // To her chat when there is one; the web page shows it either way, with this reply (onChatResponse).
+          const slot = this.#turnVoice.length;
+          this.#turnVoice.push(null);
           const turnId = this.#callTurnId;
           const thread = await this.host.herThread();
           const sent = await this.speakTo(thread, text, how, turnId ? () => this.callTiming.markTtsFirstAudio(turnId) : undefined);
           if ("error" in sent) return `Not sent (${sent.error}). Say it in text instead.`;
           if (thread && sent.id) this.#spoke = { id: sent.id, threadId: thread };
-          this.#turnVoice = sent.key;
+          if (sent.key) this.#turnVoice[slot] = { key: sent.key, text: sent.text };
           return "Sent as a voice message.";
         }
       })
@@ -358,12 +366,16 @@ export class VoiceService {
     const stored = { key: saved.key, seconds: seconds || null };
     const realtime = call && voice.sttMode === "realtime" && hearsBy(cfg) === "scribe" && typeof voice.transcript === "string"
       ? cleanTranscript(voice.transcript.slice(0, 4_000)) : "";
-    if (realtime) return { ...stored, line: `[${mark}${onCall}] ${realtime}`, transcript: realtime, sttMode: "realtime", sttProvider: "scribe_v2_realtime" };
+    if (realtime) {
+      this.host.media().putVoiceText(saved.key, realtime);
+      return { ...stored, line: `[${mark}${onCall}] ${realtime}`, transcript: realtime, sttMode: "realtime", sttProvider: "scribe_v2_realtime" };
+    }
     let sttProvider: SttProvider = "unavailable";
     const hear = hearing(cfg, (provider) => { sttProvider = provider; });
     try {
       if (!hear) throw new Error("nothing to hear it with: the Worker has no AI binding");
       const transcript = cleanTranscript(await hear(bytes, type));
+      if (transcript) this.host.media().putVoiceText(saved.key, transcript);
       return { ...stored, line: `[${mark}${onCall}] ${transcript || "…"}`, transcript, sttMode: "batch", sttProvider };
     } catch (error) {
       console.error("voice: could not hear a web voice message", { error: String(error) });
@@ -405,6 +417,52 @@ export class VoiceService {
   }
 
   /**
+   * The translation button on a voice message: its words, translated into Chinese and cached by audio key. The
+   * message and voice must belong together, so a key cannot be used to translate arbitrary media.
+   */
+  async webTranslateVoice(id: string, key: string): Promise<{ translation: string } | { error: string }> {
+    if (!/^[0-9a-f]{32}$/.test(key)) return { error: "这段语音的编号不对" };
+    const media = this.host.media();
+    const message = await this.host.message(id).catch(() => null);
+    if (!message) return { error: "找不到这条消息了" };
+    let source = media.voiceText(key)?.text ?? "";
+    if (message.role === "assistant") {
+      const voices = media.spokenAllFor(id);
+      if (!voices.some(voice => voice.key === key)) return { error: "这段语音不在这条消息里" };
+      if (!source && voices.length === 1) source = withoutStickerMarks(this.host.textOf(message)).trim();
+    } else if (message.role === "user") {
+      const own = message.metadata as { voice?: { key?: string } } | undefined;
+      if (own?.voice?.key !== key) return { error: "这段语音不在这条消息里" };
+      if (!source) source = this.host.userVoiceText(message);
+    } else {
+      return { error: "这条消息没有语音" };
+    }
+    const cached = media.voiceText(key)?.translation;
+    if (cached) return { translation: cached };
+    if (!source.trim()) return { error: "这段语音没有原文，翻译不了" };
+    const text = source.trim().slice(0, 4000);
+    const pending = this.#translating.get(key);
+    const work = pending ?? this.host.translate(text).then((translation) => {
+      const clean = translation.trim();
+      if (!clean) throw new Error("模型没有返回译文");
+      return clean;
+    });
+    if (!pending) this.#translating.set(key, work);
+    try {
+      const translation = await work;
+      media.putVoiceText(key, source);
+      media.setVoiceTranslation(key, translation);
+      return { translation };
+    } catch (error) {
+      const reason = (error instanceof Error ? error.message : String(error)).slice(0, 200);
+      console.error("voice: could not translate", { error: reason });
+      return { error: `翻译失败：${reason}` };
+    } finally {
+      if (this.#translating.get(key) === work) this.#translating.delete(key);
+    }
+  }
+
+  /**
    * 「念给我听」: a reply read out in the voice set up on the settings page. Once said, it is kept and played again
    * without asking the voice provider twice.
    */
@@ -424,7 +482,7 @@ export class VoiceService {
       const spoken = await speak(said);
       const saved = media.put("spoken", audioTypeOf(spoken.audio) ?? "audio/mpeg", spoken.audio, spoken.seconds || null);
       if ("error" in saved) return saved;
-      media.saySpoken(id, saved.key);
+      media.saySpoken(id, saved.key, undefined, unmarked(said, dialectOf(this.host.cfg())));
       return { key: saved.key, seconds: spoken.seconds || null };
     } catch (error) {
       const reason = (error instanceof Error ? error.message : String(error)).slice(0, 300);
@@ -435,37 +493,67 @@ export class VoiceService {
 
   // ---- 语音收藏: voice messages she keeps (kept-voices.ts) ----
 
+  /** The kept row for one voice of a reply: the message id for the first, a key-qualified id for the others. */
+  private keepIdFor(id: string, key: string, index: number): string {
+    if (index > 0) return `${id}#${key}`;
+    const media = this.host.media();
+    if (media.keptRecord(id)?.keys.includes(key)) return id;
+    if (media.keptRecord(`${id}#${key}`)) return `${id}#${key}`;
+    return id;
+  }
+
   /**
    * Keeps the voice of a message, hers or its reply (a call's too), or with `on` false lets it go. Kept, it is
    * never pruned, and what was said goes into Aelios as a precious memory, with the audio's key to find it by.
    * The voice is kept even when Aelios cannot be reached: `memory` says whether it went in.
    */
-  async webKeepVoice(id: string, on: boolean): Promise<{ kept: boolean; memory?: boolean } | { error: string }> {
+  async webKeepVoice(id: string, on: boolean, key?: string): Promise<{ kept: boolean; memory?: boolean } | { error: string }> {
     const kept = this.keptVoices();
     const media = this.host.media();
+    // The first voice of a reply keeps the message's id, as before; later ones get their own id.
+    let keepId = id;
     // All of it in its turn, the message read included, so the last asked is how it ends.
     const done = await kept.run(async (): Promise<KeptVoice | { kept: false } | { error: string }> => {
       if (kept.closing) return { error: "这个住户正在删，收藏不了" };
       if (!on) {
-        const gone = await kept.unkeepNow(id);
+        if (key) {
+          const voices = media.spokenAllFor(id);
+          const index = voices.findIndex(voice => voice.key === key);
+          if (voices.length && index < 0) return { error: "这段语音不在这条消息里" };
+          if (index >= 0) keepId = this.keepIdFor(id, key, index);
+        }
+        const gone = await kept.unkeepNow(keepId);
         return "error" in gone ? gone : { kept: false };
       }
-      let voice: Omit<KeptVoice, "keptAt" | "memory"> | null = media.kept(id);
+      let voice: Omit<KeptVoice, "keptAt" | "memory"> | null = null;
+      if (key) {
+        const voices = media.spokenAllFor(id);
+        const index = voices.findIndex(item => item.key === key);
+        if (voices.length && index < 0) return { error: "这段语音不在这条消息里" };
+        if (index >= 0) keepId = this.keepIdFor(id, key, index);
+      }
+      voice = media.kept(keepId);
       if (!voice) {
         const message = await this.host.message(id).catch(() => null);
         if (!message || (message.role !== "user" && message.role !== "assistant")) return { error: "找不到这条消息了" };
         const at = (message.metadata as { at?: number } | undefined)?.at ?? null;
         if (message.role === "assistant") {
-          const spoken = media.spokenFor(id);
+          const voices = media.spokenAllFor(id);
+          const index = key ? voices.findIndex(item => item.key === key) : 0;
+          if (key && index < 0) return { error: "这段语音不在这条消息里" };
+          const spoken = voices[index];
           if (!spoken && this.#finishingVoices.has(id)) return { error: "语音还在生成，等它说完再收藏" };
           if (spoken) {
-            const text = withoutStickerMarks(this.host.textOf(message)).trim();
-            voice = { message: id, role: "assistant", at, keys: spoken.parts ?? [spoken.key], seconds: spoken.seconds, text };
+            keepId = this.keepIdFor(id, spoken.key, index);
+            const text = voices.length > 1
+              ? (spoken.text || withoutStickerMarks(this.host.textOf(message)).trim())
+              : (withoutStickerMarks(this.host.textOf(message)).trim() || spoken.text || "");
+            voice = { message: keepId, role: "assistant", at, keys: spoken.parts ?? [spoken.key], seconds: spoken.seconds, text };
           }
         } else {
           const own = message.metadata as { voice?: { key: string; seconds: number | null } } | undefined;
           const text = this.host.userVoiceText(message);
-          if (own?.voice?.key && media.kindOf(own.voice.key) === "voice") {
+          if (own?.voice?.key && (!key || own.voice.key === key) && media.kindOf(own.voice.key) === "voice") {
             voice = { message: id, role: "user", at, keys: [own.voice.key], seconds: own.voice.seconds, text };
           }
         }
@@ -473,14 +561,14 @@ export class VoiceService {
       }
       // Kept already, it is kept again all the same: a letting go asked before this one may have just ended.
       if (!(await kept.keepNow(voice))) return { error: "这段语音已经被清掉了，收藏不了" };
-      return media.kept(id) ?? { error: "这段语音已经被清掉了，收藏不了" };
+      return media.kept(keepId) ?? { error: "这段语音已经被清掉了，收藏不了" };
     });
     if (!("message" in done)) return done;
     const voice = done;
     if (voice.memory !== null && voice.memory !== MEMORY_UNSURE) return { kept: true, memory: true };
     const memory = aeliosConfig(this.host.cfg());
     if (!memory) return { kept: true, memory: false };
-    let writing = this.#keepingMoments.get(id);
+    let writing = this.#keepingMoments.get(keepId);
     if (!writing) {
       const who = voice.role === "assistant" ? this.host.name() : "我";
       const said = voice.text || "（没听清）";
@@ -492,20 +580,20 @@ export class VoiceService {
           const found = await findMoment(memory, mark, AbortSignal.timeout(10_000));
           if (found === undefined) return null;
           if (found !== null) {
-            media.keptInMemory(id, found);
+            media.keptInMemory(keepId, found);
             return found;
           }
         }
-        media.keptInMemory(id, MEMORY_UNSURE);
+        media.keptInMemory(keepId, MEMORY_UNSURE);
         // The same key every time this message's voice is kept: an Aelios that knows client_key writes it once.
-        const once = `aelios-resident/${this.host.residentId}/voice/${id}`;
+        const once = `aelios-resident/${this.host.residentId}/voice/${keepId}`;
         const moment = await keepMoment(memory, `${who}的语音：「${said}」（语音收藏，${mark}）`, AbortSignal.timeout(10_000),
           once.length <= 200 ? once : undefined);
         // Let go meanwhile, its row stays (let_go), so keeping it again still finds this memory.
-        if (moment !== null) media.keptInMemory(id, moment);
+        if (moment !== null) media.keptInMemory(keepId, moment);
         return moment;
-      })().finally(() => this.#keepingMoments.delete(id));
-      this.#keepingMoments.set(id, writing);
+      })().finally(() => this.#keepingMoments.delete(keepId));
+      this.#keepingMoments.set(keepId, writing);
     }
     return { kept: true, memory: (await writing) !== null };
   }
@@ -560,7 +648,7 @@ export class VoiceService {
       if (!clips?.length || !this.isFinishingVoice(messageId, speech)) return;
       await this.host.storage.delete("voice_error");
       if (!this.isFinishingVoice(messageId, speech)) return;
-      this.host.media().saySpoken(messageId, clips[0].key, clips);
+      this.host.media().saySpoken(messageId, clips[0].key, clips, unmarked(speakable(reply), dialectOf(this.host.cfg())));
       parts = clips.map((clip) => clip.key);
     } catch (error) {
       const reason = (error instanceof Error ? error.message : String(error)).slice(0, 300);

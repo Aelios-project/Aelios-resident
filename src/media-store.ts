@@ -47,12 +47,11 @@ function keptOf(row: KeptRow): KeptVoice {
 
 export type MediaFile = { type: string; bytes: Uint8Array; seconds: number | null };
 
-type StoredVoice = VoiceClip & { parts: string | null };
+/** One independently sent voice message. `parts` is only for the clips of one long read-out. */
+export type SpokenVoice = VoicePlayback & { text?: string; translation?: string; kept?: boolean };
 
-function storedPlayback(row: StoredVoice): VoicePlayback {
-  const base = { key: row.key, seconds: row.seconds };
-  return row.parts ? playbackOf(JSON.parse(row.parts)) ?? base : base;
-}
+type SpokenEntry = { key: string; parts?: VoiceClip[] };
+type SpokenRow = { message: string; key: string; at: number; parts: string | null; voices: string | null };
 
 function buffer(bytes: Uint8Array): ArrayBuffer {
   return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
@@ -102,12 +101,17 @@ export class MediaStore {
     sql`CREATE TABLE IF NOT EXISTS res_media_pieces (key TEXT NOT NULL, n INTEGER NOT NULL, bytes BLOB NOT NULL, PRIMARY KEY (key, n))`;
     // The text made from a kept file (a PDF or Office document), kept as a file of its own: original key -> text key.
     sql`CREATE TABLE IF NOT EXISTS res_media_text (key TEXT PRIMARY KEY, text_key TEXT NOT NULL)`;
-    // The voice a reply was said in, or read out in afterwards, by the reply's message id.
+    // The voice a reply was said in, or read out in afterwards, by the reply's message id. One reply can carry
+    // several independent voice messages (send_voice called more than once); `voices` holds them in order, while
+    // key/parts stay as the first one for older readers.
     sql`CREATE TABLE IF NOT EXISTS res_media_spoken (message TEXT PRIMARY KEY, key TEXT NOT NULL, at INTEGER NOT NULL, parts TEXT)`;
-    if (!sql<{ name: string }>`PRAGMA table_info(res_media_spoken)`.some(column => column.name === "parts")) {
-      sql`ALTER TABLE res_media_spoken ADD COLUMN parts TEXT`;
-    }
+    const spokenColumns = sql<{ name: string }>`PRAGMA table_info(res_media_spoken)`.map(column => column.name);
+    if (!spokenColumns.includes("parts")) sql`ALTER TABLE res_media_spoken ADD COLUMN parts TEXT`;
+    if (!spokenColumns.includes("voices")) sql`ALTER TABLE res_media_spoken ADD COLUMN voices TEXT`;
     sql`CREATE INDEX IF NOT EXISTS res_media_spoken_key ON res_media_spoken (key)`;
+    // What was said in a voice message (its transcript or the words it was made from), and a translation of it.
+    // Keyed by the audio key so it covers the resident's voices and the recordings she made on the web page.
+    sql`CREATE TABLE IF NOT EXISTS res_media_voice_text (key TEXT PRIMARY KEY, text TEXT NOT NULL, translation TEXT)`;
   }
 
   /** Keeps a file and returns its key (32 hex characters), or why it was not kept. */
@@ -169,9 +173,17 @@ export class MediaStore {
     this.sql`DELETE FROM res_media_pieces WHERE key = ${key}`;
     const [removed] = this.sql<{ kind: MediaKind; away: number; away_to: string | null }>`DELETE FROM res_media WHERE key = ${key}
       RETURNING kind, away, away_to`;
-    this.sql`DELETE FROM res_media_spoken WHERE key = ${key} OR EXISTS (
-      SELECT 1 FROM json_each(res_media_spoken.parts) WHERE json_extract(value, '$.key') = ${key}
-    )`;
+    // A reply may carry several independent voice messages: drop only the one this audio belongs to.
+    const droppedText = new Set([key]);
+    for (const row of this.sql<SpokenRow>`SELECT message, key, at, parts, voices FROM res_media_spoken`) {
+      const entries = this.spokenEntries(row);
+      const kept = entries.filter(entry => entry.key !== key && !(entry.parts ?? []).some(part => part.key === key));
+      if (kept.length !== entries.length) {
+        for (const entry of entries) if (!kept.includes(entry)) droppedText.add(entry.key);
+        this.writeSpoken(row.message, kept, row.at);
+      }
+    }
+    for (const textKey of droppedText) this.sql`DELETE FROM res_media_voice_text WHERE key = ${textKey}`;
     this.sql`DELETE FROM res_media_kept WHERE EXISTS (SELECT 1 FROM json_each(res_media_kept.keys) WHERE value = ${key})`;
     if (removed?.kind === "file") this.onFileRemoved?.(key);
     if (removed?.away && removed.away_to) {
@@ -211,6 +223,12 @@ export class MediaStore {
 
   kept(message: string): KeptVoice | null {
     const [row] = this.sql<KeptRow>`SELECT * FROM res_media_kept WHERE message = ${message} AND let_go IS NULL`;
+    return row ? keptOf(row) : null;
+  }
+
+  /** A kept row even after it was let go: used to find the same voice again when it is kept anew. */
+  keptRecord(message: string): KeptVoice | null {
+    const [row] = this.sql<KeptRow>`SELECT * FROM res_media_kept WHERE message = ${message}`;
     return row ? keptOf(row) : null;
   }
 
@@ -291,39 +309,147 @@ export class MediaStore {
     this.sql`DELETE FROM res_media_gone WHERE object = ${object}`;
   }
 
-  /** The voice a reply was said in, if it was. */
-  spokenFor(message: string): VoicePlayback | null {
-    const [row] = this.sql<StoredVoice>`SELECT s.key, s.parts, m.seconds FROM res_media_spoken s
-      JOIN res_media m ON s.key = m.key WHERE s.message = ${message}`;
-    return row ? storedPlayback(row) : null;
+  /** The voice a reply was said in, if it was. The first of several independent voice messages. */
+  spokenFor(message: string): SpokenVoice | null {
+    return this.spokenAllFor(message)[0] ?? null;
   }
 
-  /** The voices of these replies, by message id. */
-  spokenOf(messages: readonly string[]): Map<string, VoicePlayback> {
-    const found = new Map<string, VoicePlayback>();
-    if (!messages.length) return found;
-    const wanted = new Set(messages);
-    for (const row of this.sql<StoredVoice & { message: string }>`SELECT s.message, s.key, s.parts, m.seconds
-      FROM res_media_spoken s JOIN res_media m ON s.key = m.key`) {
-      if (wanted.has(row.message)) found.set(row.message, storedPlayback(row));
+  /** Every independent voice message of a reply, in the order it was sent. */
+  spokenAllFor(message: string): SpokenVoice[] {
+    return this.spokenAllOf([message]).get(message) ?? [];
+  }
+
+  /** The first voice of these replies, by message id (older readers). */
+  spokenOf(messages: readonly string[]): Map<string, SpokenVoice> {
+    const found = new Map<string, SpokenVoice>();
+    for (const [message, voices] of this.spokenAllOf(messages)) {
+      const first = voices[0];
+      if (first) found.set(message, first);
     }
     return found;
   }
 
-  saySpoken(message: string, key: string, clips?: VoiceClip[]): void {
-    const parts = clips && clips.length > 1 ? JSON.stringify(clips) : null;
-    this.sql`INSERT OR REPLACE INTO res_media_spoken (message, key, at, parts)
-      VALUES (${message}, ${key}, ${Date.now()}, ${parts})`;
+  /** Every voice of these replies, by message id, with its words and cached translation. */
+  spokenAllOf(messages: readonly string[]): Map<string, SpokenVoice[]> {
+    const found = new Map<string, SpokenVoice[]>();
+    if (!messages.length) return found;
+    const wanted = new Set(messages);
+    const seconds = new Map(this.sql<{ key: string; seconds: number | null }>`SELECT key, seconds FROM res_media
+      WHERE kind IN ('voice', 'spoken')`.map(row => [row.key, row.seconds]));
+    const words = this.voiceTexts();
+    for (const row of this.sql<SpokenRow>`SELECT message, key, at, parts, voices FROM res_media_spoken`) {
+      if (!wanted.has(row.message)) continue;
+      const voices = this.spokenEntries(row).flatMap((entry): SpokenVoice[] => {
+        if (!seconds.has(entry.key)) return [];
+        const base = entry.parts?.length ? playbackOf(entry.parts) : null;
+        const text = words.get(entry.key);
+        return [{
+          key: entry.key,
+          seconds: base?.seconds ?? seconds.get(entry.key) ?? null,
+          ...(base?.parts ? { parts: base.parts } : {}),
+          ...(text?.text ? { text: text.text } : {}),
+          ...(text?.translation ? { translation: text.translation } : {})
+        }];
+      });
+      if (voices.length) found.set(row.message, voices);
+    }
+    return found;
+  }
+
+  /** Replace a reply's voices with one (a reply said aloud, or a read-out). */
+  saySpoken(message: string, key: string, clips?: VoiceClip[], text?: string): void {
+    if (text?.trim()) this.putVoiceText(key, text);
+    this.writeSpoken(message, [{ key, ...(clips && clips.length > 1 ? { parts: clips } : {}) }]);
+  }
+
+  /** Add one independent voice message to a reply, keeping the ones already there. */
+  appendSpoken(message: string, key: string, clips?: VoiceClip[], text?: string): void {
+    if (text?.trim()) this.putVoiceText(key, text);
+    const [row] = this.sql<SpokenRow>`SELECT message, key, at, parts, voices FROM res_media_spoken WHERE message = ${message}`;
+    const entries = row ? this.spokenEntries(row) : [];
+    const entry = { key, ...(clips && clips.length > 1 ? { parts: clips } : {}) };
+    const at = entries.findIndex(item => item.key === key);
+    if (at >= 0) entries[at] = entry;
+    else entries.push(entry);
+    this.writeSpoken(message, entries, row?.at ?? Date.now());
+  }
+
+  /** The text and cached translation kept for a voice key. */
+  voiceText(key: string): { text: string; translation: string | null } | null {
+    const [row] = this.sql<{ text: string; translation: string | null }>`SELECT text, translation FROM res_media_voice_text WHERE key = ${key}`;
+    return row ?? null;
+  }
+
+  /** Keep the words a voice says, for the translation button. */
+  putVoiceText(key: string, text: string): void {
+    const value = text.trim();
+    if (!value) return;
+    this.sql`INSERT INTO res_media_voice_text (key, text, translation) VALUES (${key}, ${value}, NULL)
+      ON CONFLICT(key) DO UPDATE SET text = excluded.text`;
+  }
+
+  /** Cache the translation of a voice's words. */
+  setVoiceTranslation(key: string, translation: string): void {
+    this.sql`INSERT INTO res_media_voice_text (key, text, translation) VALUES (${key}, '', ${translation})
+      ON CONFLICT(key) DO UPDATE SET translation = excluded.translation`;
+  }
+
+  private voiceTexts(): Map<string, { text: string; translation: string | null }> {
+    return new Map(this.sql<{ key: string; text: string; translation: string | null }>`SELECT key, text, translation FROM res_media_voice_text`
+      .map(row => [row.key, { text: row.text, translation: row.translation }]));
+  }
+
+  private spokenEntries(row: SpokenRow): SpokenEntry[] {
+    if (row.voices) {
+      try {
+        const parsed = JSON.parse(row.voices) as unknown;
+        if (Array.isArray(parsed)) {
+          return parsed.flatMap((entry): SpokenEntry[] => {
+            if (!entry || typeof entry !== "object") return [];
+            const key = (entry as { key?: unknown }).key;
+            if (typeof key !== "string" || !/^[0-9a-f]{32}$/.test(key)) return [];
+            const parts = (entry as { parts?: unknown }).parts;
+            return [{ key, ...(Array.isArray(parts) && parts.length > 1 ? { parts: parts as VoiceClip[] } : {}) }];
+          });
+        }
+      } catch {
+        // A damaged JSON column falls back to the old single-voice columns.
+      }
+    }
+    if (!row.key) return [];
+    let parts: VoiceClip[] | undefined;
+    try { parts = row.parts ? JSON.parse(row.parts) as VoiceClip[] : undefined; } catch { parts = undefined; }
+    return [{ key: row.key, ...(parts && parts.length > 1 ? { parts } : {}) }];
+  }
+
+  private writeSpoken(message: string, entries: SpokenEntry[], at = Date.now()): void {
+    if (!entries.length) {
+      this.sql`DELETE FROM res_media_spoken WHERE message = ${message}`;
+      return;
+    }
+    const first = entries[0];
+    const parts = first.parts && first.parts.length > 1 ? JSON.stringify(first.parts) : null;
+    const voices = JSON.stringify(entries.map(entry => ({
+      key: entry.key,
+      ...(entry.parts && entry.parts.length > 1 ? { parts: entry.parts } : {})
+    })));
+    this.sql`INSERT INTO res_media_spoken (message, key, at, parts, voices) VALUES (${message}, ${first.key}, ${at}, ${parts}, ${voices})
+      ON CONFLICT(message) DO UPDATE SET key = excluded.key, at = excluded.at, parts = excluded.parts, voices = excluded.voices`;
   }
 
   spokenParts(key: string): VoiceClip[] | null {
-    const [row] = this.sql<{ parts: string }>`SELECT parts FROM res_media_spoken WHERE key = ${key} AND parts IS NOT NULL`;
-    return row ? JSON.parse(row.parts) : null;
+    for (const row of this.sql<SpokenRow>`SELECT message, key, at, parts, voices FROM res_media_spoken`) {
+      const entry = this.spokenEntries(row).find(item => item.key === key);
+      if (entry?.parts?.length) return entry.parts;
+    }
+    return null;
   }
 
   removeSpoken(message: string): void {
-    const voice = this.spokenFor(message);
-    if (voice) for (const key of voice.parts ?? [voice.key]) this.remove(key);
+    const [row] = this.sql<SpokenRow>`SELECT message, key, at, parts, voices FROM res_media_spoken WHERE message = ${message}`;
+    const entries = row ? this.spokenEntries(row) : [];
+    for (const entry of entries) for (const key of entry.parts?.map(part => part.key) ?? [entry.key]) this.remove(key);
+    this.sql`DELETE FROM res_media_spoken WHERE message = ${message}`;
   }
 
   /** Keeps voice files under KEEP_BYTES together, the oldest going first; kept voices neither go nor count. */

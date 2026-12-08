@@ -295,6 +295,7 @@ a.pill { text-decoration: none; overflow: hidden; text-overflow: ellipsis; min-w
 .pics .missing { display: grid; place-items: center; height: 100%; font-size: 12px; color: var(--text-4); }
 
 /* Voice messages. */
+.voice-stack { display: flex; flex-direction: column; gap: 4px; max-width: 100%; }
 .voice { display: flex; align-items: center; gap: 10px; padding: 7px 12px 7px 7px; border-radius: 18px; border: 1px solid var(--line); background: var(--panel); }
 .row.me .voice { background: var(--mine); border-color: var(--mine-line); border-radius: 18px 18px 6px 18px; }
 .row.ai .voice { border-radius: 18px 18px 18px 6px; }
@@ -316,6 +317,10 @@ a.pill { text-decoration: none; overflow: hidden; text-overflow: ellipsis; min-w
 .voice .keep.on { color: var(--accent-text); }
 .voice .keep:disabled { opacity: .5; cursor: default; }
 .voice .keep svg { width: 16px; height: 16px; }
+.voice .translate { flex: none; min-width: 28px; height: 28px; padding: 0 7px; border: 0; border-radius: 999px; background: var(--line-soft); color: var(--text-2); font-size: 12px; line-height: 28px; }
+.voice .translate:hover { color: var(--text-1); background: var(--line); }
+.voice .translate:disabled { opacity: .55; cursor: default; }
+.voice .translate span { display: block; }
 .kept-voice { gap: 6px; }
 .kept-voice .voice { align-self: flex-start; }
 .said { font-size: 12px; line-height: 1.5; color: var(--text-3); padding: 0 4px; max-width: 100%; white-space: pre-wrap; overflow-wrap: anywhere; }

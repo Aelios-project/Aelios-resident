@@ -588,6 +588,7 @@ export class ResidentServices {
       message: (id) => this.host.session.getMessage(id),
       textOf,
       userVoiceText: (message) => withoutFiles(message).replace(STAMP_PREFIX, "").replace(QUOTE_MARK, "").replace(VOICE_MARK, "").trim(),
+      translate: (text) => this.models().translate(text, this.tasks().threadModelToCall().model),
       onCallAudioExposed: (turnId) => this.webHistory().markCallTurnExposed(turnId),
       onCallSpeaking: (callId, speaking) => this.webChat().holdCallBurst(callId, speaking),
       webChanged: () => this.webHistory().webChanged(),

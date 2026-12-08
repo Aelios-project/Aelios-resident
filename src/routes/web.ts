@@ -212,8 +212,13 @@ export async function handleWeb(request: Request, env: Env, url: URL, at: At): P
     }
     case "POST /web/voice/keep": {
       // 语音收藏: keep a message's voice, or with on: false let it go (kept-voices.ts).
-      const kept = await agent.webKeepVoice(String(body.id ?? ""), body.on !== false);
+      const kept = await agent.webKeepVoice(String(body.id ?? ""), body.on !== false, typeof body.key === "string" ? body.key : undefined);
       return Response.json(kept, { status: "error" in kept ? 400 : 200, headers: NO_STORE });
+    }
+    case "POST /web/voice/translate": {
+      // The 译 button on a voice message: translate its words and cache the result by audio key.
+      const translated = await agent.webTranslateVoice(String(body.id ?? ""), String(body.key ?? ""));
+      return Response.json(translated, { status: "error" in translated ? 400 : 200, headers: NO_STORE });
     }
     case "GET /web/voice/kept":
       return Response.json(await agent.webKeptVoices(), { headers: NO_STORE });

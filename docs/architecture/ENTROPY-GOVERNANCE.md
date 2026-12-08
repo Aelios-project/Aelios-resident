@@ -53,7 +53,7 @@ SQLite 表由下列模块拥有。`default` 对象保管住户目录、群聊和
 | `cloud-tasks.ts`、`thread-steps.ts`、`task-roles.ts` | `res_tasks`、`res_thread_files`、`res_thread_steps`、`res_task_roles` |
 | `machine.ts`、`machine-perms.ts`、`machine-job-model.ts` | `res_machine`、`res_machine_code`、`res_machine_work`、`res_machine_receipts`、`res_machine_asks`、`res_machine_notes`、`res_machine_perms`、`res_machine_models` |
 | `waiting-store.ts`、`usage.ts`、`proactive-call.ts` | `res_waiting_seen`、`res_usage`、`res_proactive_calls` |
-| `media-store.ts`、`made-files.ts` | `res_media`、`res_media_kept`、`res_media_gone`、`res_media_pieces`、`res_media_text`、`res_media_spoken`、`res_made_files` |
+| `media-store.ts`、`made-files.ts` | `res_media`、`res_media_kept`、`res_media_gone`、`res_media_pieces`、`res_media_text`、`res_media_spoken`、`res_media_voice_text`、`res_made_files` |
 | `sticker-store.ts` | `res_sticker_packs`、`res_stickers`、`res_sticker_menu` |
 | `web/site-keys.ts`、`web/reading.ts` | `res_site_keys`、`res_reading_notes` |
 
