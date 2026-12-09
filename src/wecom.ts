@@ -23,7 +23,7 @@ import {
   type ThreadInfo,
   type WebhookOptions
 } from "chat";
-import { onlyMedia, type HoldDue, type WecomHold } from "./wecom-hold";
+import { Handed, dueOf, onlyMedia, type WecomHold } from "./wecom-hold";
 
 const API_TIMEOUT_MS = 20_000;
 /** WeCom's limit for one text message, in UTF-8 bytes. */
@@ -556,7 +556,14 @@ export type WecomAdapterOptions = {
   refused: (user: string) => Promise<void>;
   /** Pictures and videos with no words, held until her words come (wecom-hold.ts). */
   hold?: WecomHold;
+  /** The messenger's burst window (DEBOUNCE_SECONDS), in milliseconds. */
+  burstMs?: () => number;
+  /** Whether the turn running now answers this thread. */
+  answering?: (threadId: string) => boolean;
 };
+
+/** Commands that start the conversation over: pictures still waiting for words are dropped, not carried across. */
+const DROPS_HOLD = new Set(["new", "handoff"]);
 
 /** "/status" → "status"; anything else → null. */
 function commandOf(text: string): string | null {
@@ -571,8 +578,8 @@ export class WecomAdapter implements Adapter<{ user: string }, WecomPush> {
   readonly name = "wecom";
   readonly userName: string;
   #chat: ChatInstance | null = null;
-  /** Her messages handed on and not yet answered, by UserID: a picture then is not held, it goes with them. */
-  #pending = new Map<string, number>();
+  /** Her messages handed on: while one waits for an answer, a picture is not held, it goes with it. */
+  #handed = new Handed();
   /** Set by useBubbles (telegram.ts): replies go out a paragraph at a time. */
   stream?: Adapter<{ user: string }, WecomPush>["stream"];
 
@@ -612,6 +619,10 @@ export class WecomAdapter implements Adapter<{ user: string }, WecomPush> {
     if (!read) return ok();
     const command = read.attachments.length ? null : commandOf(read.text);
     if (command) {
+      if (this.options.hold && DROPS_HOLD.has(command)) {
+        const dropped = await this.options.hold.take(user);
+        if (dropped.length) console.log("wecom: pictures waiting for words were dropped by a command", { command, count: dropped.length });
+      }
       // Answered without a model turn, as on Telegram.
       this.options.waitUntil(
         this.options
@@ -629,62 +640,69 @@ export class WecomAdapter implements Adapter<{ user: string }, WecomPush> {
     const hold = this.options.hold;
     if (hold && onlyMedia(fields)) {
       // A picture with no words, while nothing of hers is waiting for an answer, waits for her words; one more
-      // joins what is already held.
-      if ((await hold.holding(user)) || (!this.#pending.get(user) && hold.seconds() > 0)) {
-        await hold.add(user, fields);
+      // joins what is already held. Whether something is waiting is read before anything else is awaited.
+      const waiting = this.#handed.waiting(user, this.options.burstMs?.() ?? 0, () => this.options.answering?.(this.encodeThreadId({ user })) ?? false);
+      if ((!waiting && hold.seconds() > 0) || (await hold.holding(user))) {
+        const now = await hold.add(user, fields);
+        if (now.length) this.handOn(this.heldMessage(now), this.#handed.mark(user), options);
         return ok();
       }
     }
+    // Marked as waiting at once, so a picture that comes while what was held is taken out goes with this message.
+    const done = this.#handed.mark(user);
     const held = hold ? await hold.take(user) : [];
-    this.handOn(this.toMessage(fields, read, held), user, options);
+    this.handOn(this.toMessage(fields, read, held), done, options);
     return ok();
+  }
+
+  /** Held pictures answered by themselves: as the last one that reads, with the others before it. */
+  private heldMessage(pushes: WecomPush[]): Message<WecomPush> {
+    const at = pushes.findLastIndex((push) => readPush(push));
+    const last = pushes[at] ?? pushes[pushes.length - 1];
+    return this.toMessage(last, readPush(last) ?? { text: "", attachments: [] }, pushes.filter((_, index) => index !== at));
   }
 
   /** What was held, its time up with no words from her: answered by itself, as it would have been without the hold. */
   private async holdDue(config: WecomConfig | null, body: string, options?: WebhookOptions): Promise<Response> {
-    let due: HoldDue | null = null;
-    try {
-      const parsed = JSON.parse(body) as Partial<HoldDue>;
-      if (typeof parsed.user === "string" && typeof parsed.token === "string") due = { user: parsed.user, token: parsed.token };
-    } catch {
-      due = null;
-    }
-    const pushes = due && this.options.hold ? await this.options.hold.due(due) : null;
-    if (!due || !pushes?.length) return new Response("nothing held", { status: 404 });
-    // Let in when it was held; the settings may have changed since.
-    if (!config || !canSend(config) || !isWecomAllowed(config, due.user) || !this.#chat) {
-      console.log("wecom: a held picture was dropped: the door is no longer set up for her", { user: due.user });
+    const due = dueOf(body);
+    const hold = this.options.hold;
+    if (!due || !hold || !(await hold.isDue(due))) return new Response("nothing held", { status: 404 });
+    // The settings may have changed since it was held. Someone no longer let in (or the door taken down) is not
+    // answered, as a push from them now would not be; a door that cannot answer for now tries again later.
+    if (!config || !isWecomAllowed(config, due.user)) {
+      await hold.due(due);
+      console.log("wecom: held pictures dropped: the door is no longer open to them", { user: due.user });
       return new Response("", { status: 200 });
     }
-    const last = pushes[pushes.length - 1];
-    const read = readPush(last);
-    if (read) this.handOn(this.toMessage(last, read, pushes.slice(0, -1)), due.user, options);
+    // #chat is set: the Chat SDK starts its adapters before it hands a request to one (Chat.handleWebhook).
+    if (!canSend(config) || !this.#chat) {
+      await hold.postpone(due);
+      return new Response("cannot answer now; trying again later", { status: 503 });
+    }
+    const pushes = await hold.due(due);
+    if (!pushes?.length) return new Response("nothing held", { status: 404 });
+    this.handOn(this.heldMessage(pushes), this.#handed.mark(due.user), options);
     return new Response("", { status: 200 });
   }
 
   /** One message to the Chat SDK, which answers it (with whatever else she sent in the same burst) as one turn. */
-  private handOn(message: Message<WecomPush>, user: string, options?: WebhookOptions): void {
-    if (!this.#chat) return;
-    this.#pending.set(user, (this.#pending.get(user) ?? 0) + 1);
+  private handOn(message: Message<WecomPush>, done: () => void, options?: WebhookOptions): void {
+    if (!this.#chat) return done();
     this.options.waitUntil(
       this.#chat
         .processMessage(this, message.threadId, message, options)
         .catch((error) => console.error("wecom: message not handled", { error: String(error) }))
-        .finally(() => {
-          const left = (this.#pending.get(user) ?? 1) - 1;
-          if (left > 0) this.#pending.set(user, left);
-          else this.#pending.delete(user);
-        })
+        .finally(done)
     );
   }
 
   /**
-   * A push as a Chat SDK message. Pictures held before it (`held`) go first, in the order she sent them, and the
-   * message is as old as the first of them.
+   * A push as a Chat SDK message. Pictures held before it (`held`) go first, in the order she sent them. It keeps
+   * its own time (when her words came), which the model sees on it: the pictures came just before.
    */
   private toMessage(fields: WecomPush, read: { text: string; attachments: Attachment[] }, held: WecomPush[] = []): Message<WecomPush> {
     const user = fields.FromUserName ?? "";
-    const sent = Number(held[0]?.CreateTime ?? fields.CreateTime);
+    const sent = Number(fields.CreateTime);
     const attachments = [...held.flatMap((push) => readPush(push)?.attachments ?? []), ...read.attachments];
     return new Message<WecomPush>({
       // WeCom sends a push again when the answer is slow; the same MsgId is dropped by the Chat SDK.

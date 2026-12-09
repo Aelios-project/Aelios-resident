@@ -63,12 +63,15 @@ type ChannelsHost = {
   noteOrigin(origin: string): Promise<void>;
   restart(reason: string): void;
   /**
-   * The resident itself: work kept going after a request answers, and for a WeCom hold (wecom-hold.ts) its timer,
-   * which calls the resident's wecomHoldDue, and a request to its own handler, as if it had come from the Worker
-   * (Think's messengers are there).
+   * The resident itself: work kept going after a request answers, and for a WeCom hold (wecom-hold.ts) whether her
+   * WeCom turn is running, its timer, which calls the resident's wecomHoldDue, and a request to its own handler, as if
+   * it had come from the Worker (Think's messengers are there).
    */
   resident: {
     ctx: Pick<DurableObjectState, "waitUntil">;
+    readonly activeTurn?: unknown;
+    getMessengerContext(): { thread: { id: string } } | undefined;
+    debounceMs(): number;
     schedule(when: number, callback: "wecomHoldDue", payload: HoldDue): Promise<{ id: string }>;
     cancelSchedule(id: string): Promise<boolean>;
     onRequest(request: Request): Response | Promise<Response>;
@@ -218,7 +221,9 @@ export class ChannelsService {
       command: (name, caller) => this.command(name, caller),
       onUserMessage: () => this.clearNewWindowConfirm(),
       refused: (user) => this.host.storage.put("wecom_refused", { user, at: Date.now() }),
-      hold: this.wecomHold
+      hold: this.wecomHold,
+      burstMs: () => this.host.resident.debounceMs(),
+      answering: (thread) => Boolean(this.host.resident.activeTurn) && this.host.resident.getMessengerContext()?.thread.id === thread
     });
     const definition = chatSdkMessenger({
       adapter: adapter as unknown as Adapter,
@@ -267,7 +272,7 @@ export class ChannelsService {
         body: JSON.stringify(due)
       })
     );
-    if (!response.ok && response.status !== 404) console.error("wecom: a held picture was not answered", { status: response.status });
+    if (!response.ok && response.status !== 404) console.error("wecom: a held picture was not answered yet", { status: response.status });
   }
 
   /** WeCom's API through the relay. What last went wrong is kept for /status and the settings page. */

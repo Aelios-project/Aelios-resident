@@ -517,7 +517,8 @@ export class Resident extends Think<Env> {
       reconcileScheduledTasks: () => this.internal_reconcileScheduledTasks(),
       destroy: () => this.destroy(),
       getTools: () => this.getTools(),
-      onRequest: (request) => this.onRequest(request)
+      onRequest: (request) => this.onRequest(request),
+      getMessengerContext: () => this.getMessengerContext()
     });
   }
 }

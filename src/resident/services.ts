@@ -45,7 +45,7 @@ export interface ResidentHost extends Pick<Think<Env>,
   "session" | "messages" | "activeTurn" | "hydrationByteBudget" | "mcp" | "dynamicAgents" |
   "resolveModel" | "getGateway" | "cancelSchedule" | "saveMessages" | "addMessages" |
   "submitMessages" | "inspectSubmission" | "cancelSubmission" | "cancelChat" | "addMcpServer" |
-  "removeMcpServer" | "getMcpServers" | "deliverNotice" | "destroy" | "getTools" | "onRequest"
+  "removeMcpServer" | "getMcpServers" | "deliverNotice" | "destroy" | "getTools" | "onRequest" | "getMessengerContext"
 > {
   readonly env: Env;
   readonly ctx: DurableObjectState;

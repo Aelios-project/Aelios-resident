@@ -184,6 +184,8 @@ export async function wecom() {
 
   // WECOM_HOLD_SECONDS is 4 in wrangler.test.jsonc, DEBOUNCE_SECONDS 1.
   await step("pictures with no words wait for her words, past the burst: one turn with all of them, nothing after", async () => {
+    // The last turn is over: a picture while her turn is still being answered goes with it instead.
+    await sleep(2000);
     const before = (await texts()).length;
     const first = await push({ MsgType: "image", MediaId: "pic-2", PicUrl: "http://example.com/2.png" });
     assert.deepEqual([first.status, first.body], [200, ""]);
@@ -392,5 +394,18 @@ export async function wecomHold(phase) {
     assert.match(out[0], /^看到 1 张图/);
     await sleep(2000);
     assert.equal((await touser("Other")()).length, 1);
+  });
+  await step("a picture sent while her turn is still being answered, past the burst window, is not held: answered right after", async () => {
+    const before = (await touser("HerUser")()).length;
+    await push({ MsgType: "text", Content: "慢慢说", MsgId: "8100000000000004" });
+    // The burst window (1 s) and the moment after it (1 s) are over; the reply takes 4 s more.
+    await sleep(3000);
+    assert.ok((await touser("HerUser")()).length < before + 3, "still being answered");
+    const start = Date.now();
+    await push({ MsgType: "image", MediaId: "pic-while-answering", MsgId: "8100000000000005" });
+    const out = await waitFor(touser("HerUser"), before, 4, 15_000);
+    assert.deepEqual(out.slice(0, 3), ["第一段，慢慢说。", "第二段，还在说。", "第三段，说完了。"]);
+    assert.match(out[3], /^收到：/, "the picture, answered after it");
+    assert.ok(Date.now() - start < 15_000, "not after WECOM_HOLD_SECONDS (30 s)");
   });
 }

@@ -169,7 +169,10 @@ await test("only a picture or a video with nothing to read or hear is held; voic
   for (const MsgType of ["voice", "text", "location", "link", "event"]) assert.ok(!h.onlyMedia({ MsgType, MediaId: "x", Content: "x" }), MsgType);
 });
 
-function holdOf({ seconds = 120 } = {}) {
+// Workers have crypto.subtle.timingSafeEqual; Node does not.
+crypto.subtle.timingSafeEqual ??= (a, b) => crypto.timingSafeEqual(Buffer.from(a), Buffer.from(b));
+
+function holdOf({ seconds = 120, failSchedule = false } = {}) {
   const store = new Map();
   const timers = [];
   const cancelled = [];
@@ -181,6 +184,7 @@ function holdOf({ seconds = 120 } = {}) {
     },
     seconds: () => seconds,
     schedule: async (after, due) => {
+      if (failSchedule) throw new Error("no alarms today");
       timers.push({ after, due });
       return { id: `timer-${timers.length}` };
     },
@@ -189,29 +193,184 @@ function holdOf({ seconds = 120 } = {}) {
   return { hold, store, timers, cancelled };
 }
 
+const pic = (n, user = "HerUser") => ({ ToUserName: CORP, FromUserName: user, CreateTime: String(1700000000 + n), AgentID: "1000002", MsgType: "image", MediaId: `m${n}`, MsgId: String(n) });
+
 await test("a held picture: one timer for her, more pictures join in order, WeCom's retry is not held twice, per person", async () => {
   const { hold, timers } = holdOf({ seconds: 90 });
   assert.equal(await hold.holding("HerUser"), false);
-  await hold.add("HerUser", { MsgType: "image", MediaId: "a", MsgId: "1" });
-  await hold.add("heruser", { MsgType: "image", MediaId: "b", MsgId: "2" });
-  await hold.add("HerUser", { MsgType: "image", MediaId: "a", MsgId: "1" });
-  await hold.add("Other", { MsgType: "video", MediaId: "c", MsgId: "3" });
+  assert.deepEqual(await hold.add("HerUser", pic(1)), [], "held");
+  assert.deepEqual(await hold.add("heruser", pic(2)), []);
+  assert.deepEqual(await hold.add("HerUser", pic(1)), [], "a retry");
+  await hold.add("Other", pic(3, "Other"));
   assert.equal(await hold.holding("HERUSER"), true);
   assert.deepEqual(timers.map((timer) => [timer.after, timer.due.user]), [[90, "HerUser"], [90, "Other"]]);
-  assert.deepEqual((await hold.take("HerUser")).map((push) => push.MediaId), ["a", "b"]);
+  assert.deepEqual((await hold.take("HerUser")).map((push) => push.MediaId), ["m1", "m2"]);
   assert.equal(await hold.holding("HerUser"), false);
-  assert.deepEqual((await hold.take("HerUser")), [], "taken once");
-  assert.deepEqual((await hold.take("Other")).map((push) => push.MediaId), ["c"]);
+  assert.deepEqual(await hold.take("HerUser"), [], "taken once");
+  assert.deepEqual((await hold.take("Other")).map((push) => push.MediaId), ["m3"]);
 });
 
-await test("her words stop the timer; a timer that finds its hold gone, or another one, answers nothing", async () => {
+await test(`at most ${h.HOLD_MAX} pictures wait: the one that makes it ${h.HOLD_MAX} sends them all on, timer stopped`, async () => {
+  const { hold, cancelled } = holdOf();
+  for (let n = 1; n < h.HOLD_MAX; n++) assert.deepEqual(await hold.add("HerUser", pic(n)), []);
+  const now = await hold.add("HerUser", pic(h.HOLD_MAX));
+  assert.deepEqual(now.map((push) => push.MsgId), Array.from({ length: h.HOLD_MAX }, (_, i) => String(i + 1)));
+  assert.equal(await hold.holding("HerUser"), false);
+  assert.deepEqual(cancelled, ["timer-1"]);
+});
+
+await test("no timer, no hold: when the timer cannot be set, the picture is answered now and nothing is left held", async () => {
+  const { hold } = holdOf({ failSchedule: true });
+  assert.deepEqual((await hold.add("HerUser", pic(1))).map((push) => push.MsgId), ["1"]);
+  assert.equal(await hold.holding("HerUser"), false);
+  assert.deepEqual((await hold.add("HerUser", pic(2))).map((push) => push.MsgId), ["2"], "the next is not swallowed either");
+});
+
+await test("her words stop the timer; a timer that finds its hold gone, or another one, answers nothing; one put off is set again", async () => {
   const { hold, timers, cancelled } = holdOf();
-  await hold.add("HerUser", { MsgType: "image", MediaId: "a", MsgId: "1" });
+  await hold.add("HerUser", pic(1));
   await hold.take("HerUser");
   assert.deepEqual(cancelled, ["timer-1"]);
+  assert.equal(await hold.isDue(timers[0].due), false);
   assert.equal(await hold.due(timers[0].due), null, "already answered with her words");
-  await hold.add("HerUser", { MsgType: "image", MediaId: "b", MsgId: "2" });
+  await hold.add("HerUser", pic(2));
   assert.equal(await hold.due({ user: "HerUser", token: "not-this-one" }), null);
-  assert.deepEqual((await hold.due(timers[1].due)).map((push) => push.MediaId), ["b"]);
-  assert.equal(await hold.holding("HerUser"), false);
+  assert.equal(await hold.isDue(timers[1].due), true);
+  await hold.postpone(timers[1].due);
+  assert.deepEqual([timers.length, timers[2].due, timers[2].after], [3, timers[1].due, 120], "set again, same hold");
+  assert.equal(await hold.isDue(timers[1].due), true, "still held");
+  await hold.take("HerUser");
+  assert.deepEqual(cancelled.at(-1), "timer-3", "the new timer is the one stopped");
+});
+
+await test("the timer's request: only {user, token} is read", () => {
+  assert.deepEqual(h.dueOf('{"user":"HerUser","token":"t"}'), { user: "HerUser", token: "t" });
+  for (const bad of ["", "null", "{}", '{"user":1,"token":"t"}', "<xml/>"]) assert.equal(h.dueOf(bad), null, bad);
+});
+
+await test("her messages handed on: waiting while one is unanswered, for the burst window after one, or while her turn runs", async () => {
+  const handed = new h.Handed();
+  const never = () => false;
+  assert.equal(handed.waiting("HerUser", 0, never), false);
+  assert.equal(handed.waiting("HerUser", 0, () => true), true, "her turn is running");
+  const done = handed.mark("HerUser");
+  assert.equal(handed.waiting("HerUser", 0, never), true);
+  assert.equal(handed.waiting("Other", 0, never), false, "per person");
+  done();
+  done();
+  assert.equal(handed.waiting("HerUser", 60_000, never), true, "just handed on");
+  await new Promise((resolve) => setTimeout(resolve, 1100));
+  assert.equal(handed.waiting("HerUser", 0, never), false, "answered, and the window is over");
+});
+
+/** The adapter with a fake Chat SDK and relay, and her pushes signed and encrypted as WeCom does. */
+function door({ failSchedule = false, settings = config } = {}) {
+  const { hold, store, timers } = holdOf({ failSchedule });
+  const handed = [];
+  const said = [];
+  const commands = [];
+  const work = [];
+  let current = settings;
+  const adapter = new w.WecomAdapter({
+    config: () => current,
+    api: { sendText: async (user, text) => void said.push([user, text]) },
+    userName: "resident",
+    waitUntil: (promise) => void work.push(promise),
+    command: async (name) => (commands.push(name), `done ${name}`),
+    refused: async () => {},
+    hold,
+    burstMs: () => 0,
+    answering: () => false
+  });
+  adapter.initialize({ processMessage: async (_adapter, _thread, message) => void handed.push(message) });
+  const send = async (fields) => {
+    const xml = `<xml>${Object.entries(fields).map(([k, v]) => `<${k}><![CDATA[${v}]]></${k}>`).join("")}</xml>`;
+    const encrypted = encrypt(xml);
+    const timestamp = String(Math.floor(Date.now() / 1000));
+    const signature = await w.wecomSignature(config.token, timestamp, "n", encrypted);
+    const response = await adapter.handleWebhook(new Request(`https://r/messengers/wecom/webhook?msg_signature=${signature}&timestamp=${timestamp}&nonce=n`, {
+      method: "POST", body: `<xml><Encrypt><![CDATA[${encrypted}]]></Encrypt></xml>`
+    }));
+    await Promise.all(work);
+    return response.status;
+  };
+  const fire = async (due) => {
+    const response = await adapter.handleWebhook(new Request(`https://resident${w.WECOM_WEBHOOK_PATH}`, {
+      method: "POST", headers: { [w.HOLD_DUE_HEADER]: "1" }, body: JSON.stringify(due)
+    }));
+    await Promise.all(work);
+    return response.status;
+  };
+  const text = (n, content) => ({ ...pic(n), MsgType: "text", Content: content, MediaId: "" });
+  return { adapter, hold, store, timers, handed, said, commands, send, fire, text, set: (next) => (current = next) };
+}
+
+await test("the adapter: pictures wait, her words take them along as one message (pictures first, her words' time)", async () => {
+  const d = door();
+  assert.equal(await d.send(pic(1)), 200);
+  await d.send(pic(2));
+  assert.equal(d.handed.length, 0);
+  await d.send(d.text(3, "看这两张"));
+  assert.equal(d.handed.length, 1);
+  const [message] = d.handed;
+  assert.equal(message.text, "看这两张");
+  assert.deepEqual(message.attachments.map((a) => a.fetchMetadata.fileId), ["m1", "m2"]);
+  assert.equal(message.metadata.dateSent.getTime(), 1700000003 * 1000, "the time of her words");
+  assert.equal(await d.hold.holding("HerUser"), false);
+});
+
+await test("the adapter: a timer's request with the wrong token is turned away, and what is held stays", async () => {
+  const d = door();
+  await d.send(pic(1));
+  assert.equal(await d.fire({ user: "HerUser", token: "guessed" }), 404);
+  assert.equal(await d.fire({ user: "HerUser" }), 404);
+  assert.equal(d.handed.length, 0);
+  assert.equal(await d.hold.holding("HerUser"), true);
+  assert.equal(await d.fire(d.timers[0].due), 200);
+  assert.deepEqual(d.handed.map((m) => m.attachments.map((a) => a.fetchMetadata.fileId)), [["m1"]], "the right one answers it");
+});
+
+await test("the adapter: a timer that comes while nothing can go out is set again; someone no longer let in is not answered", async () => {
+  const d = door();
+  await d.send(pic(1));
+  d.set({ ...config, relay: "" });
+  assert.equal(await d.fire(d.timers[0].due), 503);
+  assert.equal(await d.hold.holding("HerUser"), true, "not lost");
+  assert.equal(d.timers.length, 2, "tried again later");
+  d.set(config);
+  assert.equal(await d.fire(d.timers[1].due), 200);
+  assert.equal(d.handed.length, 1);
+  const gone = door();
+  await gone.send(pic(2));
+  gone.set({ ...config, allowed: [] });
+  assert.equal(await gone.fire(gone.timers[0].due), 200);
+  assert.equal(gone.handed.length, 0, "not answered");
+  assert.equal(await gone.hold.holding("HerUser"), false, "and not kept");
+});
+
+await test("the adapter: /new and /handoff drop pictures still waiting; /status leaves them", async () => {
+  const d = door();
+  await d.send(pic(1));
+  await d.send(d.text(2, "/status"));
+  assert.equal(await d.hold.holding("HerUser"), true);
+  await d.send(d.text(3, "/new"));
+  assert.deepEqual(d.commands, ["status", "new"]);
+  assert.equal(await d.hold.holding("HerUser"), false, "dropped");
+  await d.send(d.text(4, "下一句"));
+  assert.deepEqual(d.handed.map((m) => m.attachments.length), [0], "nothing from before the new window");
+  await d.send(pic(5));
+  await d.send(d.text(6, "/handoff"));
+  assert.equal(await d.hold.holding("HerUser"), false);
+});
+
+await test("the adapter: no timer means it is answered now; the picture that makes nine sends them all on", async () => {
+  const failing = door({ failSchedule: true });
+  await failing.send(pic(1));
+  assert.deepEqual(failing.handed.map((m) => m.attachments.map((a) => a.fetchMetadata.fileId)), [["m1"]]);
+  assert.equal(await failing.hold.holding("HerUser"), false);
+  const d = door();
+  for (let n = 1; n <= h.HOLD_MAX; n++) await d.send(pic(n));
+  assert.equal(d.handed.length, 1);
+  assert.equal(d.handed[0].attachments.length, h.HOLD_MAX);
+  assert.equal(d.handed[0].id, String(h.HOLD_MAX));
 });
