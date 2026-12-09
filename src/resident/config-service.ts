@@ -2,7 +2,7 @@ import type { ToolSet } from "ai";
 import { aeliosConfig, type AeliosConfig } from "../aelios";
 import { boxPlugs } from "../box-use";
 import { cleaned, describe, fieldOf, withSaved, type ConfigField } from "../config";
-import { isAgy } from "../kiro-box";
+import { isAgy, isCodex } from "../kiro-box";
 import { hideUrls } from "../mcp-servers";
 import type { MediaFile, MediaStore } from "../media-store";
 import { isRemovedModel } from "../no-model";
@@ -343,6 +343,7 @@ export class ConfigService {
     const recent = this.recentModels();
     if (plugs.includes("kiro") && !recent.includes("kiro/auto")) recent.push("kiro/auto");
     if (plugs.includes("agy") && !recent.some(isAgy)) recent.push("agy/default");
+    if (plugs.includes("codex") && !recent.some(isCodex)) recent.push("codex/default");
     return {
       model: removed ? "" : (saved?.value ?? ""),
       removed,

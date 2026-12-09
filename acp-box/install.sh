@@ -12,6 +12,10 @@
 # Run it again any time to update: the pairing and the keys are kept.
 # For Antigravity, install agy and sign in once with `sudo -H -u aelios-box agy acp --login`.
 # Set AGY_BIN in /etc/aelios-box/env if the service needs an absolute path to agy. Run it on a dedicated machine, VM, or sandbox.
+# For Codex, install the Codex CLI on this machine (https://developers.openai.com/codex/cli/) and sign in with a
+# ChatGPT plan once, as the user running the box: `sudo -H -u aelios-box codex login`. There is no key to put in
+# env; the sign-in stays in that user's ~/.codex. Set CODEX_BIN in /etc/aelios-box/env for an absolute path, and
+# CODEX_QUOTA=off to turn only its quota reading off.
 set -euo pipefail
 
 resident=""
@@ -22,7 +26,7 @@ while [ $# -gt 0 ]; do
     --resident) resident="${2:-}"; shift ;;
     --code) code="${2:-}"; shift ;;
     --uninstall) uninstall=1 ;;
-    -h|--help) sed -n '2,14p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,18p' "$0"; exit 0 ;;
     *) echo "unknown option: $1 (see --help)" >&2; exit 1 ;;
   esac
   shift

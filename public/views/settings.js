@@ -258,7 +258,7 @@
                   <template x-for="box in choice.boxes" :key="box.id"><option :value="box.id" x-text="box.name"></option></template>
                 </select></label>
             </template>
-            <p class="hint" x-show="boxes.loaded && !boxes.list.length">还没有盒子。模型填 kiro/…、agy/… 或 claude-code/… 要先配一台；盒子不在线时，这一轮用默认模型，聊天里会留一行。</p>
+            <p class="hint" x-show="boxes.loaded && !boxes.list.length">还没有盒子。模型填 kiro/…、agy/…、codex/… 或 claude-code/… 要先配一台；盒子不在线时，这一轮用默认模型，聊天里会留一行。</p>
             <p class="error" x-show="boxes.error" x-text="boxes.error"></p>
           </div>
         </template>

@@ -10,9 +10,10 @@ import { lines, messageOf, ownTools, refusal, saidIn, sse, systemText, type Mess
 import { boxMessages, resultsIn, turnOf, type FileLoader } from "./kiro-messages";
 import type { Thinking } from "./via-aelios";
 
-export type AcpPlug = "kiro" | "agy";
+export type AcpPlug = "kiro" | "agy" | "codex";
 export const KIRO_PREFIX = "kiro/";
 export const AGY_PREFIX = "agy/";
+export const CODEX_PREFIX = "codex/";
 export const NO_KIRO_BOX = "No box is connected for Kiro: install the box (README, Kiro box) and pair it on the settings page";
 
 export function isKiro(id: string): boolean {
@@ -21,6 +22,10 @@ export function isKiro(id: string): boolean {
 
 export function isAgy(id: string): boolean {
   return id.startsWith(AGY_PREFIX);
+}
+
+export function isCodex(id: string): boolean {
+  return id.startsWith(CODEX_PREFIX);
 }
 
 /** A turn's way to the box and back, and what the resident does around it. */
@@ -61,6 +66,14 @@ const PLUG_CONFIG = {
     quotaReached: "Antigravity (agy) quota or rate limit reached",
     agent: /unknown agent|agent\b.*not found|unknown flag[^\n]*--agent|flag provided but not defined:[^\n]*agent|failed to resolve components|unknown component/i,
     agentMissing: "Antigravity (agy) did not recognize the resident custom agent. Update agy CLI on the box machine and check .agents/agents/resident.md"
+  },
+  codex: {
+    prefix: CODEX_PREFIX,
+    label: "Codex",
+    auth: /not logged in|log ?in required|unauthor|unauthenticat|sign ?in required|token expired|re-?authenticate|\b401\b/i,
+    signIn: "Codex sign-in is missing or expired. Run codex login on the box machine to sign in with ChatGPT",
+    quota: /rate.?limit|quota|usage limit|too many requests|\b429\b/i,
+    quotaReached: "Codex quota or rate limit reached"
   }
 };
 
@@ -172,7 +185,7 @@ export function kiroFetch(turn: KiroTurn): typeof fetch {
       ...(note ? { note } : {}),
       results: resultsIn(messages.at(-1))
     };
-    const boxed = plug === "agy" && turn.file
+    const boxed = (plug === "agy" || plug === "codex") && turn.file
       ? await boxMessages(messages, turn.file, { markSalt: turn.markSalt, reservedBytes: new TextEncoder().encode(JSON.stringify(basePayload)).byteLength })
       : await boxMessages(messages, undefined, { markSalt: turn.markSalt });
     const request = JSON.stringify({ ...basePayload, messages: boxed });
@@ -311,4 +324,8 @@ export function kiroModel(id: string, turn: KiroTurn): LanguageModel {
 
 export function agyModel(id: string, turn: KiroTurn): LanguageModel {
   return acpBoxModel("agy", id, turn);
+}
+
+export function codexModel(id: string, turn: KiroTurn): LanguageModel {
+  return acpBoxModel("codex", id, turn);
 }

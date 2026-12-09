@@ -35,6 +35,7 @@ export const CLOSE_PROTOCOL = 4400;
 const PREFIXES: [string, string][] = [
   ["kiro/", "kiro"],
   ["agy/", "agy"],
+  ["codex/", "codex"],
   ["claude-code/", "claude"]
 ];
 export function plugOfModel(id: string): string | null {

@@ -114,7 +114,7 @@ function residentSettingsPage(getEpoch, invalidateDoor) {
         picks: ['anthropic/claude-haiku-5.5', 'anthropic/claude-sonnet-5.5'],
         pickLabels: { 'anthropic/claude-haiku-5.5': 'Claude Haiku（示例）', 'anthropic/claude-sonnet-5.5': 'Claude Sonnet（示例）' } }
     ] },
-    { id: 'custom', title: '供应商', hint: '接了 Aelios，聊天的模型和 key 在 Aelios 后台配；这里管住户自己往外发的请求，和你自己机器上的盒子（Kiro、agy、Claude 订阅）。', fields: [
+    { id: 'custom', title: '供应商', hint: '接了 Aelios，聊天的模型和 key 在 Aelios 后台配；这里管住户自己往外发的请求，和你自己机器上的盒子（Kiro、agy、Codex、Claude 订阅）。', fields: [
       { key: 'AI_GATEWAY_ID', label: 'AI Gateway 的名字', def: 'default',
         help: '搜网和语音走这个 Gateway，Provider Keys 里存的 key 也只在它里面找。留空就是 default。聊天的模型不走这里：走 Aelios 或盒子。' },
       { key: 'IMAGE_GENERATION', label: 'ChatGPT 套餐上让它画图', def: 'off', labels: ON_OFF,

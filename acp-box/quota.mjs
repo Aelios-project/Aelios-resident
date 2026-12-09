@@ -10,13 +10,16 @@
 //   kiro    `kiro-cli acp` answers its `/usage` command (`_kiro.dev/commands/execute`) in a session with no prompt.
 //   agy     `agy -p /usage --output-format json` answers from the account's quota summary, with no model turn (agy
 //           1.5.21 and later; an older one is not asked, and one that ever sends it to the model is not asked again).
+//   codex   `codex app-server --stdio` answers `account/rateLimits/read` with the plan's windows (typically 5h and
+//           weekly) and their reset times, with no model turn. The parser (codexReport) is the one place that
+//           reads that response's shape; see docs/claude-box.md for what is verified of it.
 //
 // Reading a helper touches its account upstream, so it is done sparingly (quotaReader): a reading is kept 15 minutes,
 // a failure waits longer each time (up to hours), and a state only a person can fix (signed out, Google asking to
 // verify the account, permission denied) is not tried again until the box restarts or a turn on that plug succeeds.
-// agy is never read while a chat turn runs. Errors leave the box only as the fixed sentences in SAY; what a helper
+// agy and codex are never read while a chat turn runs. Errors leave the box only as the fixed sentences in SAY; what a helper
 // said is kept in the box's own log, and names that are passed on (a plan, a bonus) are scrubbed first. BOX_QUOTA=off
-// (or CLAUDE_QUOTA, KIRO_QUOTA, AGY_QUOTA=off) in the box's environment turns reading off: nothing is run for it.
+// (or CLAUDE_QUOTA, KIRO_QUOTA, AGY_QUOTA, CODEX_QUOTA=off) in the box's environment turns reading off: nothing is run for it.
 import { spawn } from "node:child_process";
 import { mkdir, mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
@@ -24,6 +27,7 @@ import { join } from "node:path";
 import { writePrivate } from "./config.mjs";
 import { AcpConnection, PROTOCOL_VERSION } from "./acp.mjs";
 import { agyEnv } from "./plugs/agy.mjs";
+import { codexEnv, realCodexHome } from "./plugs/codex.mjs";
 import kiro from "./plugs/kiro.mjs";
 
 export const OK_MS = 15 * 60_000;
@@ -31,6 +35,7 @@ const RETRY_MS = 5 * 60_000;
 const RETRY_MAX_MS = 6 * 60 * 60_000;
 export const KIRO_DEADLINE_MS = 40_000;
 export const AGY_DEADLINE_MS = 30_000;
+export const CODEX_DEADLINE_MS = 30_000;
 /** The first agy seen to answer /usage without a model turn. */
 export const AGY_MIN_VERSION = [1, 5, 21];
 const AGY_STATE = "agy-usage.json";
@@ -55,12 +60,16 @@ export const SAY = {
   agyDenied: "agy was refused its quota summary (permission denied)",
   agyLate: "agy did not answer /usage in time",
   agyNone: "agy could not report its usage",
+  codexMissing: "codex is not installed on this machine",
+  codexSignedOut: "Not signed in to Codex: run codex login on the box machine",
+  codexLate: "Codex did not answer its quota read in time",
+  codexNone: "Codex could not report its usage",
   off: "Quota reading is turned off for this helper on the box"
 };
 
 /**
  * Whether quota reading is off for a plug on this machine: BOX_QUOTA=off for every helper, or CLAUDE_QUOTA, KIRO_QUOTA,
- * AGY_QUOTA=off for one. Then the box runs nothing for it and answers only `{ off: true }`.
+ * AGY_QUOTA, CODEX_QUOTA=off for one. Then the box runs nothing for it and answers only `{ off: true }`.
  */
 export function quotaOff(plug, env = process.env) {
   const off = (value) => String(value ?? "").trim().toLowerCase() === "off";
@@ -412,6 +421,82 @@ export async function agyQuota({ bin = process.env.AGY_BIN || "agy", deadlineMs 
     }
     return report;
   } finally {
+    await rm(cwd, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+// ---- Codex ----
+
+/** One rate-limit window's label from its length: the short one is the 5-hour window, the long one the weekly. */
+function codexWindowName(minutes) {
+  if (!finite(minutes)) return null;
+  return minutes <= 6 * 60 ? "5h" : minutes <= 8 * 24 * 60 ? "7d" : `${Math.round(minutes / 60)}h`;
+}
+
+/**
+ * The one place that reads the shape of an `account/rateLimits/read` answer (app-server protocol v2): per window a
+ * used percent and when it resets (seconds). `rateLimits` may also carry a plan type. Snake_case spellings of the
+ * same fields are read too, so a protocol rename degrades to "could not report" instead of wrong numbers.
+ */
+export function codexReport(payload, at = Date.now()) {
+  const limits = payload?.rateLimits ?? payload?.rate_limits ?? payload;
+  if (!limits || typeof limits !== "object") return failed(SAY.codexNone, at);
+  const meters = [];
+  for (const [slot, fallback] of [["primary", "5h"], ["secondary", "7d"]]) {
+    const window = limits[slot];
+    if (!window || typeof window !== "object") continue;
+    const used = window.usedPercent ?? window.used_percent;
+    const minutes = window.windowDurationMins ?? window.window_duration_mins;
+    const resets = when(window.resetsAt ?? window.resets_at);
+    meters.push({
+      name: codexWindowName(minutes) ?? fallback,
+      left: finite(used) ? percent(1 - Math.min(100, Math.max(0, used)) / 100) : null,
+      ...(resets ? { resetsAt: resets } : {})
+    });
+  }
+  if (!meters.length) return failed(SAY.codexNone, at);
+  const plan = scrubText(limits.planType ?? limits.plan_type);
+  return { at, ...(plan ? { plan } : {}), meters: meters.slice(0, MAX_METERS) };
+}
+
+/**
+ * Asks `codex app-server --stdio` (the box user's own sign-in, a throwaway working folder) for the account's
+ * rate-limit windows: initialize, then `account/rateLimits/read`, all within one deadline; past it the app
+ * server's process group is stopped. No model turn is started.
+ */
+export async function codexQuota({ bin = process.env.CODEX_BIN || "codex", deadlineMs = CODEX_DEADLINE_MS } = {}) {
+  const cwd = await mkdtemp(join(tmpdir(), "acp-box-"));
+  let conn = null;
+  let late = false;
+  const timer = setTimeout(() => {
+    late = true;
+    void conn?.close(0);
+  }, deadlineMs);
+  try {
+    conn = new AcpConnection(
+      { command: bin, args: ["app-server", "--stdio"], env: { ...codexEnv(process.env.HOME || homedir()), CODEX_HOME: realCodexHome() }, cwd },
+      {}
+    ).start();
+    if (conn.child?.pid) running.add(conn.child.pid);
+    await conn.request("initialize", { clientInfo: { name: "acp-box", version: "1" }, capabilities: {} }, deadlineMs);
+    conn.notify("initialized", {});
+    const payload = await conn.request("account/rateLimits/read", {}, deadlineMs);
+    const report = codexReport(payload);
+    // The answer's shape goes to the box's own log (scrubbed by note), so an unverified shape can be fixed from the log.
+    if (report.error) note("codex", `no rate-limit windows in the answer: ${JSON.stringify(payload)?.slice(0, 600)}`);
+    return report;
+  } catch (error) {
+    const said = `${error?.message ?? error} ${conn?.stderr ?? ""}`;
+    note("codex", said);
+    if (late || /timed out/.test(said)) return failed(SAY.codexLate);
+    if (/not logged in|log ?in required|unauthori[sz]ed|\b401\b|no such file|ENOENT/i.test(said)) {
+      return /ENOENT|no such file/i.test(said) ? failed(SAY.codexMissing) : failed(SAY.codexSignedOut, Date.now(), true);
+    }
+    return failed(SAY.codexNone);
+  } finally {
+    clearTimeout(timer);
+    await conn?.close(1000);
+    if (conn?.child?.pid) running.delete(conn.child.pid);
     await rm(cwd, { recursive: true, force: true }).catch(() => {});
   }
 }
