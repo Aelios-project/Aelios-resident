@@ -64,6 +64,8 @@ function notePaths(text, into) {
 function noteInline(content, into) {
   if (typeof content.data !== "string" || !MIME_TYPES.has(content.mimeType)) return;
   const size = Buffer.byteLength(content.data, "base64");
+  // ACP updates often repeat the same content: one picture takes one place, however often it arrives.
+  if (into.inline.some((picture) => picture.data === content.data)) return;
   if (into.inline.length >= PICTURES_MAX || !size || size > PICTURE_MAX_BYTES || into.inlineBytes + size > REPLY_MAX_BYTES) return;
   into.inlineBytes += size;
   into.inline.push({ name: "picture", mimeType: content.mimeType, data: content.data });

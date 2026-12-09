@@ -18,7 +18,7 @@ export const ARTIFACT_DIRS = [[".gemini", "antigravity", "brain"], [".gemini", "
 const REFUSED_TOOL = new RegExp([
   "generate_image[^\\n]{0,80}\\b(?:unknown|not found|invalid|unsupported|not supported|not allowed|not available|not recognized)",
   "\\b(?:unknown|invalid|unsupported|unrecognized)\\b[^\\n]{0,80}generate_image",
-  "\\bunknown tool|\\binvalid tool|\\btool\\b[^\\n]{0,80}\\b(?:not found|not recognized|not supported|not available)"
+  "\\b(?:unknown|invalid) tool\\b[^\\n]{0,80}generate_image"
 ].join("|"), "i");
 let imagesRefused = false;
 

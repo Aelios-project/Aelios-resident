@@ -516,3 +516,15 @@ try {
   rmSync(temp, { recursive: true, force: true });
   rmSync(dir, { recursive: true, force: true });
 }
+
+test("a picture repeated by later ACP updates takes one place, and an unrelated tool error keeps generate_image", async () => {
+  const { newCollection, notePictures } = await import("../acp-box/pictures.mjs");
+  const into = newCollection();
+  const png = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex").toString("base64");
+  const other = Buffer.from("89504e470d0a1a0a0000000d49484453", "hex").toString("base64");
+  for (const data of [png, png, png, other]) notePictures({ sessionUpdate: "agent_message_chunk", content: { type: "image", mimeType: "image/png", data } }, into);
+  assert.deepEqual(into.inline.map((picture) => picture.data), [png, other]);
+  const { refusedImages } = await import("../acp-box/plugs/agy.mjs");
+  assert.equal(refusedImages('unknown tool "search_memory"'), false);
+  assert.equal(refusedImages("mcp: tool list not found"), false);
+});
