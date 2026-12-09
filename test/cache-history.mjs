@@ -673,7 +673,7 @@ test("actual letter admission refuses an incomplete-hydration risk before readin
   f.resident.admit = async () => "incomplete";
   const deep = await f.resident.lettersService().writeLetter("handoff");
   assert.equal(deep.status, "failed");
-  assert.match(deep.error, /1 万条/);
+  assert.match(deep.error, /10 万条/);
   assert.doesNotMatch(deep.error, /安全装载范围/);
 });
 

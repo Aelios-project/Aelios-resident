@@ -182,7 +182,8 @@ test(">32 MiB raw single media leaf is covered by a small letter and NEVER hydra
   assert.equal(recent.truncated, false);
   assert.equal(recent.totalContentBytes, stat.bytes);
   assert.deepEqual(ids(await s.getHistory()), ids(recent.messages));
-  assert.equal(calls.history.length, 2);
+  // The resident's own walk answers (path-cache.ts): the stock readers are not asked.
+  assert.equal(calls.history.length, 0);
   assert.equal(calls.recent.length, 0);
   assert.deepEqual(f.queries, [], "not even a single body or attachment SELECT was issued");
   assert.equal((await c.plan()).uncoveredBytes, 0);

@@ -14,6 +14,7 @@ import { letterDeliveryStatus, letterWriteStatus } from "../letter-status";
 import type { McpServerView } from "../mcp-servers";
 import type { Download } from "../pictures";
 import { stamp } from "../prompts";
+import { PATH_CEILING } from "../path-cache";
 import { residentPage } from "../residents";
 import {
   COMMANDS, TELEGRAM_WEBHOOK_PATH, deleteWebhook, getMe, sendBubbles, setMenu, setWebhook, splitIntoBubbles,
@@ -374,7 +375,7 @@ export class ChannelsService {
       ? ""
       : await this.host.historyComplete()
         ? "（超过约 32 MiB，只装得下最近一段）"
-        : "（聊天分支超过 1 万条或不完整，只装得下最近一段，旧交接信暂时读不到）";
+        : `（聊天分支超过 ${PATH_CEILING / 10_000} 万条或不完整，只装得下最近一段）`;
     const compactions = await this.host.session().getCompactions();
     const tokens = chatTokens(history);
     const model = this.host.model();

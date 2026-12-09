@@ -11,10 +11,11 @@ import { Sessions } from "agents/sessions";
 
 const compiled = await build({ stdin: {
   contents: `export { CacheWindowService } from './src/resident/cache-window-service.ts';
-    export { historyPathComplete } from './src/history-path.ts';`,
+    export { historyPathComplete } from './src/history-path.ts';
+    export { PATH_CEILING } from './src/path-cache.ts';`,
   resolveDir: fileURLToPath(new URL("../", import.meta.url)), loader: "ts"
 }, bundle: true, platform: "node", format: "esm", write: false, logLevel: "error" });
-const { CacheWindowService, historyPathComplete } = await import(
+const { CacheWindowService, historyPathComplete, PATH_CEILING } = await import(
   `data:text/javascript;base64,${Buffer.from(compiled.outputFiles[0].contents).toString("base64")}`
 );
 
@@ -39,10 +40,10 @@ function fixture(t) {
         const bindings = params.map((value) => value instanceof ArrayBuffer ? new Uint8Array(value) : value);
         if (statement.columns().length) {
           const rows = statement.all(...bindings);
-          log.push({ query, rows: rows.length });
+          log.push({ query, params, rows: rows.length });
           return Object.assign(rows, { rowsWritten: 0 });
         }
-        log.push({ query, rows: 0 });
+        log.push({ query, params, rows: 0 });
         return Object.assign([], { rowsWritten: Number(statement.run(...bindings).changes) });
       },
     },
@@ -73,7 +74,7 @@ function fixture(t) {
     return async () => {
       log.length = 0;
       await work();
-      return { rows: log.reduce((n, entry) => n + entry.rows, 0), queries: log.map((entry) => entry.query) };
+      return { rows: log.reduce((n, entry) => n + entry.rows, 0), queries: log.map((entry) => entry.query), whole: log.filter(wholeWalk).length, log: [...log] };
     };
   }
   const stale = (id = "") => f_stale(sql, id);
@@ -81,6 +82,11 @@ function fixture(t) {
 }
 
 const f_stale = (sql, id) => sql`SELECT 1 FROM res_path_stale WHERE session_id = ${id}`.length === 1;
+// A walk of the whole branch: Sessions' own, or ours to the ceiling.
+// Ours asks for at most 10,000 rows at a time; a walk back to the saved walk asks for 512.
+const wholeWalk = (entry) => /depth < 10000/.test(entry.query) || (/CROSS JOIN/.test(entry.query) && !entry.params?.includes(512));
+const sdkWalk = (entry) => /depth < 10000/.test(entry.query);
+const savedParts = (f) => f.sql`SELECT walked FROM res_path_part ORDER BY part`.map((row) => row.walked);
 
 // Overlay messages carry a fresh Date, in Sessions as here.
 const same = (messages) => messages.map(({ createdAt, ...message }) => message.id.startsWith("compaction_") ? message : { ...message, createdAt });
@@ -112,15 +118,15 @@ test("the saved walk answers exactly as Sessions does through appends, rewrites,
   await session.appendMessage({ id: "pic", role: "user", parts: [{ type: "file", mediaType: "image/png", url: `data:image/png;base64,${Buffer.alloc(3000, 1).toString("base64")}` }] });
   await seed(session, 120, 100);
   await assertSameAsSessions(f, session, "appended");
-  assert.equal(f.sql`SELECT count(*) AS n FROM res_path_walk`[0].n, 1, "a walk is saved");
+  assert.equal(f.sql`SELECT count(*) AS n FROM res_path_saved`[0].n, 1, "a walk is saved");
   assert.equal(f.stale(), false);
   await session.addCompaction("first letter", "m0", "m59");
   await session.addCompaction("second letter", "m0", "m119");
   await assertSameAsSessions(f, session, "letters");
-  const walkBefore = f.sql`SELECT walked FROM res_path_walk`[0].walked;
+  const walkBefore = savedParts(f);
   await session.updateMessage(msg("m10", "rewritten long ago"));
   assert.equal(f.stale(), true, "a rewrite inside the saved walk marks it stale");
-  assert.equal(f.sql`SELECT walked FROM res_path_walk`[0].walked, walkBefore, "the trigger leaves the saved walk itself alone");
+  assert.deepEqual(savedParts(f), walkBefore, "the trigger leaves the saved walk itself alone");
   await assertSameAsSessions(f, session, "old message rewritten");
   await seed(session, 220, 80);
   await session.deleteMessages(["m30", "m31"]);
@@ -140,32 +146,162 @@ test("the saved walk answers exactly as Sessions does through appends, rewrites,
   await assertSameAsSessions(f, woken.session, "cleared");
 });
 
-test("hidden legacy overlay rows, the 10,000-row walk limit and completeness match Sessions", async (t) => {
-  const f = fixture(t);
-  let { session, control } = await f.wake();
-  await session.appendMessage(msg("d0"));
+// d<from>..d<to - 1>, each the child of the one before; d0 is the root.
+function bulk(f, from, to, id = "") {
   const insert = f.db.prepare(`INSERT INTO cf_agents_session_messages
     (session_id, id, seq, parent_id, role, content, content_chunks, token_estimate, created_at)
-    VALUES ('', ?, ?, ?, 'user', ?, 0, 1, 0)`);
+    VALUES (?, ?, ?, ?, 'user', ?, 0, 1, 0)`);
   f.db.exec("BEGIN");
-  for (let i = 1; i < 9990; i++) insert.run(`d${i}`, i + 1, `d${i - 1}`, JSON.stringify(msg(`d${i}`)));
+  for (let i = from; i < to; i++) insert.run(id, `d${i}`, i + 1, i ? `d${i - 1}` : null, JSON.stringify(msg(`d${i}`)));
   f.db.exec("COMMIT");
+}
+
+// The branch ending at a leaf, root first, from the parent links alone.
+function branch(f, leaf, id = "") {
+  const parent = new Map(f.db.prepare("SELECT id, parent_id FROM cf_agents_session_messages WHERE session_id = ?").all(id).map((row) => [row.id, row.parent_id]));
+  const ids = [];
+  for (let at = leaf; at != null; at = parent.get(at)) ids.push(at);
+  return ids.reverse();
+}
+
+const ids = (rows) => rows.map((row) => row.id);
+const range = (from, to) => Array.from({ length: to - from }, (_, i) => `d${from + i}`);
+
+test("hidden legacy overlay rows read as Sessions; past Sessions' 10,000 messages the walk reaches the root", async (t) => {
+  const f = fixture(t);
+  let { session, control } = await f.wake();
+  bulk(f, 0, 9990);
   ({ session, control } = await f.wake());
   const record = await session.addCompaction("letter", "d0", "d9000");
   assert.equal((await control.plan()).complete, true);
   // A stored copy of the overlay, as sessions written before the SDK refused them can hold.
+  const insert = f.db.prepare(`INSERT INTO cf_agents_session_messages
+    (session_id, id, seq, parent_id, role, content, content_chunks, token_estimate, created_at)
+    VALUES ('', ?, ?, ?, 'user', ?, 0, 1, 0)`);
   insert.run(`compaction_${record.id}`, 9991, "d9989", JSON.stringify(msg("legacy")));
   insert.run("d9990", 9992, `compaction_${record.id}`, JSON.stringify(msg("d9990")));
   ({ session, control } = await f.wake());
   await assertSameAsSessions(f, session, "hidden overlay row");
   for (let i = 9991; i < 10_005; i++) {
     insert.run(`d${i}`, i + 2, `d${i - 1}`, JSON.stringify(msg(`d${i}`)));
-    const plan = await control.plan();
-    assert.equal(plan.complete, historyPathComplete(f.sql, "", `d${i}`), `complete at d${i}`);
-    assert.deepEqual(await session.getHistoryRowStats(), await (await f.open()).getHistoryRowStats(), `row stats at d${i}`);
+    assert.equal((await control.plan()).complete, true, `complete at d${i}`);
+    const visible = branch(f, `d${i}`).filter((id) => !id.startsWith("compaction_"));
+    assert.deepEqual(ids(await session.getHistoryRowStats()), visible, `row stats at d${i}`);
   }
-  assert.equal((await control.plan()).complete, false, "past the walk limit");
-  await assertSameAsSessions(f, session, "past the walk limit");
+  // Sessions alone stops 10,000 messages back: the root, and with it the letter, is gone.
+  assert.equal(historyPathComplete(f.sql, "", "d10004"), false);
+  const sdk = await (await f.open()).getRecentHistory(BUDGET);
+  assert.equal(sdk.messages.length, 10_000);
+  assert.ok(!sdk.messages.some((message) => message.id.startsWith("compaction_")));
+  // Here the model gets the letter and what came after it.
+  const recent = await session.getRecentHistory(BUDGET);
+  assert.deepEqual(ids(recent.messages), [`compaction_${record.id}`, ...range(9001, 10_005)]);
+  assert.equal(recent.truncated, false);
+  assert.equal(await control.admission(64 * 1024), "fits");
+  const woken = await f.wake();
+  assert.deepEqual(ids((await woken.session.getRecentHistory(BUDGET)).messages), ids(recent.messages), "the same after a wake");
+});
+
+test("a 50,000-message branch is saved across rows; a wake, a turn and a letter read only what is new", async (t) => {
+  const f = fixture(t);
+  const N = 50_000;
+  await f.wake();
+  bulk(f, 0, N);
+  const { session: first } = await f.wake();
+  const record = await first.addCompaction("letter", "d0", `d${N - 101}`);
+  const update = await f.count(async () => { await (await f.wake()).session.getRecentHistory(BUDGET); })();
+  assert.equal(update.log.filter(wholeWalk).reduce((n, entry) => n + entry.rows, 0), N, "the first wake walks the branch once");
+  const parts = savedParts(f);
+  assert.ok(parts.length > 1, `${parts.length} rows`);
+  for (const part of parts) assert.ok(Buffer.byteLength(part) < 400 * 1024, "each row far below SQLite's 2 MB value limit");
+  assert.equal(f.sql`SELECT rows FROM res_path_saved`[0].rows, N - 32);
+  const quiet = await f.count(async () => { await (await f.wake()).session.getRecentHistory(BUDGET); })();
+  const { session, control } = await f.wake();
+  const recent = await session.getRecentHistory(BUDGET);
+  assert.deepEqual(ids(recent.messages), [`compaction_${record.id}`, ...range(N - 100, N)]);
+  assert.equal(recent.truncated, false);
+  const turn = await f.count(async () => {
+    await session.appendMessage(msg("her", "hello"));
+    await session.getRecentHistory(BUDGET);
+    await session.appendMessage(msg("reply", "hi", "assistant"));
+    await control.plan();
+    await control.fullRecentHistory(BUDGET);
+  })();
+  for (const [label, cost] of Object.entries({ quiet, turn })) {
+    assert.equal(cost.whole, 0, `${label}: no walk of the whole branch`);
+    assert.ok(cost.rows <= 600, `${label}: ${cost.rows} rows`);
+  }
+  // A letter checks the saved walk once against the ids of the branch, then reads the saved walk.
+  let admissions;
+  const letter = await f.count(async () => {
+    admissions = await control.exact(async () => [await control.admission(64 * 1024), await control.admission(0), (await control.recovery()).messages.length]);
+  })();
+  assert.deepEqual(admissions, ["fits", "fits", 103]);
+  const checked = letter.log.filter((entry) => /SELECT id, parent_id AS parent FROM path/.test(entry.query));
+  assert.equal(checked.reduce((n, entry) => n + entry.rows, 0), N + 2, "the ids of the branch walked once");
+  assert.equal(letter.whole, 0);
+});
+
+test("past PATH_CEILING the newest letter stands in for everything before its end, and no letter is written", async (t) => {
+  const f = fixture(t);
+  const N = PATH_CEILING + 200;
+  await f.wake();
+  bulk(f, 0, N);
+  const { session: first } = await f.wake();
+  await first.addCompaction("old letter", "d0", "d60000");
+  const record = await first.addCompaction("letter", "d0", `d${N - 101}`);
+  for (const settings of [{}, { PATH_CACHE: "off" }]) {
+    for (let wake = 0; wake < 2; wake++) {
+      const { session, control } = await f.wake(settings);
+      const recent = await session.getRecentHistory(BUDGET);
+      assert.deepEqual(ids(recent.messages), [`compaction_${record.id}`, ...range(N - 100, N)], `${JSON.stringify(settings)}, wake ${wake}`);
+      assert.equal(recent.truncated, true);
+      assert.deepEqual(ids(await session.getHistoryRowStats()).slice(0, 2), ["d0", `d${N - 101}`], "the letter's first message stands in");
+      assert.equal((await control.plan()).complete, false);
+      assert.equal(await control.admission(0), "incomplete");
+    }
+  }
+  // With no letter to stand in, the newest messages up to the byte budget, as Sessions does past its limit.
+  const bare = fixture(t);
+  await bare.wake();
+  bulk(bare, 0, N);
+  const { session } = await bare.wake();
+  const recent = await session.getRecentHistory(2000);
+  assert.equal(recent.truncated, true);
+  assert.ok(recent.messages.length > 0 && recent.messages.length < 100);
+  assert.equal(recent.messages.at(-1).id, `d${N - 1}`);
+});
+
+test("a resident past 10,000 messages when it updates recovers on its next wake, with PATH_CACHE on or off", async (t) => {
+  const f = fixture(t);
+  await f.open();
+  // The previous version's single-row walk and its triggers.
+  f.db.exec(`CREATE TABLE res_path_walk (session_id TEXT PRIMARY KEY, format INTEGER NOT NULL, leaf_id TEXT NOT NULL,
+      max_seq INTEGER NOT NULL, oldest_parent TEXT, walked TEXT NOT NULL);
+    CREATE TABLE res_path_stale (session_id TEXT PRIMARY KEY);
+    CREATE TRIGGER res_path_walk_update AFTER UPDATE ON cf_agents_session_messages
+      WHEN OLD.seq <= (SELECT max_seq FROM res_path_walk WHERE session_id = OLD.session_id)
+      BEGIN INSERT OR IGNORE INTO res_path_stale (session_id) VALUES (OLD.session_id); END;
+    CREATE TRIGGER res_path_walk_delete AFTER DELETE ON cf_agents_session_messages
+      WHEN OLD.seq <= (SELECT max_seq FROM res_path_walk WHERE session_id = OLD.session_id)
+      BEGIN INSERT OR IGNORE INTO res_path_stale (session_id) VALUES (OLD.session_id); END;`);
+  bulk(f, 0, 12_000);
+  f.sql`INSERT INTO res_path_walk VALUES ('', 1, 'd10000', 10001, 'd1999', '[]')`;
+  const record = await (await f.open()).addCompaction("letter", "d0", "d11899");
+  // Before: Sessions hands the model 10,000 raw messages and no letter.
+  const before = await (await f.open()).getRecentHistory(BUDGET);
+  assert.equal(before.messages.length, 10_001);
+  const expected = [`compaction_${record.id}`, ...range(11_900, 12_000)];
+  const off = await f.wake({ PATH_CACHE: "off" });
+  f.log.length = 0;
+  assert.deepEqual(ids((await off.session.getRecentHistory(BUDGET)).messages), expected, "off");
+  assert.equal(await off.control.admission(64 * 1024), "fits");
+  assert.ok(!f.log.some((entry) => /res_path_/.test(entry.query)), "off keeps nothing");
+  const on = await f.wake();
+  assert.deepEqual(ids((await on.session.getRecentHistory(BUDGET)).messages), expected, "on");
+  assert.equal(await on.control.admission(64 * 1024), "fits");
+  const names = f.sql`SELECT name FROM sqlite_master WHERE name LIKE 'res_path_%' ORDER BY name`.map((row) => row.name);
+  assert.deepEqual(names, ["res_path_part", "res_path_saved", "res_path_saved_delete", "res_path_saved_update", "res_path_stale"]);
 });
 
 async function longConversation(f, count) {
@@ -208,7 +344,7 @@ test("a quiet wake and a turn read a fixed number of rows, not one per message i
   const large = await costs(4000);
   for (const [label, cost] of Object.entries({ "quiet wake": small.quiet, turn: small.turn, "quiet wake, twice as long": large.quiet, "turn, twice as long": large.turn })) {
     assert.ok(cost.rows <= BOUND, `${label}: ${cost.rows} rows`);
-    assert.ok(!cost.queries.some((query) => /depth < 10000/.test(query)), `${label}: no walk of the whole branch`);
+    assert.equal(cost.whole, 0, `${label}: no walk of the whole branch`);
   }
   assert.ok(Math.abs(large.quiet.rows - small.quiet.rows) <= 10, `quiet wake does not grow: ${small.quiet.rows} → ${large.quiet.rows}`);
   assert.ok(Math.abs(large.turn.rows - small.turn.rows) <= 10, `turn does not grow: ${small.turn.rows} → ${large.turn.rows}`);
@@ -225,7 +361,7 @@ test("finding the newest message on a wake uses the seq index instead of reading
   assert.doesNotMatch(plan, /TEMP B-TREE/);
 });
 
-test("a cache that fails, a corrupt or older saved row, or PATH_CACHE=off all read what Sessions reads", async (t) => {
+test("a cache that fails, a corrupt or older saved row, PATH_CACHE=off, or a walk that fails all read what Sessions reads", async (t) => {
   const f = fixture(t);
   const { session } = await f.wake();
   await seed(session, 0, 150);
@@ -234,13 +370,16 @@ test("a cache that fails, a corrupt or older saved row, or PATH_CACHE=off all re
   const error = console.error;
   console.error = (...args) => errors.push(args);
   t.after(() => { console.error = error; });
-  // The trigger cannot be made: every read still answers, through Sessions, and says so once.
-  f.db.exec("DROP TRIGGER res_path_walk_update");
+  // The trigger cannot be made: every read still answers, walking the whole branch, and says so once.
+  f.db.exec("DROP TRIGGER res_path_saved_update");
   f.refuse.pattern = /CREATE TRIGGER/;
   const refused = await f.wake();
   await assertSameAsSessions(f, refused.session, "trigger refused");
   await seed(refused.session, 150, 5);
   await assertSameAsSessions(f, refused.session, "trigger refused, then more said");
+  f.log.length = 0;
+  await refused.session.getHistoryRowStats();
+  assert.ok(f.log.some(wholeWalk) && !f.log.some(sdkWalk), "the resident's own walk, not Sessions'");
   assert.equal(errors.length, 1);
   assert.match(String(errors[0][0]), /path cache/);
   assert.deepEqual(errors[0][1], { error: "Error" }, "only the error's kind is logged");
@@ -248,17 +387,30 @@ test("a cache that fails, a corrupt or older saved row, or PATH_CACHE=off all re
   // A saved row that does not read back, and one of an older shape, are replaced by a whole walk.
   const { session: again } = await f.wake();
   await assertSameAsSessions(f, again, "trigger made again");
-  f.sql`UPDATE res_path_walk SET walked = ${"[[\"m0\", 1"}`;
+  f.sql`UPDATE res_path_part SET walked = ${"[[\"m0\", 1"}`;
   await assertSameAsSessions(f, (await f.wake()).session, "corrupt saved row");
-  f.sql`UPDATE res_path_walk SET format = 0`;
+  f.sql`UPDATE res_path_saved SET format = 0`;
   await assertSameAsSessions(f, (await f.wake()).session, "older saved row");
-  assert.equal(f.sql`SELECT format FROM res_path_walk`[0].format, 1);
+  assert.equal(f.sql`SELECT format FROM res_path_saved`[0].format, 1);
   assert.equal(errors.length, 1);
-  // Off: no saved walk is read or written.
+  // Off: no saved walk is read or written; each read walks the whole branch.
   const off = await f.wake({ PATH_CACHE: "off" });
   f.log.length = 0;
   await assertSameAsSessions(f, off.session, "off");
   assert.ok(!f.log.some((entry) => /res_path_/.test(entry.query)));
+  f.log.length = 0;
+  await off.session.getHistoryRowStats();
+  assert.ok(f.log.some(wholeWalk) && !f.log.some(sdkWalk));
+  // The resident's own walk is refused: Sessions answers, and both steps down are said once.
+  f.refuse.pattern = /CROSS JOIN cf_agents_session_messages am|SELECT id, parent_id AS parent FROM path/;
+  const broken = await f.wake();
+  await assertSameAsSessions(f, broken.session, "walk refused");
+  f.log.length = 0;
+  await broken.session.getHistoryRowStats();
+  assert.ok(f.log.some(sdkWalk), "Sessions walked");
+  assert.ok(!f.log.some((entry) => /res_path_|SELECT id, summary, from_message_id/.test(entry.query)), "nor the letters read first");
+  assert.equal(errors.length, 3);
+  f.refuse.pattern = null;
 });
 
 test("a trigger lost with a rebuilt message table drops the saved walk before it can be trusted again", async (t) => {
@@ -267,13 +419,13 @@ test("a trigger lost with a rebuilt message table drops the saved walk before it
   await seed(session, 0, 150);
   await assertSameAsSessions(f, session, "saved");
   // As if an SDK upgrade rebuilt cf_agents_session_messages: its triggers are gone, the saved row is not.
-  f.db.exec("DROP TRIGGER res_path_walk_update; DROP TRIGGER res_path_walk_delete");
+  f.db.exec("DROP TRIGGER res_path_saved_update; DROP TRIGGER res_path_saved_delete");
   await session.updateMessage(msg("m3", "changed while nothing watched"));
   assert.equal(f.stale(), false);
   const woken = await f.wake();
   await assertSameAsSessions(f, woken.session, "after the rebuild");
   const triggers = f.sql`SELECT name FROM sqlite_master WHERE type = 'trigger' ORDER BY name`.map((row) => row.name);
-  assert.deepEqual(triggers, ["res_path_walk_delete", "res_path_walk_update"]);
+  assert.deepEqual(triggers, ["res_path_saved_delete", "res_path_saved_update"]);
 });
 
 test("the trigger watches every saved message even when an older one carries a larger seq", async (t) => {
@@ -287,7 +439,7 @@ test("the trigger watches every saved message even when an older one carries a l
   for (let i = 1; i < 100; i++) insert.run(`d${i}`, i === 5 ? 500 : i === 99 ? 501 : i + 1, `d${i - 1}`, JSON.stringify(msg(`d${i}`)));
   ({ session } = await f.wake());
   await assertSameAsSessions(f, session, "saved");
-  assert.equal(f.sql`SELECT max_seq FROM res_path_walk`[0].max_seq, 500);
+  assert.equal(f.sql`SELECT max_seq FROM res_path_saved`[0].max_seq, 500);
   await session.updateMessage(msg("d5", "rewritten"));
   assert.equal(f.stale(), true);
   await assertSameAsSessions(f, session, "rewritten");
@@ -317,17 +469,31 @@ test("two sessions keep their own walks; a picture turned into text and a rolled
   await assertSameAsSessions(f, (await f.wake({}, "a")).session, "rolled back, after a wake");
 });
 
-test("a letter checks and folds the branch through Sessions itself, not the saved walk", async (t) => {
+test("a letter checks the saved walk against the branch once, and walks it again when they differ", async (t) => {
   const f = fixture(t);
   const { session, control } = await f.wake();
   await seed(session, 0, 150);
   await control.plan();
+  const idsWalk = (entry) => /SELECT id, parent_id AS parent FROM path/.test(entry.query);
   f.log.length = 0;
-  const admission = await control.exact(() => control.admission(0));
-  assert.equal(admission, "fits");
-  assert.ok(!f.log.some((entry) => /res_path_/.test(entry.query)), "no saved walk read");
-  assert.ok(f.log.some((entry) => /depth < 10000/.test(entry.query)), "Sessions walked the branch");
+  const admission = await control.exact(async () => [await control.admission(0), await control.admission(0)]);
+  assert.deepEqual(admission, ["fits", "fits"]);
+  assert.equal(f.log.filter(idsWalk).length, 1, "checked once");
+  assert.equal(f.log.filter(wholeWalk).length, 0, "then the saved walk is read");
   f.log.length = 0;
   await control.plan();
-  assert.ok(f.log.some((entry) => /res_path_/.test(entry.query)), "ordinary reads use the saved walk again");
+  assert.ok(!f.log.some(idsWalk), "ordinary reads do not check");
+  // A change no trigger saw: m99 dropped out of the branch while the triggers were gone.
+  const errors = [];
+  const error = console.error;
+  console.error = (...args) => errors.push(args);
+  t.after(() => { console.error = error; });
+  f.db.exec("DROP TRIGGER res_path_saved_update");
+  f.sql`UPDATE cf_agents_session_messages SET parent_id = 'm98' WHERE id = 'm100'`;
+  assert.ok((await session.getHistoryRowStats()).some((row) => row.id === "m99"), "the saved walk does not know");
+  const stats = await control.exact(() => session.getHistoryRowStats());
+  assert.deepEqual(stats, await (await f.open()).getHistoryRowStats());
+  assert.ok(!stats.some((row) => row.id === "m99"));
+  assert.equal(errors.length, 1);
+  assert.match(String(errors[0][0]), /did not match/);
 });

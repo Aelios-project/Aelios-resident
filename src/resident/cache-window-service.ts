@@ -213,8 +213,9 @@ export class CacheWindowService {
   historyControl(session: ThinkSession = this.host.session()) {
     let control = this.effectiveHistories.get(session);
     if (!control) {
+      // PATH_CACHE=off saves nothing: every read walks the whole branch (path-cache.ts).
       const paths = this.#paths ??= new PathCache(this.host.sql, () => this.host.cfg?.().PATH_CACHE?.trim().toLowerCase() !== "off");
-      // Reads walk only the messages added since the saved walk, not the whole branch (path-cache.ts).
+      // Reads walk only the messages added since the saved walk, not the whole branch, and past Sessions' 10,000.
       installPathCache(session, paths);
       const effective = installEffectiveHistory(session, {
         budget: () => this.host.hydrationByteBudget(),
@@ -224,10 +225,11 @@ export class CacheWindowService {
           if (leafId === null) {
             return this.host.sql`SELECT id FROM cf_agents_session_messages WHERE session_id = ${session.sessionId} LIMIT 1`.length === 0;
           }
+          // Sessions answered the read: its own 10,000-message limit applies.
           return paths.complete(session.sessionId, leafId) ?? historyPathComplete(this.host.sql, session.sessionId, leafId);
         }
       });
-      // A letter's reads go to Sessions itself (path-cache.ts).
+      // A letter checks the saved walk against the branch before it reads (path-cache.ts).
       control = Object.assign(effective, { exact: <T>(work: () => Promise<T>) => paths.exact(work) });
       this.effectiveHistories.set(session, control);
     }

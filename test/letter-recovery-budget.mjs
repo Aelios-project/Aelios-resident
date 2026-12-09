@@ -338,7 +338,7 @@ test("off-branch/absent prompt never deletes by id, and an assistant id is never
   assert.deepEqual(f.state.payloads, []);
 });
 
-test("cleanup works for a recent prompt on a depth-capped path without pretending full recovery is complete", async (t) => {
+test("past the 10,000 messages Sessions walks, recovery still reaches the root and cleanup reads no bodies", async (t) => {
   const f = await fixture(t);
   const insert = f.db.prepare(`INSERT INTO cf_agents_session_messages
     (session_id, id, seq, parent_id, role, content, content_chunks, token_estimate, created_at)
@@ -352,7 +352,9 @@ test("cleanup works for a recent prompt on a depth-capped path without pretendin
   await s.appendMessage(msg("next_user"));
   await s.appendMessage(msg("next_reply", "assistant"));
   f.forbid();
-  await assert.rejects(r.historyControl().recovery(), errorCode("incomplete"));
+  const view = await r.historyControl().recovery();
+  assert.equal(view.messages[0].id, "d0", "the walk reaches the first message");
+  assert.equal(view.messages.length, 10_006);
   await removeAuxiliaryTurn(s, "letter_prompt");
   assert.deepEqual(f.state.deletions, [["letter_prompt", "letter_answer"]]);
   const rows = await s.getHistoryRowStats();
@@ -360,7 +362,7 @@ test("cleanup works for a recent prompt on a depth-capped path without pretendin
   assert.deepEqual(f.state.payloads, []);
 });
 
-test("a saved letter on a branch past the SDK depth is retired with its own reason, not retried forever", async (t) => {
+test("a saved letter on a branch past the 10,000 messages Sessions walks is folded, not retired", async (t) => {
   const f = await fixture(t);
   const insert = f.db.prepare(`INSERT INTO cf_agents_session_messages
     (session_id, id, seq, parent_id, role, content, content_chunks, token_estimate, created_at)
@@ -371,16 +373,49 @@ test("a saved letter on a branch past the SDK depth is retired with its own reas
   const s = await f.open("deep");
   const r = new ResidentHarness(s, f.sql, B, f.storage);
   await auxiliary(s);
-  r.lettersService().saveLetterJob({ ...job("[Handoff letter]\nsaved"), fromMessageId: "d9000", toMessageId: "d9990" });
+  r.lettersService().saveLetterJob({ ...job("[Handoff letter]\nsaved"), fromMessageId: "d0", toMessageId: "d9990" });
   f.forbid();
-  await r.lettersService().resumeLetter(); // does not throw: a retry could never verify this branch either
-  assert.equal(r.lettersService().letterJob(), null, "the job no longer blocks later letters");
-  const write = r.lettersService().letterState().readWrite();
-  assert.equal(write.state, "failed");
-  assert.match(write.error, /1 万条/);
-  assert.deepEqual(await s.getCompactions(), [], "nothing is folded on an unverified branch");
+  await r.lettersService().resumeLetter();
+  assert.equal(r.lettersService().letterJob(), null);
+  assert.equal(r.lettersService().letterState().readWrite().state, "written");
+  assert.deepEqual((await s.getCompactions()).map(({ fromMessageId, toMessageId }) => [fromMessageId, toMessageId]), [["d0", "d9990"]]);
   assert.deepEqual(f.state.deletions, [["letter_prompt", "letter_answer"]]);
   assert.deepEqual(f.state.payloads, []);
+  f.state.forbidPayloads = false;
+  const recent = await s.getRecentHistory(B);
+  assert.equal(recent.messages[0].id.startsWith("compaction_"), true, "the model gets the letter, not the first raw messages");
+  assert.deepEqual(ids(recent.messages.slice(1)), ["d9991", "d9992", "d9993", "d9994", "d9995", "d9996", "d9997", "d9998", "d9999", "d10000", "d10001"]);
+});
+
+test("every read a letter makes runs in the exact scope, including a response hook replayed after a restart", async (t) => {
+  const f = await fixture(t);
+  await seed(f.session);
+  const r = f.resident;
+  const control = r.historyControl();
+  let inside = 0;
+  const seen = [];
+  const exact = control.exact;
+  control.exact = async (work) => { inside++; try { return await exact(work); } finally { inside--; } };
+  for (const name of ["admission", "recovery"]) {
+    const original = control[name];
+    control[name] = async (...args) => { seen.push([name, inside > 0]); return original(...args); };
+  }
+  for (const name of ["getHistoryRowStats", "addCompaction"]) {
+    const original = f.session[name].bind(f.session);
+    f.session[name] = async (...args) => { seen.push([name, inside > 0]); return original(...args); };
+  }
+  // Admission, then the model turn, which the harness refuses.
+  await r.lettersService().writeLetter("handoff");
+  // The response hook, replayed after a restart with the letter answered.
+  await auxiliary(f.session, "the letter");
+  r.lettersService().saveLetterJob(job(null, Date.now()));
+  await r.lettersService().finishLetter(r.lettersService().letterJob(), "completed");
+  // The saved letter folded: the snapshot taken and checked again right before addCompaction.
+  await r.lettersService().resumeLetter();
+  const names = new Set(seen.map(([name]) => name));
+  for (const name of ["admission", "recovery", "getHistoryRowStats", "addCompaction"]) assert.ok(names.has(name), `${name} was read`);
+  assert.deepEqual(seen.filter(([, scoped]) => !scoped), [], "no read outside the exact scope");
+  assert.equal(r.lettersService().letterState().readWrite().state, "written");
 });
 
 test("recovery snapshot exposes IDs only, raw ordered membership, and no fit prerequisite", async (t) => {

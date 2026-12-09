@@ -17,6 +17,7 @@ import { REFUSED_PICTURE } from "../refused-pictures";
 import { residentPrefix } from "../residents";
 import { SENT_STICKER, withoutStickerMarks } from "../sticker-marks";
 import type { Sql } from "../sticker-store";
+import { PATH_CEILING } from "../path-cache";
 import { VOICE_MARK } from "../voice";
 import { activityOf, taskIdsOf, WebDraft, type Activity } from "../web/history";
 import type { ReplyVoice, VoicePlayback } from "../web/reply-voice";
@@ -28,8 +29,8 @@ import type { TasksService } from "./tasks-service";
 import type { VoiceDesignService, WebVoiceDesign } from "./voice-design-service";
 import type { VoiceService } from "./voice-service";
 
-// The deepest a search walks back along the conversation's branch, as the session's own path reads do.
-const PATH_MAX = 10_000;
+// The deepest a search walks back along the conversation's branch, as the history reads do (path-cache.ts).
+const PATH_MAX = PATH_CEILING;
 
 /** One line of the web page's conversation view. */
 export type WebLine = {
