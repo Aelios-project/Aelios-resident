@@ -206,17 +206,17 @@ export class CacheWindowService {
     return now;
   }
 
-  private readonly effectiveHistories = new WeakMap<ThinkSession, ReturnType<typeof installEffectiveHistory>>();
+  private readonly effectiveHistories = new WeakMap<ThinkSession, ReturnType<typeof installEffectiveHistory> & Pick<PathCache, "exact">>();
   #paths: PathCache | null = null;
 
   /** Install on the actual session handle before Think hydrates it; never patch SDK prototypes. */
   historyControl(session: ThinkSession = this.host.session()) {
     let control = this.effectiveHistories.get(session);
     if (!control) {
-      const paths = this.#paths ??= new PathCache(this.host.sql);
+      const paths = this.#paths ??= new PathCache(this.host.sql, () => this.host.cfg?.().PATH_CACHE?.trim().toLowerCase() !== "off");
       // Reads walk only the messages added since the saved walk, not the whole branch (path-cache.ts).
       installPathCache(session, paths);
-      control = installEffectiveHistory(session, {
+      const effective = installEffectiveHistory(session, {
         budget: () => this.host.hydrationByteBudget(),
         startAfter: () => this.host.contextReset?.windows.latest() ?? null,
         rowSeq: (id) => rowSeq(this.host.sql, session.sessionId, id),
@@ -227,6 +227,8 @@ export class CacheWindowService {
           return paths.complete(session.sessionId, leafId) ?? historyPathComplete(this.host.sql, session.sessionId, leafId);
         }
       });
+      // A letter's reads go to Sessions itself (path-cache.ts).
+      control = Object.assign(effective, { exact: <T>(work: () => Promise<T>) => paths.exact(work) });
       this.effectiveHistories.set(session, control);
     }
     return control;

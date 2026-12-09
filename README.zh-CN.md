@@ -631,6 +631,7 @@ GitHub 那边接着做时，每次都是新开的，上一单的结果只是参�
 | `LETTER_TOKEN_THRESHOLD` | `30000` | 自动写信的门槛（当前携带聊天的估算 token），只接受大于 `8000` 的整数；达到后还要安静到点才写；写后固定留最近约 8000 token 原文 |
 | `LETTER_IDLE_MINUTES` | `55`（`CACHE_TTL=5m` 时为 `4`） | 自动写信前要安静多少分钟，最多比缓存时长少 1 分钟；`off` 只靠手动 `/handoff` |
 | `CACHE_TTL` | `1h` | Claude 的缓存留多久：`1h` 或 `5m` |
+| `PATH_CACHE` | `on` | 把走过的聊天存着，醒来和每一轮只读新说的那一段，不整段读（Cloudflare 按读到的行数算）；`off` 照旧整段读 |
 | `THINKING_EFFORT` | `auto` | 支持调档的 Claude、GPT（o 系列和 GPT-5 起）、Gemini API（2.5 起）和 `agy` 基础模型的思考强度。可选 `none`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`。`auto` 用模型默认档。实际档位按模型支持的范围调整。Claude 换档后第一句会重写缓存 |
 | `GEMINI_OUTPUT_FLOOR` | `off` | 只对经 Aelios 的 Gemini 模型有效。填 token 数（256 到 65536）：Gemini 请求的输出预算低于它时抬到它。Gemini 的思考也从输出预算里扣，太小会让长回复提前结束。`off` 是不保底 |
 | `GEMINI_CONTINUE_ON_CUT` | `off` | 只对经 Aelios 的 Gemini 模型有效。Gemini 的线路可能把回复返回成空的，或中途停下（content_filter 或 length 结束）。`on` 会在同一轮里让它从停下的原话处接着写，最多多试 2 次；你只看到一条完整的回复 |

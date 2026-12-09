@@ -6,7 +6,8 @@ import type { Sql } from "./sticker-store";
 // touches: about five per message. A long conversation so read its whole length on each wake and each web page
 // refresh, against the Free plan's 5 million rows a day. This keeps the walk in one stored row and next time walks
 // only the messages added since. A trigger marks the saved walk stale in the same transaction as any update or
-// deletion of a message it covers. What the reads return is what Sessions (agents 0.30.1) returns.
+// deletion of a message it covers. What the reads return is what Sessions (agents 0.30.1) returns; anything that
+// goes wrong here, and every read while a letter is written, goes to Sessions itself. PATH_CACHE=off turns it off.
 
 // Pinned Sessions walk ceiling: the root row is depth 0, so a walk returns at most 10,001 rows.
 const MAX_DEPTH = 10_000;
@@ -15,38 +16,93 @@ const KEEP_FRESH = 32;
 // Not back at the saved walk after this many rows: walk the whole branch again.
 const SUFFIX_MAX = 512;
 // A stored value holds at most 2 MB; a longer walk is kept in memory only.
-const MAX_SAVED_CHARS = 1_800_000;
+const MAX_SAVED_BYTES = 1_800_000;
+// The saved row's shape. A row of another shape is ignored and replaced.
+const FORMAT = 1;
 const OVERLAY = "compaction_";
+const TRIGGERS = ["res_path_walk_update", "res_path_walk_delete"];
+const INDEX = "res_session_messages_seq";
 
 type Walked = { id: string; role: string; bytes: number; tokenEstimate: number; seq: number };
 type Saved = { leafId: string; walked: Walked[]; oldestParent: string | null };
 type Found = { leafId: string; rows: SessionRowStat[]; complete: boolean; walked: number; oldestParent: string | null };
 
+const kind = (error: unknown) => ({ error: error instanceof Error ? error.name : typeof error });
+const encoder = new TextEncoder();
+
 export class PathCache {
-  #ready = new Set<string>();
+  #ready = false;
+  #failed = false;
+  #tooLong = false;
+  #exact = 0;
   #memory = new Map<string, Saved>();
   #last = new Map<string, { leafId: string; complete: boolean }>();
 
-  constructor(private readonly sql: Sql) {}
+  constructor(private readonly sql: Sql, private readonly enabled: () => boolean = () => true) {}
 
-  private ensure(sessionId: string): void {
-    if (this.#ready.has(sessionId)) return;
-    this.sql`CREATE TABLE IF NOT EXISTS res_path_cache (session_id TEXT PRIMARY KEY, leaf_id TEXT NOT NULL,
-      leaf_seq INTEGER NOT NULL, oldest_parent TEXT, walked TEXT NOT NULL, stale INTEGER NOT NULL DEFAULT 0)`;
+  /** Run work with every read going to Sessions itself: what a letter folds is permanent. */
+  async exact<T>(work: () => Promise<T>): Promise<T> {
+    this.#exact++;
+    try {
+      return await work();
+    } finally {
+      this.#exact--;
+    }
+  }
+
+  private on(): boolean {
+    return !this.#failed && this.#exact === 0 && this.enabled();
+  }
+
+  private ensure(): void {
+    if (this.#ready) return;
+    this.sql`CREATE TABLE IF NOT EXISTS res_path_walk (session_id TEXT PRIMARY KEY, format INTEGER NOT NULL,
+      leaf_id TEXT NOT NULL, max_seq INTEGER NOT NULL, oldest_parent TEXT, walked TEXT NOT NULL)`;
+    this.sql`CREATE TABLE IF NOT EXISTS res_path_stale (session_id TEXT PRIMARY KEY)`;
+    const present = new Set(this.sql<{ name: string }>`SELECT name FROM sqlite_master
+      WHERE name IN (${TRIGGERS[0]}, ${TRIGGERS[1]}, ${INDEX})`.map((row) => row.name));
+    if (!TRIGGERS.every((name) => present.has(name))) {
+      // No trigger watched the messages (first start, or the table was rebuilt): nothing saved can be trusted.
+      this.sql`DELETE FROM res_path_walk`;
+      this.sql`DELETE FROM res_path_stale`;
+      this.sql`DROP TRIGGER IF EXISTS res_path_cache_update`;
+      this.sql`DROP TRIGGER IF EXISTS res_path_cache_delete`;
+      this.sql`DROP TABLE IF EXISTS res_path_cache`;
+      this.sql`CREATE TRIGGER IF NOT EXISTS res_path_walk_update AFTER UPDATE ON cf_agents_session_messages
+        WHEN OLD.seq <= (SELECT max_seq FROM res_path_walk WHERE session_id = OLD.session_id)
+        BEGIN INSERT OR IGNORE INTO res_path_stale (session_id) VALUES (OLD.session_id); END`;
+      this.sql`CREATE TRIGGER IF NOT EXISTS res_path_walk_delete AFTER DELETE ON cf_agents_session_messages
+        WHEN OLD.seq <= (SELECT max_seq FROM res_path_walk WHERE session_id = OLD.session_id)
+        BEGIN INSERT OR IGNORE INTO res_path_stale (session_id) VALUES (OLD.session_id); END`;
+    }
     // Sessions finds the newest message by seq once per wake; without an index that reads every message.
-    this.sql`CREATE INDEX IF NOT EXISTS res_session_messages_seq ON cf_agents_session_messages (session_id, seq)`;
-    this.sql`CREATE TRIGGER IF NOT EXISTS res_path_cache_update AFTER UPDATE ON cf_agents_session_messages
-      WHEN OLD.seq <= (SELECT leaf_seq FROM res_path_cache WHERE session_id = OLD.session_id)
-      BEGIN UPDATE res_path_cache SET stale = 1 WHERE session_id = OLD.session_id; END`;
-    this.sql`CREATE TRIGGER IF NOT EXISTS res_path_cache_delete AFTER DELETE ON cf_agents_session_messages
-      WHEN OLD.seq <= (SELECT leaf_seq FROM res_path_cache WHERE session_id = OLD.session_id)
-      BEGIN UPDATE res_path_cache SET stale = 1 WHERE session_id = OLD.session_id; END`;
-    this.#ready.add(sessionId);
+    if (!present.has(INDEX)) this.sql`CREATE INDEX IF NOT EXISTS res_session_messages_seq ON cf_agents_session_messages (session_id, seq)`;
+    this.#ready = true;
   }
 
   /** The rows Session.getHistoryRowStats() returns, or null to ask Sessions itself. */
   stats(sessionId: string, leafId: string | null | undefined, compactionIds: readonly string[]): Found | null {
-    this.ensure(sessionId);
+    if (!this.on()) return null;
+    try {
+      return this.cachedStats(sessionId, leafId, compactionIds);
+    } catch (error) {
+      this.#failed = true;
+      this.#memory.clear();
+      this.#last.clear();
+      console.error("path cache: off until the next start, reading through Sessions", kind(error));
+      return null;
+    }
+  }
+
+  /** Whether the branch from this leaf reaches its root within the Sessions walk, if the last walk was from it. */
+  complete(sessionId: string, leafId: string): boolean | undefined {
+    if (!this.on()) return undefined;
+    const last = this.#last.get(sessionId);
+    return last?.leafId === leafId ? last.complete : undefined;
+  }
+
+  private cachedStats(sessionId: string, leafId: string | null | undefined, compactionIds: readonly string[]): Found | null {
+    this.ensure();
     const current = !leafId;
     const leaf = current
       ? this.sql<{ id: string }>`SELECT id FROM cf_agents_session_messages WHERE session_id = ${sessionId} ORDER BY seq DESC LIMIT 1`[0]?.id
@@ -87,39 +143,39 @@ export class PathCache {
     return { leafId: leaf, rows, complete, walked: walked.length, oldestParent };
   }
 
-  /** Whether the branch from this leaf reaches its root within the Sessions walk, if the last walk was from it. */
-  complete(sessionId: string, leafId: string): boolean | undefined {
-    const last = this.#last.get(sessionId);
-    return last?.leafId === leafId ? last.complete : undefined;
-  }
-
   private saved(sessionId: string): Saved | null {
-    const [head] = this.sql<{ leaf_id: string; stale: number }>`SELECT leaf_id, stale FROM res_path_cache WHERE session_id = ${sessionId}`;
-    if (!head || head.stale) {
+    const [head] = this.sql<{ leaf_id: string; format: number; stale: number }>`SELECT leaf_id, format,
+      EXISTS (SELECT 1 FROM res_path_stale WHERE session_id = ${sessionId}) AS stale FROM res_path_walk WHERE session_id = ${sessionId}`;
+    if (!head || head.stale || head.format !== FORMAT) {
       this.#memory.delete(sessionId);
       return null;
     }
     const memory = this.#memory.get(sessionId);
     if (memory?.leafId === head.leaf_id) return memory;
     const [row] = this.sql<{ leaf_id: string; oldest_parent: string | null; walked: string }>`
-      SELECT leaf_id, oldest_parent, walked FROM res_path_cache WHERE session_id = ${sessionId}`;
-    if (!row) return null;
-    const walked = (JSON.parse(row.walked) as [string, string, number, number][])
-      .map(([id, role, bytes, tokenEstimate]) => ({ id, role, bytes, tokenEstimate, seq: 0 }));
-    const loaded = { leafId: row.leaf_id, oldestParent: row.oldest_parent, walked };
+      SELECT leaf_id, oldest_parent, walked FROM res_path_walk WHERE session_id = ${sessionId}`;
+    const loaded = row && parseWalk(row.leaf_id, row.oldest_parent, row.walked);
+    // A row that does not read back is replaced by the next whole walk.
+    if (!loaded) return null;
     this.#memory.set(sessionId, loaded);
     return loaded;
   }
 
   private save(sessionId: string, walked: Walked[], oldestParent: string | null): void {
     const end = walked.length - 1 - KEEP_FRESH;
-    // Rows loaded from the saved walk carry no seq; the saved leaf moves only onto a freshly walked row.
-    if (end < 0 || !walked[end].seq) return;
+    if (end < 0) return;
     const kept = walked.slice(0, end + 1);
-    const text = JSON.stringify(kept.map((row) => [row.id, row.role, row.bytes, row.tokenEstimate]));
-    if (text.length > MAX_SAVED_CHARS) return;
-    this.sql`INSERT OR REPLACE INTO res_path_cache (session_id, leaf_id, leaf_seq, oldest_parent, walked, stale)
-      VALUES (${sessionId}, ${kept[end].id}, ${kept[end].seq}, ${oldestParent}, ${text}, 0)`;
+    const text = JSON.stringify(kept.map((row) => [row.id, row.role, row.bytes, row.tokenEstimate, row.seq]));
+    if (encoder.encode(text).byteLength > MAX_SAVED_BYTES) {
+      if (!this.#tooLong) console.log("path cache: the branch is too long to save; walking it on every read");
+      this.#tooLong = true;
+      return;
+    }
+    // The trigger watches every message up to the newest saved one, whatever order their seq runs in.
+    const maxSeq = kept.reduce((max, row) => Math.max(max, row.seq), 0);
+    this.sql`INSERT OR REPLACE INTO res_path_walk (session_id, format, leaf_id, max_seq, oldest_parent, walked)
+      VALUES (${sessionId}, ${FORMAT}, ${kept[end].id}, ${maxSeq}, ${oldestParent}, ${text})`;
+    this.sql`DELETE FROM res_path_stale WHERE session_id = ${sessionId}`;
     this.#memory.set(sessionId, { leafId: kept[end].id, oldestParent, walked: kept });
   }
 
@@ -159,6 +215,22 @@ export class PathCache {
       rows: found.map(({ id, role, bytes, tokenEstimate, seq }) => ({ id, role, bytes, tokenEstimate, seq })),
       oldestParent: found[0]?.parent ?? null
     };
+  }
+}
+
+function parseWalk(leafId: string, oldestParent: string | null, text: string): Saved | null {
+  try {
+    const rows: unknown = JSON.parse(text);
+    if (!Array.isArray(rows) || !rows.length) return null;
+    const walked: Walked[] = [];
+    for (const row of rows) {
+      if (!Array.isArray(row) || row.length !== 5 || typeof row[0] !== "string" || typeof row[1] !== "string"
+        || !row.slice(2).every((value) => Number.isSafeInteger(value))) return null;
+      walked.push({ id: row[0], role: row[1], bytes: row[2], tokenEstimate: row[3], seq: row[4] });
+    }
+    return walked.at(-1)!.id === leafId ? { leafId, oldestParent, walked } : null;
+  } catch {
+    return null;
   }
 }
 

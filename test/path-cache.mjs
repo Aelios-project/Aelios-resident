@@ -25,6 +25,8 @@ function fixture(t) {
   const db = new DatabaseSync(":memory:");
   t.after(() => db.close());
   const log = [];
+  // A query matching this is refused, as a Durable Object's SQLite can refuse a statement.
+  const refuse = { pattern: null };
   let transactionId = 0;
   const kv = new Map();
   const storage = {
@@ -32,6 +34,7 @@ function fixture(t) {
     put: async (key, value) => { kv.set(key, value); },
     sql: {
       exec(query, ...params) {
+        if (refuse.pattern?.test(query)) throw new Error("SQLITE_AUTH: not authorized");
         const statement = db.prepare(query);
         const bindings = params.map((value) => value instanceof ArrayBuffer ? new Uint8Array(value) : value);
         if (statement.columns().length) {
@@ -51,18 +54,20 @@ function fixture(t) {
     },
   };
   const sql = (strings, ...values) => storage.sql.exec(strings.join("?"), ...values);
-  async function open() {
+  async function open(id) {
     const sessions = new Sessions();
     Object.defineProperty(sessions, "lifecycle", { value: { storage, ready: async () => {}, events: { emit() {} } } });
     await sessions.onStart();
-    return sessions.session();
+    return sessions.session(id);
   }
   /** A woken resident: a new Sessions handle and service over the same storage, as after hibernation. */
-  async function wake() {
-    const session = await open();
-    const service = new CacheWindowService({ sql, session: () => session, hydrationByteBudget: () => BUDGET, configureLetters: (s) => s });
+  async function wake(settings = {}, id) {
+    const session = await open(id);
+    const service = new CacheWindowService({
+      sql, session: () => session, hydrationByteBudget: () => BUDGET, configureLetters: (s) => s, cfg: () => settings
+    });
     const control = service.historyControl(session);
-    return { session, control };
+    return { session, control, service };
   }
   function count(work) {
     return async () => {
@@ -71,14 +76,17 @@ function fixture(t) {
       return { rows: log.reduce((n, entry) => n + entry.rows, 0), queries: log.map((entry) => entry.query) };
     };
   }
-  return { db, sql, log, open, wake, count };
+  const stale = (id = "") => f_stale(sql, id);
+  return { db, sql, log, refuse, open, wake, count, stale };
 }
+
+const f_stale = (sql, id) => sql`SELECT 1 FROM res_path_stale WHERE session_id = ${id}`.length === 1;
 
 // Overlay messages carry a fresh Date, in Sessions as here.
 const same = (messages) => messages.map(({ createdAt, ...message }) => message.id.startsWith("compaction_") ? message : { ...message, createdAt });
 
 async function assertSameAsSessions(f, session, label) {
-  const sdk = await f.open();
+  const sdk = await f.open(session.sessionId);
   assert.deepEqual(await session.getHistoryRowStats(), await sdk.getHistoryRowStats(), `${label}: row stats`);
   assert.deepEqual(same(await session.getHistory()), same(await sdk.getHistory()), `${label}: history`);
   assert.deepEqual(same(await session.getHistory({ newestFirst: true })), same(await sdk.getHistory({ newestFirst: true })), `${label}: newest first`);
@@ -104,12 +112,15 @@ test("the saved walk answers exactly as Sessions does through appends, rewrites,
   await session.appendMessage({ id: "pic", role: "user", parts: [{ type: "file", mediaType: "image/png", url: `data:image/png;base64,${Buffer.alloc(3000, 1).toString("base64")}` }] });
   await seed(session, 120, 100);
   await assertSameAsSessions(f, session, "appended");
-  assert.equal(f.sql`SELECT stale FROM res_path_cache`[0].stale, 0, "a walk is saved");
+  assert.equal(f.sql`SELECT count(*) AS n FROM res_path_walk`[0].n, 1, "a walk is saved");
+  assert.equal(f.stale(), false);
   await session.addCompaction("first letter", "m0", "m59");
   await session.addCompaction("second letter", "m0", "m119");
   await assertSameAsSessions(f, session, "letters");
+  const walkBefore = f.sql`SELECT walked FROM res_path_walk`[0].walked;
   await session.updateMessage(msg("m10", "rewritten long ago"));
-  assert.equal(f.sql`SELECT stale FROM res_path_cache`[0].stale, 1, "a rewrite inside the saved walk marks it stale");
+  assert.equal(f.stale(), true, "a rewrite inside the saved walk marks it stale");
+  assert.equal(f.sql`SELECT walked FROM res_path_walk`[0].walked, walkBefore, "the trigger leaves the saved walk itself alone");
   await assertSameAsSessions(f, session, "old message rewritten");
   await seed(session, 220, 80);
   await session.deleteMessages(["m30", "m31"]);
@@ -212,4 +223,111 @@ test("finding the newest message on a wake uses the seq index instead of reading
     .all("").map((row) => row.detail).join("\n");
   assert.match(plan, /res_session_messages_seq/);
   assert.doesNotMatch(plan, /TEMP B-TREE/);
+});
+
+test("a cache that fails, a corrupt or older saved row, or PATH_CACHE=off all read what Sessions reads", async (t) => {
+  const f = fixture(t);
+  const { session } = await f.wake();
+  await seed(session, 0, 150);
+  await assertSameAsSessions(f, session, "saved");
+  const errors = [];
+  const error = console.error;
+  console.error = (...args) => errors.push(args);
+  t.after(() => { console.error = error; });
+  // The trigger cannot be made: every read still answers, through Sessions, and says so once.
+  f.db.exec("DROP TRIGGER res_path_walk_update");
+  f.refuse.pattern = /CREATE TRIGGER/;
+  const refused = await f.wake();
+  await assertSameAsSessions(f, refused.session, "trigger refused");
+  await seed(refused.session, 150, 5);
+  await assertSameAsSessions(f, refused.session, "trigger refused, then more said");
+  assert.equal(errors.length, 1);
+  assert.match(String(errors[0][0]), /path cache/);
+  assert.deepEqual(errors[0][1], { error: "Error" }, "only the error's kind is logged");
+  f.refuse.pattern = null;
+  // A saved row that does not read back, and one of an older shape, are replaced by a whole walk.
+  const { session: again } = await f.wake();
+  await assertSameAsSessions(f, again, "trigger made again");
+  f.sql`UPDATE res_path_walk SET walked = ${"[[\"m0\", 1"}`;
+  await assertSameAsSessions(f, (await f.wake()).session, "corrupt saved row");
+  f.sql`UPDATE res_path_walk SET format = 0`;
+  await assertSameAsSessions(f, (await f.wake()).session, "older saved row");
+  assert.equal(f.sql`SELECT format FROM res_path_walk`[0].format, 1);
+  assert.equal(errors.length, 1);
+  // Off: no saved walk is read or written.
+  const off = await f.wake({ PATH_CACHE: "off" });
+  f.log.length = 0;
+  await assertSameAsSessions(f, off.session, "off");
+  assert.ok(!f.log.some((entry) => /res_path_/.test(entry.query)));
+});
+
+test("a trigger lost with a rebuilt message table drops the saved walk before it can be trusted again", async (t) => {
+  const f = fixture(t);
+  const { session } = await f.wake();
+  await seed(session, 0, 150);
+  await assertSameAsSessions(f, session, "saved");
+  // As if an SDK upgrade rebuilt cf_agents_session_messages: its triggers are gone, the saved row is not.
+  f.db.exec("DROP TRIGGER res_path_walk_update; DROP TRIGGER res_path_walk_delete");
+  await session.updateMessage(msg("m3", "changed while nothing watched"));
+  assert.equal(f.stale(), false);
+  const woken = await f.wake();
+  await assertSameAsSessions(f, woken.session, "after the rebuild");
+  const triggers = f.sql`SELECT name FROM sqlite_master WHERE type = 'trigger' ORDER BY name`.map((row) => row.name);
+  assert.deepEqual(triggers, ["res_path_walk_delete", "res_path_walk_update"]);
+});
+
+test("the trigger watches every saved message even when an older one carries a larger seq", async (t) => {
+  const f = fixture(t);
+  let { session } = await f.wake();
+  await session.appendMessage(msg("d0"));
+  const insert = f.db.prepare(`INSERT INTO cf_agents_session_messages
+    (session_id, id, seq, parent_id, role, content, content_chunks, token_estimate, created_at)
+    VALUES ('', ?, ?, ?, 'user', ?, 0, 1, 0)`);
+  // d5 was imported with a seq above its descendants'.
+  for (let i = 1; i < 100; i++) insert.run(`d${i}`, i === 5 ? 500 : i === 99 ? 501 : i + 1, `d${i - 1}`, JSON.stringify(msg(`d${i}`)));
+  ({ session } = await f.wake());
+  await assertSameAsSessions(f, session, "saved");
+  assert.equal(f.sql`SELECT max_seq FROM res_path_walk`[0].max_seq, 500);
+  await session.updateMessage(msg("d5", "rewritten"));
+  assert.equal(f.stale(), true);
+  await assertSameAsSessions(f, session, "rewritten");
+});
+
+test("two sessions keep their own walks; a picture turned into text and a rolled-back transaction read as Sessions", async (t) => {
+  const f = fixture(t);
+  const a = await f.wake({}, "a");
+  const b = await f.wake({}, "b");
+  await seed(a.session, 0, 120);
+  await b.session.appendMessage({ id: "p", role: "user", parts: [{ type: "text", text: "look" }, { type: "file", mediaType: "image/png", url: `data:image/png;base64,${Buffer.alloc(4000, 2).toString("base64")}` }] });
+  for (let i = 0; i < 100; i++) await b.session.appendMessage(msg(`b${i}`));
+  await assertSameAsSessions(f, a.session, "a");
+  await assertSameAsSessions(f, b.session, "b");
+  // The picture is swapped for its description, as when a provider refuses it.
+  await b.session.updateMessage({ id: "p", role: "user", parts: [{ type: "text", text: "look" }, { type: "text", text: "[图片：一只猫]" }] });
+  assert.equal(f.stale("b"), true);
+  assert.equal(f.stale("a"), false, "the other session's walk stays good");
+  await assertSameAsSessions(f, b.session, "picture turned into text");
+  await assertSameAsSessions(f, a.session, "a, untouched");
+  // Messages said and a walk saved inside a transaction that is then rolled back.
+  f.db.exec("SAVEPOINT outer_work");
+  await seed(a.session, 120, 80);
+  await a.session.getHistoryRowStats();
+  f.db.exec("ROLLBACK TO outer_work; RELEASE outer_work");
+  await assertSameAsSessions(f, a.session, "rolled back");
+  await assertSameAsSessions(f, (await f.wake({}, "a")).session, "rolled back, after a wake");
+});
+
+test("a letter checks and folds the branch through Sessions itself, not the saved walk", async (t) => {
+  const f = fixture(t);
+  const { session, control } = await f.wake();
+  await seed(session, 0, 150);
+  await control.plan();
+  f.log.length = 0;
+  const admission = await control.exact(() => control.admission(0));
+  assert.equal(admission, "fits");
+  assert.ok(!f.log.some((entry) => /res_path_/.test(entry.query)), "no saved walk read");
+  assert.ok(f.log.some((entry) => /depth < 10000/.test(entry.query)), "Sessions walked the branch");
+  f.log.length = 0;
+  await control.plan();
+  assert.ok(f.log.some((entry) => /res_path_/.test(entry.query)), "ordinary reads use the saved walk again");
 });
