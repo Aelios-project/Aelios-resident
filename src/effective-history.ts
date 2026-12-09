@@ -59,8 +59,17 @@ interface Snapshot {
   records: StoredCompaction[];
   entries: Entry[];
   plan: EffectiveHistoryPlan;
-  fingerprint: string;
+  // What the read was taken from: compared whole, not as one long string (a branch can hold 100,000 rows).
+  key: { complete: boolean; boundary: unknown; records: string };
   windowed: boolean;
+}
+
+/** The same rows in the same order: what a snapshot compares, row by row. */
+export function sameRows(a: readonly SessionRowStat[], b: readonly SessionRowStat[]): boolean {
+  return a.length === b.length && a.every((row, index) => {
+    const other = b[index];
+    return row.id === other.id && row.role === other.role && row.bytes === other.bytes && row.tokenEstimate === other.tokenEstimate;
+  });
 }
 
 const encoder = new TextEncoder();
@@ -201,12 +210,13 @@ export function installEffectiveHistory(session: HistorySession, options: Effect
       rows, records, entries: planned.entries, plan, windowed: Boolean(boundary),
       // Include even suppressed/off-branch records, not just effective bytes or
       // ids: moving a range or replacing a same-length summary must invalidate.
-      fingerprint: JSON.stringify([rows, records, complete, boundary]),
+      key: { complete, boundary: JSON.stringify(boundary), records: JSON.stringify(records) },
     };
   }
 
   function same(before: Snapshot, after: Snapshot) {
-    if (before.fingerprint !== after.fingerprint) {
+    const [a, b] = [before.key, after.key];
+    if (a.complete !== b.complete || a.boundary !== b.boundary || a.records !== b.records || !sameRows(before.rows, after.rows)) {
       throw new EffectiveHistoryError("changed", "History metadata changed during the read; retry admission");
     }
   }

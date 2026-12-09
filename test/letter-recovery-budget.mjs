@@ -387,6 +387,90 @@ test("a saved letter on a branch past the 10,000 messages Sessions walks is fold
   assert.deepEqual(ids(recent.messages.slice(1)), ["d9991", "d9992", "d9993", "d9994", "d9995", "d9996", "d9997", "d9998", "d9999", "d10000", "d10001"]);
 });
 
+// A branch of `count` messages d0..d<count - 1> in session "deep", folded by one letter up to d<letterTo>.
+async function deepBranch(f, count, letterTo) {
+  const insert = f.db.prepare(`INSERT INTO cf_agents_session_messages
+    (session_id, id, seq, parent_id, role, content, content_chunks, token_estimate, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, 0, 1, 0)`);
+  f.db.exec("BEGIN");
+  for (let i = 0; i < count; i++) {
+    const role = i % 2 ? "assistant" : "user";
+    insert.run("deep", `d${i}`, i + 1, i ? `d${i - 1}` : null, role, JSON.stringify(msg(`d${i}`, role, `${i} ${"字".repeat(200)}`)));
+  }
+  f.db.exec("COMMIT");
+  const s = await f.open("deep");
+  await s.addCompaction("[Handoff letter]\nthe first", "d0", `d${letterTo}`);
+  const r = new ResidentHarness(s, f.sql, 32 * 1024 * 1024, f.storage);
+  r.cfg = { LETTER_TOKEN_THRESHOLD: "1000" };
+  r.schedule = async () => ({ id: "poll" });
+  const folded = [];
+  const setWindow = r.cache.setWindow.bind(r.cache);
+  r.cache.setWindow = (key, value) => { folded.push([key, value]); return setWindow(key, value); };
+  // The letter turn: the model answers the prompt and the response hook keeps the letter, as Think runs it.
+  r.saveMessages = async ([prompt]) => {
+    await s.appendMessage(prompt);
+    await s.appendMessage(msg(`${prompt.id}_reply`, "assistant", "the second letter"));
+    await r.lettersService().finishLetter(r.lettersService().letterJob(), "completed");
+    return { status: "completed" };
+  };
+  return { s, r, folded };
+}
+
+test("past 10,000 messages a letter is written end to end: admission, its range, the letter turn, the fold and markFolded", async (t) => {
+  const f = await fixture(t);
+  const { s, r, folded } = await deepBranch(f, 12_000, 10_999);
+  assert.deepEqual(await r.lettersService().writeLetter("handoff"), { status: "written" });
+  const [first, second] = await s.getCompactions();
+  assert.equal(second.fromMessageId, "d0", "the new letter starts where the first did, at the root");
+  assert.match(second.toMessageId, /^d1\d{4}$/);
+  assert.ok(Number(second.toMessageId.slice(1)) > 10_999 && Number(second.toMessageId.slice(1)) < 11_999, second.toMessageId);
+  assert.equal(second.summary.includes("the second letter"), true);
+  assert.notEqual(first.id, second.id);
+  assert.ok(folded.some(([key, value]) => key === "folded" && value === 1), "markFolded");
+  assert.equal(r.lettersService().letterJob(), null);
+  assert.equal(r.lettersService().letterState().readWrite().state, "written");
+  assert.ok(!f.rawIds().some((id) => id.startsWith("letter_")), "the letter turn left the conversation");
+  const recent = await s.getRecentHistory(32 * 1024 * 1024);
+  assert.equal(recent.truncated, false);
+  assert.deepEqual(ids(recent.messages)[0], `compaction_${second.id}`);
+  assert.equal(recent.messages[1].id, `d${Number(second.toMessageId.slice(1)) + 1}`);
+  assert.equal(recent.messages.at(-1).id, "d11999");
+});
+
+test("Think's overflow compaction past 10,000 messages writes the letter as /handoff does, not Session.compact()'s own", async (t) => {
+  const f = await fixture(t);
+  const { s, r, folded } = await deepBranch(f, 12_000, 10_999);
+  const logs = [];
+  const log = console.log;
+  console.log = (...args) => logs.push(args);
+  t.after(() => { console.log = log; });
+  // Think's session adds onCompactionError; Sessions' own does not.
+  s.onCompactionError = function () { return this; };
+  r.lettersService().configureSession(s);
+  const result = await s.compact();
+  console.log = log;
+  const records = await s.getCompactions();
+  assert.equal(records.length, 2);
+  assert.equal(records[1].fromMessageId, "d0", "not the first of the 10,000 messages Sessions walks");
+  assert.deepEqual(result, { summary: records[1].summary, fromMessageId: "d0", toMessageId: records[1].toMessageId }, "Think sees the history shortened");
+  assert.ok(folded.some(([key]) => key === "folded"));
+  assert.ok(logs.some(([line]) => /past 10,000 messages/.test(line)));
+  assert.equal((await s.getRecentHistory(32 * 1024 * 1024)).messages[0].id, `compaction_${records[1].id}`);
+});
+
+test("an idle check that finds too little to write does not check the saved walk against the branch", async (t) => {
+  const f = await fixture(t);
+  await seed(f.session);
+  const r = f.resident;
+  r.cfg = { LETTER_TOKEN_THRESHOLD: "100000" };
+  let scoped = 0;
+  const control = r.historyControl();
+  const exact = control.exact;
+  control.exact = async (work) => { scoped++; return exact(work); };
+  assert.deepEqual(await r.lettersService().writeLetter("idle"), { status: "empty" });
+  assert.equal(scoped, 0);
+});
+
 test("every read a letter makes runs in the exact scope, including a response hook replayed after a restart", async (t) => {
   const f = await fixture(t);
   await seed(f.session);

@@ -10,7 +10,7 @@ import { LetterStateStore, type WriteState } from "../letter-state";
 import { proactiveCallPromptHint } from "../proactive-call";
 import { HEARTBEATS, MAX_HEARTBEATS, LETTER_PREFIX, SKIP, heartbeatPrompt, letterPrompt, stamp } from "../prompts";
 import { inQuietHours, quietHoursInWords, quietHoursOf } from "../quiet-hours";
-import { PATH_CEILING } from "../path-cache";
+import { PATH_CEILING, SESSIONS_CEILING } from "../path-cache";
 import type { Sql } from "../sticker-store";
 import { onMessages } from "../via-aelios";
 import type { LetterOutcome } from "./types";
@@ -64,7 +64,7 @@ type LettersHost = {
   canOfferProactiveCall(now: number): boolean;
   session(): ThinkSession;
   historyControl(session?: ThinkSession): Pick<ReturnType<typeof installEffectiveHistory>, "admission" | "recovery">
-    & { exact?<T>(work: () => Promise<T>): Promise<T> };
+    & { exact?<T>(work: () => Promise<T>): Promise<T>; longest?(): number };
   hydrationByteBudget(): number;
   markFolded(): void;
   schedule(...call: LetterSchedule): Promise<{ id: string }>;
@@ -75,8 +75,6 @@ type LettersHost = {
 };
 
 /** Durable handoff letters and the quiet period that decides when to write one. */
-/** The longest branch a letter can fold, in words: past it the earliest chat is not read (path-cache.ts). */
-const LONGEST = `${PATH_CEILING / 10_000} 万`;
 
 export class LettersService {
   private letterTableReady = false;
@@ -117,16 +115,28 @@ export class LettersService {
 
   configureSession(session: ThinkSession) {
     // No immediate token-triggered compaction: automatic letters need BOTH the threshold and quiet time.
-    // /handoff may compact sooner, but always keeps the same fixed recent-chat window.
+    // Think still calls Session.compact() when the model's context overflows. Its own walk stops after 10,000
+    // messages: past that the letter it adds starts mid-branch, is ignored, and skips the checks a letter makes.
+    // There the letter is written as /handoff writes it, and compact() answers with that letter.
+    const fold = foldIntoLetter((range) => this.letterTurn(range), () => {
+      this.#short = true;
+    });
+    const overflow: { written: LetterOutcome | null } = { written: null };
+    const compact = session.compact.bind(session);
+    session.compact = async (leafId) => {
+      overflow.written = null;
+      const result = await compact(leafId);
+      if (result || (overflow.written as LetterOutcome | null)?.status !== "written") return result;
+      const letter = (await session.getCompactions()).at(-1);
+      return letter ? { summary: letter.summary, fromMessageId: letter.fromMessageId, toMessageId: letter.toMessageId } : null;
+    };
     return session
-      .onCompaction(
-        foldIntoLetter(
-          (range) => this.letterTurn(range),
-          () => {
-            this.#short = true;
-          }
-        )
-      )
+      .onCompaction(async (messages) => {
+        if (messages.length < SESSIONS_CEILING) return fold(messages);
+        console.log("letter: the branch is past 10,000 messages; the overflow letter is written as /handoff writes it");
+        overflow.written = await this.writeLetter("handoff");
+        return null;
+      })
       .onCompactionError((error) => console.error("letter: compaction failed", { error: String(error) }));
   }
 
@@ -336,7 +346,7 @@ export class LettersService {
   }
 
   async resumeLetter(): Promise<void> {
-    return this.letterExclusive(() => this.performResumeLetter());
+    return this.letterExclusive(() => this.exactly(() => this.performResumeLetter()));
   }
 
   private async performResumeLetter(): Promise<void> {
@@ -370,7 +380,7 @@ export class LettersService {
     });
     if (!view) {
       // Keep the saved letter and its queued delivery, and free the writer for later letters.
-      this.failLetter(`聊天分支超过 ${LONGEST}条或分支不完整：这封信已保存（接了 Aelios 也照常同步），但没能用它收起旧聊天。`);
+      this.failLetter(`${this.unreadable()}：这封信已保存（接了 Aelios 也照常同步），但没能用它收起旧聊天。`);
       this.deleteLetterJob(job.promptId);
       return false;
     }
@@ -401,6 +411,14 @@ export class LettersService {
     await removeAuxiliaryTurn(this.host.session(), id);
   }
 
+  /** Why a letter cannot read the whole branch, in words (path-cache.ts). */
+  private unreadable(): string {
+    const longest = this.host.historyControl?.().longest?.() ?? PATH_CEILING;
+    return longest < PATH_CEILING
+      ? `住户自己读聊天分支出错，暂时退回框架，往回最多读 ${longest / 10_000} 万条`
+      : `聊天分支超过 ${longest / 10_000} 万条而最近这段里没有交接信可以顶替，或分支不完整`;
+  }
+
   /** What a letter folds stays folded: its reads check the saved walk against the branch first (path-cache.ts). */
   private exactly<T>(work: () => Promise<T>): Promise<T> {
     const exact = this.host.historyControl?.().exact;
@@ -409,7 +427,7 @@ export class LettersService {
 
   private async letterExclusive<T>(work: () => Promise<T>): Promise<T> {
     if (this.#letterPromise) return this.#letterPromise as Promise<T>;
-    const running = this.exactly(work);
+    const running = work();
     this.#letterPromise = running;
     try {
       return await running;
@@ -427,7 +445,7 @@ export class LettersService {
   private async performWriteLetter(reason: "idle" | "handoff"): Promise<LetterOutcome> {
     const existing = this.letterJob();
     if (existing) {
-      await this.performResumeLetter();
+      await this.exactly(() => this.performResumeLetter());
       if (this.letterJob()) return { status: "pending" };
       return existing.summary ? { status: "written" } : { status: "failed", error: this.letterState().readWrite()?.error };
     }
@@ -438,20 +456,11 @@ export class LettersService {
     try {
       // The range comes from complete history, but Think hydrates model input under a byte budget.
       // Never summarize/fold messages the writer might not receive. Inspect sizes, not the payloads.
-      const admission = await this.host.historyControl().admission(64 * 1024);
-      if (admission !== "fits") {
-        const error = admission === "incomplete"
-          ? `聊天分支超过 ${LONGEST}条（往回最多读这么多）或分支不完整，写信模型读不到最早的聊天和旧交接信；本次没有收起聊天。`
-          : "要交给写信模型的聊天超过安全装载范围（约 32 MiB），无法确认它能读到全部内容；本次没有收起聊天。";
-        this.failLetter(error);
-        return { status: "failed", error };
-      }
-      const history = await this.host.session().getHistory();
-      if (reason === "idle" && !reachesLetterThreshold(history, this.letterThreshold())) {
-        this.#short = true;
-        return { status: "empty" };
-      }
-      return await this.foldWithLetter(reason, history);
+      // An idle check that finds too little to write stops at the saved walk; a letter that is written reads
+      // again, checking the saved walk against the branch first.
+      const short = reason === "idle" ? await this.admitted("check") : null;
+      if (short) return short;
+      return await this.exactly(async () => await this.admitted("write") ?? this.foldWithLetter(reason, await this.host.session().getHistory()));
     } catch {
       if (this.letterJob()?.summary) {
         this.letterState().write({ state: "recovering", at: Date.now() });
@@ -465,6 +474,22 @@ export class LettersService {
     } finally {
       this.#letterReason = "handoff";
     }
+  }
+
+  /** null when the letter can go on; on "check" (an idle letter), also when there is too little to write. */
+  private async admitted(step: "check" | "write"): Promise<LetterOutcome | null> {
+    const admission = await this.host.historyControl().admission(64 * 1024);
+    if (admission !== "fits") {
+      const error = admission === "incomplete"
+        ? `${this.unreadable()}，写信模型读不到最早的聊天和旧交接信；本次没有收起聊天。`
+        : "要交给写信模型的聊天超过安全装载范围（约 32 MiB），无法确认它能读到全部内容；本次没有收起聊天。";
+      this.failLetter(error);
+      return { status: "failed", error };
+    }
+    if (step === "write") return null;
+    if (reachesLetterThreshold(await this.host.session().getHistory(), this.letterThreshold())) return null;
+    this.#short = true;
+    return { status: "empty" };
   }
 
   /**

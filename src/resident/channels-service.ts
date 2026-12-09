@@ -84,7 +84,8 @@ type ChannelsHost = {
   spokeInstead(): Posted | null;
   session(): Pick<ThinkSession, "getRecentHistory" | "getCompactions">;
   hydrationByteBudget(): number;
-  historyComplete(): Promise<boolean>;
+  /** Whether the branch read reaches its root, and how far back reads reach now (path-cache.ts). */
+  historyState(): Promise<{ complete: boolean; longest: number }>;
   windowCompactionCount(compactions: readonly { fromMessageId: string }[]): number;
   confirmStore(): NewWindowConfirmStore;
   canOpenNewWindow(): NewWindowCheck;
@@ -371,11 +372,15 @@ export class ChannelsService {
     // What the resident carries: the same bounded read Think hydrates, never the whole stored branch.
     const recent = await this.host.session().getRecentHistory(this.host.hydrationByteBudget());
     const history = recent.messages;
+    const state = await this.host.historyState();
+    const fallback = state.longest < PATH_CEILING ? `；住户自己读聊天分支出错，暂时退回框架，往回最多读 ${state.longest / 10_000} 万条` : "";
     const partial = !recent.truncated
-      ? ""
-      : await this.host.historyComplete()
-        ? "（超过约 32 MiB，只装得下最近一段）"
-        : `（聊天分支超过 ${PATH_CEILING / 10_000} 万条或不完整，只装得下最近一段）`;
+      ? fallback && `（${fallback.slice(1)}）`
+      : state.complete
+        ? `（超过约 32 MiB，只装得下最近一段${fallback}）`
+        : fallback
+          ? `（聊天分支超过 ${state.longest / 10_000} 万条或不完整，只装得下最近一段${fallback}）`
+          : `（聊天分支超过 ${state.longest / 10_000} 万条而最近这段里没有交接信，或分支不完整，只装得下最近一段）`;
     const compactions = await this.host.session().getCompactions();
     const tokens = chatTokens(history);
     const model = this.host.model();

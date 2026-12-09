@@ -237,12 +237,12 @@ test("a 50,000-message branch is saved across rows; a wake, a turn and a letter 
     admissions = await control.exact(async () => [await control.admission(64 * 1024), await control.admission(0), (await control.recovery()).messages.length]);
   })();
   assert.deepEqual(admissions, ["fits", "fits", 103]);
-  const checked = letter.log.filter((entry) => /SELECT id, parent_id AS parent, depth FROM path/.test(entry.query));
+  const checked = letter.log.filter((entry) => /SELECT id, parent_id AS parent, seq, depth FROM path/.test(entry.query));
   assert.equal(checked.reduce((n, entry) => n + entry.rows, 0), N + 2, "the ids of the branch walked once");
   assert.equal(letter.whole, 0);
 });
 
-test("past PATH_CEILING the newest letter stands in for everything before its end, and no letter is written", async (t) => {
+test("past PATH_CEILING the newest letter stands in for everything before its end, and the next letter can be written", async (t) => {
   const f = fixture(t);
   const N = PATH_CEILING + 200;
   await f.wake();
@@ -255,21 +255,187 @@ test("past PATH_CEILING the newest letter stands in for everything before its en
       const { session, control } = await f.wake(settings);
       const recent = await session.getRecentHistory(BUDGET);
       assert.deepEqual(ids(recent.messages), [`compaction_${record.id}`, ...range(N - 100, N)], `${JSON.stringify(settings)}, wake ${wake}`);
-      assert.equal(recent.truncated, true);
+      assert.equal(recent.truncated, false);
       assert.deepEqual(ids(await session.getHistoryRowStats()).slice(0, 2), ["d0", `d${N - 101}`], "the letter's first message stands in");
-      assert.equal((await control.plan()).complete, false);
-      assert.equal(await control.admission(0), "incomplete");
+      // The letter starts at the root and covers everything before its end: the view is whole.
+      assert.equal((await control.plan()).complete, true);
+      assert.equal(await control.admission(0), "fits");
+      assert.equal(control.longest(), PATH_CEILING);
     }
   }
+  // The next letter starts at the root too (resumeLetterCompaction keeps the first letter's start): it stands in next.
+  bulk(f, N, N + 300);
+  const { session } = await f.wake();
+  const next = await session.addCompaction("next letter", "d0", `d${N + 199}`);
+  assert.deepEqual(ids((await session.getRecentHistory(BUDGET)).messages), [`compaction_${next.id}`, ...range(N + 200, N + 300)]);
+  // A letter that does not start at the root leaves the messages before it unread: no new letter then.
+  const partial = fixture(t);
+  await partial.wake();
+  bulk(partial, 0, N);
+  const late = await (await partial.wake()).session.addCompaction("late letter", "d50", `d${N - 101}`);
+  const lateWake = await partial.wake();
+  const lateRecent = await lateWake.session.getRecentHistory(BUDGET);
+  assert.deepEqual(ids(lateRecent.messages), [`compaction_${late.id}`, ...range(N - 100, N)]);
+  assert.equal(lateRecent.truncated, true);
+  assert.equal(await lateWake.control.admission(0), "incomplete");
   // With no letter to stand in, the newest messages up to the byte budget, as Sessions does past its limit.
   const bare = fixture(t);
   await bare.wake();
   bulk(bare, 0, N);
-  const { session } = await bare.wake();
-  const recent = await session.getRecentHistory(2000);
+  const { session: bareSession, control } = await bare.wake();
+  const recent = await bareSession.getRecentHistory(2000);
   assert.equal(recent.truncated, true);
   assert.ok(recent.messages.length > 0 && recent.messages.length < 100);
   assert.equal(recent.messages.at(-1).id, `d${N - 1}`);
+  assert.equal((await control.plan()).complete, false);
+  assert.equal(await control.admission(0), "incomplete");
+});
+
+test("at PATH_CEILING messages, one more and two more: the root is walked while it fits, and saved and fresh walks agree", async (t) => {
+  for (const extra of [0, 1, 2]) {
+    const f = fixture(t);
+    await f.wake();
+    bulk(f, 0, PATH_CEILING + extra);
+    const { session, control } = await f.wake();
+    const rows = ids(await session.getHistoryRowStats());
+    assert.equal(rows[0], extra < 2 ? "d0" : "d1", `+${extra}`);
+    assert.equal(rows.length, Math.min(PATH_CEILING + extra, PATH_CEILING + 1));
+    assert.equal((await control.plan()).complete, extra < 2, `+${extra}`);
+    assert.equal((await session.getRecentHistory(BUDGET)).truncated, extra >= 2);
+  }
+  // Grown one message at a time across the ceiling from a saved walk: the same as a fresh walk each time.
+  const f = fixture(t);
+  await f.wake();
+  bulk(f, 0, PATH_CEILING - 40);
+  let { session, control } = await f.wake();
+  await session.getHistoryRowStats();
+  for (let n = PATH_CEILING - 40; n < PATH_CEILING + 40; n++) {
+    bulk(f, n, n + 1);
+    const grown = ids(await session.getHistoryRowStats());
+    const complete = (await control.plan()).complete;
+    if (n % 8 && n !== PATH_CEILING && n !== PATH_CEILING + 1) continue;
+    const fresh = await f.wake({ PATH_CACHE: "off" });
+    assert.deepEqual(grown, ids(await fresh.session.getHistoryRowStats()), `${n + 1} messages`);
+    assert.equal(complete, n + 1 <= PATH_CEILING + 1, `${n + 1} messages`);
+  }
+});
+
+test("taking back the newest message on a branch cut at PATH_CEILING still lets the letter stand in", async (t) => {
+  const f = fixture(t);
+  const N = PATH_CEILING + 200;
+  await f.wake();
+  bulk(f, 0, N);
+  const record = await (await f.wake()).session.addCompaction("letter", "d0", `d${N - 101}`);
+  const { session, control } = await f.wake();
+  await session.getRecentHistory(BUDGET);
+  // Fewer than PATH_CEILING + 1 rows are walked now, and the walk was still cut.
+  await session.deleteMessages([`d${N - 1}`]);
+  const recent = await session.getRecentHistory(BUDGET);
+  assert.deepEqual(ids(recent.messages), [`compaction_${record.id}`, ...range(N - 100, N - 1)]);
+  assert.equal(recent.truncated, false);
+  assert.equal(await control.admission(0), "fits");
+  await session.appendMessage(msg("again", "regenerated", "assistant"));
+  assert.deepEqual(ids((await session.getRecentHistory(BUDGET)).messages).slice(-2), [`d${N - 2}`, "again"]);
+});
+
+test("past 10,000 messages: a fork, a deletion, an orphan and a cycle are walked once, then read from what was saved", async (t) => {
+  const N = 12_000;
+  const f = fixture(t);
+  await f.wake();
+  bulk(f, 0, N);
+  let { session, control } = await f.wake();
+  assert.deepEqual(ids(await session.getHistoryRowStats()), branch(f, `d${N - 1}`));
+  // A fork from an old message, then back on the long branch.
+  await session.appendMessage(msg("fork"), { parentId: "d500" });
+  assert.deepEqual(ids(await session.getHistoryRowStats()), branch(f, "fork"));
+  assert.equal((await control.plan()).complete, true);
+  await session.appendMessage(msg("back"), { parentId: `d${N - 1}` });
+  assert.deepEqual(ids(await session.getHistoryRowStats()), branch(f, "back"));
+  // A deletion far back.
+  await session.deleteMessages(["d3000"]);
+  assert.deepEqual(ids(await session.getHistoryRowStats()), branch(f, "back"));
+  assert.equal((await control.plan()).complete, true);
+  const cost = (work) => f.count(work)();
+  const settled = await cost(async () => { await (await f.wake()).session.getHistoryRowStats(); });
+  assert.equal(settled.whole, 0);
+
+  // An orphan: its oldest stored message points at one that is gone. Saved as such, and not walked again.
+  const orphan = fixture(t);
+  await orphan.wake();
+  bulk(orphan, 0, N);
+  orphan.sql`UPDATE cf_agents_session_messages SET parent_id = 'gone' WHERE id = 'd0'`;
+  ({ session, control } = await orphan.wake());
+  assert.deepEqual(ids(await session.getHistoryRowStats()), range(0, N));
+  assert.equal((await control.plan()).complete, false);
+  for (let i = 0; i < 2; i++) {
+    const again = await orphan.count(async () => {
+      const woken = await orphan.wake();
+      await woken.session.getHistoryRowStats();
+      assert.equal((await woken.control.plan()).complete, false);
+    })();
+    assert.equal(again.whole, 0, "a branch known to miss its root is not walked on every read");
+  }
+  // The missing message is stored after all: the saved walk is dropped and the branch reaches its root.
+  orphan.db.prepare(`INSERT INTO cf_agents_session_messages (session_id, id, seq, parent_id, role, content, content_chunks, token_estimate, created_at)
+    VALUES ('', 'gone', 0, NULL, 'user', ?, 0, 1, 0)`).run(JSON.stringify(msg("gone")));
+  ({ session, control } = await orphan.wake());
+  assert.equal(ids(await session.getHistoryRowStats())[0], "gone");
+  assert.equal((await control.plan()).complete, true);
+
+  // A cycle: the walk stops at the first message it reaches again, and is not walked again on the next read.
+  const cycle = fixture(t);
+  await cycle.wake();
+  bulk(cycle, 0, N);
+  cycle.sql`UPDATE cf_agents_session_messages SET parent_id = ${`d${N - 1}`} WHERE id = 'd0'`;
+  const walked = await cycle.count(async () => {
+    ({ session, control } = await cycle.wake());
+    assert.deepEqual(ids(await session.getHistoryRowStats()), range(0, N));
+    assert.equal((await control.plan()).complete, false);
+  })();
+  const walkedRows = walked.log.filter(wholeWalk).reduce((n, entry) => n + entry.rows, 0);
+  assert.ok(walkedRows <= N + 10_000, `the walk stopped early: ${walkedRows} rows, not ${PATH_CEILING}`);
+  const again = await cycle.count(async () => { await (await cycle.wake()).session.getHistoryRowStats(); })();
+  assert.equal(again.whole, 0);
+});
+
+test("a failed save, and a failed walk, are tried again after five minutes, not on every read nor never", async (t) => {
+  const f = fixture(t);
+  const { session } = await f.wake();
+  await seed(session, 0, 150);
+  let now = 1_000_000;
+  t.mock.method(Date, "now", () => now);
+  const errors = [];
+  const error = console.error;
+  console.error = (...args) => errors.push(args);
+  t.after(() => { console.error = error; });
+  // Saving fails: every read walks the whole branch until the retry.
+  f.refuse.pattern = /INSERT OR REPLACE INTO res_path_part/;
+  const failing = await f.wake();
+  await failing.session.getHistoryRowStats();
+  f.sql`DELETE FROM res_path_saved`;
+  await failing.session.getHistoryRowStats();
+  assert.equal(errors.length, 1, "said once");
+  f.refuse.pattern = null;
+  f.log.length = 0;
+  await failing.session.getHistoryRowStats();
+  assert.ok(f.log.some(wholeWalk) && !f.log.some((entry) => /INSERT OR REPLACE INTO res_path_part/.test(entry.query)), "not saved yet");
+  now += 5 * 60_000;
+  await failing.session.getHistoryRowStats();
+  assert.equal(f.sql`SELECT count(*) AS n FROM res_path_saved`[0].n, 1, "saved after five minutes");
+  // The walk fails: Sessions answers and the reads say 10,000; after five minutes the resident walks again.
+  f.refuse.pattern = /CROSS JOIN cf_agents_session_messages am/;
+  const broken = await f.wake();
+  await broken.session.getHistoryRowStats();
+  assert.equal(broken.control.longest(), 10_000);
+  f.refuse.pattern = null;
+  f.log.length = 0;
+  await broken.session.getHistoryRowStats();
+  assert.ok(f.log.some(sdkWalk), "Sessions still answers");
+  now += 5 * 60_000;
+  f.log.length = 0;
+  await broken.session.getHistoryRowStats();
+  assert.ok(!f.log.some(sdkWalk), "the resident walks again");
+  assert.equal(broken.control.longest(), PATH_CEILING);
 });
 
 test("a resident past 10,000 messages when it updates recovers on its next wake, with PATH_CACHE on or off", async (t) => {
@@ -391,7 +557,7 @@ test("a cache that fails, a corrupt or older saved row, PATH_CACHE=off, or a wal
   await assertSameAsSessions(f, (await f.wake()).session, "corrupt saved row");
   f.sql`UPDATE res_path_saved SET format = 0`;
   await assertSameAsSessions(f, (await f.wake()).session, "older saved row");
-  assert.equal(f.sql`SELECT format FROM res_path_saved`[0].format, 1);
+  assert.equal(f.sql`SELECT format FROM res_path_saved`[0].format, 2);
   assert.equal(errors.length, 1);
   // Off: no saved walk is read or written; each read walks the whole branch.
   const off = await f.wake({ PATH_CACHE: "off" });
@@ -402,7 +568,7 @@ test("a cache that fails, a corrupt or older saved row, PATH_CACHE=off, or a wal
   await off.session.getHistoryRowStats();
   assert.ok(f.log.some(wholeWalk) && !f.log.some(sdkWalk));
   // The resident's own walk is refused: Sessions answers, and both steps down are said once.
-  f.refuse.pattern = /CROSS JOIN cf_agents_session_messages am|SELECT id, parent_id AS parent, depth FROM path/;
+  f.refuse.pattern = /CROSS JOIN cf_agents_session_messages am|SELECT id, parent_id AS parent, seq, depth FROM path/;
   const broken = await f.wake();
   await assertSameAsSessions(f, broken.session, "walk refused");
   f.log.length = 0;
@@ -474,7 +640,7 @@ test("a letter checks the saved walk against the branch once, and walks it again
   const { session, control } = await f.wake();
   await seed(session, 0, 150);
   await control.plan();
-  const idsWalk = (entry) => /SELECT id, parent_id AS parent, depth FROM path/.test(entry.query);
+  const idsWalk = (entry) => /SELECT id, parent_id AS parent, seq, depth FROM path/.test(entry.query);
   f.log.length = 0;
   const admission = await control.exact(async () => [await control.admission(0), await control.admission(0)]);
   assert.deepEqual(admission, ["fits", "fits"]);

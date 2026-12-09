@@ -252,7 +252,7 @@ export class ResidentServices {
       spokeInstead: () => this.voice().spokeInstead(),
       session: () => this.host.session,
       hydrationByteBudget: () => this.host.hydrationByteBudget,
-      historyComplete: async () => (await this.cacheWindow().historyControl().plan()).complete,
+      historyState: async () => ({ complete: (await this.cacheWindow().historyControl().plan()).complete, longest: this.cacheWindow().historyControl().longest() }),
       windowCompactionCount: (compactions) => countWindowCompactions(this.host.sql, this.host.session.sessionId, compactions, this.contextWindows.latest()?.afterSeq ?? null),
       confirmStore: () => this.newWindowConfirmations,
       canOpenNewWindow: () => this.cacheWindow().canOpenNewWindow(),

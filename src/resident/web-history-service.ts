@@ -17,7 +17,7 @@ import { REFUSED_PICTURE } from "../refused-pictures";
 import { residentPrefix } from "../residents";
 import { SENT_STICKER, withoutStickerMarks } from "../sticker-marks";
 import type { Sql } from "../sticker-store";
-import { PATH_CEILING } from "../path-cache";
+import { SESSIONS_CEILING, walkedBranch } from "../path-cache";
 import { VOICE_MARK } from "../voice";
 import { activityOf, taskIdsOf, WebDraft, type Activity } from "../web/history";
 import type { ReplyVoice, VoicePlayback } from "../web/reply-voice";
@@ -29,8 +29,9 @@ import type { TasksService } from "./tasks-service";
 import type { VoiceDesignService, WebVoiceDesign } from "./voice-design-service";
 import type { VoiceService } from "./voice-service";
 
-// The deepest a search walks back along the conversation's branch, as the history reads do (path-cache.ts).
-const PATH_MAX = PATH_CEILING;
+// One search page reads this many messages of the branch, newest first: as far as a search reached before the
+// branch was walked past 10,000 messages. `next` goes on further back.
+const SEARCH_SCAN = 10_000;
 
 /** One line of the web page's conversation view. */
 export type WebLine = {
@@ -519,20 +520,21 @@ export class WebHistoryService {
    */
   async chatHits(query: string, before: number | undefined, page: number, skip = "", minSeq = 0): Promise<{ results: ChatHit[]; next: number | null }> {
     const sessionId = this.host.session().sessionId;
+    const below = before ?? Number.MAX_SAFE_INTEGER;
+    const candidates = this.branchRows().filter((row) => row.seq > minSeq && row.seq < below).sort((a, b) => b.seq - a.seq);
+    const scanned = candidates.slice(0, SEARCH_SCAN);
     // Long messages keep the rest of their JSON in continuation rows: those are read whole and checked here.
-    const rows = this.host.sql<{ id: string; seq: number; content: string; chunks: number; created_at: number }>`
-      WITH RECURSIVE path(id, depth) AS (
-        SELECT id, 0 FROM cf_agents_session_messages WHERE session_id = ${sessionId}
-          AND seq = (SELECT MAX(seq) FROM cf_agents_session_messages WHERE session_id = ${sessionId})
-        UNION ALL
-        SELECT m.parent_id, p.depth + 1 FROM path p JOIN cf_agents_session_messages m ON m.session_id = ${sessionId} AND m.id = p.id
-        WHERE m.parent_id IS NOT NULL AND p.depth < ${PATH_MAX}
-      )
-      SELECT m.id, m.seq, m.content, m.content_chunks AS chunks, m.created_at FROM path p
-      JOIN cf_agents_session_messages m ON m.session_id = ${sessionId} AND m.id = p.id
-      WHERE m.seq > ${minSeq} AND m.seq < ${before ?? Number.MAX_SAFE_INTEGER}
-        AND (m.content_chunks > 0 OR m.content LIKE ${storedLike(query)} ESCAPE '\\')
-      ORDER BY m.seq DESC LIMIT ${SEARCH_ROWS}`;
+    const found = scanned.length ? this.host.sql<{ id: string; seq: number }>`
+      SELECT id, seq FROM cf_agents_session_messages WHERE session_id = ${sessionId}
+        AND id IN (SELECT value FROM json_each(${JSON.stringify(scanned.map((row) => row.id))}))
+        AND (content_chunks > 0 OR content LIKE ${storedLike(query)} ESCAPE '\\')` : [];
+    // Sorted here, not in SQL: SQLite's sort is billed as more rows read.
+    found.sort((a, b) => b.seq - a.seq);
+    const kept = found.slice(0, SEARCH_ROWS);
+    const rows = kept.length ? this.host.sql<{ id: string; seq: number; content: string; chunks: number; created_at: number }>`
+      SELECT id, seq, content, content_chunks AS chunks, created_at FROM cf_agents_session_messages
+      WHERE session_id = ${sessionId} AND id IN (SELECT value FROM json_each(${JSON.stringify(kept.map((row) => row.id))}))` : [];
+    rows.sort((a, b) => b.seq - a.seq);
     const results: ChatHit[] = [];
     for (const row of rows) {
       if (row.id === skip) continue;
@@ -543,22 +545,34 @@ export class WebHistoryService {
       results.push(hit);
       if (results.length === page) return { results, next: row.seq };
     }
-    return { results, next: rows.length === SEARCH_ROWS ? rows[rows.length - 1].seq : null };
+    const next = found.length > SEARCH_ROWS ? kept.at(-1)!.seq : candidates.length > SEARCH_SCAN ? scanned.at(-1)!.seq : null;
+    return { results, next };
+  }
+
+  /**
+   * The current branch, root first: from the resident's own walk (path-cache.ts), or, when that failed, walked
+   * here as far back as Sessions reads.
+   */
+  private branchRows(): { id: string; seq: number }[] {
+    const session = this.host.session();
+    const walked = walkedBranch(session);
+    if (walked) return walked;
+    const rows = this.host.sql<{ id: string; seq: number; depth: number }>`
+      WITH RECURSIVE path(id, depth) AS (
+        SELECT id, 0 FROM cf_agents_session_messages WHERE session_id = ${session.sessionId}
+          AND seq = (SELECT MAX(seq) FROM cf_agents_session_messages WHERE session_id = ${session.sessionId})
+        UNION ALL
+        SELECT m.parent_id, p.depth + 1 FROM path p JOIN cf_agents_session_messages m ON m.session_id = ${session.sessionId} AND m.id = p.id
+        WHERE m.parent_id IS NOT NULL AND p.depth < ${SESSIONS_CEILING}
+      )
+      SELECT p.id, m.seq, p.depth FROM path p JOIN cf_agents_session_messages m ON m.session_id = ${session.sessionId} AND m.id = p.id`;
+    return rows.sort((a, b) => b.depth - a.depth);
   }
 
   /** A hit opened on the web page: the messages around it on the current branch, it marked. */
   async webChatAround(id: string, minSeq = 0): Promise<{ lines: ChatLine[] } | { error: string }> {
     const sessionId = this.host.session().sessionId;
-    const path = this.host.sql<{ id: string }>`
-      WITH RECURSIVE path(id, depth) AS (
-        SELECT id, 0 FROM cf_agents_session_messages WHERE session_id = ${sessionId}
-          AND seq = (SELECT MAX(seq) FROM cf_agents_session_messages WHERE session_id = ${sessionId})
-        UNION ALL
-        SELECT m.parent_id, p.depth + 1 FROM path p JOIN cf_agents_session_messages m ON m.session_id = ${sessionId} AND m.id = p.id
-        WHERE m.parent_id IS NOT NULL AND p.depth < ${PATH_MAX}
-      )
-      SELECT p.id FROM path p JOIN cf_agents_session_messages m ON m.session_id = ${sessionId} AND m.id = p.id
-      WHERE m.seq > ${minSeq} ORDER BY p.depth DESC`;
+    const path = this.branchRows().filter((row) => row.seq > minSeq);
     const at = path.findIndex((row) => row.id === id);
     if (at < 0) return { error: "这条已经不在现在的聊天里了" };
     // Notes and empty turns are left out, so a few more are read than are shown.

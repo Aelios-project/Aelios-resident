@@ -39,7 +39,7 @@ interface ContextResetHost {
 
 interface CacheWindowHost {
   sql: Sql;
-  storage: Pick<DurableObjectStorage, "get" | "put" | "delete">;
+  storage: Pick<DurableObjectStorage, "get" | "put" | "delete"> & Partial<Pick<DurableObjectStorage, "transactionSync">>;
   contextReset?: ContextResetHost;
   cfg(): Env;
   session(): ThinkSession;
@@ -206,7 +206,7 @@ export class CacheWindowService {
     return now;
   }
 
-  private readonly effectiveHistories = new WeakMap<ThinkSession, ReturnType<typeof installEffectiveHistory> & Pick<PathCache, "exact">>();
+  private readonly effectiveHistories = new WeakMap<ThinkSession, ReturnType<typeof installEffectiveHistory> & Pick<PathCache, "exact" | "longest">>();
   #paths: PathCache | null = null;
 
   /** Install on the actual session handle before Think hydrates it; never patch SDK prototypes. */
@@ -214,7 +214,9 @@ export class CacheWindowService {
     let control = this.effectiveHistories.get(session);
     if (!control) {
       // PATH_CACHE=off saves nothing: every read walks the whole branch (path-cache.ts).
-      const paths = this.#paths ??= new PathCache(this.host.sql, () => this.host.cfg?.().PATH_CACHE?.trim().toLowerCase() !== "off");
+      const storage = this.host.storage;
+      const paths = this.#paths ??= new PathCache(this.host.sql, () => this.host.cfg?.().PATH_CACHE?.trim().toLowerCase() !== "off",
+        { transaction: storage?.transactionSync ? (work) => storage.transactionSync!(work) : undefined });
       // Reads walk only the messages added since the saved walk, not the whole branch, and past Sessions' 10,000.
       installPathCache(session, paths);
       const effective = installEffectiveHistory(session, {
@@ -230,7 +232,7 @@ export class CacheWindowService {
         }
       });
       // A letter checks the saved walk against the branch before it reads (path-cache.ts).
-      control = Object.assign(effective, { exact: <T>(work: () => Promise<T>) => paths.exact(work) });
+      control = Object.assign(effective, { exact: <T>(work: () => Promise<T>) => paths.exact(work), longest: () => paths.longest() });
       this.effectiveHistories.set(session, control);
     }
     return control;
