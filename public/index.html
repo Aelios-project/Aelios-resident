@@ -307,7 +307,7 @@ document.addEventListener('alpine:init', function () {
                     </button>
                     <span class="wave" :class="playing === voice.key && 'playing'" aria-hidden="true"><template x-for="(h, i) in waveOf(voice)" :key="i"><i :style="{ height: h + 'px' }"></i></template></span>
                     <span class="len" x-text="voice.live ? '边写边听' : voiceLen(voice)"></span>
-                    <button class="translate" type="button" x-show="canTranslate(row.line, voice)" :disabled="translating[voice.key]" @click="translateVoice(row.line, voice)" :aria-label="voice.translation ? '已翻译' : '翻译成中文'" :title="voice.translation ? '已翻译' : '翻译成中文'">
+                    <button class="translate" type="button" x-show="canTranslate(row.line, voice)" :disabled="translating[voice.key]" @click="translateVoice(row.line, voice)" :aria-label="translationOf(voice) ? '已翻译' : '翻译成中文'" :title="translationOf(voice) ? '已翻译' : '翻译成中文'">
                       <span x-text="translating[voice.key] ? '…' : (translationOf(voice) ? '已译' : '译')"></span>
                     </button>
                     <button class="keep" type="button" x-show="keepable(row.line, voice)" :class="voice.kept && 'on'" :disabled="keeping === row.line.id" @click="toggleKept(row.line, voice)" :aria-label="voice.kept ? '取消收藏' : '收藏这段语音'" :title="voice.kept ? '取消收藏' : '收藏这段语音'" :aria-pressed="String(Boolean(voice.kept))">
@@ -407,7 +407,7 @@ document.addEventListener('alpine:init', function () {
                     </button>
                     <span class="wave" :class="playing === row.line.voice.key && 'playing'" aria-hidden="true"><template x-for="(h, i) in waveOf(row.line.voice)" :key="i"><i :style="{ height: h + 'px' }"></i></template></span>
                     <span class="len" x-text="voiceLen(row.line.voice)"></span>
-                    <button class="translate" type="button" x-show="canTranslate(row.line, row.line.voice)" :disabled="translating[row.line.voice.key]" @click="translateVoice(row.line, row.line.voice)" :aria-label="row.line.voice.translation ? '已翻译' : '翻译成中文'" :title="row.line.voice.translation ? '已翻译' : '翻译成中文'">
+                    <button class="translate" type="button" x-show="canTranslate(row.line, row.line.voice)" :disabled="translating[row.line.voice.key]" @click="translateVoice(row.line, row.line.voice)" :aria-label="translationOf(row.line.voice) ? '已翻译' : '翻译成中文'" :title="translationOf(row.line.voice) ? '已翻译' : '翻译成中文'">
                       <span x-text="translating[row.line.voice.key] ? '…' : (translationOf(row.line.voice) ? '已译' : '译')"></span>
                     </button>
                     <button class="keep" type="button" x-show="keepable(row.line)" :class="row.line.kept && 'on'" :disabled="keeping === row.line.id" @click="toggleKept(row.line)" :aria-label="row.line.kept ? '取消收藏' : '收藏这段语音'" :title="row.line.kept ? '取消收藏' : '收藏这段语音'" :aria-pressed="String(Boolean(row.line.kept))">

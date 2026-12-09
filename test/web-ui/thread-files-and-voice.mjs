@@ -419,6 +419,28 @@ assert.equal(voicePage.playing, '', 'a cancelled request cannot start playing la
   assert.equal(multi.translationOf(line.voices[1]), '第二条');
   await multi.translateVoice(line, line.voices[1]);
   assert.equal(calls.length, 1, 'a translated voice is not translated again');
+
+  // A refresh that replaces the lines while the model works: the translation still shows on the new voice object.
+  let answer;
+  multi.api = async () => new Promise(resolve => { answer = resolve; });
+  const asked = multi.translateVoice(line, line.voices[2]);
+  assert.equal(multi.translating.v3, true, 'the button shows it is working');
+  const fresh = { key: 'v3', seconds: 3, text: '三番目' };
+  answer({ translation: '第三条' });
+  await asked;
+  assert.equal(multi.translationOf(fresh), '第三条', 'a voice from a later refresh keeps the translation');
+  assert.equal(multi.translating.v3, undefined);
+
+  // A failure, or an answer without a translation, is said in a notice rather than doing nothing.
+  const notices = [];
+  multi.notify = message => notices.push(message);
+  multi.api = async () => { throw new Error('翻译失败：模型 90 秒内没有译完，请再试一次'); };
+  await multi.translateVoice(line, line.voices[3]);
+  multi.api = async () => ({});
+  await multi.translateVoice(line, line.voices[3]);
+  assert.deepEqual(notices, ['翻译失败：模型 90 秒内没有译完，请再试一次', '没有拿到译文，请再试一次']);
+  assert.equal(multi.translationOf(line.voices[3]), '');
+  assert.equal(multi.translating.v4, undefined, 'the button can be pressed again');
 }
 
 // A file a reply handed over (make_file): fetched by its key, on a page of its own; back closes it.

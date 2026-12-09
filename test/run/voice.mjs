@@ -141,6 +141,25 @@ export async function voice() {
     assert.deepEqual((await (await web("/web/voice/keep", KEY, { id: reply.id, key: second.key, on: false })).json()), { kept: false });
     const unkept = (await (await web("/web/messages", KEY)).json()).data.find((line) => line.id === reply.id);
     assert.equal(unkept.voices[1].kept, undefined);
+
+    // With a small model for web_fetch it translates there (no Workers AI binding here, so the one above went to
+    // the work model): one auxiliary call through Aelios, and the page's next look carries the translation.
+    await set({ WEB_FETCH_MODEL: "openai/gpt-4.1-mini" });
+    try {
+      const { rev } = await (await web("/web/messages", KEY)).json();
+      const third = reply.voices[2];
+      const small = await web("/web/voice/translate", KEY, { id: reply.id, key: third.key });
+      assert.equal(small.status, 200, await small.clone().text());
+      assert.equal((await small.json()).translation, "Aelios（openai/gpt-4.1-mini）收到：第 3 条：こんにちは");
+      const call = (await ofKind("aelios.chat")).findLast((entry) => entry.body.model === "openai/gpt-4.1-mini");
+      assert.equal(call?.purpose, "auxiliary");
+      assert.match(call.body.messages[0].content, /^You are a translator\./);
+      const look = await (await web(`/web/messages?since=${encodeURIComponent(rev)}`, KEY)).json();
+      assert.ok(!look.same, "a new translation is news to the page");
+      assert.equal(look.data.find((line) => line.id === reply.id).voices[2].translation, "Aelios（openai/gpt-4.1-mini）收到：第 3 条：こんにちは");
+    } finally {
+      await set({ WEB_FETCH_MODEL: "" });
+    }
   });
 
   await step("a voice recorded on the web page can be translated and keeps the translation", async () => {

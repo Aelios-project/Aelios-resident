@@ -17,6 +17,7 @@ import type { MediaStore } from "../media-store";
 import type { Sql } from "../sticker-store";
 import { RECOMMENDED_ROLES, ROLES_MAX, RoleStore, unknownRole, withRole, type Role } from "../task-roles";
 import { carryOver, markTakenOver, stillTakeable, unfinishedWithTitle } from "../takeover";
+import type { Effort } from "../thinking";
 import { submissionOf } from "../thread-wait";
 import type { StepLike } from "../usage";
 import { webFetchTool, type Reader } from "../web/fetch";
@@ -44,7 +45,7 @@ type TasksHost = Pick<FindHost, "chatHits" | "chatAround"> & {
   threads: ThreadWorkerPort;
   machine(): Pick<MachineService, "active" | "enqueue" | "unsettled" | "answered" | "expire" | "asked" | "grantFor" | "asks" | "steps" | "webMachineSteps" | "helperForThread" | "pushWaitingAsks">;
   hands(): Pick<HandsService, "fireHands" | "keepTaskFile" | "startWait" | "waitFor" | "githubStatus">;
-  model(id: string): LanguageModel;
+  model(id: string, effort?: Effort): LanguageModel;
   requestId(): string | undefined;
   writingLetter(): boolean;
   fromUser(id: string): boolean;
@@ -156,11 +157,12 @@ export class TasksService {
 
   /**
    * The threads' model as something to call: through Aelios (marked auxiliary, so nothing is recorded) or a box.
+   * `effort` sets how hard it thinks, for one-shot work outside a thread (the voice translation).
    */
-  threadModelToCall(task?: Task) {
+  threadModelToCall(task?: Task, effort?: Effort) {
     const name = this.threadModel(task);
     if (name === "fake" && this.host.env.FAKE_MODEL === "true") return { name, model: fakeModel() };
-    return { name, model: this.host.model(name) };
+    return { name, model: this.host.model(name, effort) };
   }
 
   /**
