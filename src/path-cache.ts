@@ -210,7 +210,7 @@ export class PathCache {
   /** A walk of the ids alone, from the leaf: the same rows and the same oldest parent as the walk given. */
   private matches(sessionId: string, leafId: string, walked: Walked[], oldestParent: string | null): boolean {
     const found = inChunks((from, depth) => {
-      const rows = this.sql<{ id: string; parent: string | null }>`
+      const rows = this.sql<{ id: string; parent: string | null; depth: number }>`
         WITH RECURSIVE path(id, parent_id, depth) AS (
           SELECT id, parent_id, 0 FROM cf_agents_session_messages
           WHERE session_id = ${sessionId} AND id = ${from}
@@ -219,7 +219,9 @@ export class PathCache {
           JOIN path p ON m.id = p.parent_id
           WHERE m.session_id = ${sessionId} AND p.depth < ${depth}
         )
-        SELECT id, parent_id AS parent FROM path ORDER BY depth DESC`;
+        SELECT id, parent_id AS parent, depth FROM path`;
+      // Sorted here, not in SQL: SQLite's sort is billed as more rows read.
+      rows.sort((a, b) => b.depth - a.depth);
       return { rows, oldestParent: rows[0]?.parent ?? null };
     }, leafId);
     return found.rows.length === walked.length && found.oldestParent === oldestParent
@@ -290,7 +292,7 @@ export class PathCache {
    * CROSS JOIN keeps SQLite on the walked rows, not scanning every message through the seq index.
    */
   private walk(sessionId: string, leafId: string, depth: number, stopId: string) {
-    const found = this.sql<Walked & { parent: string | null }>`
+    const found = this.sql<Walked & { parent: string | null; depth: number }>`
       WITH RECURSIVE path(id, parent_id, depth) AS (
         SELECT id, parent_id, 0 FROM cf_agents_session_messages
         WHERE session_id = ${sessionId} AND id = ${leafId}
@@ -312,10 +314,10 @@ export class PathCache {
             JOIN cf_agents_session_attachment_meta meta ON meta.hash = r.hash
             WHERE r.session_id = am.session_id AND r.message_id = am.id
           ), 0) AS bytes,
-        am.token_estimate AS tokenEstimate
+        am.token_estimate AS tokenEstimate, path.depth AS depth
       FROM path CROSS JOIN cf_agents_session_messages am
-        ON am.session_id = ${sessionId} AND am.id = path.id
-      ORDER BY path.depth DESC`;
+        ON am.session_id = ${sessionId} AND am.id = path.id`;
+    found.sort((a, b) => b.depth - a.depth);
     return {
       rows: found.map(({ id, role, bytes, tokenEstimate, seq }) => ({ id, role, bytes, tokenEstimate, seq })),
       oldestParent: found[0]?.parent ?? null

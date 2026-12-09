@@ -237,7 +237,7 @@ test("a 50,000-message branch is saved across rows; a wake, a turn and a letter 
     admissions = await control.exact(async () => [await control.admission(64 * 1024), await control.admission(0), (await control.recovery()).messages.length]);
   })();
   assert.deepEqual(admissions, ["fits", "fits", 103]);
-  const checked = letter.log.filter((entry) => /SELECT id, parent_id AS parent FROM path/.test(entry.query));
+  const checked = letter.log.filter((entry) => /SELECT id, parent_id AS parent, depth FROM path/.test(entry.query));
   assert.equal(checked.reduce((n, entry) => n + entry.rows, 0), N + 2, "the ids of the branch walked once");
   assert.equal(letter.whole, 0);
 });
@@ -402,7 +402,7 @@ test("a cache that fails, a corrupt or older saved row, PATH_CACHE=off, or a wal
   await off.session.getHistoryRowStats();
   assert.ok(f.log.some(wholeWalk) && !f.log.some(sdkWalk));
   // The resident's own walk is refused: Sessions answers, and both steps down are said once.
-  f.refuse.pattern = /CROSS JOIN cf_agents_session_messages am|SELECT id, parent_id AS parent FROM path/;
+  f.refuse.pattern = /CROSS JOIN cf_agents_session_messages am|SELECT id, parent_id AS parent, depth FROM path/;
   const broken = await f.wake();
   await assertSameAsSessions(f, broken.session, "walk refused");
   f.log.length = 0;
@@ -474,7 +474,7 @@ test("a letter checks the saved walk against the branch once, and walks it again
   const { session, control } = await f.wake();
   await seed(session, 0, 150);
   await control.plan();
-  const idsWalk = (entry) => /SELECT id, parent_id AS parent FROM path/.test(entry.query);
+  const idsWalk = (entry) => /SELECT id, parent_id AS parent, depth FROM path/.test(entry.query);
   f.log.length = 0;
   const admission = await control.exact(async () => [await control.admission(0), await control.admission(0)]);
   assert.deepEqual(admission, ["fits", "fits"]);
