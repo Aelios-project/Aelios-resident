@@ -35,6 +35,7 @@ window.telegramReady = /(?:^#|[&#])tgWebAppData=/.test(location.hash) ? new Prom
 <link rel="stylesheet" href="/threads.css">
 <link rel="stylesheet" href="/chat-stop.css">
 <link rel="stylesheet" href="/call.css">
+<link rel="stylesheet" href="/quota.css">
 <script>
 // If markdown.js never runs (an extension blocked it, a stale cache), x-markdown still shows the words as plain
 // text instead of an empty bubble. markdown.js registers the same directive after this and takes its place.
@@ -49,6 +50,7 @@ document.addEventListener('alpine:init', function () {
 <script src="/group.js"></script>
 <script src="/machine.js"></script>
 <script src="/boxes.js"></script>
+<script src="/quota.js"></script>
 <script src="/attach.js"></script>
 <script src="/machine-ask-kind.js"></script>
 <script src="/waiting-reason.js"></script>
@@ -620,6 +622,7 @@ document.addEventListener('alpine:init', function () {
       <button class="li" type="button" @click="openThreads()"><span class="name">线程</span><span class="val" :class="workingTasks() && 'needs'" x-text="workingTasks() ? workingTasks() + ' 个在路上' : (cloud.on ? '看看' : '后台帮忙关着')"></span><svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></button>
       <button class="li" type="button" @click="openKept()"><span class="name">语音收藏</span><span class="val">听收藏的语音</span><svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></button>
       <button class="li" type="button" @click="openUsage()"><span class="name">用量</span><span class="val" x-text="usageToday()"></span><svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></button>
+      <button class="li" type="button" x-show="quotaRow()" @click="openQuota()"><span class="name">帮手额度</span><span class="val" :class="{ needs: quotaSummary().level === 'low', bad: quotaSummary().level === 'out' }" x-text="quotaSummary().text"></span><svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></button>
     </nav>
     <button class="icon-btn sm danger" type="button" x-show="resident !== 'default' && !miniApp" @click="removeResident()" :disabled="residents.busy" title="删除这个住户" aria-label="删除这个住户"><i class="i i-trash" aria-hidden="true"></i></button>
   </section>
@@ -742,6 +745,7 @@ document.addEventListener('alpine:init', function () {
   <template id="view-threads"></template><script src="/views/threads.js"></script>
 
   <template id="view-usage-kept"></template><script src="/views/usage-kept.js"></script>
+  <template id="view-quota"></template><script src="/views/quota.js"></script>
 
   <template id="view-settings"></template><script src="/views/settings.js"></script>
 

@@ -1,6 +1,6 @@
 # 盒子：在自己的机器上用 Claude 订阅和 Kiro 额度（`claude-code/…`、`kiro/…`）
 
-**English summary**: A box is a small program (`acp-box/`) you run on a machine of your own. It dials out to the resident over one WebSocket (no tunnel, no box address, no domain, no open port) and serves `claude` (the official Claude Agent SDK on your own Claude Pro or Max plan, for `claude-code/…` models) `kiro` (`kiro-cli acp` on your own Kiro credits, for `kiro/…` models), and `agy` (Google Antigravity CLI, for `agy/…` models). You pair it once with a one-time code from the settings page. The usage page shows what each helper has left, read on the box without spending any. The helpers' keys (`CLAUDE_CODE_OAUTH_TOKEN`, `KIRO_API_KEY`) live only on the box machine. The resident connection works over IPv6 only, and so does the Claude plug; the Kiro plug needs IPv4 egress, because Kiro's endpoints have no IPv6 address.
+**English summary**: A box is a small program (`acp-box/`) you run on a machine of your own. It dials out to the resident over one WebSocket (no tunnel, no box address, no domain, no open port) and serves `claude` (the official Claude Agent SDK on your own Claude Pro or Max plan, for `claude-code/…` models) `kiro` (`kiro-cli acp` on your own Kiro credits, for `kiro/…` models), and `agy` (Google Antigravity CLI, for `agy/…` models). You pair it once with a one-time code from the settings page. The helper quota page (「帮手额度」, a row under 「用量」 on the resident's page) shows what each helper has left, read on the box without spending any. The helpers' keys (`CLAUDE_CODE_OAUTH_TOKEN`, `KIRO_API_KEY`) live only on the box machine. The resident connection works over IPv6 only, and so does the Claude plug; the Kiro plug needs IPv4 egress, because Kiro's endpoints have no IPv6 address.
 
 ---
 
@@ -87,9 +87,9 @@ KIRO_API_KEY=ksk_… CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat… sudo -E ./install.sh 
 
 模型可以填 `claude-code/claude-opus-5-5`、`kiro/auto` 或 `agy/default`。要指定模型，就查 `agy models`，填 ACP 会话可用的模型 ID，比如 `agy/gemini-4-carbon-low`。`agy/default` 和 `agy/gemini-4-neon` 这类基础模型名会按聊天或通话的思考强度选档，带后缀的完整 ID（如 `agy/gemini-4-neon-high`）固定在指定档位。选的模型没有盒子连着时，这一轮用默认模型回，聊天里留一行说盒子不在线。
 
-## 4. 在用量页看还剩多少
+## 4. 在「帮手额度」页看还剩多少
 
-用量页最上面的「帮手额度」列出每台盒子上每个插头还剩多少：套餐名、每一项还剩百分之几、用了多少 / 一共多少、什么时候重置或过期、什么时候查的。都在盒子那台机器上读，不花额度，钥匙不离开盒子：
+它的页面里「用量」下面那一行「帮手额度」，右边写所有帮手里最紧的一项（比如 `Claude 5h 剩 62%`）；有盒子报过额度才有这一行。点进去，每台盒子上每个插头一张卡片：套餐名、每一项还剩百分之几（不到 20% 换警示色，5% 以下换红色）、用了多少 / 一共多少、什么时候重置或过期、什么时候读的。agy 按模型分组，5 小时和每周并排。盒子的原因句子是英文的固定句子，页面上翻成中文；不认识的照原样显示。都在盒子那台机器上读，不花额度，钥匙不离开盒子：
 
 | 插头 | 从哪读 | 有什么 |
 | --- | --- | --- |
@@ -97,7 +97,7 @@ KIRO_API_KEY=ksk_… CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat… sudo -E ./install.sh 
 | `kiro` | 照一轮那样开 `kiro-cli acp`（自己的临时 home、这台机器的 key），开一个会话但不发话，调它的 `/usage` 命令（ACP 扩展 `_kiro.dev/commands/execute`） | 套餐、这个月的 credits 和重置日、赠送的 / 加购的 credits 和过期时间 |
 | `agy` | 以盒子的系统用户跑 `agy -p /usage --output-format json`，它不走模型（`num_turns` 是 0） | 每组模型（Gemini、Claude 和 GPT）的 5 小时和每周额度还剩多少、什么时候重置 |
 
-打开用量页时，住户给每台在线的盒子发 `{ t: "quota" }` 问一下（同一台一分钟最多问一次）。盒子连上时用请求头 `x-aelios-box-features: quota` 说自己会读；这个头只用来决定等多久，中间的代理（比如 CloudFront）把它丢了也照问，不认识这一帧的旧盒子会直接忽略，页面只等它十几秒。盒子一个插头一个插头地读，读好一个就用 `{ t: "quota", plugs }` 送回一个，最后送一个空的 `plugs` 表示读完了。住户只留每台盒子每个插头最新的一份；页面每 5 秒再取一次，直到盒子说读完了（最多一分钟）。盒子从不主动发这个帧，所以旧版住户收不到；旧版盒子不带那个请求头，住户不问它，页面上就没有它这一块。
+打开「帮手额度」页时，住户给每台在线的盒子发 `{ t: "quota" }` 问一下（同一台一分钟最多问一次）。打开它的页面时那一行只取住户已经存着的读数（`GET /web/boxes/quota?ask=0`），不问盒子：读 agy 会碰到 Google 账号，只在你点进去的时候才读。盒子连上时用请求头 `x-aelios-box-features: quota` 说自己会读；这个头只用来决定等多久，中间的代理（比如 CloudFront）把它丢了也照问，不认识这一帧的旧盒子会直接忽略，页面只等它十几秒。盒子一个插头一个插头地读，读好一个就用 `{ t: "quota", plugs }` 送回一个，最后送一个空的 `plugs` 表示读完了。住户只留每台盒子每个插头最新的一份；页面每 5 秒再取一次，直到盒子说读完了（最多一分钟），离开页面就停。盒子读一次留 15 分钟，所以页面上不放刷新按钮。盒子从不主动发这个帧，所以旧版住户收不到；旧版盒子不带那个请求头，住户不问它，页面上就没有它这一块。
 
 读一次帮手的额度也会碰到它在服务商那边的账号，所以盒子读得很省：
 
@@ -108,7 +108,7 @@ KIRO_API_KEY=ksk_… CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat… sudo -E ./install.sh 
 
 查不到时写原因，不猜数字。原因都是盒子里写好的固定句子，帮手自己说的话（可能带邮箱、路径、钥匙）只进盒子自己的日志，而且先抹掉邮箱、家目录和像钥匙的长串。
 
-不想让盒子读额度，在盒子的环境变量里（systemd 装的写在 `/etc/aelios-box/env`）写 `BOX_QUOTA=off` 全关，或者 `CLAUDE_QUOTA=off`、`KIRO_QUOTA=off`、`AGY_QUOTA=off` 只关一个，然后重启盒子。关掉的插头什么都不跑，用量页上写「关闭」。这几个只管读额度；要连 agy 的账号检查（`agy models`）也关掉，再写 `AGY_ACCOUNT_CHECK=off`（见上面「帮手能不能连上它的服务商」一节）。盒子停下（SIGTERM、Ctrl-C）时，还在读额度或做检查的帮手进程连同它起的进程一起杀掉。
+不想让盒子读额度，在盒子的环境变量里（systemd 装的写在 `/etc/aelios-box/env`）写 `BOX_QUOTA=off` 全关，或者 `CLAUDE_QUOTA=off`、`KIRO_QUOTA=off`、`AGY_QUOTA=off` 只关一个，然后重启盒子。关掉的插头什么都不跑，「帮手额度」页上写盒子上关掉了读额度。这几个只管读额度；要连 agy 的账号检查（`agy models`）也关掉，再写 `AGY_ACCOUNT_CHECK=off`（见上面「帮手能不能连上它的服务商」一节）。盒子停下（SIGTERM、Ctrl-C）时，还在读额度或做检查的帮手进程连同它起的进程一起杀掉。
 
 ## 从旧的 Tunnel 盒子搬过来
 
@@ -124,5 +124,5 @@ KIRO_API_KEY=ksk_… CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat… sudo -E ./install.sh 
 - **盒子显示不在线**：看盒子的输出或日志；机器断网、盒子没起、或者被撤销了都会这样。被撤销的盒子会打印出来并停下，重新拿配对码配一次。
 - **盒子反复重连**：在盒子上运行 `journalctl -u aelios-box -f` 即可观察空闲连接。每条 `disconnected` 记录含关闭码、原因及当时进行中的回合数。`localClose` 是盒子主动请求关闭的理由，`lastPingAgoMs` 和 `lastPongAgoMs` 是距最近一次发送心跳、收到心跳回复的毫秒数，尚无记录时为 `null`。关闭码 1006 表示未收到关闭帧；盒子主动关闭后 5 秒内没等到回应，也按 1006 记下并重连。`openMs` 为 `null` 表示这次没连上（断网、被拒或升级失败），盒子会按退避一直重试。排查原因时，一起看同一时刻的 `WebSocket error` 和进程级 `WebSocket transport error`。
 - **插头写着「用不了」**：照写的原因处理（没放钥匙、没装 `kiro-cli`、连不上 Kiro 要 IPv4、没装 Claude 的 SDK 要在 `acp-box` 里 `npm ci`）。
-- **用量页上 Claude 写「还不知道」**：盒子重启后还没跑过 Claude。用 `claude-code/…` 说一句，再打开用量页。
+- **「帮手额度」页上 Claude 写「盒子启动后还没跑过 Claude」**：盒子重启后还没跑过 Claude。用 `claude-code/…` 说一句，再打开这一页。
 - **Claude 订阅没登录上**：setup token 不对或过期了，重新 `claude setup-token`，放到盒子那台机器上，重启盒子。

@@ -7,6 +7,7 @@ await import('./web-ui/thread-files-and-voice.mjs');
 await import('./web-ui/sites-and-alarms.mjs');
 await import('./web-ui/letters.mjs');
 await import('./web-ui/models-and-usage.mjs');
+await import('./web-ui/helper-quota.mjs');
 await import('./web-ui/composer.mjs');
 await import('./web-ui/channels.mjs');
 await import('./web-ui/chat-controls.mjs');

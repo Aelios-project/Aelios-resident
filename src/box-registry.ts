@@ -2,7 +2,7 @@
 // pairing as the runner's (machine.ts): a one-time code from the settings page (10 minutes), traded once for the box's
 // own long-lived token. Only a hash of the token is kept; a revoked box's token is refused from then on.
 // Whether a box is online is the hub's to say (box-hub.ts): it holds the sockets. Plain SQL in, so a test runs it on
-// Node's SQLite. It also keeps the last quota each box reported per plug (what the usage page shows).
+// Node's SQLite. It also keeps the last quota each box reported per plug (what the helper quota page shows).
 import type { Sql } from "./sticker-store";
 import { BOX_NAME_MAX, MAX_PLUGS, PLUG_NAME, REASON_MAX, type QuotaReport } from "./box-protocol";
 
