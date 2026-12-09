@@ -23,6 +23,7 @@ import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { callResult, lastLine, replyStream, settle, toolsFor, transcript, TOOL_SERVER } from "./transcript.mjs";
+import { noteClaudeLimits } from "../quota.mjs";
 
 // Claude Code keys a transcript by its working directory, so it is the same on every turn.
 const CWD = process.env.BOX_CWD || join(homedir(), "chat");
@@ -287,6 +288,8 @@ class Run {
     try {
       for await (const message of open()) {
         if (message.type === "stream_event" && !message.parent_tool_use_id) this.event(message.event);
+        // The plan's windows, from the answer's own headers: what the usage page shows for Claude (quota.mjs).
+        else if (message.type === "rate_limit_event") noteClaudeLimits(message.rate_limit_info);
         else if (message.type === "result" && message.is_error) {
           this.failure ??= String(message.errors?.join("; ") || message.result || message.subtype || "the turn failed").slice(0, 500);
         }

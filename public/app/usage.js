@@ -16,6 +16,7 @@ function residentUsagePage() {
     async openUsage() {
       this.view = 'usage';
       this.usage.busy = true;
+      this.loadQuota();
       try {
         var data = await this.api('/web/usage');
         this.usage = { loaded: true, busy: false, totals: data.totals, rows: data.rows, more: data.more, keepDays: data.keepDays };

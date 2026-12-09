@@ -410,6 +410,7 @@ export async function handleWeb(request: Request, env: Env, url: URL, at: At): P
       return Response.json(set, { status: "error" in set ? 400 : 200 });
     }
     case "GET /web/boxes":
+    case "GET /web/boxes/quota":
     case "POST /web/boxes/code":
     case "POST /web/boxes/revoke":
     case "POST /web/boxes/serve":

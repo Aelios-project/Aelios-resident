@@ -23,6 +23,25 @@
       </template>
     </div>
     <details><summary>这些数怎么算</summary><p class="help" x-text="usageNote()"></p></details>
+    <div class="quota" x-show="boxQuota.list.length || boxQuota.asking">
+      <div class="quota-title">帮手额度<span class="small" x-show="boxQuota.asking && !boxQuota.list.length">正在问盒子…</span></div>
+      <template x-for="item in boxQuota.list" :key="item.boxId + item.plug">
+        <div class="urow">
+          <div class="top-line"><span class="kind" x-text="quotaHead(item)"></span><span class="when" style="margin-left: auto" x-text="quotaChecked(item)"></span></div>
+          <template x-for="(meter, i) in item.report.meters" :key="i">
+            <div class="meter">
+              <div class="top-line"><span class="small" x-text="meter.name"></span><span class="cost" x-text="meterLeft(meter)"></span></div>
+              <span class="bar" x-show="meter.left !== null"><i :style="{ width: (meter.left || 0) + '%' }"></i></span>
+              <div class="small" x-show="meterDetail(meter)" x-text="meterDetail(meter)"></div>
+            </div>
+          </template>
+          <div class="small" x-show="item.report.off">关闭（盒子上关掉了读额度）</div>
+          <div class="small" x-show="!item.report.off && !item.report.meters.length && !item.report.error">还不知道</div>
+          <div class="small" x-show="!item.report.off && item.report.note" x-text="item.report.note"></div>
+          <div class="small error" x-show="item.report.error" x-text="item.report.error"></div>
+        </div>
+      </template>
+    </div>
     <template x-for="row in usage.rows" :key="row.id">
       <div class="urow">
         <div class="top-line">

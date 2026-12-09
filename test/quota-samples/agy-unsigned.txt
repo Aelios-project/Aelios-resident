@@ -1,0 +1,4 @@
+Authentication required. Please visit the URL to log in:
+  https://accounts.google.com/o/oauth2/auth?access_type=offline&client_id=EXAMPLE&state=EXAMPLE
+
+Waiting for authentication (timeout 5m0s)...

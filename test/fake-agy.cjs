@@ -6,8 +6,9 @@ const { createInterface } = require("node:readline");
 const { setTimeout: delay } = require("node:timers/promises");
 
 const args = process.argv.slice(2);
+// FAKE_AGY_VERSION_ON_STDERR: a build that prints its version on stderr.
 if (args[0] === "--version") {
-  console.log("1.5.20");
+  (process.env.FAKE_AGY_VERSION_ON_STDERR === "1" ? console.error : console.log)(process.env.FAKE_AGY_VERSION || "1.5.20");
   process.exit(0);
 }
 if (args[0] === "models") {
@@ -18,7 +19,39 @@ if (args[0] === "models") {
   console.log("gemini-test");
   process.exit(0);
 }
-if (!args.includes("acp")) process.exit(2);
+// `agy -p /usage --output-format json` (acp-box/quota.mjs): the captured answer, no model turn. Not signed in, agy
+// prints its sign-in link and waits for a browser (FAKE_AGY_AUTH_FAIL); FAKE_AGY_HANG is an agy that ignores SIGTERM
+// and leaves a child in its group (its pid in FAKE_AGY_PIDS); FAKE_AGY_ERROR is agy's own error text;
+// FAKE_AGY_MODEL_TURN is an agy that sends /usage to the model; FAKE_AGY_HOLD answers but leaves the pipes held open.
+if (args[0] === "-p" && args[1] === "/usage") {
+  if (process.env.FAKE_AGY_LOG) appendFileSync(process.env.FAKE_AGY_LOG, `${JSON.stringify({ usage: { args, cwd: process.cwd() } })}\n`);
+  const hang = () => {
+    process.on("SIGTERM", () => {});
+    if (process.env.FAKE_AGY_PIDS) {
+      const child = require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "inherit" });
+      writeFileSync(process.env.FAKE_AGY_PIDS, JSON.stringify([process.pid, child.pid]));
+    }
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 60_000);
+    process.exit(1);
+  };
+  if (process.env.FAKE_AGY_AUTH_FAIL === "1") {
+    process.stdout.write(readFileSync(join(__dirname, "quota-samples", "agy-unsigned.txt"), "utf8"));
+    hang();
+  } else if (process.env.FAKE_AGY_HANG === "1") {
+    hang();
+  } else if (process.env.FAKE_AGY_HOLD === "1") {
+    // The whole answer, then agy exits but a child it left keeps the output pipes open past the deadline.
+    process.stdout.write(readFileSync(join(__dirname, "quota-samples", "agy-usage.json"), "utf8"));
+    const child = require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "inherit" });
+    if (process.env.FAKE_AGY_PIDS) writeFileSync(process.env.FAKE_AGY_PIDS, JSON.stringify([child.pid]));
+    process.exit(0);
+  } else {
+    const reply = process.env.FAKE_AGY_MODEL_TURN === "1" ? { conversation_id: "c1", status: "SUCCESS", response: "Usage?", num_turns: 1 }
+      : process.env.FAKE_AGY_ERROR ? { conversation_id: "", status: "ERROR", response: "", error: process.env.FAKE_AGY_ERROR, num_turns: 0 } : null;
+    process.stdout.write(reply ? JSON.stringify(reply) : readFileSync(join(__dirname, "quota-samples", "agy-usage.json"), "utf8"));
+    process.exit(0);
+  }
+} else if (!args.includes("acp")) process.exit(2);
 
 const cwd = process.cwd();
 const isKiro = args.some((arg) => arg.startsWith("--trust-tools="));
