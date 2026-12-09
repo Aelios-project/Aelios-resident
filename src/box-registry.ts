@@ -4,7 +4,7 @@
 // Whether a box is online is the hub's to say (box-hub.ts): it holds the sockets. Plain SQL in, so a test runs it on
 // Node's SQLite. It also keeps the last quota each box reported per plug (what the helper quota page shows).
 import type { Sql } from "./sticker-store";
-import { BOX_NAME_MAX, MAX_PLUGS, PLUG_NAME, REASON_MAX, type QuotaReport } from "./box-protocol";
+import { BOX_NAME_MAX, MAX_PLUGS, PLUG_NAME, REASON_MAX, cleanVersion, type QuotaReport } from "./box-protocol";
 
 const CODE_MS = 10 * 60_000;
 const MAX_BOXES = 8;
@@ -23,7 +23,7 @@ const fail = (status: number, code: string, message: string): never => {
 
 type Row = { id: string; token_hash: string; name: string; plugs: string; down: string; created_at: number; last_seen_at: number | null; connected_at: number | null; revoked_at: number | null };
 export type BoxQuota = { boxId: string; boxName: string; plug: string; report: QuotaReport };
-export type BoxInfo = { id: string; name: string; plugs: string[]; unavailable: Record<string, string>; pairedAt: number; lastSeenAt: number | null; connectedAt: number | null; online: boolean; serves: string[] };
+export type BoxInfo = { id: string; name: string; version: string | null; plugs: string[]; unavailable: Record<string, string>; pairedAt: number; lastSeenAt: number | null; connectedAt: number | null; online: boolean; serves: string[] };
 
 const hex = (bytes: number) => [...crypto.getRandomValues(new Uint8Array(bytes))].map((b) => b.toString(16).padStart(2, "0")).join("");
 async function hash(text: string): Promise<string> {
@@ -47,6 +47,7 @@ export class BoxRegistry {
     this.sql`CREATE TABLE IF NOT EXISTS res_box_serve (plug TEXT PRIMARY KEY, box_id TEXT NOT NULL)`;
     this.sql`CREATE TABLE IF NOT EXISTS res_box_tries (at INTEGER NOT NULL)`;
     this.sql`CREATE TABLE IF NOT EXISTS res_box_quota (box_id TEXT NOT NULL, plug TEXT NOT NULL, report TEXT NOT NULL, PRIMARY KEY (box_id, plug))`;
+    this.sql`CREATE TABLE IF NOT EXISTS res_box_version (box_id TEXT PRIMARY KEY, version TEXT NOT NULL)`;
   }
 
   /** A box's reading of some plugs replaces what it said of those before. */
@@ -115,15 +116,21 @@ export class BoxRegistry {
     return ok ? { id: row.id, name: row.name, plugs: plugsOf(row) } : null;
   }
 
-  /** A box connected and said who it is: its name and plugs are kept, and it counts as seen and just connected. */
-  hello(id: string, name: string, plugs: string[], down: Record<string, string> = {}): void {
+  /** A box connected and said who it is: its name, plugs and reported version are kept, and it counts as seen and just connected. */
+  hello(id: string, name: string, plugs: string[], down: Record<string, string> = {}, version: string | null = null): void {
     const now = Date.now();
-    // A plug the box no longer offers has no quota to show.
-    const offered = new Set(plugs);
-    for (const row of this.sql<{ plug: string }>`SELECT plug FROM res_box_quota WHERE box_id = ${id}`) {
-      if (!offered.has(row.plug)) this.sql`DELETE FROM res_box_quota WHERE box_id = ${id} AND plug = ${row.plug}`;
-    }
-    this.sql`UPDATE res_box SET name = ${clean(name, BOX_NAME_MAX) || "Box"}, plugs = ${JSON.stringify(plugs.filter((p) => PLUG_NAME.test(p)).slice(0, MAX_PLUGS))}, down = ${JSON.stringify(Object.fromEntries(Object.entries(down).filter(([plug]) => PLUG_NAME.test(plug)).map(([plug, why]) => [plug, why.slice(0, REASON_MAX)])))}, last_seen_at = ${now}, connected_at = ${now} WHERE id = ${id} AND revoked_at IS NULL`;
+    const cleanVer = cleanVersion(version);
+    this.atomic(() => {
+      if (!this.sql<{ id: string }>`SELECT id FROM res_box WHERE id = ${id} AND revoked_at IS NULL`.length) return;
+      // A plug the box no longer offers has no quota to show.
+      const offered = new Set(plugs);
+      for (const row of this.sql<{ plug: string }>`SELECT plug FROM res_box_quota WHERE box_id = ${id}`) {
+        if (!offered.has(row.plug)) this.sql`DELETE FROM res_box_quota WHERE box_id = ${id} AND plug = ${row.plug}`;
+      }
+      this.sql`UPDATE res_box SET name = ${clean(name, BOX_NAME_MAX) || "Box"}, plugs = ${JSON.stringify(plugs.filter((p) => PLUG_NAME.test(p)).slice(0, MAX_PLUGS))}, down = ${JSON.stringify(Object.fromEntries(Object.entries(down).filter(([plug]) => PLUG_NAME.test(plug)).map(([plug, why]) => [plug, why.slice(0, REASON_MAX)])))}, last_seen_at = ${now}, connected_at = ${now} WHERE id = ${id} AND revoked_at IS NULL`;
+      if (cleanVer) this.sql`INSERT OR REPLACE INTO res_box_version (box_id, version) VALUES (${id}, ${cleanVer})`;
+      else this.sql`DELETE FROM res_box_version WHERE box_id = ${id}`;
+    });
   }
 
   seen(id: string): void {
@@ -137,6 +144,7 @@ export class BoxRegistry {
       this.sql`UPDATE res_box SET revoked_at = ${Date.now()} WHERE id = ${id}`;
       this.sql`DELETE FROM res_box_serve WHERE box_id = ${id}`;
       this.sql`DELETE FROM res_box_quota WHERE box_id = ${id}`;
+      this.sql`DELETE FROM res_box_version WHERE box_id = ${id}`;
     });
   }
 
@@ -159,14 +167,21 @@ export class BoxRegistry {
     return row ? { id: row.id, name: row.name } : null;
   }
 
+  /** Paired box names by id, without the per-plug routing scan of `list`. */
+  names(): Map<string, string> {
+    const rows = this.sql<{ id: string; name: string }>`SELECT id, name FROM res_box WHERE revoked_at IS NULL`;
+    return new Map(rows.map((row) => [row.id, row.name]));
+  }
+
   /** The settings page's list: every paired box, with the plugs it serves now. */
   list(online: ReadonlySet<string>): BoxInfo[] {
-    const rows = this.sql<Row>`SELECT * FROM res_box WHERE revoked_at IS NULL ORDER BY created_at`;
+    const rows = this.sql<Row & { version: string | null }>`SELECT b.*, v.version AS version FROM res_box b LEFT JOIN res_box_version v ON v.box_id = b.id WHERE b.revoked_at IS NULL ORDER BY b.created_at`;
     const plugs = [...new Set(rows.flatMap(plugsOf))];
     const servedBy = new Map(plugs.map((plug) => [plug, this.pick(plug, online)?.id]));
     return rows.map((row) => ({
       id: row.id,
       name: row.name,
+      version: cleanVersion(row.version),
       plugs: plugsOf(row),
       unavailable: JSON.parse(row.down) as Record<string, string>,
       pairedAt: row.created_at,

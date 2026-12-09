@@ -58,6 +58,16 @@ id aelios-box >/dev/null 2>&1 || useradd --system --create-home --home-dir "$hom
 install -d -m 755 /opt/aelios-box
 cp -r "$here"/*.mjs "$here"/claude "$here"/plugs "$here"/package.json "$here"/package-lock.json /opt/aelios-box/
 (cd /opt/aelios-box && PATH="$(dirname "$node"):$PATH" "$npm" ci --no-audit --no-fund --loglevel=error)
+box_version=""
+if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != "root" ]; then
+  box_version="$(sudo -u "$SUDO_USER" "$node" "$here/version.mjs" --dir "$here" 2>/dev/null || true)"
+fi
+if [ -n "$box_version" ]; then
+  box_version="$("$node" "$here/version.mjs" --write /opt/aelios-box --dir "$here" --version="$box_version")"
+else
+  box_version="$("$node" "$here/version.mjs" --write /opt/aelios-box --dir "$here")"
+fi
+echo "aelios-box: installed /opt/aelios-box (version $box_version)"
 
 # The keys: kept if the file is there, otherwise made from the environment of this command.
 install -d -m 755 "$conf"
@@ -100,4 +110,4 @@ EOF
 systemctl daemon-reload
 systemctl enable --now aelios-box
 systemctl restart aelios-box
-echo "aelios-box: running; the settings page lists it once it connects (journalctl -u aelios-box -f)"
+echo "aelios-box: running from /opt/aelios-box (version $box_version); the settings page lists it once it connects (journalctl -u aelios-box -f)"

@@ -15,6 +15,7 @@
 // The helpers' keys are read from this machine: KIRO_API_KEY and CLAUDE_CODE_OAUTH_TOKEN in the environment, or the
 // creds.json in the config folder (asked for once on a terminal). They never leave it.
 import { channel } from "node:diagnostics_channel";
+import { realpathSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { terminalAsk } from "./ask.mjs";
 import { configDir, loadCredentials, loadLink, saveLink } from "./config.mjs";
@@ -24,10 +25,15 @@ import { runLink } from "./link.mjs";
 import { startLocal } from "./local.mjs";
 import { computerName, linkUrl, pair, residentUrl } from "./pair.mjs";
 import { byAddress } from "./session.mjs";
+import { boxVersion, MODULE_DIR } from "./version.mjs";
 
 const { values } = parseArgs({ options: { resident: { type: "string" }, code: { type: "string" }, name: { type: "string" }, home: { type: "string" }, "pair-only": { type: "boolean" } } });
 const dir = values.home || configDir();
 const say = (text) => console.log(`aelios-box: ${text}`);
+const moduleDir = (() => {
+  try { return realpathSync(MODULE_DIR); } catch { return MODULE_DIR; }
+})();
+const version = boxVersion(moduleDir);
 // Node can report a broken TCP socket here without firing WebSocket.onerror. This channel is process-wide.
 channel("undici:websocket:socket_error").subscribe((error) => {
   say(`WebSocket transport error; ${JSON.stringify({ code: error.code ?? null, syscall: error.syscall ?? null })}`);
@@ -49,7 +55,8 @@ const local = await startLocal();
 configureQuota({ dir, log: say });
 const engines = createEngines(creds, { base: local.base });
 const secrets = Object.values(creds);
-const connection = runLink({ url: linkUrl(link.resident), token: link.token, name: values.name || computerName(), engines, secrets: () => secrets, log: say });
+const connection = runLink({ url: linkUrl(link.resident), token: link.token, name: values.name || computerName(), version, engines, secrets: () => secrets, log: say });
+say(`started; ${JSON.stringify({ dir: moduleDir, version })}`);
 
 // Stopping: the link closes, and every live session goes with its home (the resident seeds new ones from the conversation).
 const quit = async () => {
