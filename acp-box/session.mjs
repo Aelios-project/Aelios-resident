@@ -71,6 +71,9 @@ export class Session {
     this.credits = null;
     this.dropped = false;
     this.dropReason = null;
+    // What this session has sent as pictures, so a reply that goes on after the resident's tools does not resend them.
+    this.sentPictures = new Set();
+    this.pictureRoots = [];
     this.opening = false;
     this.collecting = false;
     this.timer = null;
@@ -118,21 +121,18 @@ export class Session {
       const endpoint = this.plug.mcpPathSecret ? `${this.id}/${this.secret}` : this.id;
       const tool = this.tools.length ? { url: `${this.ctx.base()}/mcp/${endpoint}`, secret: this.secret, timeoutMs: WAIT_MS + 60_000 } : null;
       const run = { home, work: this.work, key: this.apiKey, system: this.system, model: this.model, tool };
-      await this.plug.setup(run);
-      if (this.dropped) throw new Error(this.dropReason);
-      this.conn = new AcpConnection(this.plug.launch(run), {
-        onNotification: (method, params) => this.#update(method, params),
-        onRequest: async (method, params) => {
-          if (method !== "session/request_permission") throw new AcpError("method not found", -32601);
-          this.#armStall();
-          return this.plug.permission?.(params) ?? { outcome: { outcome: "cancelled" } };
-        }
-      }).start();
-      const initialized = await this.conn.request("initialize", { protocolVersion: PROTOCOL_VERSION, clientCapabilities: {}, clientInfo: { name: "acp-box", version: "1" } }, 30_000);
-      this.supportsImages = initialized.agentCapabilities?.promptCapabilities?.image === true;
-      const mcpServers = this.plug.mcpServers?.(tool) ?? [];
-      const created = await this.conn.request("session/new", { cwd: this.work, mcpServers }, 60_000);
-      if (typeof created.sessionId !== "string" || !created.sessionId) throw new AcpError("the helper gave no session id", -32603);
+      // Pictures the helper made are only read from these folders (pictures.mjs).
+      this.pictureRoots = [this.work, ...(this.plug.pictureDirs?.({ home }) ?? [])];
+      let created;
+      try {
+        created = await this.#start(run, tool);
+      } catch (error) {
+        // A helper that refuses an optional tool of the plug's gets one more try without it.
+        if (this.dropped || !this.plug.retryWithout?.(`${this.#failure(error)}\n${this.conn?.stderr ?? ""}`)) throw error;
+        await this.conn?.close(0);
+        this.conn = null;
+        created = await this.#start(run, tool);
+      }
       this.sessionId = created.sessionId;
       await this.plug.configureSession?.(this.conn, created, { model: this.model, effort: this.effort });
     } catch (error) {
@@ -145,6 +145,26 @@ export class Session {
     } finally {
       signal?.removeEventListener("abort", cancel);
     }
+  }
+
+  /** Writes the plug's files, starts the helper and opens a session: what session/new answered. */
+  async #start(run, tool) {
+    await this.plug.setup(run);
+    if (this.dropped) throw new Error(this.dropReason);
+    this.conn = new AcpConnection(this.plug.launch(run), {
+      onNotification: (method, params) => this.#update(method, params),
+      onRequest: async (method, params) => {
+        if (method !== "session/request_permission") throw new AcpError("method not found", -32601);
+        this.#armStall();
+        return this.plug.permission?.(params) ?? { outcome: { outcome: "cancelled" } };
+      }
+    }).start();
+    const initialized = await this.conn.request("initialize", { protocolVersion: PROTOCOL_VERSION, clientCapabilities: {}, clientInfo: { name: "acp-box", version: "1" } }, 30_000);
+    this.supportsImages = initialized.agentCapabilities?.promptCapabilities?.image === true;
+    const mcpServers = this.plug.mcpServers?.(tool) ?? [];
+    const created = await this.conn.request("session/new", { cwd: this.work, mcpServers }, 60_000);
+    if (typeof created.sessionId !== "string" || !created.sessionId) throw new AcpError("the helper gave no session id", -32603);
+    return created;
   }
 
   #failure(error, fallback = String(error)) {
@@ -256,7 +276,7 @@ export class Session {
   async #sendPictures(reply) {
     if (!reply) return;
     const log = (line) => console.log(`${this.plug.name}: ${line}`);
-    const pictures = await gatherPictures(reply.pictures, { work: this.work, log });
+    const pictures = await gatherPictures(reply.pictures, { work: this.work, roots: this.pictureRoots, sent: this.sentPictures, log });
     if (this.reply !== reply || this.dropped) return;
     for (const image of pictures) reply.write({ image });
   }

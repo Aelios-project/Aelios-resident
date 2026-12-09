@@ -269,6 +269,21 @@ await step("no credential crosses the socket, whatever an engine or a turn says"
   link.stop();
 });
 
+await step("a picture's own bytes are not blanked (a short key inside base64 would break it), its other fields are", async () => {
+  const net = hubSide();
+  const KEY = "QUJD";
+  const data = `${KEY}${"A".repeat(40)}`;
+  const engines = { kiro: { check: async () => null, turn: async (body, write) => {
+    write({ image: { name: `${KEY}.png`, mimeType: "image/png", data } });
+    write({ done: { credits: null } });
+  } } };
+  const link = runLink({ url: "wss://r/box/v1/link", token: "bt_secret", name: "M", engines, secrets: () => [KEY], backoff: FAST, WebSocketImpl: net.Socket });
+  await tick(20);
+  const lines = await read(net.turn("kiro", { model: "auto" }));
+  assert.deepEqual(lines[0], { image: { name: "[key].png", mimeType: "image/png", data } });
+  link.stop();
+});
+
 await step("turn logs carry correlation, counts, tool names and scrubbed errors", async () => {
   const net = hubSide();
   const logs = [];

@@ -1,12 +1,43 @@
 // Google Antigravity keeps its native agent loop and uses the box user's existing sign-in.
 import { mkdir, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { TOOL_SERVER } from "../tools.mjs";
 
 export const AGENT_NAME = "resident";
 export const AGENT_FILE = `.agents/agents/${AGENT_NAME}.md`;
-// generate_image draws with Google's image model; what it saves goes back to the chat (pictures.mjs).
-export const AGENT_TOOLS = ["search_web", "read_file", "write_file", "edit_file", "run_command", "generate_image"];
+// generate_image draws with Google's image model; what it saves goes back to the chat (pictures.mjs). AGY_IMAGES=off in
+// the box's environment leaves it out, and so does an agy that refuses it when a session opens (`retryWithout`): the
+// box then opens that session again without it and leaves it out until it restarts.
+export const IMAGE_TOOL = "generate_image";
+export const AGENT_TOOLS = ["search_web", "read_file", "write_file", "edit_file", "run_command", IMAGE_TOOL];
+// Where agy keeps each conversation's artifacts, generate_image's pictures among them (from agy 1.5's own text:
+// "Images are saved straight into the main agent's artifact directory"; the folder is not confirmed on a signed-in
+// agy). AGY_IMAGE_DIR names one more folder pictures may come from.
+export const ARTIFACT_DIR = [".gemini", "antigravity-cli", "brain"];
+const REFUSED_TOOL = new RegExp([
+  "generate_image[^\\n]{0,80}\\b(?:unknown|not found|invalid|unsupported|not supported|not allowed|not available|not recognized)",
+  "\\b(?:unknown|invalid|unsupported|unrecognized)\\b[^\\n]{0,80}generate_image",
+  "\\bunknown tool|\\binvalid tool|\\btool\\b[^\\n]{0,80}\\b(?:not found|not recognized|not supported|not available)"
+].join("|"), "i");
+let imagesRefused = false;
+
+/** The tools the resident agent gets on this box now. */
+export function agentTools(env = process.env) {
+  const off = imagesRefused || String(env.AGY_IMAGES ?? "").trim().toLowerCase() === "off";
+  return off ? AGENT_TOOLS.filter((name) => name !== IMAGE_TOOL) : AGENT_TOOLS;
+}
+
+/** Whether a session that failed to open with this error should open again without generate_image (once a box run). */
+export function refusedImages(detail) {
+  if (!agentTools().includes(IMAGE_TOOL) || !REFUSED_TOOL.test(String(detail))) return false;
+  imagesRefused = true;
+  return true;
+}
+
+/** For tests: forget a refusal. */
+export function resetImageRefusal() {
+  imagesRefused = false;
+}
 
 export const MODEL_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
 export const EXCLUDED_TOOLS = new Set([
@@ -37,7 +68,7 @@ export function agentMarkdown(system) {
     "description: The resident.",
     "excludeDefaultComponents: true",
     "tools:",
-    ...AGENT_TOOLS.map((name) => `  - ${name}`),
+    ...agentTools().map((name) => `  - ${name}`),
     "---",
     "",
     String(system ?? "")
@@ -108,6 +139,15 @@ export default {
     if (tool) {
       await writeFile(join(work, ".agents", "mcp_config.json"), JSON.stringify(mcpConfig(tool), null, 2), { mode: 0o600 });
     }
+  },
+  retryWithout(detail) {
+    if (!refusedImages(detail)) return false;
+    console.log(`agy: ${IMAGE_TOOL} refused when a session opened; sessions open without it until the box restarts`);
+    return true;
+  },
+  pictureDirs({ home }) {
+    const extra = process.env.AGY_IMAGE_DIR?.trim();
+    return [join(home, ...ARTIFACT_DIR), ...(extra && isAbsolute(extra) ? [extra] : [])];
   },
   launch({ home, work }) {
     return { command: process.env.AGY_BIN || "agy", args: agyArgs(), env: agyEnv(home), cwd: work };

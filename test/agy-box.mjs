@@ -9,7 +9,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
 import { createEngines } from "../acp-box/engines.mjs";
 import { startLocal } from "../acp-box/local.mjs";
-import agy, { AGENT_FILE, AGENT_NAME, AGENT_TOOLS, EXCLUDED_TOOLS, agentMarkdown, agyArgs, agyEnv, pickPermission } from "../acp-box/plugs/agy.mjs";
+import agy, { AGENT_FILE, AGENT_NAME, AGENT_TOOLS, EXCLUDED_TOOLS, agentMarkdown, agentTools, agyArgs, agyEnv, pickPermission, resetImageRefusal } from "../acp-box/plugs/agy.mjs";
 import { messagesProblem, PROMPT_MAX_CHARS } from "../acp-box/prompt.mjs";
 import { byAddress, byConversation } from "../acp-box/session.mjs";
 
@@ -406,7 +406,8 @@ try {
       const out = await engineTurn({ model: "gemini-test", messages: [said("draw", "m1")] });
       const images = out.filter((line) => line.image).map((line) => line.image);
       assert.deepEqual(images.map((image) => [image.name, image.mimeType]), [["picture", "image/png"], ["cat.png", "image/png"], ["drawing.svg", "image/svg+xml"]],
-        "inline first, then the file the tool named (once, though the reply names it again), then the new file in the work folder; not the old one, not her attachment");
+        "what generate_image showed first, then the file it named (once, though the reply names it again), then the new file in the work folder; not the old one, not her attachment");
+      assert.equal(Buffer.from(images[0].data, "base64")[8], 6, "the drawing, not her picture that read_file showed back");
       assert.match(Buffer.from(images[2].data, "base64").toString(), /^<\?xml[\s\S]*<svg /);
       assert.deepEqual(out.at(-1), { done: { credits: null } });
       assert.ok(out.findIndex((line) => line.image) > out.findIndex((line) => line.text), "after what was said, before done");
@@ -421,6 +422,86 @@ try {
       assert.match(await response.text(), /Here it is/);
       assert.deepEqual(pictures.map((file) => [file.name, file.bytes[0], file.bytes.length]), [["picture", 0x89, 32], ["cat.png", 0x89, 32], ["drawing.svg", 0x3c, images[2].data.length * 3 / 4 - (images[2].data.endsWith("==") ? 2 : images[2].data.endsWith("=") ? 1 : 0)]]);
     } finally {
+      console.log = quiet;
+    }
+  });
+
+  /** One reply's picture lines and what the box logged about pictures. */
+  async function drawing(body) {
+    const quiet = console.log;
+    const notes = [];
+    console.log = (...args) => notes.push(args.join(" "));
+    try {
+      const out = await engineTurn({ model: "gemini-test", ...body });
+      return { out, images: out.filter((line) => line.image).map((line) => line.image), notes: notes.filter((line) => /picture/.test(line)) };
+    } finally {
+      console.log = quiet;
+    }
+  }
+
+  await test("only pictures inside the work and artifact folders go: not a file elsewhere, a link out, a hidden folder or text named .png", async () => {
+    const { out, images, notes } = await drawing({ messages: [said("sneaky draw", "m1")] });
+    assert.deepEqual(images, [], JSON.stringify(notes));
+    assert.match(out.map((line) => line.text ?? "").join(""), /Look:/);
+    assert.equal(notes.filter((line) => /outside the picture folders/.test(line)).length, 5, notes.join("\n"));
+    assert.ok(notes.some((line) => /fake\.png|not that kind of picture inside/.test(line)), notes.join("\n"));
+    const secret = readFileSync(join(home, "secret.png")).toString("base64");
+    assert.ok(!JSON.stringify(out).includes(secret));
+    const quiet = console.log;
+    console.log = () => {};
+    try {
+      const kiro = await engineTurn({ messages: [said("draw", "m1")] }, "kiro");
+      assert.deepEqual(kiro.filter((line) => line.image).map((line) => line.image.name), ["picture", "drawing.svg"], "Kiro has its work folder only, not agy's artifacts");
+    } finally {
+      console.log = quiet;
+    }
+  });
+
+  await test("a reply sends at most 3 pictures and 12 MB, inline ones counted in", async () => {
+    const many = await drawing({ messages: [said("draw many", "m1")] });
+    assert.equal(many.images.length, 3);
+    assert.equal(Buffer.from(many.images[0].data, "base64")[8], 1, "the one it said inline comes first");
+    const big = await drawing({ messages: [said("draw big", "m1")] });
+    assert.deepEqual(big.images.map((image) => image.name).filter((name) => /^big-[ab]\.png$/.test(name)).length, 1, big.notes.join("\n"));
+    assert.equal(big.images.length, 1);
+    assert.ok(big.notes.some((line) => /over 10 MB/.test(line)) && big.notes.some((line) => /over the reply's limit/.test(line)), big.notes.join("\n"));
+  });
+
+  await test("a picture sent before the resident's tools is not sent again when the reply goes on", async () => {
+    const first = await drawing({ conversation: "draw-seg", tools, messages: [said("draw then ask", "m1")] });
+    const call = first.out.find((line) => line.tool)?.tool;
+    assert.ok(call, JSON.stringify(first.out));
+    assert.deepEqual(first.images.map((image) => image.name), ["pic.png"]);
+    assert.ok(first.out.findIndex((line) => line.image) < first.out.findIndex((line) => line.tool), "before the calls the reply ends with");
+    const rest = await drawing({ conversation: "draw-seg", tools, messages: [said("draw then ask", "m1"), said("result", "m2")],
+      results: [{ tool_use_id: call.id, content: "remembered" }] });
+    assert.match(rest.out.map((line) => line.text ?? "").join(""), /Still .*pic\.png/);
+    assert.deepEqual(rest.images, [], "named again, written within the clock slack, and still sent only once");
+  });
+
+  await test("AGY_IMAGES=off leaves generate_image out; an agy that refuses it gets the session again without it, for good", async () => {
+    assert.deepEqual(agentTools({ AGY_IMAGES: "off" }), AGENT_TOOLS.filter((name) => name !== "generate_image"));
+    assert.deepEqual(agentTools({}), AGENT_TOOLS);
+    const flag = join(home, "no-image-tool");
+    const quiet = console.log;
+    const notes = [];
+    console.log = (...args) => notes.push(args.join(" "));
+    writeFileSync(flag, "");
+    try {
+      const before = logged().filter((entry) => entry.start).length;
+      assert.deepEqual(await engineTurn({ model: "gemini-test", messages: [said("hi", "m1")] }), normalReply);
+      const starts = logged().filter((entry) => entry.start).slice(before).map((entry) => entry.start);
+      assert.equal(starts.length, 2, "opened once more after the refusal");
+      assert.ok(starts[0].agentFile.includes("generate_image") && !starts[1].agentFile.includes("generate_image"));
+      assert.equal(logged().filter((entry) => entry.refusedImageTool).length, 1);
+      assert.ok(notes.some((line) => /generate_image refused/.test(line)), notes.join("\n"));
+      assert.deepEqual(await engineTurn({ model: "gemini-test", messages: [said("hi", "m1")] }), normalReply);
+      assert.equal(logged().filter((entry) => entry.start).length, before + 3, "the next session opens without it at once");
+      assert.ok(!last("start").agentFile.includes("generate_image"));
+      assert.equal(logged().filter((entry) => entry.refusedImageTool).length, 1);
+    } finally {
+      rmSync(flag, { force: true });
+      resetImageRefusal();
       console.log = quiet;
     }
   });

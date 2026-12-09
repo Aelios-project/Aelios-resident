@@ -9,7 +9,7 @@ mkdirSync("node_modules/.cache", { recursive: true });
 const dir = mkdtempSync(join("node_modules/.cache", "resident-via-aelios-"));
 const out = join(dir, "via-aelios.mjs");
 await build({ entryPoints: ["src/via-aelios.ts", "src/thinking.ts"], bundle: true, platform: "node", format: "esm", outdir: dir, outExtension: { ".js": ".mjs" }, logLevel: "error" });
-const { aeliosBase, aeliosModel, aeliosName, isAuxiliary, listModels, modelsOf, onMessages, takesCompletionTokens } = await import(pathToFileURL(join(process.cwd(), out)).href);
+const { aeliosBase, aeliosModel, aeliosName, isAuxiliary, listModels, modelsOf, onMessages, refusesImageTool, takesCompletionTokens } = await import(pathToFileURL(join(process.cwd(), out)).href);
 const { claudeEffort, claudeOf, effortOf, reasoningEffortFor, withReasoningEffort, withThinking } = await import(pathToFileURL(join(process.cwd(), dir, "thinking.mjs")).href);
 rmSync(dir, { recursive: true, force: true });
 
@@ -482,5 +482,35 @@ test("a route that refuses the image tool gets the same turn without it, and is 
   } finally {
     globalThis.fetch = real;
     console.log = quiet;
+  }
+});
+
+test("only a 400 about the image tool itself counts as its refusal", () => {
+  assert.equal(refusesImageTool('{"error":{"message":"The \\"image_generation\\" tool is not available."}}'), true);
+  const plan = (at) => `{"error":{"message":"This capability is not supported.","code":"subscription_sharing_unsupported_capability","param":"tools[${at}]"}}`;
+  assert.equal(refusesImageTool(plan(1), 1), true, "the plan's refusal at the image tool's place");
+  assert.equal(refusesImageTool(plan(0), 1), false, "the same refusal about a function tool");
+  assert.equal(refusesImageTool('{"error":{"code":"subscription_sharing_unsupported_capability","param":"tools"}}', 1), false);
+  assert.equal(refusesImageTool('{"error":{"message":"Invalid schema for function memory_recall"}}', 1), false);
+});
+
+test("a 400 about another tool is hers to see: the image tool is not dropped or held back for it", async () => {
+  const real = globalThis.fetch;
+  const bodies = [];
+  globalThis.fetch = async (_url, init) => {
+    const body = JSON.parse(init.body);
+    bodies.push(body);
+    return Response.json({ error: { message: "This capability is not supported.", code: "subscription_sharing_unsupported_capability", param: "tools[0]" } }, { status: 400 });
+  };
+  try {
+    const memory = { url: "https://a.example", key: "k", namespace: "default", identity: "" };
+    const model = aeliosModel(memory, "chatgpt/gpt-6.3-other-tool", { images: { on: () => true, picture: () => {} } });
+    const tools = [{ type: "function", name: "memory_recall", inputSchema: { type: "object", properties: {} } }];
+    await assert.rejects(model.doGenerate({ prompt: [{ role: "user", content: [{ type: "text", text: "hi" }] }], tools }));
+    assert.ok(bodies.length >= 1);
+    assert.ok(bodies.every((body) => body.tools.some((tool) => tool.type === "image_generation")), "never sent again without it for this");
+    assert.equal(bodies[0].tools.filter((tool) => tool.type === "image_generation").length, 1);
+  } finally {
+    globalThis.fetch = real;
   }
 });

@@ -1,5 +1,6 @@
-// Unit tests for files handed over in the chat (src/made-files.ts): names, types, the make_file tool's limits, and
-// the file list in SQLite (node:sqlite stands in for the agent's). Usage: node test/made-files.mjs
+// Unit tests for files handed over in the chat (src/made-files.ts): names, types, the make_file tool's limits, the
+// file list in SQLite (node:sqlite stands in for the agent's), and how a picture goes to Telegram or WeCom
+// (src/resident/media-lifecycle-service.ts, on fakes). Usage: node test/made-files.mjs
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -30,6 +31,7 @@ function tool(send = async () => "Telegram") {
   const host = {
     turn: () => "turn-1",
     made: () => kept.length,
+    pictureSeen: () => false,
     keep: (turn, name, type, bytes) => (kept.push({ name, type, size: bytes.length }), { key: `k${kept.length}` }),
     send
   };
@@ -90,6 +92,10 @@ await test("the files go with their reply; ones the media store let go of are le
   files.add("turn-4", "k4", "d.md", 4);
   assert.equal(files.get("k1"), null);
   assert.equal(files.get("k2").name, "b.csv");
+  assert.deepEqual([files.pictureSeen("turn-5", "32:abc"), files.pictureSeen("turn-5", "32:abc"), files.pictureSeen("turn-6", "32:abc")], [false, true, false],
+    "the same picture twice in one turn, once in another");
+  files.withReply("turn-5", "m5");
+  assert.equal(files.pictureSeen("turn-5", "32:abc"), false, "forgotten with the turn");
 });
 
 const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 1, 2, 3, 4]);
@@ -116,13 +122,15 @@ await test("pictures are known by their bytes, and named with the extension thei
   assert.equal(f.pictureName("drawing.svg", "image/svg+xml"), "drawing.svg");
 });
 
-await test("handPicture keeps a picture for the reply and sends it; not without a turn, past the limit, too big or not a picture", async () => {
+await test("handPicture keeps a picture for the reply and sends it; not without a turn, past the limit, too big, twice or not a picture", async () => {
   const kept = [];
   const sent = [];
+  const seen = new Set();
   let turn = "turn-1";
   const host = {
     turn: () => turn,
     made: () => kept.length,
+    pictureSeen: (at, mark) => seen.has(`${at}/${mark}`) || (seen.add(`${at}/${mark}`), false),
     keep: (_turn, name, type, bytes) => (kept.push({ name, type, size: bytes.length }), { key: `k${kept.length}` }),
     send: async (_turn, file) => (sent.push([file.name, file.type]), "Telegram")
   };
@@ -132,12 +140,97 @@ await test("handPicture keeps a picture for the reply and sends it; not without 
   assert.equal(f.handPicture(host, { bytes: svg }).picture.name, "picture.svg");
   assert.match(f.handPicture(host, { bytes: new TextEncoder().encode("just some words here") }).error, /not a PNG/);
   assert.match(f.handPicture(host, { bytes: new Uint8Array(f.PICTURE_MAX_BYTES + 1) }).error, /over 10 MB/);
-  f.handPicture(host, { bytes: png });
-  f.handPicture(host, { bytes: png });
-  assert.match(f.handPicture(host, { bytes: png }).error, /at most 4/);
+  assert.match(f.handPicture(host, { name: "again.png", bytes: png }).error, /handed over already/, "the same bytes again in one turn");
+  const other = png.slice();
+  other[15] = 9;
+  assert.equal(f.handPicture(host, { bytes: other }).picture.name, "picture.png");
+  other[15] = 10;
+  assert.match(f.handPicture(host, { bytes: other }).error, /at most 3 files and pictures/);
   turn = null;
   assert.match(f.handPicture({ ...host, made: () => 0 }, { bytes: png }).error, /no reply/);
-  assert.deepEqual(kept.map((file) => [file.name, file.type]), [["cat.png", "image/png"], ["picture.svg", "image/svg+xml"], ["picture.png", "image/png"], ["picture.png", "image/png"]]);
+  assert.deepEqual(kept.map((file) => [file.name, file.type]), [["cat.png", "image/png"], ["picture.svg", "image/svg+xml"], ["picture.png", "image/png"]]);
   await Promise.resolve();
-  assert.equal(sent.length, 4);
+  assert.equal(sent.length, 3);
+});
+
+await test("files and pictures share one count a reply, whichever comes first", async () => {
+  const { kept, make } = tool();
+  for (const name of ["a.md", "b.md"]) await make({ name, content: "x" });
+  const host = { turn: () => "turn-1", made: () => kept.length, pictureSeen: () => false, keep: (_t, name) => (kept.push({ name }), { key: "k" }), send: async () => null };
+  assert.ok(f.handPicture(host, { bytes: png }).picture);
+  assert.match(f.handPicture(host, { bytes: svg }).error, /at most 3/);
+  assert.match((await make({ name: "c.md", content: "x" })).error, /At most 3 files and pictures/);
+});
+
+await test("a tiny SVG is a picture too, and a picture's mark tells the same bytes apart from others", () => {
+  assert.equal(f.pictureType(new TextEncoder().encode("<svg/>")), "image/svg+xml");
+  assert.equal(f.pictureType(new TextEncoder().encode("<svgx>")), null);
+  assert.equal(f.pictureMark(png), f.pictureMark(png.slice()));
+  const other = png.slice();
+  other[15] = 0;
+  assert.notEqual(f.pictureMark(png), f.pictureMark(other));
+});
+
+// The send path (src/resident/media-lifecycle-service.ts) on a fake Telegram and a fake WeCom.
+const lifeDir = mkdtempSync(join("node_modules/.cache", "resident-files-"));
+await build({
+  stdin: { contents: 'export { MediaLifecycleService } from "./src/resident/media-lifecycle-service"; export { WecomError } from "./src/wecom";', resolveDir: process.cwd(), loader: "ts" },
+  bundle: true, packages: "external", platform: "node", format: "esm", outfile: join(lifeDir, "life.mjs"), logLevel: "error"
+});
+const life = await import(pathToFileURL(join(process.cwd(), lifeDir, "life.mjs")).href);
+rmSync(lifeDir, { recursive: true, force: true });
+
+/** A picture handed over on a turn that answers `thread`; what went out, and the notices the web page got. */
+async function handOver(thread, { telegram = () => ({ ok: true, result: { message_id: 1 } }), wecom = async () => "m" } = {}) {
+  const calls = [];
+  const notices = [];
+  const pending = [];
+  const real = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    const method = String(url).split("/").pop();
+    calls.push(method);
+    const answer = await telegram(method);
+    return Response.json(answer);
+  };
+  const quiet = [console.log, console.error];
+  console.log = console.error = () => {};
+  try {
+    const service = new life.MediaLifecycleService({
+      requestId: () => "turn-1",
+      trigger: () => "telegram",
+      turnThread: () => thread,
+      herThread: async () => null,
+      telegramConfig: () => ({ token: "t", apiBase: "https://tg.example" }),
+      wecomApi: () => ({ sendFile: async (user, kind, file) => (calls.push(`wecom.${kind}`), wecom(kind, file)) }),
+      media: () => ({ put: () => ({ key: "k1" }) }),
+      madeFiles: () => ({ madeIn: () => 0, pictureSeen: () => false, add: () => {} }),
+      waitUntil: (work) => pending.push(work)
+    });
+    service.handPicture({ name: "cat.png", bytes: png }, (text) => notices.push(text));
+    await Promise.all(pending);
+  } finally {
+    globalThis.fetch = real;
+    [console.log, console.error] = quiet;
+  }
+  return { calls, notices };
+}
+
+await test("a picture Telegram turns down goes as a file; a lost answer is not sent again, and the web page says it did not arrive", async () => {
+  assert.deepEqual((await handOver("telegram:42")).calls, ["sendPhoto"]);
+  const refused = await handOver("telegram:42", { telegram: (method) => method === "sendPhoto" ? { ok: false, description: "Bad Request: PHOTO_INVALID_DIMENSIONS" } : { ok: true, result: { message_id: 2 } } });
+  assert.deepEqual([refused.calls, refused.notices], [["sendPhoto", "sendDocument"], []]);
+  const lost = await handOver("telegram:42", { telegram: () => { throw new Error("network lost"); } });
+  assert.deepEqual(lost.calls, ["sendPhoto"]);
+  assert.match(lost.notices.join(), /cat\.png 没能发到聊天里/);
+  const both = await handOver("telegram:42", { telegram: () => ({ ok: false, description: "Forbidden: bot was blocked" }) });
+  assert.deepEqual(both.calls, ["sendPhoto", "sendDocument"]);
+  assert.match(both.notices.join(), /bot was blocked/);
+});
+
+await test("WeCom gets a file only when it refused the picture itself, not when the answer was lost", async () => {
+  const refused = await handOver("wecom:zhang", { wecom: async (kind) => { if (kind === "image") throw new life.WecomError(40005, "invalid file type"); return "m"; } });
+  assert.deepEqual([refused.calls, refused.notices], [["wecom.image", "wecom.file"], []]);
+  const lost = await handOver("wecom:zhang", { wecom: async () => { throw new Error("relay timed out"); } });
+  assert.deepEqual(lost.calls, ["wecom.image"]);
+  assert.match(lost.notices.join(), /relay timed out/);
 });

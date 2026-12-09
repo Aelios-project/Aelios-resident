@@ -157,10 +157,18 @@ const IMAGE_REFUSAL_MS = 3600_000;
 /** Models whose route refused the image tool, and when. */
 const imagesRefused = new Map<string, number>();
 
-/** Whether a 400 is the route turning down the image tool: Aelios naming it, or the plan's unsupported-capability on tools. */
-export function refusesImageTool(detail: string): boolean {
-  return /image_generation/i.test(detail) || (/unsupported_capability/i.test(detail) && /"param"\s*:\s*"tools/i.test(detail));
+/**
+ * Whether a 400 is the route turning down the image tool: one that names image_generation, or the plan's
+ * unsupported-capability error pointing at the image tool's own place in `tools` (`at`). One about another tool is
+ * left to the other retries.
+ */
+export function refusesImageTool(detail: string, at = -1): boolean {
+  if (/image_generation/i.test(detail)) return true;
+  const param = /"param"\s*:\s*"tools\W*(\d+)/i.exec(detail);
+  return at >= 0 && /unsupported_capability/i.test(detail) && Number(param?.[1]) === at;
 }
+
+const isImageTool = (tool: unknown) => (tool as { type?: unknown } | null)?.type === "image_generation";
 
 /** The pictures of one chat chunk or completion (`images` on its delta or message), taken out of it. */
 function takeImages(data: unknown, picture: ImageGeneration["picture"]): boolean {
@@ -252,19 +260,22 @@ function sender(messages: boolean, auxiliary: boolean, report?: MemoryReport, th
     }
     const model = String(body.model ?? "");
     let drawing = Boolean(hers && images?.on() && (imagesRefused.get(model) ?? 0) <= Date.now());
-    if (drawing) body = { ...body, tools: [...(Array.isArray(body.tools) ? body.tools : []), IMAGE_TOOL] };
+    if (drawing) body = { ...body, tools: [...(Array.isArray(body.tools) ? body.tools.filter((tool) => !isImageTool(tool)) : []), IMAGE_TOOL] };
     const send = () => fetch(input, { ...init, headers, body: JSON.stringify(body), redirect: "manual" });
     let response = await send();
     let strippedSignatures = false;
     let effortRetries = 0;
     while (response.status === 400 && (drawing || (geminiModel && !strippedSignatures) || (addedEffort && effortRetries < 3))) {
       const detail = await response.clone().text().catch(() => "");
-      if (drawing && refusesImageTool(detail)) {
+      if (drawing && refusesImageTool(detail, (body.tools as unknown[]).findIndex(isImageTool))) {
+        // The same request again without the tool. Aelios keeps her message by the conversation it ends, not by the
+        // request's tools, so the retry does not record it twice (as with the effort retry below).
         drawing = false;
         imagesRefused.set(model, Date.now() + IMAGE_REFUSAL_MS);
         console.log("image_generation refused by the route; this turn goes on without it", { model });
-        body = { ...body, tools: (body.tools as unknown[]).filter((tool) => tool !== IMAGE_TOOL) };
-        if (!(body.tools as unknown[]).length) delete body.tools;
+        const tools = (Array.isArray(body.tools) ? body.tools : []).filter((tool) => !isImageTool(tool));
+        const { tools: _dropped, ...rest } = body;
+        body = tools.length ? { ...rest, tools } : rest;
       } else if (geminiModel && !strippedSignatures && isThoughtSignatureError(detail)) {
         const retry = stripGeminiSignaturesOnError(geminiModel, body);
         if (!retry.changed) break;

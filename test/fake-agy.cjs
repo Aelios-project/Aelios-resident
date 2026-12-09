@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // A stand-in for agy used over stdio. Its settings and all input are synthetic.
-const { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, utimesSync, writeFileSync } = require("node:fs");
+const { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, utimesSync, writeFileSync } = require("node:fs");
 const { join } = require("node:path");
 const { createInterface } = require("node:readline");
 const { setTimeout: delay } = require("node:timers/promises");
@@ -68,6 +68,11 @@ async function handle({ id, method, params, result: answer }) {
       } });
     case "session/new": {
       if (system === "UNKNOWN AGENT RPC") return failure(id, unknownAgent);
+      // An agy that does not know the image tool (the flag file is the test's switch).
+      if (existsSync(join(process.env.HOME, "no-image-tool")) && agentFile?.includes("generate_image")) {
+        log({ refusedImageTool: true });
+        return failure(id, 'unknown tool "generate_image" in agent resident');
+      }
       if (system === "LOGIN REQUIRED") {
         process.stderr.write("ACP session requested\n");
         return failure(id, "Authentication required");
@@ -117,21 +122,62 @@ async function handle({ id, method, params, result: answer }) {
         log({ receivedToolResult: true });
         return;
       }
+      const png = (n) => Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(24, n)]);
+      const brain = join(process.env.HOME, ".gemini", "antigravity-cli", "brain", sessionId);
+      const update = (value) => send({ method: "session/update", params: { sessionId, update: value } });
+      const inline = (n) => ({ type: "image", mimeType: "image/png", data: png(n).toString("base64") });
       if (text.endsWith("User: draw")) {
-        // A picture inline, one generate_image saved outside the work folder, one written in it, and ones not to send.
-        const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(24, 7)]);
-        const brain = join(process.env.HOME, "brain");
+        // generate_image saves one outside the work folder and shows it inline, a script writes one in it; her picture
+        // read back, an old file and her attachment are not to be sent.
         mkdirSync(brain, { recursive: true });
-        writeFileSync(join(brain, "cat.png"), png);
-        writeFileSync(join(brain, "old.png"), png);
+        writeFileSync(join(brain, "cat.png"), png(7));
+        writeFileSync(join(brain, "old.png"), png(8));
         utimesSync(join(brain, "old.png"), new Date(2020, 0, 1), new Date(2020, 0, 1));
         writeFileSync("drawing.svg", "<?xml version=\"1.0\"?>\n<svg xmlns=\"http://www.w3.org/2000/svg\"><circle r=\"4\"/></svg>");
         mkdirSync("attachments", { recursive: true });
-        writeFileSync(join("attachments", "hers.png"), png);
-        send({ method: "session/update", params: { sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "image", mimeType: "image/png", data: png.toString("base64") } } } });
-        send({ method: "session/update", params: { sessionId, update: { sessionUpdate: "tool_call", toolCallId: "img", title: "generate_image", status: "in_progress" } } });
-        send({ method: "session/update", params: { sessionId, update: { sessionUpdate: "tool_call_update", toolCallId: "img", status: "completed", locations: [{ path: join(brain, "cat.png") }] } } });
+        writeFileSync(join("attachments", "hers.png"), png(9));
+        update({ sessionUpdate: "tool_call", toolCallId: "read", title: "Read attachments/hers.png", kind: "read", status: "in_progress" });
+        update({ sessionUpdate: "tool_call_update", toolCallId: "read", status: "completed", content: [{ type: "content", content: inline(9) }] });
+        update({ sessionUpdate: "tool_call", toolCallId: "img", title: "Generate Image", status: "in_progress" });
+        update({ sessionUpdate: "tool_call_update", toolCallId: "img", status: "completed", content: [{ type: "content", content: inline(6) }], locations: [{ path: join(brain, "cat.png") }] });
         chunk(sessionId, `Here it is: ${join(brain, "cat.png")} (the old one was ${join(brain, "old.png")})`);
+        return result(id, { stopReason: "end_turn" });
+      }
+      if (text.endsWith("User: sneaky draw")) {
+        // Pictures the reply names that are not the helper's to send.
+        const home = process.env.HOME;
+        writeFileSync(join(home, "secret.png"), png(1));
+        mkdirSync(join(brain, ".hidden"), { recursive: true });
+        writeFileSync(join(brain, ".hidden", "x.png"), png(2));
+        symlinkSync(join(home, "secret.png"), join(brain, "escape.png"));
+        symlinkSync(join(home, "secret.png"), "link.png");
+        writeFileSync("fake.png", "not a picture at all, only text");
+        mkdirSync(".cache", { recursive: true });
+        writeFileSync(join(".cache", "y.png"), png(3));
+        const named = [join(home, "secret.png"), join(brain, ".hidden", "x.png"), join(brain, "escape.png"), join(cwd, "link.png"), join(cwd, ".cache", "y.png")];
+        update({ sessionUpdate: "tool_call", toolCallId: "cp", title: "Run cp", kind: "execute", status: "completed", rawOutput: { stdout: named.join("\n") } });
+        chunk(sessionId, `Look: ${named.join(" ")}`);
+        return result(id, { stopReason: "end_turn" });
+      }
+      if (text.endsWith("User: draw many")) {
+        update({ sessionUpdate: "agent_message_chunk", content: inline(1) });
+        for (let n = 2; n <= 5; n += 1) writeFileSync(`many-${n}.png`, png(n));
+        chunk(sessionId, "Four more");
+        return result(id, { stopReason: "end_turn" });
+      }
+      if (text.endsWith("User: draw big")) {
+        const big = (n, size) => Buffer.concat([png(n), Buffer.alloc(size - 32, n)]);
+        writeFileSync("huge.png", big(1, 11 * 1024 * 1024));
+        writeFileSync("big-a.png", big(2, 7 * 1024 * 1024));
+        writeFileSync("big-b.png", big(3, 7 * 1024 * 1024));
+        chunk(sessionId, "Big ones");
+        return result(id, { stopReason: "end_turn" });
+      }
+      if (text.endsWith("User: draw then ask")) {
+        writeFileSync("pic.png", png(4));
+        chunk(sessionId, `Drew ${join(cwd, "pic.png")}`);
+        await mcp(3, "tools/call", { name: "memory_recall", arguments: { query: "hello" } });
+        chunk(sessionId, `Still ${join(cwd, "pic.png")}`);
         return result(id, { stopReason: "end_turn" });
       }
       if (text.endsWith("User: stream failure")) {
