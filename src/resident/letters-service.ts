@@ -10,7 +10,7 @@ import { LetterStateStore, type WriteState } from "../letter-state";
 import { proactiveCallPromptHint } from "../proactive-call";
 import { HEARTBEATS, MAX_HEARTBEATS, LETTER_PREFIX, SKIP, heartbeatPrompt, letterPrompt, stamp } from "../prompts";
 import { inQuietHours, quietHoursInWords, quietHoursOf } from "../quiet-hours";
-import { PATH_CEILING, SESSIONS_CEILING } from "../path-cache";
+import { PATH_CEILING, SESSIONS_CEILING, walkedBranchMeta } from "../path-cache";
 import type { Sql } from "../sticker-store";
 import { onMessages } from "../via-aelios";
 import type { LetterOutcome } from "./types";
@@ -114,28 +114,40 @@ export class LettersService {
   }
 
   configureSession(session: ThinkSession) {
+    if (this.#configuredSessions.has(session)) return session;
+    this.#configuredSessions.add(session);
     // No immediate token-triggered compaction: automatic letters need BOTH the threshold and quiet time.
-    // Think still calls Session.compact() when the model's context overflows. Its own walk stops after 10,000
-    // messages: past that the letter it adds starts mid-branch, is ignored, and skips the checks a letter makes.
-    // There the letter is written as /handoff writes it, and compact() answers with that letter.
+    // Think still calls Session.compact(leafId) inside an admitted turn when the model's context overflows.
+    // Its own walk stops after 10,000 messages and skips incomplete branches; past or at that ceiling, or when
+    // the branch cannot be verified to its root, return null before SDK hydration instead of writing a letter
+    // (saving a letter runs saveMessages(), which cannot re-enter an admitted Think turn).
+    this.host.historyControl?.(session);
     const fold = foldIntoLetter((range) => this.letterTurn(range), () => {
       this.#short = true;
     });
-    const overflow: { written: LetterOutcome | null } = { written: null };
     const compact = session.compact.bind(session);
     session.compact = async (leafId) => {
-      overflow.written = null;
-      const result = await compact(leafId);
-      if (result || (overflow.written as LetterOutcome | null)?.status !== "written") return result;
-      const letter = (await session.getCompactions()).at(-1);
-      return letter ? { summary: letter.summary, fromMessageId: letter.fromMessageId, toMessageId: letter.toMessageId } : null;
+      const meta = walkedBranchMeta(session, leafId);
+      if (meta === null) {
+        console.log("letter: skipping Think overflow compaction; branch metadata unavailable");
+        return null;
+      }
+      if (meta !== undefined && (!meta.complete || meta.length >= SESSIONS_CEILING)) {
+        console.log("letter: skipping Think overflow compaction; branch is at or past 10,000 messages or incomplete", {
+          length: meta.length,
+          complete: meta.complete,
+        });
+        return null;
+      }
+      return compact(leafId);
     };
     return session
       .onCompaction(async (messages) => {
-        if (messages.length < SESSIONS_CEILING) return fold(messages);
-        console.log("letter: the branch is past 10,000 messages; the overflow letter is written as /handoff writes it");
-        overflow.written = await this.writeLetter("handoff");
-        return null;
+        if (messages.length >= SESSIONS_CEILING) {
+          console.log("letter: skipping Think overflow compaction; branch is at or past 10,000 messages");
+          return null;
+        }
+        return fold(messages);
       })
       .onCompactionError((error) => console.error("letter: compaction failed", { error: String(error) }));
   }
@@ -154,6 +166,7 @@ export class LettersService {
   #letterAttempted = false;
   #letterState: LetterStateStore | null = null;
   #letterDelivery: Promise<void> | null = null;
+  #configuredSessions = new WeakSet<ThinkSession>();
 
   private letterState(): LetterStateStore {
     this.#letterState ??= new LetterStateStore(this.host.sql);

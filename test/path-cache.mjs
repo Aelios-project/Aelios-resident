@@ -6,16 +6,19 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import v8 from "node:v8";
+import vm from "node:vm";
 import { build } from "esbuild";
 import { Sessions } from "agents/sessions";
 
 const compiled = await build({ stdin: {
   contents: `export { CacheWindowService } from './src/resident/cache-window-service.ts';
     export { historyPathComplete } from './src/history-path.ts';
-    export { PATH_CEILING } from './src/path-cache.ts';`,
+    export { PATH_CEILING } from './src/path-cache.ts';
+    export { WebHistoryService } from './src/resident/web-history-service.ts';`,
   resolveDir: fileURLToPath(new URL("../", import.meta.url)), loader: "ts"
 }, bundle: true, platform: "node", format: "esm", write: false, logLevel: "error" });
-const { CacheWindowService, historyPathComplete, PATH_CEILING } = await import(
+const { CacheWindowService, historyPathComplete, PATH_CEILING, WebHistoryService } = await import(
   `data:text/javascript;base64,${Buffer.from(compiled.outputFiles[0].contents).toString("base64")}`
 );
 
@@ -662,4 +665,91 @@ test("a letter checks the saved walk against the branch once, and walks it again
   assert.ok(!stats.some((row) => row.id === "m99"));
   assert.equal(errors.length, 1);
   assert.match(String(errors[0][0]), /did not match/);
+});
+
+test("at 100,000 messages, cold and warm path cache, plan and admission stay well below 80 MiB heap delta", async (t) => {
+  v8.setFlagsFromString("--expose_gc");
+  const gc = vm.runInNewContext("gc");
+  const settle = async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    gc();
+    gc();
+    return process.memoryUsage().heapUsed;
+  };
+  const f = fixture(t);
+  await f.wake();
+  bulk(f, 0, PATH_CEILING);
+  await (await f.wake()).session.addCompaction("letter", "d0", `d${PATH_CEILING - 101}`);
+  const LIMIT = 80 * 1024 * 1024;
+  const mb = (n) => `${(n / (1024 * 1024)).toFixed(2)} MiB`;
+  const measure = async (label, work) => {
+    const before = await settle();
+    const out = await work();
+    const rawDelta = process.memoryUsage().heapUsed - before;
+    const retainedDelta = (await settle()) - before;
+    t.diagnostic(`${label}: rawDelta=${mb(rawDelta)}, retainedDelta=${mb(retainedDelta)}, heap=${mb(process.memoryUsage().heapUsed)}`);
+    assert.ok(rawDelta <= LIMIT, `${label} transient heapUsed delta ${mb(rawDelta)} exceeds 80 MiB`);
+    assert.ok(retainedDelta <= LIMIT, `${label} retained heapUsed delta ${mb(retainedDelta)} exceeds 80 MiB`);
+    return out;
+  };
+  let cold = await measure("cold path cache", async () => {
+    const woken = await f.wake();
+    const rows = await woken.session.getHistoryRowStats();
+    assert.equal(rows.length, PATH_CEILING);
+    return woken;
+  });
+  await measure("cold plan", async () => {
+    assert.equal((await cold.control.plan()).complete, true);
+  });
+  await measure("cold admission", async () => {
+    assert.equal(await cold.control.admission(0), "fits");
+  });
+  cold = null;
+  let warm = await measure("warm path cache", async () => {
+    const woken = await f.wake();
+    const rows = await woken.session.getHistoryRowStats();
+    assert.equal(rows.length, PATH_CEILING);
+    return woken;
+  });
+  await measure("warm plan", async () => {
+    assert.equal((await warm.control.plan()).complete, true);
+  });
+  await measure("warm admission", async () => {
+    assert.equal(await warm.control.admission(0), "fits");
+  });
+  warm = null;
+});
+
+test("search past 10,000 messages pages with next across SEARCH_SCAN on the saved branch without re-walking", async (t) => {
+  const f = fixture(t);
+  const { session: setup } = await f.wake();
+  bulk(f, 0, 11_999);
+  await setup.updateMessage(msg("d500", "lantern in old archive"));
+  await setup.updateMessage(msg("d11500", "lantern in recent turn"));
+  await setup.appendMessage(msg("fork", "lantern off-branch"), { parentId: "d500" });
+  await setup.appendMessage(msg("d11999", "latest"), { parentId: "d11998" });
+  // Save the 12,000-message branch once before waking the search service.
+  await (await f.wake()).session.getHistoryRowStats();
+  const { session } = await f.wake();
+  const web = new WebHistoryService({ sql: f.sql, session: () => session });
+  let page1, page2, around;
+  const cost = await f.count(async () => {
+    page1 = await web.webChatSearch("lantern");
+    assert.deepEqual(page1.results.map((r) => r.id), ["d11500"]);
+    assert.equal(page1.next, 2001);
+    page2 = await web.webChatSearch("lantern", page1.next);
+    assert.deepEqual(page2.results.map((r) => r.id), ["d500"]);
+    assert.equal(page2.next, null);
+    around = await web.webChatAround("d500");
+  })();
+  assert.equal(around.lines.find((line) => line.hit)?.id, "d500");
+  assert.equal(cost.whole, 0, "uses the saved branch walk instead of re-walking all 12,000 messages");
+  // Node SQLite logs rows returned per statement (1 match/page from LIKE; PK probes up to SEARCH_SCAN are not billed here).
+  const likeQueries = cost.log.filter((entry) => /content LIKE /.test(entry.query));
+  assert.deepEqual(likeQueries.map((entry) => entry.rows), [1, 1]);
+  const plan = f.db.prepare(
+    "EXPLAIN QUERY PLAN SELECT id, seq FROM cf_agents_session_messages WHERE session_id = ? AND id IN (SELECT value FROM json_each(?)) AND (content_chunks > 0 OR content LIKE ? ESCAPE '\\')"
+  ).all("", JSON.stringify(["d500"]), "%lantern%").map((row) => row.detail).join("\n");
+  assert.match(plan, /SEARCH cf_agents_session_messages USING PRIMARY KEY/);
+  assert.doesNotMatch(plan, /SCAN cf_agents_session_messages|TEMP B-TREE/);
 });

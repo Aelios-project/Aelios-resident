@@ -65,7 +65,7 @@ async function fixture(t) {
   const session = await open();
   const resident = new ResidentHarness(session, sql, B, storage);
   return { db, storage, state, session, resident, open, sql,
-    rawIds: () => db.prepare("SELECT id FROM cf_agents_session_messages WHERE session_id = ? ORDER BY seq").all(session.sessionId).map(({ id }) => id),
+    rawIds: (id = session.sessionId) => db.prepare("SELECT id FROM cf_agents_session_messages WHERE session_id = ? ORDER BY seq").all(id).map(({ id: rowId }) => rowId),
     forbid() { state.payloads.length = 0; state.messageReads.length = 0; state.forbidPayloads = true; },
   };
 }
@@ -93,6 +93,7 @@ const compiled = await build({
     import { LettersService } from './src/resident/letters-service.ts';
     export { readAuxiliaryAnswer, removeAuxiliaryTurn } from './src/letter-auxiliary.ts';
     export { LETTER_PREFIX } from './src/prompts.ts';
+    export { PATH_CEILING } from './src/path-cache.ts';
     export class ResidentHarness {
       cfg = {}; tz = 'UTC'; liveUser = null;
       constructor(public session, public sql, public hydrationByteBudget, storage) {
@@ -147,7 +148,7 @@ const compiled = await build({
   `, loader: "ts", resolveDir: root },
   bundle: true, platform: "node", format: "esm", write: false, logLevel: "error",
 });
-const { ResidentHarness, LETTER_PREFIX, readAuxiliaryAnswer, removeAuxiliaryTurn } = await import(
+const { ResidentHarness, LETTER_PREFIX, PATH_CEILING, readAuxiliaryAnswer, removeAuxiliaryTurn } = await import(
   `data:text/javascript;base64,${Buffer.from(compiled.outputFiles[0].contents).toString("base64")}`
 );
 
@@ -416,46 +417,117 @@ async function deepBranch(f, count, letterTo) {
   return { s, r, folded };
 }
 
-test("past 10,000 messages a letter is written end to end: admission, its range, the letter turn, the fold and markFolded", async (t) => {
-  const f = await fixture(t);
-  const { s, r, folded } = await deepBranch(f, 12_000, 10_999);
-  assert.deepEqual(await r.lettersService().writeLetter("handoff"), { status: "written" });
-  const [first, second] = await s.getCompactions();
-  assert.equal(second.fromMessageId, "d0", "the new letter starts where the first did, at the root");
-  assert.match(second.toMessageId, /^d1\d{4}$/);
-  assert.ok(Number(second.toMessageId.slice(1)) > 10_999 && Number(second.toMessageId.slice(1)) < 11_999, second.toMessageId);
-  assert.equal(second.summary.includes("the second letter"), true);
-  assert.notEqual(first.id, second.id);
-  assert.ok(folded.some(([key, value]) => key === "folded" && value === 1), "markFolded");
-  assert.equal(r.lettersService().letterJob(), null);
-  assert.equal(r.lettersService().letterState().readWrite().state, "written");
-  assert.ok(!f.rawIds().some((id) => id.startsWith("letter_")), "the letter turn left the conversation");
-  const recent = await s.getRecentHistory(32 * 1024 * 1024);
-  assert.equal(recent.truncated, false);
-  assert.deepEqual(ids(recent.messages)[0], `compaction_${second.id}`);
-  assert.equal(recent.messages[1].id, `d${Number(second.toMessageId.slice(1)) + 1}`);
-  assert.equal(recent.messages.at(-1).id, "d11999");
-});
+for (const [count, letterTo] of [[12_000, 10_999], [PATH_CEILING + 200, PATH_CEILING + 100]]) {
+  test(`explicit writeLetter at ${count} messages writes end to end: admission, range from d0, cleanup, markFolded, untruncated recent`, async (t) => {
+    const f = await fixture(t);
+    const { s, r, folded } = await deepBranch(f, count, letterTo);
+    assert.deepEqual(await r.lettersService().writeLetter("handoff"), { status: "written" });
+    const [first, second] = await s.getCompactions();
+    const to = Number(second.toMessageId.slice(1));
+    assert.equal(second.fromMessageId, "d0", "the new letter starts where the first did, at the root");
+    assert.ok(to > letterTo && to < count - 1, second.toMessageId);
+    assert.equal(second.summary.includes("the second letter"), true);
+    assert.notEqual(first.id, second.id);
+    assert.ok(folded.some(([key, value]) => key === "folded" && value === 1), "markFolded");
+    assert.equal(r.lettersService().letterJob(), null);
+    assert.equal(r.lettersService().letterState().readWrite().state, "written");
+    assert.ok(!f.rawIds(s.sessionId).some((id) => id.startsWith("letter_")), "the letter turn left the conversation");
+    const recent = await s.getRecentHistory(32 * 1024 * 1024);
+    assert.equal(recent.truncated, false);
+    assert.deepEqual(ids(recent.messages)[0], `compaction_${second.id}`);
+    assert.equal(recent.messages[1].id, `d${to + 1}`);
+    assert.equal(recent.messages.at(-1).id, `d${count - 1}`);
+  });
 
-test("Think's overflow compaction past 10,000 messages writes the letter as /handoff does, not Session.compact()'s own", async (t) => {
+  test(`Think's overflow compaction at ${count} messages skips without hydrating or calling saveMessages`, async (t) => {
+    const f = await fixture(t);
+    const { s, r } = await deepBranch(f, count, letterTo);
+    const logs = [];
+    const log = console.log;
+    console.log = (...args) => logs.push(args);
+    t.after(() => { console.log = log; });
+    s.onCompactionError = function () { return this; };
+    let saved = 0;
+    r.saveMessages = async () => { saved++; throw new Error("compact must not call saveMessages"); };
+    r.lettersService().configureSession(s);
+    f.forbid();
+    assert.equal(await s.compact(`d${count - 1}`), null);
+    assert.equal(await s.compact(), null);
+    assert.equal(saved, 0);
+    assert.deepEqual(f.state.payloads, []);
+    assert.equal((await s.getCompactions()).length, 1);
+    assert.equal(r.lettersService().letterJob(), null);
+    assert.equal(logs.filter(([line]) => /skipping Think overflow compaction/.test(line)).length, 2);
+  });
+}
+
+test("compact skips incomplete branches and unavailable PathCache without hydration, while short complete branches keep original compact", async (t) => {
   const f = await fixture(t);
-  const { s, r, folded } = await deepBranch(f, 12_000, 10_999);
+  const s = f.session;
+  let refuseWalk = false;
+  const r = new ResidentHarness(s, (strings, ...values) => {
+    if (refuseWalk && /SELECT id, parent_id AS parent, seq, depth FROM path/.test(strings.join("?"))) throw new Error("walk boom");
+    return f.sql(strings, ...values);
+  }, 32 * 1024 * 1024, f.storage);
   const logs = [];
   const log = console.log;
   console.log = (...args) => logs.push(args);
   t.after(() => { console.log = log; });
-  // Think's session adds onCompactionError; Sessions' own does not.
+  for (let i = 0; i < 60; i++) {
+    await s.appendMessage(msg(`m${i}`, i % 2 ? "assistant" : "user", `${i} ${"字".repeat(200)}`));
+  }
+  await s.importMessage(msg("orphan"), { parentId: "missing_root", createdAt: 0 });
   s.onCompactionError = function () { return this; };
+  let saved = 0;
+  r.saveMessages = async ([prompt]) => {
+    saved++;
+    await s.appendMessage(prompt);
+    await s.appendMessage(msg(`${prompt.id}_reply`, "assistant", "short branch letter"));
+    await r.lettersService().finishLetter(r.lettersService().letterJob(), "completed");
+    return { status: "completed" };
+  };
   r.lettersService().configureSession(s);
-  const result = await s.compact();
-  console.log = log;
-  const records = await s.getCompactions();
-  assert.equal(records.length, 2);
-  assert.equal(records[1].fromMessageId, "d0", "not the first of the 10,000 messages Sessions walks");
-  assert.deepEqual(result, { summary: records[1].summary, fromMessageId: "d0", toMessageId: records[1].toMessageId }, "Think sees the history shortened");
-  assert.ok(folded.some(([key]) => key === "folded"));
-  assert.ok(logs.some(([line]) => /past 10,000 messages/.test(line)));
-  assert.equal((await s.getRecentHistory(32 * 1024 * 1024)).messages[0].id, `compaction_${records[1].id}`);
+  f.forbid();
+  assert.equal(await s.compact("orphan"), null);
+  // Broken PathCache (SQLite walk fails): compact fails closed with no SDK hydration.
+  const errors = [];
+  const errLog = console.error;
+  console.error = (...args) => errors.push(args);
+  t.after(() => { console.error = errLog; });
+  refuseWalk = true;
+  assert.equal(await s.compact("m59"), null);
+  refuseWalk = false;
+  assert.ok(errors.some(([line]) => /the walk failed/.test(String(line))));
+  assert.deepEqual(f.state.payloads, []);
+  assert.equal(saved, 0);
+  // Short complete branch (with PathCache healthy on a fresh session, plus cycle guard check): original compact runs as before.
+  const s2 = await f.open("short");
+  const r2 = new ResidentHarness(s2, f.sql, 32 * 1024 * 1024, f.storage);
+  for (let i = 0; i < 60; i++) {
+    await s2.appendMessage(msg(`s${i}`, i % 2 ? "assistant" : "user", `${i} ${"字".repeat(200)}`));
+  }
+  r2.saveMessages = async ([prompt]) => {
+    saved++;
+    await s2.appendMessage(prompt);
+    await s2.appendMessage(msg(`${prompt.id}_reply`, "assistant", "short branch letter"));
+    await r2.lettersService().finishLetter(r2.lettersService().letterJob(), "completed");
+    return { status: "completed" };
+  };
+  s2.onCompactionError = function () { return this; };
+  r2.lettersService().configureSession(s2);
+  f.state.forbidPayloads = false;
+  const compacted = await s2.compact("s59");
+  assert.equal(saved, 1);
+  assert.equal(compacted?.fromMessageId, "s0");
+  assert.ok(compacted?.summary.includes("short branch letter"));
+  assert.equal((await s2.getCompactions()).length, 1);
+  // A cycle on a short branch is incomplete and skipped without hydration.
+  f.db.prepare("UPDATE cf_agents_session_messages SET parent_id = 's5' WHERE session_id = 'short' AND id = 's0'").run();
+  f.forbid();
+  assert.equal(await s2.compact("s5"), null);
+  assert.deepEqual(f.state.payloads, []);
+  assert.equal(saved, 1);
+  assert.ok(logs.some(([line]) => /skipping Think overflow compaction/.test(line)));
 });
 
 test("an idle check that finds too little to write does not check the saved walk against the branch", async (t) => {

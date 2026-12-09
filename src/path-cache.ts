@@ -133,16 +133,48 @@ export class PathCache {
   }
 
   /**
-   * The ids and seq of the branch ending at the newest message, root first, as far as PATH_CEILING: every message
-   * on it, the ones letters folded and hidden rows included. null when this code's walk failed.
+   * The ids and seq of the branch ending at leafId (default: the newest message), root first, as far as PATH_CEILING:
+   * every message on it, the ones letters folded and hidden rows included. null when this code's walk failed.
    */
-  branch(sessionId: string): { id: string; seq: number }[] | null {
+  branch(sessionId: string, leafId?: string | null): { id: string; seq: number }[] | null {
+    return this.attempt((saving) => this.walkBranch(sessionId, leafId, saving).rows);
+  }
+
+  /**
+   * Metadata-only length and root-reachability of the branch ending at leafId (default: the newest message).
+   * null when this code's walk failed.
+   */
+  branchMeta(sessionId: string, leafId?: string | null): { length: number; complete: boolean } | null {
     return this.attempt((saving) => {
-      const leaf = this.newest(sessionId);
-      if (!leaf) return [];
-      // Saved, the walk is already at hand; not saved, the ids alone are walked, at a fifth of the rows.
-      return saving ? this.walked(sessionId, leaf, true, true).rows : this.whole(sessionId, leaf, (from, depth) => this.ids(sessionId, from, depth)).rows;
+      const walked = this.walkBranch(sessionId, leafId, saving);
+      return { length: walked.rows.length, complete: walked.complete };
     });
+  }
+
+  private walkBranch(sessionId: string, leafId: string | null | undefined, saving: boolean): { rows: { id: string; seq: number }[]; complete: boolean } {
+    const leaf = leafId || this.newest(sessionId);
+    if (!leaf) return { rows: [], complete: true };
+    if (saving) {
+      if (!leafId) {
+        const walk = this.walked(sessionId, leaf, true, true);
+        return { rows: walk.rows, complete: walk.ending === "root" };
+      }
+      this.ensure();
+      const saved = this.saved(sessionId);
+      if (saved && !(this.#exact && this.#verify)) {
+        const suffix = this.ids(sessionId, leaf, SUFFIX_MAX, saved.leafId);
+        if (suffix.rows[0]?.id === saved.leafId) {
+          const rows = [...saved.rows, ...suffix.rows.slice(1)];
+          if (rows.length <= PATH_CEILING + 1) {
+            return { rows, complete: saved.ending === "root" };
+          }
+          return { rows: rows.slice(rows.length - (PATH_CEILING + 1)), complete: false };
+        }
+      }
+    }
+    // Not saved (or an explicit leaf outside the saved tail): walk the ids alone, at a fifth of the rows.
+    const walk = this.whole(sessionId, leaf, (from, depth) => this.ids(sessionId, from, depth));
+    return { rows: walk.rows, complete: walk.ending === "root" && (!leafId || walk.rows.length > 0) };
   }
 
   private attempt<T>(work: (saving: boolean) => T): T | null {
@@ -276,8 +308,8 @@ export class PathCache {
       && found.rows.every((row, index) => row.id === walk.rows[index].id);
   }
 
-  /** Root → leaf ids and seq of the branch ending at leafId, at most depth + 1 of them, and the parent of the first. */
-  private ids(sessionId: string, leafId: string, depth: number) {
+  /** Root → leaf ids and seq of the branch ending at leafId, at most depth + 1 of them, stopping at stopId if given. */
+  private ids(sessionId: string, leafId: string, depth: number, stopId = "") {
     const rows = this.sql<{ id: string; seq: number; parent: string | null; depth: number }>`
       WITH RECURSIVE path(id, parent_id, seq, depth) AS (
         SELECT id, parent_id, seq, 0 FROM cf_agents_session_messages
@@ -285,7 +317,7 @@ export class PathCache {
         UNION ALL
         SELECT m.id, m.parent_id, m.seq, p.depth + 1 FROM cf_agents_session_messages m
         JOIN path p ON m.id = p.parent_id
-        WHERE m.session_id = ${sessionId} AND p.depth < ${depth}
+        WHERE m.session_id = ${sessionId} AND p.depth < ${depth} AND p.id != ${stopId}
       )
       SELECT id, parent_id AS parent, seq, depth FROM path`;
     // Sorted here, not in SQL: SQLite's sort is billed as more rows read.
@@ -500,11 +532,23 @@ function segments(ids: readonly string[], records: readonly StoredCompaction[]) 
 const branches = new WeakMap<object, PathCache>();
 
 /**
- * The ids and seq of the session's current branch, root first, as far as PATH_CEILING, every message on it included;
- * null when no PathCache serves this session (then walk it some other way).
+ * The ids and seq of the session's branch ending at leafId (default: newest), root first, as far as PATH_CEILING,
+ * every message on it included; null when no PathCache serves this session (then walk it some other way).
  */
-export function walkedBranch(session: { sessionId: string }): { id: string; seq: number }[] | null {
-  return branches.get(session)?.branch(session.sessionId) ?? null;
+export function walkedBranch(session: { sessionId: string }, leafId?: string | null): { id: string; seq: number }[] | null {
+  return branches.get(session)?.branch(session.sessionId, leafId) ?? null;
+}
+
+/**
+ * Length and root-reachability of the session's branch ending at leafId (default: newest);
+ * undefined when no PathCache is installed on this session, null when its walk failed.
+ */
+export function walkedBranchMeta(
+  session: { sessionId: string },
+  leafId?: string | null
+): { length: number; complete: boolean } | null | undefined {
+  const cache = branches.get(session);
+  return cache ? cache.branchMeta(session.sessionId, leafId) : undefined;
 }
 
 /** The current branch, root first; when the resident's own walk failed, walked as far back as Sessions reads. */
