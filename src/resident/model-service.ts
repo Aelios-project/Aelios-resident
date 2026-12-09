@@ -17,7 +17,7 @@ import { geminiGuardsOf } from "../gemini-guards";
 import { effortOf, type Effort } from "../thinking";
 import { USAGE_KEEP_DAYS, UsageStore, creditsEntry, entryOf, usageSpans, type StepLike, type UsageLabel, type UsageRow, type UsageTotals } from "../usage";
 import { MEMORY_HEADER, aeliosModel, onMessages, type Thinking } from "../via-aelios";
-import { SMALL_MODEL_TIMEOUT_MS, WORK_MODEL_TIMEOUT_MS, translateText } from "../voice-translate";
+import { SMALL_MODEL_TIMEOUT_MS, SMALL_OUTPUT_TOKENS, WORK_MODEL_TIMEOUT_MS, translateText } from "../voice-translate";
 import { DEFAULT_COMPRESS_MODEL, type Compressor } from "../web/compress";
 import { readerFor, webFetchVia, type Reader } from "../web/fetch";
 import { withXhsShare } from "../web/share-context";
@@ -356,12 +356,20 @@ export class ModelService {
 
   /**
    * The voice page's translation button: one call outside the conversation, on the small model web_fetch uses
-   * (compressor(): Workers AI's GLM-4.7-Flash by default, thinking off), fast and free. Only when that cannot be
-   * used (no Workers AI binding, WEB_FETCH_MODEL off) does it go to the resident's work model (voice-translate.ts).
+   * (compressor(): Workers AI's GLM-4.7-Flash by default, thinking off), fast and free. When that cannot be used
+   * (no Workers AI binding, WEB_FETCH_MODEL off) or fails (its free allowance used up, an outage), it goes to the
+   * resident's work model (voice-translate.ts).
    */
   async translate(text: string, workModel: () => LanguageModel): Promise<string> {
     const small = this.compressor("translation");
-    if (small) return translateText(small.model, text, { name: small.name, onStep: small.onStep, timeoutMs: SMALL_MODEL_TIMEOUT_MS });
+    if (small) {
+      try {
+        return await translateText(small.model, text, { name: small.name, onStep: small.onStep, timeoutMs: SMALL_MODEL_TIMEOUT_MS, maxOutputTokens: SMALL_OUTPUT_TOKENS });
+      } catch (error) {
+        // Its free allowance used up for the day, an outage, a timeout: the work model still answers.
+        console.error("voice: small model could not translate, trying the work model", { name: small.name, error: String(error).slice(0, 200) });
+      }
+    }
     const onStep = (step: StepLike) => this.recordUsage(step, { kind: "translation", via: "" });
     return translateText(workModel(), text, { onStep, timeoutMs: WORK_MODEL_TIMEOUT_MS });
   }

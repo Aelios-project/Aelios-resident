@@ -106,6 +106,24 @@ try {
       clearTimeout(awake);
     }
   });
+
+  await test("a timeout is still a timeout when the abort comes back as a plain AbortError", async () => {
+    globalThis.fetch = (_url, init) => new Promise((_resolve, reject) => {
+      init.signal?.addEventListener("abort", () => reject(Object.assign(new Error("The operation was aborted"), { name: "AbortError" })), { once: true });
+    });
+    const awake = setTimeout(() => {}, 5_000);
+    try {
+      await assert.rejects(translateText(modelOf("openai/gpt-5.5"), "長い話", { timeoutMs: 50 }), { message: "模型 1 秒内没有译完，请再试一次" });
+    } finally {
+      clearTimeout(awake);
+    }
+  });
+
+  await test("the output budget can be set per model", async () => {
+    const calls = [];
+    await translateText(smallModel("你好", calls), "こんにちは", { maxOutputTokens: 4000 });
+    assert.equal(calls[0].maxOutputTokens, 4000);
+  });
 } finally {
   globalThis.fetch = realFetch;
 }

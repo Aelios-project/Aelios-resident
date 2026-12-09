@@ -11,6 +11,8 @@ import type { StepLike } from "./usage";
 export const TRANSLATE_EFFORT: Effort = "low";
 /** Room for the translation of 4000 characters, and some thinking before it on the work model. */
 export const TRANSLATE_OUTPUT_TOKENS = 8_000;
+/** The small model does not think: room for the translation alone, within what small models take. */
+export const SMALL_OUTPUT_TOKENS = 4_000;
 /** The small model answers in seconds; the work model may think first. */
 export const SMALL_MODEL_TIMEOUT_MS = 60_000;
 export const WORK_MODEL_TIMEOUT_MS = 90_000;
@@ -29,24 +31,27 @@ export type TranslateOptions = {
   /** Told the call's tokens (usage.ts). */
   onStep?: (step: StepLike) => void;
   timeoutMs?: number;
+  maxOutputTokens?: number;
 };
 
 /** The translation, or an error that says why there is none. */
-export async function translateText(model: LanguageModel, text: string, { name = "", onStep, timeoutMs = WORK_MODEL_TIMEOUT_MS }: TranslateOptions = {}): Promise<string> {
+export async function translateText(model: LanguageModel, text: string, { name = "", onStep, timeoutMs = WORK_MODEL_TIMEOUT_MS, maxOutputTokens = TRANSLATE_OUTPUT_TOKENS }: TranslateOptions = {}): Promise<string> {
   let result: Awaited<ReturnType<typeof generateText>>;
+  // Our own signal: whatever shape the abort error takes on the way back, this says it was the time running out.
+  const timeout = AbortSignal.timeout(timeoutMs);
   try {
     result = await generateText({
       model,
       system: name.toLowerCase().includes("qwen3") ? `${SYSTEM}\n\n/no_think` : SYSTEM,
       prompt: text,
-      maxOutputTokens: TRANSLATE_OUTPUT_TOKENS,
+      maxOutputTokens,
       maxRetries: 0,
       providerOptions: NO_THINKING,
-      abortSignal: AbortSignal.timeout(timeoutMs),
+      abortSignal: timeout,
       onStepEnd: onStep
     });
   } catch (error) {
-    const timedOut = error instanceof Error && (error.name === "TimeoutError" || /aborted due to timeout/i.test(error.message));
+    const timedOut = timeout.aborted || (error instanceof Error && (error.name === "TimeoutError" || /aborted due to timeout/i.test(error.message)));
     if (timedOut) throw new Error(`模型 ${Math.ceil(timeoutMs / 1000)} 秒内没有译完，请再试一次`);
     throw error;
   }
