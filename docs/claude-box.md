@@ -130,6 +130,7 @@ KIRO_API_KEY=ksk_… CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat… sudo -E ./install.sh 
 - system 提示词只是放在 prompt 最前的一段文字，不是 Codex 的独立开发者通道，Codex 自己的代理提示仍是底座（和 kiro/agy 的自定义 agent 不同）。
 - `THINKING_EFFORT` 和通话的思考强度对 `codex/…` 不生效，盒子不传。
 - 用户发的图片存进会话工作目录的 `attachments/`，prompt 里只给路径；不会被当成帮手画的图回传。
+- Codex 自己画的图存在会话的 `CODEX_HOME` 里：`<会话 home>/generated_images/<thread id>/exec-<uuid>.png`，不在工作目录，`exec --json` 的事件里也不写路径（2026-12-09 在 codex-cli 0.171.0、ChatGPT Plus 登录上实测）。盒子每条回复结束时只扫这个 `generated_images` 目录（和工作目录）里这条回复新写的图，同一张一个会话只传一次；`CODEX_HOME` 里别的目录（`skills/`、`plugins/`、`cache/` 里有它自带的 png/jpg）不扫也不读。别的版本存图位置可能不同、改图是否另存别处都没验证；对不上就改 `acp-box/plugs/codex.mjs` 的 `generatedImages` 一处。
 
 ## 从旧的 Tunnel 盒子搬过来
 

@@ -129,8 +129,20 @@ export async function writeConfig(home, tool, timeoutSec) {
   await writeFile(join(home, "config.toml"), configToml(tool, timeoutSec), { mode: 0o600 });
 }
 
+/**
+ * Where Codex's own image tool saves what it draws: <CODEX_HOME>/generated_images/<thread id>/<name>.png, inside
+ * the session's home and not the work folder, and its exec events do not name the file (seen on codex-cli 0.171.0).
+ * Only this folder: the rest of CODEX_HOME (skills/, plugins/, cache/) holds pictures of its own that are not drawings.
+ */
+export function generatedImages(home) {
+  return join(home, "generated_images");
+}
+
 export default {
   name: "codex",
+  // The box looks there for new pictures after each reply, and reads them only from there or the work folder (pictures.mjs).
+  pictureScanDirs: ({ home }) => (home ? [generatedImages(home)] : []),
+  pictureDirs: ({ home }) => (home ? [generatedImages(home)] : []),
   problem(turn) {
     if (typeof turn.model !== "string" || !MODEL_PATTERN.test(turn.model)) return "model is missing or not a valid Codex model id";
     return null;
