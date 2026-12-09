@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // A stand-in for agy used over stdio. Its settings and all input are synthetic.
-const { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, utimesSync, writeFileSync } = require("node:fs");
+const { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } = require("node:fs");
 const { join } = require("node:path");
 const { createInterface } = require("node:readline");
 const { setTimeout: delay } = require("node:timers/promises");
@@ -47,6 +47,8 @@ const result = (id, value) => send({ id, result: value });
 const failure = (id, message) => send({ id, error: { code: -32000, message } });
 const chunk = (sessionId, text) => send({ method: "session/update", params: { sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } } });
 const sessionId = "fake-agy-session";
+// Each real agy session has its own artifact folder; this fake reuses one id, so a new process starts it empty.
+if (process.env.HOME) rmSync(join(process.env.HOME, ".gemini", "antigravity", "brain", sessionId), { recursive: true, force: true });
 let permissionAnswer;
 let permissionNumber = 0;
 
@@ -126,6 +128,21 @@ async function handle({ id, method, params, result: answer }) {
       const brain = join(process.env.HOME, ".gemini", "antigravity", "brain", sessionId);
       const update = (value) => send({ method: "session/update", params: { sessionId, update: value } });
       const inline = (n) => ({ type: "image", mimeType: "image/png", data: png(n).toString("base64") });
+      if (text.endsWith("User: draw quietly")) {
+        // Like agy 1.5: generate_image saves into the session's artifact folder and the ACP updates carry no path.
+        const jpeg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(28, 5)]);
+        mkdirSync(brain, { recursive: true });
+        writeFileSync(join(brain, "moon.jpg"), jpeg);
+        mkdirSync(join(brain, ".system_generated"), { recursive: true });
+        writeFileSync(join(brain, ".system_generated", "step.png"), png(4));
+        const other = join(process.env.HOME, ".gemini", "antigravity", "brain", "another-session");
+        mkdirSync(other, { recursive: true });
+        writeFileSync(join(other, "theirs.png"), png(3));
+        update({ sessionUpdate: "tool_call", toolCallId: "gen", title: "Run generate_image", status: "in_progress" });
+        update({ sessionUpdate: "tool_call_update", toolCallId: "gen", status: "completed" });
+        chunk(sessionId, "画好啦");
+        return result(id, { stopReason: "end_turn" });
+      }
       if (text.endsWith("User: draw")) {
         // generate_image saves one outside the work folder and shows it inline, a script writes one in it; her picture
         // read back, an old file and her attachment are not to be sent.

@@ -123,6 +123,7 @@ export class Session {
       const run = { home, work: this.work, key: this.apiKey, system: this.system, model: this.model, tool };
       // Pictures the helper made are only read from these folders (pictures.mjs).
       this.pictureRoots = [this.work, ...(this.plug.pictureDirs?.({ home }) ?? [])];
+      this.pictureHome = home;
       let created;
       try {
         created = await this.#start(run, tool);
@@ -276,7 +277,8 @@ export class Session {
   async #sendPictures(reply) {
     if (!reply) return;
     const log = (line) => console.log(`${this.plug.name}: ${line}`);
-    const pictures = await gatherPictures(reply.pictures, { work: this.work, roots: this.pictureRoots, sent: this.sentPictures, log });
+    const scan = this.plug.pictureScanDirs?.({ home: this.pictureHome, sessionId: this.sessionId }) ?? [];
+    const pictures = await gatherPictures(reply.pictures, { work: this.work, roots: this.pictureRoots, scan, sent: this.sentPictures, log });
     if (this.reply !== reply || this.dropped) return;
     for (const image of pictures) reply.write({ image });
   }

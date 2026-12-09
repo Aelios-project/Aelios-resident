@@ -398,6 +398,18 @@ try {
     }
   });
 
+  await test("a picture agy saves in this session's artifact folder comes back though nothing says where", async () => {
+    const quiet = console.log;
+    console.log = () => {};
+    try {
+      const out = await engineTurn({ model: "gemini-test", messages: [said("draw quietly", "m1")] });
+      assert.deepEqual(out.filter((line) => line.image).map((line) => [line.image.name, line.image.mimeType]), [["moon.jpg", "image/jpeg"]],
+        "the new picture in this session's folder; not one in a hidden folder there, not another session's");
+    } finally {
+      console.log = quiet;
+    }
+  });
+
   await test("pictures agy made come back before the reply ends, and reach the resident's picture hook", async () => {
     const quiet = console.log;
     const notes = [];

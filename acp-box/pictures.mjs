@@ -183,7 +183,7 @@ async function readPicture(path, { since, roots, attachments, sent }) {
  * from inside `roots` (the work folder when none are given). Never throws; a picture that cannot be sent is logged
  * with why (`log`), not its contents.
  */
-export async function gatherPictures(into, { work, roots = [work], sent = new Set(), log = () => {} } = {}) {
+export async function gatherPictures(into, { work, roots = [work], scan = [], sent = new Set(), log = () => {} } = {}) {
   const out = [];
   let total = 0;
   const fits = (size) => out.length < PICTURES_MAX && total + size <= REPLY_MAX_BYTES;
@@ -210,7 +210,10 @@ export async function gatherPictures(into, { work, roots = [work], sent = new Se
       if (found) real.push(found);
     }
     const attachments = work ? await realpath(join(work, "attachments")).catch(() => null) : null;
-    for (const path of new Set([...into.paths, ...(await newInWork(work, into.since))])) {
+    // New picture files in the work folder, and in folders the helper saves to without saying so (scan).
+    const fresh = [];
+    for (const dir of [work, ...scan]) fresh.push(...(await newInWork(dir, into.since)));
+    for (const path of new Set([...into.paths, ...fresh])) {
       if (out.length >= PICTURES_MAX) break;
       const read = await readPicture(path, { since: into.since, roots: real, attachments, sent });
       if (read.skip) {
