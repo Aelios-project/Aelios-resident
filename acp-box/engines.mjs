@@ -85,7 +85,9 @@ export async function codexSignedIn(bin = process.env.CODEX_BIN || "codex", dead
   // Only a clean non-zero exit says "not signed in": a hang or a spawn failure is this machine's problem, and
   // is reported as what it was instead of being mislabeled (and cached) as a sign-in.
   if (ran.timedOut) return "codex login status did not answer in time on this machine";
-  if (ran.error || ran.code === undefined) return `codex login status could not run here (${ran.error?.code ?? ran.error?.message ?? "no exit code"})`;
+  if (ran.error) return `codex login status could not run here (${ran.error.code ?? ran.error.message})`;
+  // A run stopped by a signal has no exit code (null): it said nothing about the sign-in.
+  if (typeof ran.code !== "number") return "codex login status was stopped before it answered on this machine";
   return CODEX_SIGNED_OUT;
 }
 

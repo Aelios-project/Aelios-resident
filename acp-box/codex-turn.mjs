@@ -11,8 +11,8 @@ import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildPrompt, materializeFiles, messagesProblem, plan, retainedMessages } from "./prompt.mjs";
-import codex, { codexArgs, codexEnv, linkAuth, writeConfig } from "./plugs/codex.mjs";
-import { byAddress, byCall, byConversation, fingerprintOf, IDLE_MS, Session, TURN_MS, WAIT_MS } from "./session.mjs";
+import codex, { codexArgs, codexEnv, linkAuth, reclaimAuth, writeConfig } from "./plugs/codex.mjs";
+import { byAddress, byCall, byConversation, fingerprintOf, IDLE_MS, scrub, Session, TURN_MS, WAIT_MS } from "./session.mjs";
 
 const MIME_EXT = { "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp" };
 
@@ -30,19 +30,28 @@ export function problem(turn) {
  * pictures.mjs), their paths noted beside their message, and the `images` field that made buildPrompt return
  * blocks dropped so the prompt is text on every segment, fresh or resumed.
  */
-async function withImages(work, messages) {
+async function withImages(work, messages, counter) {
   if (!messages.some((message) => message.images?.length)) return messages;
   const dir = join(work, "attachments");
   await mkdir(dir, { recursive: true, mode: 0o700 });
-  let n = 0;
   const out = [];
   for (const message of messages) {
     const { images, ...rest } = message;
     const notes = [];
     for (const image of images ?? []) {
-      n += 1;
-      const path = join(dir, `image-${n}.${MIME_EXT[image.mimeType] ?? "png"}`);
-      await writeFile(path, Buffer.from(image.data, "base64"), { mode: 0o600 });
+      // A session-wide counter and `wx`: a later turn's picture never overwrites an earlier turn's file,
+      // whose path the thread still names.
+      let path;
+      for (;;) {
+        counter.n += 1;
+        path = join(dir, `image-${counter.n}.${MIME_EXT[image.mimeType] ?? "png"}`);
+        try {
+          await writeFile(path, Buffer.from(image.data, "base64"), { flag: "wx", mode: 0o600 });
+          break;
+        } catch (error) {
+          if (error.code !== "EEXIST") throw error;
+        }
+      }
       notes.push(`[Image saved at ${path}]`);
     }
     out.push(notes.length ? { ...rest, text: `${message.text}\n${notes.join("\n")}` } : rest);
@@ -69,12 +78,12 @@ export class CodexSession extends Session {
     super({ ...args, plug: codex, turn: { ...args.turn, helper: "codex" } });
     this.threadId = null;
     this.child = null;
-    this.childExited = true;
-    this.stderr = "";
-    this.buffer = "";
+    this.spawned = []; // every exec process started: { child, run, exited, groupKilled, done }
     this.seen = new Map(); // item id -> text already streamed, so a completed item is not sent twice
-    this.run = null; // the exec segment now running: { id, resume, produced, completed, failed }
-    this.seedText = null; // the seeded prompt a failed resume falls back to, set by prompt()
+    this.run = null; // the exec segment now running: { id, resume, produced, completed, failed, buffer, stderr, ... }
+    this.seedBuild = null; // builds the seeded prompt a failed resume falls back to, set by prompt()
+    this.attachments = { n: 0 }; // session-wide picture counter (withImages)
+    this.auth = null; // the sign-in linked in at open(), for reclaimAuth at the end (plugs/codex.mjs)
   }
 
   /** Sets up the session home (work folder, sign-in link, config); no process starts until prompt(). */
@@ -88,7 +97,7 @@ export class CodexSession extends Session {
       this.home = await realpath(await mkdtemp(join(tmpdir(), "acp-box-")));
       this.work = join(this.home, "work");
       await mkdir(this.work, { mode: 0o700 });
-      await linkAuth(this.home);
+      this.auth = await linkAuth(this.home);
       const tool = this.tools.length ? { url: `${this.ctx.base()}/mcp/${this.id}`, secret: this.secret, timeoutMs: WAIT_MS + 60_000 } : null;
       await writeConfig(this.home, tool, (WAIT_MS + 60_000) / 1000);
       this.pictureRoots = [this.work];
@@ -114,54 +123,93 @@ export class CodexSession extends Session {
 
   /**
    * One reply segment: attach the reply, then run exec — resuming the thread when there is one, fresh (with
-   * the system prompt at its head) otherwise. `seedText` is the seeded prompt a resume that fails before
-   * producing anything falls back to, in this same turn and reply.
+   * the system prompt at its head) otherwise. `seedBuild` builds the seeded prompt a resume that fails
+   * before producing anything falls back to — only then, in this same turn and reply.
    */
-  prompt(text, write, signal, sync, seedText = null) {
+  prompt(text, write, signal, sync, seedBuild = null) {
     const replied = this._attach(write, signal, sync);
     if (this.dropped) return replied;
-    this.seedText = seedText;
+    this.seedBuild = seedBuild;
     this.collecting = true;
     if (this.threadId) this._spawn(text, { resume: true });
     else this._spawn(segmentPrompt(this.system, text), { resume: false });
     return replied;
   }
 
-  /** Starts one exec process for a prompt and streams its events to the attached reply. */
+  /**
+   * Starts one exec process for a prompt and streams its events to the attached reply. What a previous run
+   * left behind is cleared first: its turn timer (else it fires against this healthy run 30 minutes on) and,
+   * if it never finished, its process group (the turn.failed retry path replaces a still-running child, whose
+   * late close is ignored as another run's). A previous run that completed is left to write out its thread and
+   * exit; its own exit clears its group, and drop stops it if it never does.
+   */
   _spawn(promptText, { resume }) {
+    clearTimeout(this.turnTimer);
+    this.turnTimer = null;
+    this._clearStall();
+    for (const record of this.spawned) {
+      // Still running (so its pid is still its own) and never finished: nothing of it is wanted any more.
+      if (record.child?.pid && !record.exited && !record.run.completed) {
+        killGroup(record.child.pid);
+        record.groupKilled = true;
+      }
+    }
+    // Records of processes that are gone are not needed any more (their group was cleared at their exit).
+    this.spawned = this.spawned.filter((record) => !record.exited);
     this.seen.clear(); // a resumed thread's items are new items, whatever ids they carry
-    this.stderr = "";
-    this.buffer = "";
-    const run = this.run = { id: (this.run?.id ?? 0) + 1, resume, produced: false, completed: false, failed: null };
+    const run = this.run = { id: (this.run?.id ?? 0) + 1, resume, produced: false, completed: false, failed: null, buffer: "", stderr: "", lastError: null, ended: false, retry: null };
     const child = this.child = spawn(process.env.CODEX_BIN || "codex", codexArgs({ model: this.model, threadId: resume ? this.threadId : null }), {
       cwd: this.work,
       env: codexEnv(this.home, this.secret),
       detached: true,
       stdio: ["pipe", "pipe", "pipe"]
     });
-    this.childExited = false;
+    let settleDone;
+    const record = { child, run, exited: false, groupKilled: false, done: new Promise((resolve) => (settleDone = resolve)) };
+    this.spawned.push(record);
     child.stdin.on("error", () => {});
     child.stdin.end(promptText);
     child.stdout.setEncoding("utf8").on("data", (chunk) => this._read(chunk, run));
-    child.stderr.setEncoding("utf8").on("data", (chunk) => (this.stderr = (this.stderr + chunk).slice(-4000)));
-    child.on("error", (error) => this._ended(run, new Error(`codex did not start: ${error.code ?? error.message}`)));
-    child.on("close", (code) => this._ended(run, code === 0 ? null : new Error(this._failureLine(code))));
+    child.stdout.on("error", () => {});
+    child.stderr.setEncoding("utf8").on("data", (chunk) => (run.stderr = (run.stderr + chunk).slice(-4000)));
+    child.stderr.on("error", () => {});
+    child.on("error", (error) => {
+      if (!child.pid) {
+        record.exited = true; // never started: nothing to signal, ever
+        settleDone();
+      }
+      this._ended(run, new Error(`codex did not start: ${error.code ?? error.message}`));
+    });
+    // `exit`, not `close`, clears the group: a background child the helper started that inherited its stdout
+    // holds `close` back until it exits on its own, and is exactly what the group kill is for. Its group is
+    // cleared at once (the group id stays reserved while any member lives, so this signal cannot stray).
+    child.on("exit", () => {
+      record.exited = true;
+      settleDone();
+      if (false) {
+        killGroup(child.pid);
+        record.groupKilled = true;
+      }
+    });
+    child.on("close", (code) => this._ended(run, code === 0 ? null : new Error(this._failureLine(code, run))));
     this.turnTimer = setTimeout(() => void this.drop("the turn took too long"), TURN_MS);
     this.turnTimer.unref?.();
     this._armStall();
   }
 
-  _failureLine(code) {
-    const said = this.stderr.trim().split("\n").filter(Boolean).at(-1);
-    return said || `codex exited (${code})`;
+  _failureLine(code, run) {
+    const said = run.stderr.trim().split("\n").filter(Boolean).at(-1);
+    const event = run.lastError;
+    if (event && said && !said.includes(event)) return `${event} (${said})`;
+    return event || said || `codex exited (${code})`;
   }
 
   _read(chunk, run) {
-    this.buffer += chunk;
+    run.buffer += chunk;
     let at;
-    while ((at = this.buffer.indexOf("\n")) >= 0) {
-      const line = this.buffer.slice(0, at).trim();
-      this.buffer = this.buffer.slice(at + 1);
+    while ((at = run.buffer.indexOf("\n")) >= 0) {
+      const line = run.buffer.slice(0, at).trim();
+      run.buffer = run.buffer.slice(at + 1);
       if (!line) continue;
       let event;
       try {
@@ -199,7 +247,8 @@ export class CodexSession extends Session {
       void this._segmentFailed(run);
     } else if (event?.type === "error" && typeof event.message === "string") {
       // Not fatal: exec reports recoverable reconnects this way. It is logged, and the turn goes on.
-      console.log(`codex: exec error event: ${event.message.replaceAll(this.secret, "[key]").slice(0, 240)}`);
+      run.lastError = event.message;
+      console.log(`codex: exec error event: ${scrub(event.message, this.secret, this.apiKey).slice(0, 240)}`);
     }
   }
 
@@ -212,25 +261,62 @@ export class CodexSession extends Session {
     if (!this.reply && this.asked.length > 0) return void this.drop("codex ended before the resident's results came back");
     const reply = this.reply;
     await this._sendPictures(reply);
-    if (this.dropped || this.run !== run || this.reply !== reply) return;
+    if (this.dropped || this.run !== run) return;
+    if (this.reply !== reply) {
+      // The reply ended at tool calls while pictures were being sent; a completed segment is not resumed.
+      if (!this.reply && this.asked.length > 0) void this.drop("codex ended before the resident's results came back");
+      return;
+    }
     this.finish(null);
     // Idle: kept for the next turn of the conversation; a turn on its own ends its session.
+    this._idle();
+  }
+
+  /** Nothing streams and nothing waits: kept for the conversation's next turn, or dropped if it has none. */
+  _idle() {
     if (!this.key) return void this.drop("done");
+    this._armIdle();
+  }
+
+  _armIdle() {
+    clearTimeout(this.timer);
     this.timer = setTimeout(() => void this.drop("idle"), IDLE_MS);
     this.timer.unref?.();
   }
 
   _segmentFailed(run) {
     if (this.dropped || this.run !== run) return;
-    if (!this._retrySeeded(run)) void this.drop(run.failed || "codex turn failed");
+    void this._retrySeeded(run, run.failed || "codex turn failed").then((retried) => {
+      if (!retried && !this.dropped && this.run === run) void this.drop(run.failed || "codex turn failed");
+    });
   }
 
-  /** A resume that failed before producing anything, with a reply still attached: rerun this turn seeded fresh. */
-  _retrySeeded(run) {
-    if (!run.resume || run.produced || !this.reply || !this.seedText || this.dropped) return false;
+  /**
+   * A resume that failed before producing anything, with a reply still attached: rerun this turn seeded fresh.
+   * The seed is built only here, when the retry is really happening. Logged: a silently seeded retry doubles
+   * the run and nobody would know the resume is broken. A run that fails twice over (turn.failed, then its
+   * exit while the seed is being built) gets the one retry's answer both times, never a drop in between.
+   */
+  _retrySeeded(run, reason) {
+    if (run.retry) return run.retry;
+    if (!run.resume || run.produced || !this.reply || !this.seedBuild || this.dropped) return Promise.resolve(false);
+    run.retry = this._seedAgain(run, reason);
+    return run.retry;
+  }
+
+  async _seedAgain(run, reason) {
+    const detail = run.stderr.trim().split("\n").filter(Boolean).at(-1);
+    console.log(`codex: resume failed (${scrub(String(reason ?? "codex turn failed"), this.secret, this.apiKey).slice(0, 240)}), retrying seeded${detail ? `; stderr: ${scrub(detail, this.secret, this.apiKey).slice(0, 240)}` : ""}`);
+    let seed;
+    try {
+      seed = await this.seedBuild();
+    } catch (error) {
+      console.log(`codex: seeded retry could not be built (${scrub(error instanceof Error ? error.message : String(error), this.secret, this.apiKey).slice(0, 240)})`);
+      return false;
+    }
+    if (this.dropped || this.run !== run || run.produced || !this.reply) return false;
     this.threadId = null;
-    const seed = this.seedText;
-    this.seedText = null;
+    this.seedBuild = null;
     this._spawn(segmentPrompt(this.system, seed), { resume: false });
     return true;
   }
@@ -238,33 +324,55 @@ export class CodexSession extends Session {
   /** The exec process ended: clear whatever it left in its group, then settle the segment it ran. */
   _ended(run, error) {
     if (this.run !== run) return;
-    this.childExited = true;
-    if (this.child?.pid) killGroup(this.child.pid); // children the helper left behind in its group go too
+    if (run.ended) return; // `error` and `close` can both arrive for one process
+    run.ended = true;
+    const record = this.spawned.find((entry) => entry.run === run);
+    if (record?.child.pid && !record.groupKilled) {
+      killGroup(record.child.pid); // children the helper left behind in its group go too
+      record.groupKilled = true;
+    }
     clearTimeout(this.turnTimer);
+    this.turnTimer = null;
     if (this.dropped) return;
+    if (run.completed) {
+      // _completed settled it (whatever the exit code) — unless the reply ended at tool calls meanwhile,
+      // which a process that has exited can never answer.
+      if (!this.reply && this.asked.length > 0) void this.drop("codex ended before the resident's results came back");
+      return;
+    }
     if (error) {
       run.failed ??= error.message;
-      if (this._retrySeeded(run)) return;
-      if (this.reply) return void this.drop(run.failed);
-      if (this.asked.length > 0) return void this.drop("codex ended before the resident's results came back");
+      void this._retrySeeded(run, run.failed).then((retried) => {
+        if (retried || this.dropped || this.run !== run) return;
+        if (this.reply) void this.drop(run.failed);
+        else if (this.asked.length > 0) void this.drop("codex ended before the resident's results came back");
+        else this._idle();
+      });
       return;
     }
     // A clean exit with no turn.completed (the helper gave up mid-segment)...
-    if (run.completed) return; // _completed already settled it
     if (this.reply) return void this.drop("codex ended without finishing the reply");
     if (this.asked.length > 0) return void this.drop("codex ended before the resident's results came back");
+    this._idle();
   }
 
-  /** Stops the exec process (SIGTERM, then SIGKILL on the group) and waits until it has exited, before the home goes. */
+  /**
+   * Stops the exec processes (SIGTERM, then SIGKILL on each live group) and waits until they have exited,
+   * before the home goes. A process that already exited is never signalled again: its pid may have been
+   * recycled as another session's group leader on this box. Then the sign-in is reclaimed (plugs/codex.mjs).
+   */
   async _closeProcess() {
-    const child = this.child;
-    if (!child?.pid) return;
-    killGroup(child.pid, "SIGTERM");
-    const exited = this.childExited ? Promise.resolve() : new Promise((resolve) => child.once("close", resolve));
-    await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 1000))]);
-    killGroup(child.pid);
-    await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 1000))]);
-    killGroup(child.pid);
+    const live = () => this.spawned.filter((record) => record.child?.pid && !record.exited);
+    const wait = (records, ms) => Promise.race([Promise.all(records.map((record) => record.done)), new Promise((resolve) => setTimeout(resolve, ms))]);
+    for (const record of live()) killGroup(record.child.pid, "SIGTERM");
+    if (live().length) await wait(live(), 1000);
+    for (const record of live()) {
+      killGroup(record.child.pid);
+      record.groupKilled = true;
+    }
+    if (live().length) await wait(live(), 1000);
+    for (const record of live()) killGroup(record.child.pid);
+    await reclaimAuth(this.home, this.auth);
   }
 }
 
@@ -290,6 +398,7 @@ export async function takeCodexTurn(turn, write, signal, ctx) {
   }
   const session = resume ? live : new CodexSession({ turn, key, ctx });
   session.opening = true;
+  if (resume) clearTimeout(session.timer); // its idle timer must not drop it while this turn gets ready
   if (key && !resume) byConversation.set(key, session);
   const checkActive = () => {
     if (session.dropped || signal.aborted) throw new Error(session.dropReason ?? "cancelled");
@@ -305,24 +414,26 @@ export async function takeCodexTurn(turn, write, signal, ctx) {
     const messages = resume ? planned.fresh : planned.spoken;
     const retained = resume ? messages : retainedMessages(messages);
     const omitted = resume ? 0 : messages.length - retained.length;
-    const pictured = await withImages(session.work, retained);
+    const pictured = await withImages(session.work, retained, session.attachments);
     const materialized = await materializeFiles(session.work, pictured);
     const body = buildPrompt([...messages.slice(0, omitted), ...materialized], turn.note, !resume);
     checkActive();
     session.opening = false;
-    let seedText = null;
+    let seedBuild = null;
     if (resume) {
       // What a failed resume is retried with: the whole conversation, seeded as a fresh thread would be.
-      const spokenRetained = retainedMessages(planned.spoken);
-      const spokenOmitted = planned.spoken.length - spokenRetained.length;
-      const spokenReady = await materializeFiles(session.work, await withImages(session.work, spokenRetained));
-      seedText = buildPrompt([...planned.spoken.slice(0, spokenOmitted), ...spokenReady], turn.note, true);
-      checkActive();
+      // Built lazily in _retrySeeded only — a healthy resume rewrites nothing (files included).
+      seedBuild = async () => {
+        const spokenRetained = retainedMessages(planned.spoken);
+        const spokenOmitted = planned.spoken.length - spokenRetained.length;
+        const spokenReady = await materializeFiles(session.work, await withImages(session.work, spokenRetained, session.attachments));
+        return buildPrompt([...planned.spoken.slice(0, spokenOmitted), ...spokenReady], turn.note, true);
+      };
     }
-    return session.prompt(body, write, signal, sync, seedText);
+    return session.prompt(body, write, signal, sync, seedBuild);
   } catch (error) {
     const reason = session.dropReason ?? (signal.aborted ? "cancelled" : null);
     await session.drop(reason ?? "failed");
-    write({ error: reason ?? (error instanceof Error ? error.message : String(error)) });
+    write({ error: scrub(reason ?? (error instanceof Error ? error.message : String(error)), session.apiKey, session.secret).slice(0, 400) });
   }
 }

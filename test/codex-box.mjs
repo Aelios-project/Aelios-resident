@@ -2,7 +2,7 @@
 // tool call parked inside the exec process, a stopped turn, a missing sign-in, the app-server quota read with
 // its reader back-off and off switch, and the resident routing `codex/…` to the plug. No real codex, no account.
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
@@ -13,7 +13,7 @@ import { createEngines, codexSignedIn } from "../acp-box/engines.mjs";
 import { startLocal } from "../acp-box/local.mjs";
 import codex, { codexArgs, codexEnv, configToml, realCodexHome } from "../acp-box/plugs/codex.mjs";
 import { codexQuota, codexReport, offReport, quotaOff, quotaReader, SAY } from "../acp-box/quota.mjs";
-import { byAddress, byConversation } from "../acp-box/session.mjs";
+import { byAddress, byConversation, TURN_MS } from "../acp-box/session.mjs";
 
 mkdirSync("node_modules/.cache", { recursive: true });
 const dir = mkdtempSync("node_modules/.cache/codex-box-");
@@ -67,6 +67,19 @@ try {
     return lines;
   }
   const joined = (lines) => lines.filter((line) => line.text).map((line) => line.text).join("");
+  // What console.log printed while `run` ran.
+  async function logsOf(run) {
+    const printed = [];
+    const original = console.log;
+    console.log = (...args) => printed.push(args.join(" "));
+    try {
+      await run();
+    } finally {
+      console.log = original;
+    }
+    return printed;
+  }
+  const filesUnder = (root) => readdirSync(root, { recursive: true }).filter((name) => statSync(join(root, name)).isFile()).length;
 
   await test("the plug's command, env and config: exec --json, model only when named, the token by env var only", () => {
     assert.deepEqual(codexArgs({ model: "gpt-test", threadId: null }),
@@ -161,6 +174,9 @@ try {
     const hung = await codexSignedIn(bin, 400);
     assert.match(hung, /did not answer in time/);
     assert.doesNotMatch(hung, /Not signed in to Codex/);
+    setMode("login-killed");
+    const killed = await codexSignedIn(bin, 5000);
+    assert.match(killed, /stopped before it answered/);
     setMode("ok");
   });
 
@@ -250,7 +266,10 @@ try {
     assert.equal(joined(second), "Hello from codex", JSON.stringify(second));
     assert.deepEqual(second.filter((line) => line.image), []);
     assert.ok(lastExec().args.includes("resume"));
-    assert.match(lastExec().prompt, /and this one\n\[Image saved at .*attachments.image-1\.png\]/, JSON.stringify(lastExec().prompt));
+    // Named once per session: the resumed turn's picture never overwrites the first turn's, which the thread still names.
+    assert.match(lastExec().prompt, /and this one\n\[Image saved at .*attachments.image-2\.png\]/, JSON.stringify(lastExec().prompt));
+    const work = byConversation.get("codex:pics").work;
+    assert.ok(existsSync(join(work, "attachments", "image-1.png")) && existsSync(join(work, "attachments", "image-2.png")));
     await byConversation.get("codex:pics").drop("done");
   });
 
@@ -260,11 +279,15 @@ try {
     const first = await engineTurn({ conversation: "retry", tools });
     assert.equal(joined(first), "Hello from codex", JSON.stringify(first));
     const before = execs().length;
-    const second = await engineTurn({
-      conversation: "retry",
-      tools,
-      messages: [said("hi", "m1"), said("Hello from codex", "m2", "You"), said("again", "m3")]
+    let second;
+    const printed = await logsOf(async () => {
+      second = await engineTurn({
+        conversation: "retry",
+        tools,
+        messages: [said("hi", "m1"), said("Hello from codex", "m2", "You"), said("again", "m3")]
+      });
     });
+    assert.ok(printed.some((line) => /^codex: resume failed \(thread not found\), retrying seeded; stderr: thread not found$/.test(line)), JSON.stringify(printed));
     assert.equal(joined(second), "Hello from codex", "no error reaches the resident for a dead thread");
     assert.ok(!second.some((line) => line.error), JSON.stringify(second));
     const tried = execs().slice(before);
@@ -296,16 +319,132 @@ try {
     const session = byConversation.get("codex:linger");
     const home = session.home;
     const pid = lastExec().pid;
-    await session.drop("done");
+    // The exec process exited long ago: drop signals nothing (its pid may belong to another group by now).
+    const signalled = [];
+    const kill = process.kill;
+    process.kill = (target, signal) => {
+      signalled.push([target, signal]);
+      return kill.call(process, target, signal);
+    };
+    try {
+      await session.drop("done");
+    } finally {
+      process.kill = kill;
+    }
+    assert.deepEqual(signalled, [], "no signal goes to a process that already exited");
     assert.equal(existsSync(home), false, "the session home (with its codex sessions) is gone");
     await processGone(pid);
     setMode("ok");
+  });
+
+
+  await test("a background child that inherited the helper's stdout is killed with its group when the helper exits", async () => {
+    setMode("linger-stdout");
+    const lines = await engineTurn({ conversation: "linger-stdout", tools });
+    assert.equal(joined(lines), "Hello from codex", JSON.stringify(lines));
+    const lingerPid = logged().findLast((entry) => entry.lingerPid)?.lingerPid;
+    assert.ok(lingerPid, "the fake left a sleeper behind");
+    await processGone(lingerPid); // before any drop: the helper's exit cleared its group
+    await byConversation.get("codex:linger-stdout").drop("done");
+    setMode("ok");
+  });
+
+  await test("a resumed turn that fails with turn.failed: the retry stops the old process and clears its turn timer", async () => {
+    setMode("resume-turnfailed");
+    const first = await engineTurn({ conversation: "retry-hang", tools });
+    assert.equal(joined(first), "Hello from codex", JSON.stringify(first));
+    const before = execs().length;
+    // Every turn timer set during this turn, and whether it was cleared.
+    const turnTimers = new Set();
+    const cleared = new Set();
+    const [set, clear] = [globalThis.setTimeout, globalThis.clearTimeout];
+    globalThis.setTimeout = (fn, ms, ...rest) => {
+      const handle = set(fn, ms, ...rest);
+      if (ms === TURN_MS) turnTimers.add(handle);
+      return handle;
+    };
+    globalThis.clearTimeout = (handle) => {
+      cleared.add(handle);
+      return clear(handle);
+    };
+    let second;
+    try {
+      second = await engineTurn({
+        conversation: "retry-hang",
+        tools,
+        messages: [said("hi", "m1"), said("Hello from codex", "m2", "You"), said("again", "m3")]
+      });
+    } finally {
+      Object.assign(globalThis, { setTimeout: set, clearTimeout: clear });
+    }
+    assert.equal(joined(second), "Hello from codex", JSON.stringify(second));
+    const tried = execs().slice(before);
+    assert.equal(tried.length, 2, "the failed resume, then the seeded retry");
+    assert.ok(tried[0].args.includes("resume"));
+    await processGone(tried[0].pid); // the failed resume hung on; the retry stopped its group
+    assert.equal(turnTimers.size, 2, "one turn timer per exec run");
+    for (const handle of turnTimers) assert.ok(cleared.has(handle), "no turn timer is left to drop this session later");
+    await byConversation.get("codex:retry-hang").drop("done");
+    setMode("ok");
+  });
+
+  await test("resumed turns write nothing again: the session's files do not grow with each turn", async () => {
+    setMode("ok");
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 5, 6, 7, 8]).toString("base64");
+    const history = [{
+      who: "User", text: "here are files", mark: "m1",
+      images: [{ type: "image", data: png, mimeType: "image/png" }],
+      files: [{ name: "notes.txt", data: Buffer.from("synthetic notes").toString("base64"), mimeType: "text/plain" }]
+    }, said("Hello from codex", "m2", "You")];
+    await engineTurn({ conversation: "files", tools, messages: history.slice(0, 1) });
+    const work = byConversation.get("codex:files").work;
+    const counts = [filesUnder(work)];
+    for (let n = 3; n <= 8; n += 2) {
+      history.push(said(`more ${n}`, `m${n}`), said("Hello from codex", `m${n + 1}`, "You"));
+      const lines = await engineTurn({ conversation: "files", tools, messages: history.slice(0, -1) });
+      assert.equal(joined(lines), "Hello from codex", JSON.stringify(lines));
+      assert.ok(lastExec().args.includes("resume"));
+      counts.push(filesUnder(work));
+    }
+    assert.equal(counts[0], 2, "the first turn saved the picture and the file");
+    assert.deepEqual(counts, counts.map(() => counts[0]), `files per turn: ${counts}`);
+    await byConversation.get("codex:files").drop("done");
+  });
+
+  await test("a sign-in codex refreshed by replacing the link is written back to the real auth.json at drop", async () => {
+    const real = join(home, ".codex", "auth.json");
+    try {
+      setMode("refresh-rename");
+      await engineTurn({ conversation: "refresh", tools });
+      const printed = await logsOf(() => byConversation.get("codex:refresh").drop("done"));
+      const written = JSON.parse(readFileSync(real, "utf8"));
+      assert.equal(written.synthetic, true);
+      assert.equal(written.refreshed, lastExec().pid, "the refreshed copy reached the machine's auth.json");
+      assert.equal(statSync(real).mode & 0o777, 0o600);
+      assert.ok(printed.some((line) => /^codex: .*written back to the machine's auth\.json$/.test(line)), JSON.stringify(printed));
+      assert.ok(printed.every((line) => !line.includes("refreshed\":")), "the contents are never logged");
+      assert.deepEqual(readdirSync(join(home, ".codex")), ["auth.json"], "no temporary file is left beside it");
+
+      // The machine's own file changed meanwhile (a new login, say): it is newer than this session knows, and is kept.
+      writeFileSync(real, '{"synthetic":true}');
+      await engineTurn({ conversation: "refresh-late", tools });
+      writeFileSync(real, '{"synthetic":true,"relogged":1}');
+      const later = await logsOf(() => byConversation.get("codex:refresh-late").drop("done"));
+      assert.equal(readFileSync(real, "utf8"), '{"synthetic":true,"relogged":1}');
+      assert.ok(later.some((line) => /changed meanwhile/.test(line)), JSON.stringify(later));
+    } finally {
+      writeFileSync(real, '{"synthetic":true}');
+      setMode("ok");
+    }
   });
 
   await test("turn.failed fails the turn, a reconnect error event does not, and garbled lines are skipped", async () => {
     setMode("turnfailed");
     const failed = await engineTurn({});
     assert.match(failed.at(-1).error ?? "", /boom turn failed/, JSON.stringify(failed));
+    setMode("error-exit");
+    const errored = await engineTurn({});
+    assert.match(errored.at(-1).error ?? "", /usage limit reached/, "the error event's message is the failure's reason");
     setMode("turnfail-events");
     const reconnected = await engineTurn({});
     assert.equal(joined(reconnected), "Hello from codex", JSON.stringify(reconnected));

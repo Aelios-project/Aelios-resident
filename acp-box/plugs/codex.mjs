@@ -9,9 +9,10 @@
 // The box machine is the sandbox (docs/claude-box.md): codex runs with
 // --dangerously-bypass-approvals-and-sandbox, like agy's --dangerously-skip-permissions, in a throwaway
 // work folder. No permission prompts, no extra isolation code.
-import { mkdir, symlink, writeFile } from "node:fs/promises";
+import { randomBytes } from "node:crypto";
+import { lstat, mkdir, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { TOOL_SERVER } from "../tools.mjs";
 
 // Model ids the box passes on: no leading dash, so one can never be read as a flag. `default` asks Codex
@@ -55,13 +56,58 @@ export function codexArgs({ model, threadId }) {
   return args;
 }
 
-/** Links this machine's own codex sign-in into a session home (auth.json only; token refreshes write through the link). */
+/**
+ * Links this machine's own codex sign-in into a session home (auth.json only; a token refresh written in place
+ * goes through the link). What it returns is what reclaimAuth needs later: the real file, and what it was when
+ * linked. Null when nothing was linked.
+ */
 export async function linkAuth(home, realHome = realCodexHome()) {
+  const real = join(realHome, "auth.json");
   try {
-    await symlink(join(realHome, "auth.json"), join(home, "auth.json"));
+    await symlink(real, join(home, "auth.json"));
   } catch {
-    // No sign-in on this machine (or already linked): the engine check and the turn's own error say so.
+    // Already linked, or the home is gone: nothing to reclaim later.
+    return null;
   }
+  // No sign-in on this machine leaves a dangling link: the engine check and the turn's own error say so.
+  const seen = await lstat(real).catch(() => null);
+  return { real, seen: seen?.isFile() ? { ino: seen.ino, mtimeMs: seen.mtimeMs, size: seen.size } : null };
+}
+
+/**
+ * At a session's end, before its home goes: if codex replaced the auth.json link with a file of its own (a
+ * refresh written to a temporary file and renamed over the link), that refreshed sign-in is written back over
+ * the machine's own auth.json, atomically (a temporary file beside it, mode 0600, renamed). Only when the real
+ * file is still exactly the one that was linked: one changed meanwhile (another session's write-back, a new
+ * `codex login`) is newer than this session knows, and is left alone. A copy that is not a whole JSON object is
+ * never written. Each outcome is one log line; the contents never are.
+ */
+export async function reclaimAuth(home, linked, log = (line) => console.log(`codex: ${line}`)) {
+  if (!home || !linked) return;
+  const local = join(home, "auth.json");
+  const here = await lstat(local).catch(() => null);
+  if (!here || here.isSymbolicLink()) return;
+  if (!here.isFile()) return void log("the session's auth.json is no longer a link or a file; the machine's sign-in was left as it is");
+  const now = await lstat(linked.real).catch(() => null);
+  const same = now?.isFile() && linked.seen && now.ino === linked.seen.ino && now.mtimeMs === linked.seen.mtimeMs && now.size === linked.seen.size;
+  if (!same) return void log("the session refreshed its sign-in apart from the machine's auth.json, which changed meanwhile; the machine's was left as it is");
+  let text;
+  try {
+    text = await readFile(local, "utf8");
+    const parsed = JSON.parse(text);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("not an object");
+  } catch {
+    return void log("the session's refreshed sign-in is not a whole auth.json; the machine's was left as it is");
+  }
+  const temp = join(dirname(linked.real), `.auth.json.acp-box-${randomBytes(6).toString("hex")}`);
+  try {
+    await writeFile(temp, text, { flag: "wx", mode: 0o600 });
+    await rename(temp, linked.real);
+  } catch (error) {
+    await rm(temp, { force: true }).catch(() => {});
+    return void log(`the session's refreshed sign-in could not be written back (${error?.code ?? "error"}); the machine's was left as it is`);
+  }
+  log("the session's refreshed sign-in replaced its auth.json link; it was written back to the machine's auth.json");
 }
 
 /** Writes one run's config.toml into its CODEX_HOME. */

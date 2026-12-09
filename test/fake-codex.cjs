@@ -13,7 +13,12 @@
 //   turnfail-events a non-fatal error event ("Reconnecting… 1/5"), then the normal reply
 //   garbled       a non-JSON line and a thread.started line split across two writes
 //   login-hang    `login status` hangs until killed
-const { appendFileSync, existsSync, readFileSync } = require("node:fs");
+//   login-killed  `login status` is stopped by a signal (no exit code)
+//   linger-stdout like linger, but the sleeper inherits stdout (so the exec's stdout stays open)
+//   resume-turnfailed a resumed exec reports turn.failed, then hangs until killed; a fresh exec works
+//   error-exit    a non-fatal-looking error event, then exit 1 with a generic stderr line
+//   refresh-rename exec refreshes the sign-in by writing auth.json.tmp and renaming it over auth.json
+const { appendFileSync, existsSync, readFileSync, renameSync, writeFileSync } = require("node:fs");
 const { join } = require("node:path");
 const { createInterface } = require("node:readline");
 
@@ -76,6 +81,11 @@ if (args[0] === "app-server") {
     console.error("Not logged in. Run codex login.");
     process.exit(1);
   }
+  if (mode() === "login-killed") {
+    process.kill(process.pid, "SIGTERM");
+    setInterval(() => {}, 60000);
+    return;
+  }
   if (mode() === "login-hang") {
     setInterval(() => {}, 60000);
     return;
@@ -109,6 +119,17 @@ if (args[0] === "app-server") {
       console.error("thread not found");
       process.exit(1);
     }
+    if (mode() === "resume-turnfailed" && resumeAt >= 0) {
+      send({ type: "turn.started" });
+      send({ type: "turn.failed", error: { message: "no rollout found for thread" } });
+      setInterval(() => {}, 60000); // until the box kills the group
+      return;
+    }
+    if (mode() === "refresh-rename" && codexHome) {
+      // A refresh the way an atomic writer does it: the link is replaced by a file of its own.
+      writeFileSync(join(codexHome, "auth.json.tmp"), JSON.stringify({ synthetic: true, refreshed: process.pid }), { mode: 0o600 });
+      renameSync(join(codexHome, "auth.json.tmp"), join(codexHome, "auth.json"));
+    }
     if (mode() === "signedout" || prompt.includes("login required")) {
       console.error("Not logged in (401 Unauthorized)");
       process.exit(1);
@@ -128,6 +149,11 @@ if (args[0] === "app-server") {
     });
     if (mode() === "turnfailed") {
       send({ type: "turn.failed", error: { message: "boom turn failed" } });
+      process.exit(1);
+    }
+    if (mode() === "error-exit") {
+      send({ type: "error", message: "stream disconnected: usage limit reached" });
+      console.error("Error: exec failed");
       process.exit(1);
     }
     if (mode() === "turnfail-events") {
@@ -178,8 +204,9 @@ if (args[0] === "app-server") {
       setInterval(() => {}, 60000); // until the box kills the group
       return;
     } else {
-      if (mode() === "linger") {
-        const sleeper = require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "ignore" });
+      if (mode() === "linger" || mode() === "linger-stdout") {
+        const stdio = mode() === "linger" ? "ignore" : ["ignore", "inherit", "ignore"];
+        const sleeper = require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio });
         log({ lingerPid: sleeper.pid });
       }
       send({
