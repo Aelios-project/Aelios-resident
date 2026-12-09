@@ -147,7 +147,7 @@ export function loadAll(pictures: unknown, files: unknown): Loaded[] | { error: 
 }
 
 /** Whether a model takes a PDF as a file part. The gateway's big models do, while box models handle files separately. */
-export const readsPdf = (model: string) => !/^(@cf\/|custom\/|claude-code\/|kiro\/|agy\/|fake$)/.test(model);
+export const readsPdf = (model: string) => !/^(@cf\/|custom\/|claude-code\/|kiro\/|agy\/|codex\/|fake$)/.test(model);
 
 /** An attachment marker has its own part, separate from the user's own words. Older marks only kept rounded size. */
 export function attachedFileOf(text: string): Attachment | null {

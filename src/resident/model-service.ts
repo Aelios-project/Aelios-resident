@@ -7,7 +7,7 @@ import { BOX_OFFLINE_NOTICE, boxOnline, boxTurn } from "../box-use";
 import type { CacheControl } from "../cache-window";
 import { claudeCodeModel, isClaudeCode, type Segment } from "../claude-code";
 import { fakeModel } from "../fake-model";
-import { agyModel, isAgy, isKiro, kiroModel } from "../kiro-box";
+import { agyModel, codexModel, isAgy, isCodex, isKiro, kiroModel } from "../kiro-box";
 import { pictureReader, seesPictures, videoDescriber } from "../media-describe";
 import type { MediaStore } from "../media-store";
 import { noModel } from "../no-model";
@@ -71,7 +71,7 @@ export class ModelService {
   }
 
   /**
-   * The model the conversation runs on: a box (claude-code/…, kiro/…, agy/…), or Aelios, which recalls and records
+   * The model the conversation runs on: a box (claude-code/…, kiro/…, agy/…, codex/…), or Aelios, which recalls and records
    * (via-aelios.ts). With neither set up it fails with NO_MODEL.
    * `thinking: false` for work outside the conversation, which keeps the model's own way of thinking; `effort` sets
    * how hard it thinks instead, for one-shot work such as a translation (voice-translate.ts).
@@ -85,6 +85,7 @@ export class ModelService {
     if (isClaudeCode(id)) return this.claudeCode(id, { auxiliary, thinking });
     if (isKiro(id)) return this.kiro(id, auxiliary);
     if (isAgy(id)) return this.agy(id, { auxiliary, thinking });
+    if (isCodex(id)) return this.codex(id, auxiliary);
     const memory = aeliosConfig(this.host.cfg());
     if (!memory) return noModel();
     // What Aelios did about memory on her turn, kept so the web page and /status can say when it is off.
@@ -158,6 +159,21 @@ export class ModelService {
       thinking,
       send: (body) => boxTurn(this.host.env, this.host.residentId(), "agy", body),
       // A picture the agent made on the box (generate_image, a file it wrote) comes back for the reply.
+      ...(auxiliary ? {} : { picture: (file) => this.host.handPicture?.(file) }),
+      file: (key) => {
+        const media = this.host.media();
+        return media.kindOf(key) === "file" ? media.get(key) : null;
+      },
+      ...(memory ? this.memoryHooks(memory, id) : {})
+    });
+  }
+
+  /** `codex/<model>`: the turn goes to the Codex box, signed in with the owner's ChatGPT plan (kiro-box.ts). */
+  private codex(id: string, auxiliary: boolean): ThinkModel {
+    const memory = auxiliary || this.host.isVoiceDesignTurn() ? null : aeliosConfig(this.host.cfg());
+    return codexModel(id, {
+      ...(auxiliary ? {} : { conversation: this.host.residentId(), markSalt: this.host.windowMarkSalt?.() }),
+      send: (body) => boxTurn(this.host.env, this.host.residentId(), "codex", body),
       ...(auxiliary ? {} : { picture: (file) => this.host.handPicture?.(file) }),
       file: (key) => {
         const media = this.host.media();

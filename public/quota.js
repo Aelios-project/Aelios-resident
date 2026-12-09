@@ -1,13 +1,13 @@
 // The helper quota page (帮手额度, view 'quota', markup in views/quota.js) and its row on the profile page. Each paired
-// box reports what its helpers (Claude, Kiro, agy) have left (src/box-hub.ts quotas()); app.js mixes this into the
+// box reports what its helpers (Claude, Kiro, agy, Codex) have left (src/box-hub.ts quotas()); app.js mixes this into the
 // page's state. Only the quota page asks the boxes to read: the profile row shows the readings the resident already
 // has (`?ask=0`), because reading a helper touches its account upstream.
 function quotaPage() {
   // Each resident switch or newer load counts up, so an answer for an earlier one is dropped.
   var quotaTurn = 0;
-  var TITLES = { claude: 'Claude', kiro: 'Kiro', agy: 'Antigravity' };
+  var TITLES = { claude: 'Claude', kiro: 'Kiro', agy: 'Antigravity', codex: 'Codex' };
   // The order of a box's cards, as the box reads them.
-  var PLUGS = ['claude', 'kiro', 'agy'];
+  var PLUGS = ['claude', 'kiro', 'agy', 'codex'];
   // The box's fixed sentences (SAY in acp-box/quota.mjs), keyed by the exact English. One not listed is shown as is.
   var SAID = {
     'No Claude turn on this box since it started: the limits show after the next one': '盒子启动后还没跑过 Claude，跑过一轮才看得到额度',
@@ -27,6 +27,10 @@ function quotaPage() {
     'agy was refused its quota summary (permission denied)': 'agy 读额度被拒绝了（permission denied）',
     'agy did not answer /usage in time': 'agy 没按时回 /usage',
     'agy could not report its usage': 'agy 报不出用量',
+    'codex is not installed on this machine': '盒子那台机器上没装 codex',
+    'Not signed in to Codex: run codex login on the box machine': 'Codex 没登录：在盒子那台机器上跑 codex login',
+    'Codex did not answer its quota read in time': 'Codex 没按时回额度读取',
+    'Codex could not report its usage': 'Codex 报不出用量',
     'Quota reading is turned off for this helper on the box': '盒子上关掉了这个帮手的读额度'
   };
   // The windows a group's meters are sorted by (agy sends the weekly one first).
@@ -90,7 +94,7 @@ function quotaPage() {
       if (this.boxQuota.asking) return { text: '正在问盒子…', level: '' };
       return { text: '看看', level: '' };
     },
-    // The cards: by box (oldest paired first, as the resident lists them), then Claude, Kiro, agy.
+    // The cards: by box (oldest paired first, as the resident lists them), then Claude, Kiro, agy, Codex.
     quotaCards() {
       var boxes = [];
       this.boxQuota.list.forEach(function (item) { if (boxes.indexOf(item.boxId) < 0) boxes.push(item.boxId); });

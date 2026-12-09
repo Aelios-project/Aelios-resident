@@ -343,6 +343,7 @@ export class ConfigService {
     const recent = this.recentModels();
     if (plugs.includes("kiro") && !recent.includes("kiro/auto")) recent.push("kiro/auto");
     if (plugs.includes("agy") && !recent.some(isAgy)) recent.push("agy/default");
+    if (plugs.includes("codex") && !recent.some((m) => m.startsWith("codex/"))) recent.push("codex/default");
     return {
       model: removed ? "" : (saved?.value ?? ""),
       removed,
