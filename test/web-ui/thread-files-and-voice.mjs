@@ -443,6 +443,47 @@ assert.equal(voicePage.playing, '', 'a cancelled request cannot start playing la
   assert.equal(multi.translating.v4, undefined, 'the button can be pressed again');
 }
 
+// The 译 button: not disabled before a translation starts, disabled while one is under way, and a click asks for one.
+// Alpine 3.14.9's bind turns an undefined result from an expression containing a dot into "" (see its bind
+// directive), and "" still sets a boolean attribute such as disabled — so a bare translating[key] lookup,
+// undefined while idle, would disable the button for good. Replay that conversion on the real expressions.
+{
+  const buttons = [...html.matchAll(/<button class="translate"[^>]*>/g)].map(match => match[0]);
+  assert.equal(buttons.length, 2, 'one 译 button for a multi-voice line, one for a single-voice line');
+  assert.deepEqual(buttons.map(button => button.match(/@click="([^"]*)"/)[1]).sort(),
+    ['translateVoice(row.line, row.line.voice)', 'translateVoice(row.line, voice)'], 'both buttons ask for a translation on click');
+  const disabledOf = (button, translatePage, row, voice) => {
+    const expression = button.match(/:disabled="([^"]*)"/)[1];
+    let value = new Function('translating', 'voice', 'row', `return (${expression});`)(translatePage.translating, voice, row);
+    if (value === undefined && expression.includes('.')) value = '';
+    return ![null, undefined, false].includes(value);
+  };
+  const translatePage = vm.runInContext('resident()', context);
+  const voice = { key: 'tv1', seconds: 1, text: 'Hello there' };
+  const line = { id: 'mt1', role: 'assistant', kind: 'chat', text: 'Hello there', voice };
+  const row = { line };
+  assert.equal(translatePage.canTranslate(line, voice), true, 'a voice with words and no translation can be translated');
+  assert.equal(translatePage.translationOf(voice), '', 'and has no translation yet');
+  assert.deepEqual(buttons.map(button => disabledOf(button, translatePage, row, voice)), [false, false],
+    'neither 译 button is disabled before a translation starts');
+  const calls = [];
+  let answer;
+  translatePage.api = (path, options) => { calls.push([path, options]); return new Promise(resolve => { answer = resolve; }); };
+  translatePage.resettle = () => {};
+  translatePage.notify = () => { throw new Error('a translation under way should not be reported as failed'); };
+  const asking = translatePage.translateVoice(line, voice);
+  assert.deepEqual(copy(calls), [['/web/voice/translate', { method: 'POST', body: { id: 'mt1', key: 'tv1' } }]],
+    'clicking 译 sends the translation request');
+  assert.deepEqual(buttons.map(button => disabledOf(button, translatePage, row, voice)), [true, true],
+    'both 译 buttons are disabled while the translation is under way');
+  answer({ translation: '你好' });
+  await asking;
+  assert.equal(translatePage.translationOf(voice), '你好');
+  assert.deepEqual(buttons.map(button => disabledOf(button, translatePage, row, voice)), [false, false],
+    'and neither is disabled once it is done');
+  console.log('PASS 译 button: enabled with words and no translation, a click sends /web/voice/translate, disabled only while it runs');
+}
+
 // A file a reply handed over (make_file): fetched by its key, on a page of its own; back closes it.
 assert.ok(html.includes('@click="openChatFile(f)"'), 'a file card under the reply');
 page.closeFile();
