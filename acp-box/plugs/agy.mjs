@@ -146,6 +146,12 @@ export default {
     console.log(`agy: ${IMAGE_TOOL} refused when a session opened; sessions open without it until the box restarts`);
     return true;
   },
+  // agy saves generate_image's pictures in the session's own artifact folder and its ACP updates do not say where:
+  // the box looks there for new ones (the folder is named by the ACP session id, checked on agy 1.5.21) (pictures.mjs newInWork: no hidden folders, so not .system_generated).
+  pictureScanDirs({ home, sessionId }) {
+    if (typeof sessionId !== "string" || !/^[A-Za-z0-9-]{1,80}$/.test(sessionId)) return [];
+    return ARTIFACT_DIRS.map((dir) => join(home, ...dir, sessionId));
+  },
   pictureDirs({ home }) {
     const extra = process.env.AGY_IMAGE_DIR?.trim();
     return [...ARTIFACT_DIRS.map((dir) => join(home, ...dir)), ...(extra && isAbsolute(extra) ? [extra] : [])];
