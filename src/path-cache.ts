@@ -507,6 +507,22 @@ export function walkedBranch(session: { sessionId: string }): { id: string; seq:
   return branches.get(session)?.branch(session.sessionId) ?? null;
 }
 
+/** The current branch, root first; when the resident's own walk failed, walked as far back as Sessions reads. */
+export function branchIds(sql: Sql, session: { sessionId: string }): { id: string; seq: number }[] {
+  const walked = walkedBranch(session);
+  if (walked) return walked;
+  const rows = sql<{ id: string; seq: number; depth: number }>`
+    WITH RECURSIVE path(id, depth) AS (
+      SELECT id, 0 FROM cf_agents_session_messages WHERE session_id = ${session.sessionId}
+        AND seq = (SELECT MAX(seq) FROM cf_agents_session_messages WHERE session_id = ${session.sessionId})
+      UNION ALL
+      SELECT m.parent_id, p.depth + 1 FROM path p JOIN cf_agents_session_messages m ON m.session_id = ${session.sessionId} AND m.id = p.id
+      WHERE m.parent_id IS NOT NULL AND p.depth < ${SESSIONS_CEILING}
+    )
+    SELECT p.id, m.seq, p.depth FROM path p JOIN cf_agents_session_messages m ON m.session_id = ${session.sessionId} AND m.id = p.id`;
+  return rows.sort((a, b) => b.depth - a.depth);
+}
+
 export function installPathCache(session: PathSession, paths: PathCache): void {
   branches.set(session, paths);
   const sdk = {
