@@ -63,7 +63,8 @@ function quotaPage() {
       try {
         var data = await this.api('/web/boxes/quota');
         if (turn !== quotaTurn) return;
-        this.boxQuota = { loaded: true, list: Array.isArray(data.quotas) ? data.quotas : [], asking: Boolean(data.asking), online: Number(data.online) || 0 };
+        // Out of looks: the page stops saying it is asking.
+        this.boxQuota = { loaded: true, list: Array.isArray(data.quotas) ? data.quotas : [], asking: Boolean(data.asking) && left > 0, online: Number(data.online) || 0 };
         var self = this;
         if (data.asking && left > 0) setTimeout(function () { return self.view === 'quota' && turn === quotaTurn ? self.loadQuota(left - 1) : null; }, 5000);
       } catch (error) { if (turn === quotaTurn) this.boxQuota = Object.assign({}, this.boxQuota, { loaded: true, asking: false }); }
@@ -73,7 +74,7 @@ function quotaPage() {
     },
     // A box's English sentence in Chinese, or as it came when it is not one of the box's fixed ones.
     quotaSay(text) {
-      return text ? SAID[text] || text : '';
+      return text && Object.prototype.hasOwnProperty.call(SAID, text) ? SAID[text] : text || '';
     },
     // The profile row: the tightest meter across all helpers, or what is going on when there is none.
     quotaSummary() {
@@ -107,7 +108,7 @@ function quotaPage() {
     // untitled group, in the order sent.
     meterGroups(report) {
       var groups = [];
-      var by = {};
+      var by = Object.create(null); // a group may be named "constructor"
       (report.meters || []).forEach(function (meter) {
         var match = /^(.+?) · (\S.*)$/.exec(meter.name);
         var title = match ? match[1] : '';

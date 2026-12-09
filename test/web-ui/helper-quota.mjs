@@ -129,6 +129,8 @@ const mixed = quota.meterGroups({ meters: [{ name: 'Weekly · ', left: 1 }, { na
 assert.deepEqual(Array.from(mixed.map((group) => group.title)), ['', 'G']);
 assert.deepEqual(Array.from(mixed[0].meters.map((one) => one.label)), ['Weekly · ', 'Odd'], 'a name without the shape is not split');
 assert.deepEqual(Array.from(quota.meterGroups({ meters: [] })), []);
+const odd = quota.meterGroups({ meters: [{ name: 'constructor · 5h', left: 1 }, { name: '__proto__ · 7d', left: 2 }, { name: 'toString · 5h', left: 3 }] });
+assert.deepEqual(Array.from(odd.map((group) => group.title)), ['constructor', '__proto__', 'toString'], 'a group named like something every object has');
 console.log('PASS agy\'s meters are grouped by model group with 5h and 7d side by side; other names stay a flat list');
 
 // What a card says besides its numbers, in Chinese.
@@ -145,6 +147,8 @@ assert.equal(quota.quotaState({ report: { at: 1, meters: [], error: 'Something n
 // The table covers every fixed sentence the box can send, word for word, and only those.
 const said = quota.quotaSaid;
 assert.deepEqual(Object.keys(said).sort(), Object.values(SAY).sort(), 'one Chinese line for each of the box\'s sentences');
+for (const word of ['constructor', 'toString', '__proto__']) assert.equal(quota.quotaSay(word), word, 'a word every object has is not looked up');
+assert.equal(quota.quotaSay(''), '');
 for (const [english, chinese] of Object.entries(said)) {
   assert.equal(quota.quotaSay(english), chinese);
   assert.match(chinese, /[\u4e00-\u9fff]/, english);
@@ -167,6 +171,7 @@ try {
   assert.equal(timers[0][1], 5000);
   while (timers.length) await timers.shift()[0]();
   assert.equal(quotaCalls, 13, 'a box that never finishes is given up after a few tries');
+  assert.equal(asking.boxQuota.asking, false, 'and the page stops saying it is asking');
   quotaCalls = 0;
   asking.api = async () => (quotaCalls += 1, { quotas: quotaList(), asking: quotaCalls < 3 });
   await asking.loadQuota();
