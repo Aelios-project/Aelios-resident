@@ -14,6 +14,7 @@ import { DEFAULT_RESIDENT, residentPrefix } from "../residents";
 import { type Running, type Source, type UpdateView, updateConnect, updateForget, updateStart, updateView } from "../self-update";
 import { TaskWorker } from "../task-worker";
 import { VOICE_MARK } from "../voice";
+import { TRANSLATE_EFFORT } from "../voice-translate";
 import { AlarmsService } from "./alarms-service";
 import { CacheWindowService, promptCache } from "./cache-window-service";
 import { ChannelsService } from "./channels-service";
@@ -360,7 +361,7 @@ export class ResidentServices {
       threads: this.threads,
       machine: () => this.machine(),
       hands: () => this.hands(),
-      model: (id) => this.host.resolveModel(this.models().chatModel(id, { auxiliary: true, thinking: false })),
+      model: (id, effort) => this.host.resolveModel(this.models().chatModel(id, { auxiliary: true, thinking: false, effort })),
       requestId: () => this.host.activeTurn?.requestId,
       writingLetter: () => this.letters().writing(),
       fromUser: (id) => this.turnLifecycle().hasTheirTurn(id),
@@ -588,7 +589,7 @@ export class ResidentServices {
       message: (id) => this.host.session.getMessage(id),
       textOf,
       userVoiceText: (message) => withoutFiles(message).replace(STAMP_PREFIX, "").replace(QUOTE_MARK, "").replace(VOICE_MARK, "").trim(),
-      translate: (text) => this.models().translate(text, this.tasks().threadModelToCall().model),
+      translate: (text) => this.models().translate(text, () => this.tasks().threadModelToCall(undefined, TRANSLATE_EFFORT).model),
       onCallAudioExposed: (turnId) => this.webHistory().markCallTurnExposed(turnId),
       onCallSpeaking: (callId, speaking) => this.webChat().holdCallBurst(callId, speaking),
       webChanged: () => this.webHistory().webChanged(),

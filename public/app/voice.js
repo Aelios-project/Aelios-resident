@@ -69,6 +69,8 @@ function residentVoicePage() {
     playing: '',
     audioBusy: '',
     translating: {},
+    // Translations this page got, by audio key: a refresh that replaces the lines does not lose one.
+    translations: {},
     recording: null,
     // 语音收藏: the voice messages she kept; `keeping` is the message whose star was just pressed.
     keptVoices: { loaded: false, busy: false, items: [] },
@@ -343,7 +345,7 @@ function residentVoicePage() {
 
     // ---- the translation button on a voice message ----
     translationOf(voice) {
-      return (voice && voice.translation) || '';
+      return (voice && (voice.translation || (voice.key && this.translations[voice.key]))) || '';
     },
     canTranslate(line, voice) {
       return Boolean(line && voice && voice.key && !voice.live && !voice.missed && (voice.text || line.text));
@@ -354,10 +356,14 @@ function residentVoicePage() {
       this.translating = Object.assign({}, this.translating, { [key]: true });
       try {
         var result = await this.api('/web/voice/translate', { method: 'POST', body: { id: line.id, key: key } });
-        voice.translation = result.translation;
+        var translation = result && typeof result.translation === 'string' ? result.translation.trim() : '';
+        if (!translation) throw new Error('没有拿到译文，请再试一次');
+        // Kept by key as well as on the voice: the voice may be an object a refresh has since replaced.
+        this.translations = Object.assign({}, this.translations, { [key]: translation });
+        voice.translation = translation;
         this.resettle();
       } catch (error) {
-        if (!error.moved) this.notify(error.message);
+        if (!error.moved) this.notify(error.message || '翻译失败，请再试一次');
       } finally {
         var next = Object.assign({}, this.translating);
         delete next[key];

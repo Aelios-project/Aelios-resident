@@ -452,6 +452,8 @@ export class VoiceService {
       const translation = await work;
       media.putVoiceText(key, source);
       media.setVoiceTranslation(key, translation);
+      // The page's next look brings it with the message, so a refresh that replaced the lines keeps it.
+      this.host.webChanged();
       return { translation };
     } catch (error) {
       const reason = (error instanceof Error ? error.message : String(error)).slice(0, 200);
