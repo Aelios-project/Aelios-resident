@@ -41,6 +41,8 @@ interface Env {
   XHS_READ?: string;
   PICTURE_SUMMARIES?: string;
   READING_NOTES?: string;
+  // On the ChatGPT plan (chatgpt/…): on offers its image_generation tool on her turns (via-aelios.ts); off by default.
+  IMAGE_GENERATION?: string;
   // Stickers (stickers.ts): on (default) or off, which takes send_sticker and make_sticker away.
   STICKERS?: string;
   WEB_FETCH_MODEL?: string;

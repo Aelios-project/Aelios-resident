@@ -7,12 +7,14 @@
 // The resident's tools reach the helper through an MCP server the box serves (tools.mjs). A call parks there, the
 // reply streams back with the call and ends, the resident runs the tool itself, and its next request carries the
 // result, which answers the parked call; the same helper then goes on, and its next reply streams to that request.
+// Pictures the helper made during a reply go back as `image` lines just before the reply ends (pictures.mjs).
 
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { AcpConnection, AcpError, PROTOCOL_VERSION } from "./acp.mjs";
+import { gatherPictures, newCollection, notePictures } from "./pictures.mjs";
 import { callResult, toolsFor } from "./tools.mjs";
 
 // How long a reply that reached a tool call waits for more calls (and for the text before them to arrive).
@@ -162,6 +164,7 @@ export class Session {
     if (method !== "session/update") return;
     this.#armStall();
     const update = params?.update;
+    if (this.reply) notePictures(update, this.reply.pictures);
     if (update?.content?.type !== "text" || !update.content.text) return;
     // Thought chunks come from models that think (Kiro sends them when the model's reasoning is on).
     if (update.sessionUpdate === "agent_message_chunk") this.reply?.write({ text: update.content.text });
@@ -173,7 +176,7 @@ export class Session {
     clearTimeout(this.timer);
     this.sync = sync;
     return new Promise((resolve) => {
-      const reply = { write, resolve, calls: [], timer: null, signal, cancel: null };
+      const reply = { write, resolve, calls: [], timer: null, signal, cancel: null, pictures: newCollection() };
       this.reply = reply;
       reply.cancel = () => this.reply === reply && void this.drop("cancelled");
       if (signal.aborted) reply.cancel();
@@ -199,10 +202,13 @@ export class Session {
     stuck.unref?.();
     this.conn
       .request("session/prompt", { sessionId: this.sessionId, prompt })
-      .then((result) => {
+      .then(async (result) => {
         if (this.dropped) return;
         const reason = String(result.stopReason ?? "end_turn");
         if (reason !== "end_turn") return this.drop(reason === "cancelled" ? "cancelled" : `the helper stopped (${reason})`);
+        const reply = this.reply;
+        await this.#sendPictures(reply);
+        if (this.dropped || this.reply !== reply) return;
         this.finish(null);
         // Idle: kept for the next turn of the conversation; a turn on its own ends its session.
         if (!this.key) return this.drop("done");
@@ -246,8 +252,19 @@ export class Session {
     return new Promise((resolve) => this.parked.set(id, resolve));
   }
 
+  /** The pictures a reply made, as lines before it ends; none once the reply is no longer this session's. */
+  async #sendPictures(reply) {
+    if (!reply) return;
+    const log = (line) => console.log(`${this.plug.name}: ${line}`);
+    const pictures = await gatherPictures(reply.pictures, { work: this.work, log });
+    if (this.reply !== reply || this.dropped) return;
+    for (const image of pictures) reply.write({ image });
+  }
+
   /** The reply reached its calls: it ends with them, and the turn waits for the resident's results. */
-  #stopAt(reply) {
+  async #stopAt(reply) {
+    if (this.reply !== reply || this.dropped) return;
+    await this.#sendPictures(reply);
     if (this.reply !== reply || this.dropped) return;
     this.asked = reply.calls;
     for (const use of this.asked) {

@@ -5,7 +5,8 @@ import { TOOL_SERVER } from "../tools.mjs";
 
 export const AGENT_NAME = "resident";
 export const AGENT_FILE = `.agents/agents/${AGENT_NAME}.md`;
-export const AGENT_TOOLS = ["search_web", "read_file", "write_file", "edit_file", "run_command"];
+// generate_image draws with Google's image model; what it saves goes back to the chat (pictures.mjs).
+export const AGENT_TOOLS = ["search_web", "read_file", "write_file", "edit_file", "run_command", "generate_image"];
 
 export const MODEL_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
 export const EXCLUDED_TOOLS = new Set([

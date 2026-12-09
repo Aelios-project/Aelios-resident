@@ -226,6 +226,7 @@ export class ResidentServices {
       pageCache: () => this.config().pageCache(),
       media: () => this.media(),
       addNotice: (text) => this.webHistory().addNotice(text),
+      handPicture: (file) => this.mediaLifecycle().handPicture(file),
       waitUntil: (work) => this.host.ctx.waitUntil(work)
     });
   }

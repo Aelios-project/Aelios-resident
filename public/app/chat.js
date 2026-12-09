@@ -32,6 +32,9 @@ function residentChatPage(getEpoch, pollMs) {
   var refreshSequence = 0;
   var lastCallPoll = 0;
   var picLoading = {};
+  // Files a reply handed over that the page shows as pictures, by extension. An SVG only ever goes into an <img>.
+  var PICTURE_TYPES = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', svg: 'image/svg+xml' };
+  function pictureTypeOf(name) { var ext = /\.([A-Za-z0-9]+)$/.exec(name || ''); return ext ? PICTURE_TYPES[ext[1].toLowerCase()] || '' : ''; }
   // Her lines from the server that already took the place of one sent from here.
   var settled = {};
   var seq = 0;
@@ -233,6 +236,26 @@ function residentChatPage(getEpoch, pollMs) {
       this.api('/web/picture?id=' + encodeURIComponent(id) + '&n=' + n, { blob: true }).then(function (blob) {
         var next = Object.assign({}, self.picUrls);
         next[key] = URL.createObjectURL(blob);
+        self.picUrls = next;
+      }).catch(function () {
+        var next = Object.assign({}, self.picUrls);
+        next[key] = '';
+        self.picUrls = next;
+      });
+      return '';
+    },
+    // The files a reply handed over: pictures show as pictures, the rest as cards.
+    madePicsOf(line) { return (line.files || []).filter(function (file) { return pictureTypeOf(file.name); }); },
+    madeDocsOf(line) { return (line.files || []).filter(function (file) { return !pictureTypeOf(file.name); }); },
+    madePicUrl(file) {
+      var key = 'file:' + file.key;
+      var url = this.picUrls[key];
+      if (url !== undefined || picLoading[key]) return url || '';
+      picLoading[key] = true;
+      var self = this;
+      this.api('/web/file?key=' + encodeURIComponent(file.key), { bytes: true }).then(function (bytes) {
+        var next = Object.assign({}, self.picUrls);
+        next[key] = URL.createObjectURL(new Blob([bytes], { type: pictureTypeOf(file.name) }));
         self.picUrls = next;
       }).catch(function () {
         var next = Object.assign({}, self.picUrls);

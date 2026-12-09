@@ -29,7 +29,7 @@
 - 要 `claude`：Claude Pro 或 Max 订阅，和一台装了 Claude Code 的电脑，跑 `claude setup-token` 拿 setup token（`sk-ant-oat…`）。
 - 要 `kiro`：机器上装好 [Kiro CLI](https://kiro.dev/docs/cli/)，在 Kiro 后台生成一个无头模式的 API key（`ksk_` 开头，见 [Kiro headless mode](https://kiro.dev/docs/cli/headless/)）。
 
-- 要 `agy`，在盒子机器上运行 `curl -fsSL https://antigravity.google/cli/install.sh | bash` 安装 Antigravity CLI。以运行盒子的系统用户执行 `agy acp --login` 登录一次 Google，之后复用该用户的登录。`agy` 用自己的工具和 agent 循环。盒子用 `agy acp --process-per-session`，开会话时就把住户的记忆、闹钟等 MCP 工具接上。`agy` 开着 `--dangerously-skip-permissions`，建议在独立的机器、虚拟机或沙箱里跑盒子。 [Antigravity ACP 文档](https://antigravity.google/docs/ide/extensions/acp) · [Antigravity 条款](https://antigravity.google/terms/)
+- 要 `agy`，在盒子机器上运行 `curl -fsSL https://antigravity.google/cli/install.sh | bash` 安装 Antigravity CLI。以运行盒子的系统用户执行 `agy acp --login` 登录一次 Google，之后复用该用户的登录。`agy` 用自己的工具和 agent 循环。盒子用 `agy acp --process-per-session`，开会话时就把住户的记忆、闹钟等 MCP 工具接上。它画的图（`generate_image` 存下的、工具说出的文件、工作目录里新写的图片，PNG、JPEG、GIF、WebP 或 SVG，每张最多 10 MB、一条最多 4 张）在那条回复结束前传回住户，挂在回复下面。`agy` 开着 `--dangerously-skip-permissions`，建议在独立的机器、虚拟机或沙箱里跑盒子。 [Antigravity ACP 文档](https://antigravity.google/docs/ide/extensions/acp) · [Antigravity 条款](https://antigravity.google/terms/)
 
 ## 1. 在设置页拿配对码
 

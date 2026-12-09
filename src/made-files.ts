@@ -1,7 +1,9 @@
 // Files the resident hands over in the chat itself (make_file): a document, a plan, a list, a page, instead of a
-// long text to copy on a phone. The bytes go in the media store (media-store.ts) with the voice messages; this keeps
-// each file's name and the reply it came with. Telegram and WeCom get it as a file; the web page shows it under the
-// reply, to open and download.
+// long text to copy on a phone, or a drawing (.svg). The bytes go in the media store (media-store.ts) with the voice
+// messages; this keeps each file's name and the reply it came with. Telegram and WeCom get it as a file; the web page
+// shows it under the reply, to open and download. Pictures a model makes itself (an agy box's image, a ChatGPT
+// image_generation result) go the same way (handPicture): the page shows them as pictures, Telegram and WeCom get a
+// photo where they can show one.
 import { tool, type ToolSet } from "ai";
 import { z } from "zod";
 import type { Sql } from "./sticker-store";
@@ -9,11 +11,14 @@ import type { Sql } from "./sticker-store";
 const NAME_MAX = 80;
 const TEXT_MAX = 1024 * 1024;
 export const FILES_PER_REPLY = 3;
+/** A picture a model made: at most this big, and this many files and pictures in one reply. */
+export const PICTURE_MAX_BYTES = 10 * 1024 * 1024;
+export const PICTURES_PER_REPLY = 4;
 
 export const MAKE_FILE_DESCRIPTION =
   "Give them a file instead of a long text in the chat: a plan, a document, a list, a table. Name it with an " +
-  "extension (.md, .txt, .html, .csv, .json) and write all of it. It goes to the chat they wrote from and shows under " +
-  "your reply on the web page; then say in a line what it is.";
+  "extension (.md, .txt, .html, .csv, .json, or .svg for a drawing) and write all of it. It goes to the chat they wrote " +
+  "from and shows under your reply on the web page; then say in a line what it is.";
 
 // Text types by extension; anything else is plain text.
 const TYPES: Record<string, string> = {
@@ -23,7 +28,8 @@ const TYPES: Record<string, string> = {
   html: "text/html",
   htm: "text/html",
   csv: "text/csv",
-  json: "application/json"
+  json: "application/json",
+  svg: "image/svg+xml"
 };
 
 /** A name to keep and send: no folders, quotes or control characters, at most 80 characters; .md without an extension. */
@@ -122,6 +128,7 @@ async function makeFile(host: FileHost, rawName: string, content: string): Promi
   if (!content.trim()) return { error: "The file is empty: write its whole content." };
   if (bytes.length > TEXT_MAX) return { error: `Too long for one file (at most ${TEXT_MAX / 1024} KB): split it.` };
   const type = fileType(name);
+  if (type.startsWith("image/svg+xml") && pictureType(bytes) !== "image/svg+xml") return { error: "An .svg file must start with its <svg> element." };
   const kept = host.keep(turn, name, type, bytes);
   if ("error" in kept) return kept;
   try {
@@ -131,4 +138,44 @@ async function makeFile(host: FileHost, rawName: string, content: string): Promi
     // The web page has it either way.
     return { made: name, size: bytes.length, note: `Not sent to their chat (${String(error instanceof Error ? error.message : error).slice(0, 160)}); it shows under your reply on the web page.` };
   }
+}
+
+/** A picture a model made, as the chat shows it. */
+export type Picture = { name: string; type: string; bytes: Uint8Array };
+
+const PICTURE_EXTENSIONS: Record<string, string> = { "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp", "image/svg+xml": "svg" };
+const SVG_START = /^\s*(?:<\?xml[^>]*>\s*)?(?:<!--[\s\S]*?-->\s*)*(?:<!DOCTYPE svg[^>]*>\s*)?(?:<!--[\s\S]*?-->\s*)*<svg[\s>]/i;
+
+/** What a picture's bytes are, by their first bytes: PNG, JPEG, GIF, WebP or SVG; null for anything else. */
+export function pictureType(bytes: Uint8Array): string | null {
+  const ascii = (from: number, to: number) => String.fromCharCode(...bytes.subarray(from, to));
+  if (bytes.length < 12) return null;
+  if (bytes[0] === 0x89 && ascii(1, 4) === "PNG") return "image/png";
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return "image/jpeg";
+  if (ascii(0, 4) === "GIF8") return "image/gif";
+  if (ascii(0, 4) === "RIFF" && ascii(8, 12) === "WEBP") return "image/webp";
+  return SVG_START.test(new TextDecoder().decode(bytes.subarray(0, 4096)).replace(/^\uFEFF/, "")) ? "image/svg+xml" : null;
+}
+
+/** The name a picture is kept under: its own name cleaned (fileName), with the extension its bytes call for. */
+export function pictureName(raw: string, type: string): string {
+  const base = (fileName(raw) ?? "").replace(/\.[A-Za-z0-9]{1,8}$/, "");
+  return `${base || "picture"}.${PICTURE_EXTENSIONS[type] ?? "png"}`;
+}
+
+/**
+ * A picture the model made in this turn: kept for the reply (the web page shows it under the reply) and sent to the
+ * chat the turn answers. Why it was not kept instead: no turn, too many, too big, or not a picture.
+ */
+export function handPicture(host: FileHost, raw: { name?: string; bytes: Uint8Array }): { picture: Picture; sent: Promise<string | null> } | { error: string } {
+  const turn = host.turn();
+  if (!turn) return { error: "no reply to show it under" };
+  if (host.made(turn) >= PICTURES_PER_REPLY) return { error: `at most ${PICTURES_PER_REPLY} pictures and files per reply` };
+  if (!raw.bytes.length || raw.bytes.length > PICTURE_MAX_BYTES) return { error: `empty, or over ${PICTURE_MAX_BYTES / 1024 / 1024} MB` };
+  const type = pictureType(raw.bytes);
+  if (!type) return { error: "not a PNG, JPEG, GIF, WebP or SVG picture" };
+  const picture = { name: pictureName(raw.name ?? "", type), type, bytes: raw.bytes };
+  const kept = host.keep(turn, picture.name, type, raw.bytes);
+  if ("error" in kept) return kept;
+  return { picture, sent: host.send(turn, picture) };
 }

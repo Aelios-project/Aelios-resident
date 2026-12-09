@@ -1,11 +1,11 @@
 import type { ModelMessage, UIMessage } from "ai";
 import { aeliosConfig } from "../aelios";
 import type { CacheControl } from "../cache-window";
-import type { FileHost, MadeFiles } from "../made-files";
+import { handPicture, type FileHost, type MadeFiles } from "../made-files";
 import type { MediaStore } from "../media-store";
 import { pictureKey, swapSummarizedPictures } from "../picture-summary";
 import { refusalOf, refusedNotice, withoutRefused } from "../refused-pictures";
-import { chatIdOf, sendDocument } from "../telegram";
+import { chatIdOf, sendDocument, sendMedia } from "../telegram";
 import { userOf } from "../wecom";
 import type { Compressor } from "../web/compress";
 import { learnFromSearch, type Searched } from "../web/learn";
@@ -62,11 +62,34 @@ export class MediaLifecycleService {
         const thread = this.host.turnThread(turn) ?? (trigger === "scheduled" || trigger === "submission" ? await this.host.herThread() : null);
         const chat = thread ? chatIdOf(thread) : null;
         const user = thread ? userOf(thread) : null;
-        if (chat) await sendDocument(this.host.telegramConfig(), chat, file);
-        else if (user) await this.host.wecomApi().sendFile(user, "file", file);
+        if (chat) await this.toTelegram(chat, file);
+        else if (user) {
+          // WeCom shows a JPEG or PNG as a picture; anything else, or one it turns down, goes as a file.
+          const api = this.host.wecomApi();
+          if (/^image\/(png|jpeg)$/.test(file.type)) await api.sendFile(user, "image", file).catch(() => api.sendFile(user, "file", file));
+          else await api.sendFile(user, "file", file);
+        }
         return chat ? "Telegram" : user ? "WeCom" : null;
       }
     };
+  }
+
+  /** A PNG, JPEG or WebP picture as a photo and a GIF as an animation; a photo Telegram turns down, and anything else, as a file. */
+  private async toTelegram(chat: string, file: { name: string; type: string; bytes: Uint8Array }): Promise<void> {
+    const kind = /^image\/(png|jpeg|webp)$/.test(file.type) ? "photo" : file.type === "image/gif" ? "animation" : null;
+    if (kind && !("error" in (await sendMedia(this.host.telegramConfig(), chat, { kind, file })))) return;
+    await sendDocument(this.host.telegramConfig(), chat, file);
+  }
+
+  /**
+   * A picture the model made in this turn (an agy box's image, a ChatGPT image_generation result): kept under the
+   * reply on the web page and sent to the chat the turn answers, in the background. Nothing for a turn that has no
+   * reply to show it under, past the limit, or bytes that are no picture; only the reason is logged.
+   */
+  handPicture(file: { name?: string; bytes: Uint8Array }): void {
+    const handed = handPicture(this.fileHost(), file);
+    if ("error" in handed) return void console.log("picture not handed over", { error: handed.error, size: file.bytes.length });
+    this.host.waitUntil(handed.sent.catch((error) => console.error("picture not sent to the chat", { error: String(error).slice(0, 200) })));
   }
 
   async clearPictureCacheHints(): Promise<void> {

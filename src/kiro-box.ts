@@ -1,9 +1,11 @@
 // Kiro and Antigravity run their ACP sessions on the owner's box. The resident sends the conversation with marks
 // so a live session only gets new messages. Resident MCP calls pause the agent until the resident sends the results.
-// The Anthropic adapter turns the box's NDJSON replies into Messages API events for the AI SDK.
+// The Anthropic adapter turns the box's NDJSON replies into Messages API events for the AI SDK. A picture the agent
+// made comes as its own line ({ image: { name, mimeType, data } }, acp-box/pictures.mjs) and goes to `picture`.
 
 import { createAnthropic } from "@ai-sdk/anthropic";
 import type { LanguageModel } from "ai";
+import { bytesOf } from "./base64";
 import { lines, messageOf, ownTools, refusal, saidIn, sse, systemText, type Message, type StreamEvent } from "./claude-code";
 import { boxMessages, resultsIn, turnOf, type FileLoader } from "./kiro-messages";
 import type { Thinking } from "./via-aelios";
@@ -37,6 +39,8 @@ export type KiroTurn = {
   record?(said: string, reply: string): void;
   /** What Kiro reported for the turn, in credits. */
   credits?(credits: number): void;
+  /** A picture the agent made in this turn (its bytes as the box read them), for the reply. */
+  picture?(file: { name: string; bytes: Uint8Array }): void;
 };
 
 const PLUG_CONFIG = {
@@ -206,6 +210,11 @@ export function kiroFetch(turn: KiroTurn): typeof fetch {
       if (line.tool && typeof line.tool === "object") {
         called = true;
         reply.tool(line.tool as Record<string, unknown>);
+      }
+      const image = line.image as { name?: unknown; data?: unknown } | undefined;
+      if (turn.picture && image && typeof image.data === "string") {
+        const bytes = bytesOf(image.data);
+        if (bytes?.length) turn.picture({ name: typeof image.name === "string" ? image.name : "", bytes });
       }
       if (typeof line.error === "string") return { events: reply.take(), error: friendly(line.error) };
       const done = line.done as { credits?: unknown } | undefined;

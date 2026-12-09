@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // A stand-in for agy used over stdio. Its settings and all input are synthetic.
-const { appendFileSync, existsSync, readdirSync, readFileSync } = require("node:fs");
+const { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, utimesSync, writeFileSync } = require("node:fs");
 const { join } = require("node:path");
 const { createInterface } = require("node:readline");
 const { setTimeout: delay } = require("node:timers/promises");
@@ -116,6 +116,23 @@ async function handle({ id, method, params, result: answer }) {
         await mcp(3, "tools/call", { name: "memory_recall", arguments: { query: "hello" } });
         log({ receivedToolResult: true });
         return;
+      }
+      if (text.endsWith("User: draw")) {
+        // A picture inline, one generate_image saved outside the work folder, one written in it, and ones not to send.
+        const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(24, 7)]);
+        const brain = join(process.env.HOME, "brain");
+        mkdirSync(brain, { recursive: true });
+        writeFileSync(join(brain, "cat.png"), png);
+        writeFileSync(join(brain, "old.png"), png);
+        utimesSync(join(brain, "old.png"), new Date(2020, 0, 1), new Date(2020, 0, 1));
+        writeFileSync("drawing.svg", "<?xml version=\"1.0\"?>\n<svg xmlns=\"http://www.w3.org/2000/svg\"><circle r=\"4\"/></svg>");
+        mkdirSync("attachments", { recursive: true });
+        writeFileSync(join("attachments", "hers.png"), png);
+        send({ method: "session/update", params: { sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "image", mimeType: "image/png", data: png.toString("base64") } } } });
+        send({ method: "session/update", params: { sessionId, update: { sessionUpdate: "tool_call", toolCallId: "img", title: "generate_image", status: "in_progress" } } });
+        send({ method: "session/update", params: { sessionId, update: { sessionUpdate: "tool_call_update", toolCallId: "img", status: "completed", locations: [{ path: join(brain, "cat.png") }] } } });
+        chunk(sessionId, `Here it is: ${join(brain, "cat.png")} (the old one was ${join(brain, "old.png")})`);
+        return result(id, { stopReason: "end_turn" });
       }
       if (text.endsWith("User: stream failure")) {
         chunk(sessionId, "partial reply");

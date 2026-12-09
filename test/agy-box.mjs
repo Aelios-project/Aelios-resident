@@ -75,7 +75,7 @@ try {
 
   await test("agy uses real-home login, retains native tools and chooses only advertised allow options", () => {
     assert.deepEqual(agyArgs(), ["acp", "--process-per-session", "--dangerously-skip-permissions", "--disable-telemetry", "--agent", "resident"]);
-    assert.deepEqual(AGENT_TOOLS, ["search_web", "read_file", "write_file", "edit_file", "run_command"]);
+    assert.deepEqual(AGENT_TOOLS, ["search_web", "read_file", "write_file", "edit_file", "run_command", "generate_image"]);
     const persona = "---\n# PERSONA\nI am the resident.\n";
     assert.equal(agentMarkdown(persona), [
       "---", "name: resident", "description: The resident.", "excludeDefaultComponents: true", "tools:",
@@ -395,6 +395,33 @@ try {
       assert.ok(!JSON.stringify(logs).includes(secret) && !events.includes(secret));
     } finally {
       console.error = logError;
+    }
+  });
+
+  await test("pictures agy made come back before the reply ends, and reach the resident's picture hook", async () => {
+    const quiet = console.log;
+    const notes = [];
+    console.log = (...args) => notes.push(args.join(" "));
+    try {
+      const out = await engineTurn({ model: "gemini-test", messages: [said("draw", "m1")] });
+      const images = out.filter((line) => line.image).map((line) => line.image);
+      assert.deepEqual(images.map((image) => [image.name, image.mimeType]), [["picture", "image/png"], ["cat.png", "image/png"], ["drawing.svg", "image/svg+xml"]],
+        "inline first, then the file the tool named (once, though the reply names it again), then the new file in the work folder; not the old one, not her attachment");
+      assert.match(Buffer.from(images[2].data, "base64").toString(), /^<\?xml[\s\S]*<svg /);
+      assert.deepEqual(out.at(-1), { done: { credits: null } });
+      assert.ok(out.findIndex((line) => line.image) > out.findIndex((line) => line.text), "after what was said, before done");
+      assert.ok(notes.some((line) => /picture skipped \(older than the reply\)/.test(line)), notes.join("\n"));
+
+      const pictures = [];
+      const fetch = worker.kiroFetch({ plug: "agy", picture: (file) => pictures.push(file), send: async (body) => {
+        const lines = await engineTurn({ ...JSON.parse(body), messages: [said("draw", "m1")] });
+        return new Response(lines.map((line) => JSON.stringify(line)).join("\n") + "\n");
+      } });
+      const response = await fetch("ignored", { body: JSON.stringify({ model: "gemini-test", system: "PERSONA", stream: true, messages: [user(text("draw"))] }) });
+      assert.match(await response.text(), /Here it is/);
+      assert.deepEqual(pictures.map((file) => [file.name, file.bytes[0], file.bytes.length]), [["picture", 0x89, 32], ["cat.png", 0x89, 32], ["drawing.svg", 0x3c, images[2].data.length * 3 / 4 - (images[2].data.endsWith("==") ? 2 : images[2].data.endsWith("=") ? 1 : 0)]]);
+    } finally {
+      console.log = quiet;
     }
   });
 } finally {
