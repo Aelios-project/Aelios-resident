@@ -338,6 +338,7 @@ function residentModelsPage(FAVORITES) {
       this.loadAlarms().catch(function () {});
       this.loadTasks().catch(function () {});
       this.loadLetter().catch(function () {});
+      if (this.peekQuota) this.peekQuota();
       try { this.config = await this.api('/web/config'); this.fillDrafts(); } catch (e) {}
       try { var usage = await this.api('/web/usage'); this.usage = { loaded: true, busy: false, totals: usage.totals, rows: usage.rows, more: usage.more, keepDays: usage.keepDays }; } catch (e) {}
     },

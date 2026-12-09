@@ -414,7 +414,7 @@ export async function handleWeb(request: Request, env: Env, url: URL, at: At): P
     case "POST /web/boxes/code":
     case "POST /web/boxes/revoke":
     case "POST /web/boxes/serve":
-      return (await boxWeb(env, at.id, request.method, url.pathname, body)) ?? new Response("not found", { status: 404 });
+      return (await boxWeb(env, at.id, request.method, url.pathname, body, url.search)) ?? new Response("not found", { status: 404 });
     case "GET /web/runner":
       return Response.json(await agent.webMachine());
     case "POST /web/runner/code":

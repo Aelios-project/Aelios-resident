@@ -1,7 +1,7 @@
 // A fake box dialing a real local Worker (the box hub Durable Object with hibernation): pairing with a code, the
 // settings page's list, a turn through the socket into the chat, two boxes for one plug, revoking closing the socket at
-// once, the helpers' quota the usage page asks the boxes for, and the offline fallback to the default model with one
-// line in the chat.
+// once, the helpers' quota the quota page asks the boxes for (and the profile page reads without asking any), and the
+// offline fallback to the default model with one line in the chat.
 // Needs the mock server and `wrangler dev --config wrangler.test.jsonc` on a fresh state, like test/run.mjs.
 // Usage: node test/box-worker.mjs
 import assert from "node:assert/strict";
@@ -35,9 +35,10 @@ async function until(check, ms = 10000) {
 }
 
 const turns = [];
+let quotaReads = 0;
 const engines = (label) => ({
   kiro: { check: async () => null, turn: async (body, write) => (turns.push({ label, body }), write({ text: `来自盒子${label}` }), write({ done: { credits: 0.1 } })),
-    quota: async () => ({ at: Date.now(), plan: "PRO", meters: [{ name: "Credits", left: 40, used: 600, limit: 1000, unit: "credits", hidden: "dropped" }] }) },
+    quota: async () => (quotaReads += 1, { at: Date.now(), plan: "PRO", meters: [{ name: "Credits", left: 40, used: 600, limit: 1000, unit: "credits", hidden: "dropped" }] }) },
   claude: { check: async () => "No Claude setup token on this machine", turn: async () => {} }
 });
 async function pairAndConnect(label, offered = engines(label), WebSocketImpl = undefined) {
@@ -70,7 +71,14 @@ await step("the list shows the box online with its plugs, and the plug that is d
   assert.deepEqual(box.serves, ["kiro"]);
 });
 
-await step("the usage page's quota: the hub asks the online box, keeps its answer, and asks again only after a minute", async () => {
+await step("the profile page's read (?ask=0) asks no box: nothing stored yet, nothing asked", async () => {
+  assert.equal((await fetch(`${WORKER}/web/boxes/quota?ask=0`)).status, 401);
+  assert.deepEqual(await json("/web/boxes/quota?ask=0"), { quotas: [], asking: false });
+  await sleep(1000);
+  assert.equal(quotaReads, 0, "the box was not asked to read");
+});
+
+await step("the quota page's read: the hub asks the online box, keeps its answer, and asks again only after a minute", async () => {
   assert.equal((await fetch(`${WORKER}/web/boxes/quota`)).status, 401);
   const first = await json("/web/boxes/quota");
   assert.equal(first.asking, true);
@@ -82,6 +90,15 @@ await step("the usage page's quota: the hub asks the online box, keeps its answe
   assert.equal((await json("/web/boxes/quota")).asking, false, "asked a moment ago: not asked again");
   assert.deepEqual(answered.quotas.map(({ boxName, plug, report }) => [boxName, plug, report.plan, report.meters]),
     [["甲", "kiro", "PRO", [{ name: "Credits", left: 40, used: 600, limit: 1000, unit: "credits" }]]]);
+  assert.equal(quotaReads, 1);
+});
+
+await step("the profile page's read gives the stored readings and still asks no box", async () => {
+  const stored = await json("/web/boxes/quota?ask=0");
+  assert.equal(stored.asking, false);
+  assert.deepEqual(stored.quotas.map(({ boxName, plug }) => [boxName, plug]), [["甲", "kiro"]]);
+  await sleep(1000);
+  assert.equal(quotaReads, 1, "no new read");
 });
 
 await step("a kiro/ model's turn goes down the socket and the reply comes back into the chat", async () => {

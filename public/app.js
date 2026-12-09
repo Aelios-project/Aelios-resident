@@ -395,6 +395,7 @@ function resident() {
       this.aeliosModels = { loaded: false, items: [], curated: false, error: '' };
       this.usage = { loaded: false, busy: false, totals: null, rows: [], more: false, keepDays: 90 };
       this.resetKeptVoices();
+      if (this.resetQuota) this.resetQuota();
       this.config = { fields: [], voice: { hears: null, gap: 'off', keyFrom: null }, telegram: { from: null, bot: null, here: false, error: null, lastError: null },
         wecom: { gap: 'off', allowed: [], relay: null, error: null, refused: null } };
       this.configSection = '';
@@ -502,7 +503,7 @@ function resident() {
       if (this.view === 'config') return this.configBack();
       if (this.view === 'thread') return this.openThreads();
       if (this.view === 'persona') return this.closeSettings();
-      if (this.view === 'usage' || this.view === 'kept') { this.view = 'profile'; return; }
+      if (this.view === 'usage' || this.view === 'kept' || this.view === 'quota') { this.view = 'profile'; return; }
       if (this.view === 'file') this.closeFile();
       this.view = 'chat';
       this.scrollSoon(true);
@@ -510,7 +511,7 @@ function resident() {
     backText() {
       if (this.view === 'config' && this.configSection) return '回到设置';
       if (this.view === 'thread') return '回到线程';
-      if (this.view === 'persona' || this.view === 'usage' || this.view === 'kept') return '回去';
+      if (this.view === 'persona' || this.view === 'usage' || this.view === 'kept' || this.view === 'quota') return '回去';
       return '回到聊天';
     },
     // Inside Telegram a sign-in opens in the browser, which can come back here.
@@ -569,6 +570,7 @@ function resident() {
     typeof groupPage === 'function' ? groupPage() : {},
     typeof machinePage === 'function' ? machinePage() : {},
     typeof boxesPage === 'function' ? boxesPage() : {},
+    typeof quotaPage === 'function' ? quotaPage() : {},
     typeof attachPage === 'function' ? attachPage() : {},
     typeof waitingPage === 'function' ? waitingPage() : {},
     typeof chatPermissionsPage === 'function' ? chatPermissionsPage() : {},

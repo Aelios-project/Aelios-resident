@@ -156,16 +156,8 @@ const firstRows = [
   { id: 3, at: Date.now(), model: 'anthropic/claude-opus-5-5', kind: 'chat', via: 'telegram', step: 0, input: 12, cacheRead: 30000, cacheWrite: 400, cacheWrite1h: 400, output: 250, reasoning: 80, tools: ['memory_recall'], cost: 0.0123 },
   { id: 2, at: Date.now(), model: '@cf/zai-org/glm-4.7-flash', kind: 'compress', via: '', step: 0, input: 2000, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, output: 100, reasoning: 0, tools: [], cost: null }
 ];
-const quotaAnswer = { asking: false, quotas: [
-  { boxId: 'b1', boxName: 'Mac', plug: 'kiro', report: { at: Date.now(), plan: 'KIRO PRO', meters: [
-    { name: 'Credits', left: 0, used: 1000, limit: 1000, unit: 'credits', resetsAt: Date.UTC(2027, 0, 1) },
-    { name: 'Event bonus', left: 83.84, used: 1616.25, limit: 10000, unit: 'credits', expiresAt: Date.now() + 86400000 }] } },
-  { boxId: 'b1', boxName: 'Mac', plug: 'claude', report: { at: Date.now(), meters: [], note: 'No Claude turn on this box since it started' } },
-  { boxId: 'b2', boxName: 'Cloud', plug: 'agy', report: { at: Date.now(), meters: [], error: 'Not signed in to agy' } }
-] };
 timeline.api = async (path) => {
   usageAsked.push(path);
-  if (path === '/web/boxes/quota') return quotaAnswer;
   return path === '/web/usage'
     ? { totals: { today: usageTotals(2), week: usageTotals(9, { unpriced: 3 }), month: usageTotals(4, { unpriced: 4, cost: 0 }) }, rows: firstRows, more: true, keepDays: 90 }
     : { totals: null, rows: [{ ...firstRows[1], id: 1 }], more: false, keepDays: 90 };
@@ -193,7 +185,7 @@ assert.equal(timeline.rowNums({ ...firstRows[0], model: 'openrouter/openai/gpt-6
 assert.equal(timeline.money(1.234), '$1.23');
 assert.equal(timeline.money(0.00042), '$0.0004');
 await timeline.moreUsage();
-assert.deepEqual(usageAsked, ['/web/boxes/quota', '/web/usage', '/web/usage?before=2']);
+assert.deepEqual(usageAsked, ['/web/usage', '/web/usage?before=2'], 'the usage page asks no box for its quota: that is its own page');
 assert.equal(timeline.usage.rows.length, 3);
 assert.equal(timeline.usage.more, false);
 assert.equal(timeline.backText(), '回去');
@@ -201,58 +193,8 @@ timeline.goBack();
 assert.equal(timeline.view, 'profile', 'back to the profile it was opened from');
 console.log('PASS the usage timeline opens from the profile, sums today, 7 and 30 days, lists each call and pages back');
 
-// Helper quota (帮手额度): what each box's helpers have left, as the boxes last reported it.
-const quotaMarkup = html.slice(html.indexOf('<div class="quota"'), html.indexOf('<template x-for="row in usage.rows"'));
-assert.match(quotaMarkup, /帮手额度/);
-assert.match(quotaMarkup, /x-text="quotaHead\(item\)"/);
-assert.match(quotaMarkup, /x-text="meterLeft\(meter\)"/);
-assert.match(quotaMarkup, /x-text="item.report.error"/);
-const [credits, claude, agyRow] = timeline.boxQuota.list;
-assert.equal(timeline.boxQuota.list.length, 3, 'the usage page loads the quota when it opens');
-assert.equal(timeline.quotaHead(credits), 'Kiro · KIRO PRO · Mac');
-assert.equal(timeline.quotaHead(agyRow), 'Antigravity · Cloud');
-assert.equal(timeline.meterLeft(credits.report.meters[0]), '剩 0%');
-assert.equal(timeline.meterLeft(credits.report.meters[1]), '剩 83.8%');
-assert.equal(timeline.meterLeft({ name: 'x', left: null }), '不知道');
-assert.equal(timeline.meterLeft({ name: 'x', left: null, resetsAt: Date.now() - 1000 }), '已重置', 'a window whose reset has passed');
-assert.match(timeline.meterDetail(credits.report.meters[1]), /^用了 1616.25 \/ 10000 credits · 约 \d+-\d+ 过期$/, 'Kiro counts whole days: the date is rough');
-assert.equal(timeline.meterDetail({ name: '5h', left: null, resetsAt: Date.now() - 1000 }), '', 'a reset already passed is not shown as coming');
-assert.match(quotaMarkup, /x-show="item.report.off">关闭/, 'a helper whose reading is turned off on the box says so');
-assert.match(timeline.meterDetail(credits.report.meters[0]), /^用了 1000 \/ 1000 credits · .+ 重置$/);
-assert.match(timeline.meterDetail(credits.report.meters[1]), /^用了 1616.25 \/ 10000 credits · .+ 过期$/);
-assert.equal(timeline.meterDetail({ name: '5h', left: 40 }), '');
-assert.match(timeline.quotaChecked(claude), /^查于 \d\d:\d\d$/);
-const asking = vm.runInContext('testPage()', context);
-let quotaCalls = 0;
-asking.view = 'usage';
-asking.api = async () => (quotaCalls += 1, { quotas: [], asking: true });
-const timers = [];
-context.setTimeout = (fn) => timers.push(fn);
-try {
-  await asking.loadQuota();
-  assert.equal(asking.boxQuota.asking, true);
-  assert.equal(timers.length, 1, 'the boxes being asked are looked at again');
-  while (timers.length) await timers.shift()();
-  assert.equal(quotaCalls, 13, 'a box that never finishes is given up after a few tries');
-  // It stops as soon as the boxes have answered.
-  quotaCalls = 0;
-  asking.api = async () => (quotaCalls += 1, { quotas: quotaAnswer.quotas, asking: quotaCalls < 3 });
-  await asking.loadQuota();
-  while (timers.length) await timers.shift()();
-  assert.equal(quotaCalls, 3);
-  assert.equal(asking.boxQuota.asking, false);
-  assert.equal(asking.boxQuota.list.length, 3);
-  // Leaving the page stops it.
-  quotaCalls = 0;
-  asking.api = async () => (quotaCalls += 1, { quotas: [], asking: true });
-  await asking.loadQuota();
-  asking.view = 'chat';
-  while (timers.length) await timers.shift()();
-  assert.equal(quotaCalls, 1);
-} finally {
-  context.setTimeout = setTimeout;
-}
-asking.api = async () => { throw new Error('offline'); };
-await asking.loadQuota(true);
-assert.deepEqual(Array.from(asking.boxQuota.list), []);
-console.log('PASS the usage page shows each box helper\'s quota: plan, left, used of limit, reset or expiry, last checked, and why when unknown');
+// Helper quota (帮手额度) is its own page now (test/web-ui/helper-quota.mjs): nothing of it on the usage page.
+const usageMarkup = html.slice(html.indexOf("<section class=\"page\" x-show=\"authed && view === 'usage'\""), html.indexOf('<!-- ===== kept voices'));
+assert.ok(usageMarkup.length > 100);
+assert.doesNotMatch(usageMarkup, /帮手额度|boxQuota|meterLeft/, 'the usage page lists model calls only');
+console.log('PASS the usage page no longer carries the helper quota');

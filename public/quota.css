@@ -1,0 +1,47 @@
+/* The helper quota page (帮手额度, views/quota.js) and its row on the profile page. Only the theme tokens of app.css:
+   a bar is --ok while plenty is left, the warning colour (--accent) under 20% and --err at 5% or less. */
+.li .val.bad { color: var(--err-text); }
+
+.quota-page .hint { padding: 0 4px; }
+.quota-asking { display: flex; align-items: center; gap: 10px; padding: 0 4px; font-size: 13px; color: var(--text-3); }
+.quota-asking .track { flex: none; width: 48px; }
+
+.qcard { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.qhead { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.qtitle { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.qtitle h2 { flex: none; margin: 0; font-size: 16px; font-weight: 600; }
+.qsub { display: flex; align-items: baseline; gap: 6px; min-width: 0; font-size: 12px; color: var(--text-4); }
+.qsub .qwhen::before { content: "·"; margin-right: 6px; }
+.qplan { flex: 0 1 auto; min-width: 0; padding: 0 8px; border-radius: 999px; border: 1px solid var(--line); font-size: 11px; line-height: 20px; color: var(--text-2);
+  letter-spacing: .02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.qbox { flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.qwhen { flex: none; font-variant-numeric: tabular-nums; }
+
+.qgroup { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.qgroup + .qgroup { padding-top: 12px; border-top: 1px solid var(--line-soft); }
+.qgroup h3 { margin: 0; font-size: 13px; font-weight: 500; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.qmeters { display: flex; flex-direction: column; gap: 14px; }
+.qgroup.paired .qmeters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+
+.qm { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.qm-top { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.qm-name { flex: 0 1 auto; min-width: 0; font-size: 13px; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.qm-left { flex: none; margin-left: auto; font-size: 20px; font-weight: 600; line-height: 24px; font-variant-numeric: tabular-nums; color: var(--text-1); }
+.qm-left small { margin-right: 3px; font-size: 13px; font-weight: 500; color: var(--text-3); }
+.qgroup.paired .qm-left { font-size: 18px; }
+.qm.none .qm-left { font-size: 14px; font-weight: 500; color: var(--text-3); }
+.qm-detail { font-size: 12px; line-height: 1.45; color: var(--text-3); overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.qm-detail .part { display: inline-block; max-width: 100%; }
+
+.qbar { display: block; height: 6px; border-radius: 999px; background: color-mix(in srgb, var(--text-4) 18%, transparent); overflow: hidden; }
+.qbar i { display: block; height: 100%; border-radius: inherit; background: var(--ok); transition: width .4s ease; }
+.qm.low .qbar i { background: var(--accent); }
+.qm.low .qm-left, .qm.low .qm-left small { color: var(--accent-text); }
+.qm.out .qbar i { background: var(--err); }
+.qm.out .qm-left, .qm.out .qm-left small { color: var(--err-text); }
+.qcard.off { background: transparent; border-style: dashed; }
+.qcard.off h2 { color: var(--text-3); }
+
+.qstate { margin: 0; font-size: 13px; line-height: 1.5; color: var(--text-3); }
+.qstate.error { color: var(--err-text); }
+.qstate.off { color: var(--text-4); }

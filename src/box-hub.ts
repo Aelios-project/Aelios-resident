@@ -132,16 +132,17 @@ export class BoxHub extends DurableObject<Env> {
   }
 
   /**
-   * The usage page's helper quotas: the last each box reported. Every online box not asked in the last minute is
-   * asked now, whether or not it said it answers (the header that says so does not survive every proxy, and a box
-   * that does not know the frame drops it). Readings land over the next seconds, and `asking` stays true until each
-   * asked box said it is done, or a while has passed: a short while for a box not known to answer.
+   * The helper quota page's readings: the last each box reported. With `ask`, every online box not asked in the last
+   * minute is asked now, whether or not it said it answers (the header that says so does not survive every proxy, and
+   * a box that does not know the frame drops it). Readings land over the next seconds, and `asking` stays true until
+   * each asked box said it is done, or a while has passed: a short while for a box not known to answer. Without `ask`
+   * (the profile page's summary row) no box is asked anything: reading a helper touches its account upstream.
    */
-  quotas() {
+  quotas(ask = true) {
     const now = Date.now();
     let asking = false;
     for (const { ws, link } of this.#live().values()) {
-      if (!link.asked || now - link.asked >= QUOTA_ASK_MS) {
+      if (ask && (!link.asked || now - link.asked >= QUOTA_ASK_MS)) {
         try {
           ws.send(JSON.stringify({ t: "quota" }));
           ws.serializeAttachment({ ...link, asked: now } satisfies Link);
@@ -149,7 +150,7 @@ export class BoxHub extends DurableObject<Env> {
         } catch {
           // A socket that just broke: its box is asked next time.
         }
-      } else if (now - link.asked < (link.quota ? QUOTA_WAIT_MS : QUOTA_UNSURE_WAIT_MS) && (link.answered ?? 0) < link.asked) asking = true;
+      } else if (link.asked && now - link.asked < (link.quota ? QUOTA_WAIT_MS : QUOTA_UNSURE_WAIT_MS) && (link.answered ?? 0) < link.asked) asking = true;
     }
     return { quotas: this.#registry.quotas(), asking };
   }
