@@ -6,6 +6,7 @@ import { cacheTtlMs, opensWindow } from "../cache-window";
 import { hasMessagesAfter, rowSeq, type ContextWindowStore, type NewWindowConfirmStore } from "../context-window";
 import { installEffectiveHistory } from "../effective-history";
 import { historyPathComplete } from "../history-path";
+import { installPathCache, PathCache } from "../path-cache";
 import type { Sql } from "../sticker-store";
 
 // Claude models ("anthropic/…") go out on Anthropic's Messages API, where this asks for prompt caching:
@@ -206,11 +207,15 @@ export class CacheWindowService {
   }
 
   private readonly effectiveHistories = new WeakMap<ThinkSession, ReturnType<typeof installEffectiveHistory>>();
+  #paths: PathCache | null = null;
 
   /** Install on the actual session handle before Think hydrates it; never patch SDK prototypes. */
   historyControl(session: ThinkSession = this.host.session()) {
     let control = this.effectiveHistories.get(session);
     if (!control) {
+      const paths = this.#paths ??= new PathCache(this.host.sql);
+      // Reads walk only the messages added since the saved walk, not the whole branch (path-cache.ts).
+      installPathCache(session, paths);
       control = installEffectiveHistory(session, {
         budget: () => this.host.hydrationByteBudget(),
         startAfter: () => this.host.contextReset?.windows.latest() ?? null,
@@ -219,7 +224,7 @@ export class CacheWindowService {
           if (leafId === null) {
             return this.host.sql`SELECT id FROM cf_agents_session_messages WHERE session_id = ${session.sessionId} LIMIT 1`.length === 0;
           }
-          return historyPathComplete(this.host.sql, session.sessionId, leafId);
+          return paths.complete(session.sessionId, leafId) ?? historyPathComplete(this.host.sql, session.sessionId, leafId);
         }
       });
       this.effectiveHistories.set(session, control);
