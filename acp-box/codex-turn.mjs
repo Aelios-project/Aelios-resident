@@ -100,7 +100,8 @@ export class CodexSession extends Session {
       this.auth = await linkAuth(this.home);
       const tool = this.tools.length ? { url: `${this.ctx.base()}/mcp/${this.id}`, secret: this.secret, timeoutMs: WAIT_MS + 60_000 } : null;
       await writeConfig(this.home, tool, (WAIT_MS + 60_000) / 1000);
-      this.pictureRoots = [this.work];
+      // Pictures the helper made are only read from these folders (pictures.mjs), as in Session.open.
+      this.pictureRoots = [this.work, ...(this.plug.pictureDirs?.({ home: this.home }) ?? [])];
       this.pictureHome = this.home;
       if (this.dropped) throw new Error(this.dropReason);
     } catch (error) {

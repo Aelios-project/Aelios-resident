@@ -285,6 +285,38 @@ try {
     await byConversation.get("codex:pics").drop("done");
   });
 
+  await test("pictures codex saves in CODEX_HOME/generated_images reach the resident, each once; skills/ pictures never", async () => {
+    setMode("draw");
+    try {
+      const drawn = () => logged().filter((entry) => entry.drew).map((entry) => entry.drew);
+      const first = await engineTurn({ conversation: "draw", tools, messages: [said("draw a cat", "m1")] });
+      assert.equal(joined(first), "Hello from codex", JSON.stringify(first));
+      const firstImages = first.filter((line) => line.image).map((line) => line.image);
+      const firstFile = drawn().at(-1);
+      assert.match(firstFile, /generated_images\/fake-thread-1\/exec-\d+\.png$/);
+      assert.deepEqual(firstImages.map((image) => image.name), [firstFile.split("/").at(-1)], JSON.stringify(firstImages.map((image) => image.name)));
+      assert.equal(firstImages[0].mimeType, "image/png");
+      assert.deepEqual(Buffer.from(firstImages[0].data, "base64"), readFileSync(firstFile));
+      assert.ok(first.findIndex((line) => line.image) < first.findIndex((line) => line.done), "pictures come before done");
+      const session = byConversation.get("codex:draw");
+      assert.ok(existsSync(join(session.home, "skills", "imagegen", "assets", "icon.png")), "the skill's png was there, fresh, and was not sent");
+
+      const second = await engineTurn({
+        conversation: "draw",
+        tools,
+        messages: [said("draw a cat", "m1"), said("Hello from codex", "m2", "You"), said("now a dog", "m3")]
+      });
+      assert.ok(lastExec().args.includes("resume"));
+      const secondFile = drawn().at(-1);
+      assert.notEqual(secondFile, firstFile);
+      assert.ok(existsSync(firstFile), "the first picture is still in the folder the box scans");
+      assert.deepEqual(second.filter((line) => line.image).map((line) => line.image.name), [secondFile.split("/").at(-1)], "only the resumed turn's new picture");
+      await session.drop("done");
+    } finally {
+      setMode("ok");
+    }
+  });
+
   await test("a resume that fails before producing anything is retried seeded in the same turn", async () => {
     setMode("resume-fail");
     // The first turn is fresh (no resume yet), so it succeeds and learns a thread id.

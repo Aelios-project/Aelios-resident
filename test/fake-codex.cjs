@@ -19,7 +19,9 @@
 //   resume-turnfailed-exit0 a resumed exec reports turn.failed, then exits 0; a fresh exec works
 //   error-exit    a non-fatal-looking error event, then exit 1 with a generic stderr line
 //   refresh-rename exec refreshes the sign-in by writing auth.json.tmp and renaming it over auth.json
-const { appendFileSync, existsSync, readFileSync, renameSync, writeFileSync } = require("node:fs");
+//   draw          exec saves a picture under $CODEX_HOME/generated_images/<thread id>/ the way codex 0.171.0's image
+//                 tool does (its events do not name it), and touches a png under $CODEX_HOME/skills/ that is no drawing
+const { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } = require("node:fs");
 const { join } = require("node:path");
 const { createInterface } = require("node:readline");
 
@@ -135,6 +137,16 @@ if (args[0] === "app-server") {
       // A refresh the way an atomic writer does it: the link is replaced by a file of its own.
       writeFileSync(join(codexHome, "auth.json.tmp"), JSON.stringify({ synthetic: true, refreshed: process.pid }), { mode: 0o600 });
       renameSync(join(codexHome, "auth.json.tmp"), join(codexHome, "auth.json"));
+    }
+    if (mode() === "draw" && codexHome) {
+      const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from(`drawn by ${process.pid}`)]);
+      const drawn = join(codexHome, "generated_images", threadId);
+      mkdirSync(drawn, { recursive: true });
+      writeFileSync(join(drawn, `exec-${process.pid}.png`), png);
+      const skill = join(codexHome, "skills", "imagegen", "assets");
+      mkdirSync(skill, { recursive: true });
+      writeFileSync(join(skill, "icon.png"), Buffer.concat([png.subarray(0, 8), Buffer.from("a skill's own asset")]));
+      log({ drew: join(drawn, `exec-${process.pid}.png`) });
     }
     if (mode() === "signedout" || prompt.includes("login required")) {
       console.error("Not logged in (401 Unauthorized)");
