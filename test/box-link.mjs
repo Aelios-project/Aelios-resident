@@ -20,7 +20,8 @@ const protocol = await at(join(dir, "box-protocol.mjs"));
 const { BoxTurns } = await at(join(dir, "box-turns.mjs"));
 const { runLink, REVOKED, CLOSE_GRACE_MS } = await at("acp-box/link.mjs");
 const config = await at("acp-box/config.mjs");
-const { createEngines, KIRO_UNREACHABLE, upstreamCheck, UPSTREAM_MS } = await at("acp-box/engines.mjs");
+const { createEngines, KIRO_UNREACHABLE, accountCheck, ACCOUNT_MS, agyInstalled, agySignedIn } = await at("acp-box/engines.mjs");
+const quota = await at("acp-box/quota.mjs");
 
 let failures = 0;
 async function step(name, fn) {
@@ -358,9 +359,31 @@ await step("Kiro without IPv4 egress is announced as down with a one-line reason
   }
 });
 
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+const withEnv = async (vars, fn) => {
+  const before = Object.fromEntries(Object.keys(vars).map((name) => [name, process.env[name]]));
+  Object.assign(process.env, vars);
+  try {
+    return await fn();
+  } finally {
+    for (const [name, value] of Object.entries(before)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
+};
+// A shell helper that writes each command it was started with to `calls`, then does `body`.
+const counting = (name, calls, body) => {
+  const file = resolve(join(dir, name));
+  writeFileSync(file, `#!/bin/sh\necho "$1" >> '${calls}'\n${body}\n`, { mode: 0o755 });
+  return file;
+};
+const lines = (file, what) => readFileSync(file, "utf8").split("\n").filter((line) => (what ? line === what : line)).length;
+
 await step("agy checks its executable and reports missing Google sign-in", async () => {
-  const bin = process.env.AGY_BIN;
-  const engine = createEngines({}, { base: () => "" }).agy;
+  let clock = 0;
+  const engine = createEngines({}, { base: () => "" }, { now: () => clock }).agy;
   const fake = join(dir, "fake-agy");
   const script = `#!/bin/sh
 if [ "$1" = "--version" ]; then
@@ -368,97 +391,192 @@ if [ "$1" = "--version" ]; then
   exit 0
 fi
 `;
-  try {
-    process.env.AGY_BIN = join(dir, "not-installed");
-    assert.match(await engine.check(), /agy is not installed/);
+  await withEnv({ AGY_BIN: join(dir, "not-installed") }, async () => {
+    assert.match(await engine.check("start"), /agy is not installed/);
     process.env.AGY_BIN = resolve(fake);
     writeFileSync(fake, `${script}echo 'Authentication required' >&2\nexit 1\n`, { mode: 0o755 });
-    assert.match(await engine.check(), /agy acp --login.*sign in with Google/);
+    assert.match(await engine.check("connect"), /agy acp --login.*sign in with Google/);
     writeFileSync(fake, `${script}echo gemini-test\n`);
-    assert.equal(await engine.check(), null);
-  } finally {
-    if (bin === undefined) delete process.env.AGY_BIN;
-    else process.env.AGY_BIN = bin;
-  }
+    clock += MINUTE;
+    assert.equal(await engine.check("connect"), null, "signed in and reconnected: it works again");
+  });
 });
 
-await step("a check that reaches a helper's provider runs on start, rarely on reconnect, and on the timer only after a failed turn", async () => {
+await step("agy's account check: strict while signed in, quick to recover while signed out, only sign-in failures count", async () => {
   let clock = 0;
   let asked = 0;
   let answer = null;
-  const check = upstreamCheck(async () => (asked++, answer), { failedTurn: /sign in/i, now: () => clock });
-  assert.equal(await check("start"), null);
+  const check = accountCheck(async () => (asked++, answer), { now: () => clock });
+  assert.equal(await check("start"), null, "no record: checked");
   assert.equal(asked, 1);
   for (let i = 0; i < 300; i++) await check("timer");
-  assert.equal(asked, 1, "the 5-minute re-check does not ask the provider");
-  clock += UPSTREAM_MS - 1;
+  assert.equal(asked, 1, "the 5-minute re-check does not ask a working account");
+  clock = ACCOUNT_MS.okStart - 1;
+  await check("start");
   await check("connect");
-  assert.equal(asked, 1, "a reconnect inside the interval does not ask");
-  clock += 1;
+  assert.equal(asked, 1, "a restart or reconnect inside 6 hours does not ask");
+  clock = ACCOUNT_MS.okStart;
   await check("connect");
-  assert.equal(asked, 2, "a reconnect after the interval asks once");
-  await check("connect");
-  assert.equal(asked, 2);
-  check.turned({ status: "error", error: "the helper ended without a result" });
-  await check("timer");
-  assert.equal(asked, 2, "a failure that is not about signing in does not ask");
+  assert.equal(asked, 2, "after 6 hours it asks once");
+  // A flagged account: Google asks to verify it, or 403. The check cannot see that, so those failures set nothing off.
+  for (let i = 0; i < 50; i++) {
+    check.turned({ status: "error", error: "Eligibility check failed: verify your account" });
+    check.turned({ status: "error", error: "PERMISSION_DENIED 403 not eligible" });
+    clock += 5 * MINUTE;
+    await check("timer");
+  }
+  assert.equal(asked, 2, "50 failed turns on a flagged account ask nothing");
+  // A sign-in failure lets the timer ask, at most once an hour.
+  const from = clock;
+  for (let i = 0; i < 24; i++) {
+    check.turned({ status: "error", error: "Authentication required: sign in again" });
+    clock += 5 * MINUTE;
+    await check("timer");
+  }
+  assert.equal(clock - from, 2 * HOUR);
+  assert.equal(asked, 4, "24 failed turns in two hours: asked twice, an hour apart");
+  // Signed out: no account is in play. A restart recovers within a minute, the timer within half an hour.
   answer = "Not signed in";
-  check.turned({ status: "error", error: "Please sign in again" });
-  assert.equal(await check("timer"), "Not signed in", "a sign-in failure makes the next re-check ask");
-  assert.equal(asked, 3);
+  check.turned({ status: "error", error: "401 credentials" });
+  clock += HOUR;
   assert.equal(await check("timer"), "Not signed in");
-  assert.equal(asked, 3, "and only that once");
+  const down = asked;
+  clock += MINUTE - 1;
+  await check("start");
+  assert.equal(asked, down, "a crash loop inside a minute does not ask");
+  answer = null;
+  clock += 1;
+  assert.equal(await check("start"), null, "signed in, restarted: back at once");
+  answer = "Not signed in";
+  clock += ACCOUNT_MS.okStart;
+  assert.equal(await check("start"), "Not signed in");
+  const before = asked;
+  answer = null;
+  for (let i = 0; i < 5; i++) {
+    clock += 5 * MINUTE;
+    await check("timer");
+  }
+  assert.equal(asked, before, "the timer waits half an hour while signed out");
+  clock += 5 * MINUTE;
+  assert.equal(await check("timer"), null, "and recovers without a restart");
+  assert.equal(asked, before + 1);
+  answer = "Not signed in";
   check.turned({ status: "done" });
-  assert.equal(await check("timer"), null, "a turn that went well marks it working without asking");
-  assert.equal(asked, 3);
-  // Kiro's reachability carries no key; it is tried again on the timer only while it says Kiro is down.
-  let reach = false;
-  let tries = 0;
-  const reachable = upstreamCheck(async () => (tries++, reach ? null : "down"), { whileDown: true, now: () => clock });
-  assert.equal(await reachable("start"), "down");
-  reach = true;
-  assert.equal(await reachable("timer"), null);
-  await reachable("timer");
-  await reachable("timer");
-  assert.equal(tries, 2, "once it is up the timer leaves it alone");
+  clock += ACCOUNT_MS.downTimer;
+  assert.equal(await check("timer"), null, "a turn that went well is a good check; nothing is run");
+  assert.equal(asked, before + 1);
 });
 
-await step("the agy plug asks agy's model list on start and after a sign-in failure, not on the timer", async () => {
-  const bin = process.env.AGY_BIN;
-  const fake = join(dir, "fake-agy-count");
-  const calls = join(dir, "agy-calls");
-  writeFileSync(calls, "");
-  writeFileSync(fake, `#!/bin/sh\necho "$1" >> '${calls}'\nif [ "$1" = "--version" ]; then echo 1.5.21; exit 0; fi\necho gemini-test\n`, { mode: 0o755 });
-  const models = () => readFileSync(calls, "utf8").split("\n").filter((line) => line === "models").length;
+await step("agy's account check survives restarts: a crash loop asks once, and the record is the box's own 0600 file", async () => {
+  const state = mkdtempSync(join(dir, "account-"));
+  quota.configureQuota({ dir: state });
   try {
-    process.env.AGY_BIN = resolve(fake);
+    let clock = 1_000_000;
+    let asked = 0;
+    let answer = null;
+    // A box restarting every 5 seconds for an hour (Restart=always, RestartSec=5), each a fresh process.
+    for (let i = 0; i < 720; i++) {
+      const check = accountCheck(async () => (asked++, answer), { now: () => clock });
+      await check("start");
+      clock += 5000;
+    }
+    assert.equal(asked, 1, "a signed-in account is asked once, not 720 times");
+    const file = join(state, "agy-account.json");
+    assert.equal(statSync(file).mode & 0o777, 0o600);
+    assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { at: 1_000_000, why: null });
+    // Signed out: a minute apart at most, so signing in and restarting recovers quickly but a loop stays bounded.
+    answer = "Not signed in";
+    clock += ACCOUNT_MS.okStart;
+    asked = 0;
+    for (let i = 0; i < 720; i++) {
+      const check = accountCheck(async () => (asked++, answer), { now: () => clock });
+      await check("start");
+      clock += 5000;
+    }
+    assert.ok(asked <= 61, `at most once a minute (${asked})`);
+    // A turn that went well is kept too.
+    const check = accountCheck(async () => (asked++, answer), { now: () => clock });
+    await check("timer");
+    check.turned({ status: "done" });
+    await tick(20);
+    assert.equal(JSON.parse(readFileSync(file, "utf8")).why, null);
+    const later = asked;
+    await accountCheck(async () => (asked++, answer), { now: () => clock })("start");
+    assert.equal(asked, later, "the next start trusts it");
+  } finally {
+    quota.configureQuota({});
+  }
+});
+
+await step("AGY_ACCOUNT_CHECK=off: agy models is never run; an installed agy counts as usable", async () => {
+  const calls = join(dir, "off-calls");
+  writeFileSync(calls, "");
+  const bin = counting("agy-off", calls, `[ "$1" = "--version" ] && { echo 1.5.21; exit 0; }\necho 'Authentication required' >&2; exit 1`);
+  await withEnv({ AGY_BIN: bin, AGY_ACCOUNT_CHECK: "off" }, async () => {
     const engine = createEngines({}, { base: () => "" }).agy;
     assert.equal(await engine.check("start"), null);
-    assert.equal(models(), 1);
-    for (let i = 0; i < 5; i++) assert.equal(await engine.check("timer"), null);
+    engine.turned({ status: "error", error: "Authentication required" });
+    await engine.check("timer");
     await engine.check("connect");
-    assert.equal(models(), 1, "neither the timer nor a quick reconnect lists models again");
-    const versions = () => readFileSync(calls, "utf8").split("\n").filter((line) => line === "--version").length;
-    assert.equal(versions(), 7, "whether agy is installed is local and looked at every time");
-    engine.turned({ status: "error", error: "agy: Authentication required, sign in with Google" });
-    assert.equal(await engine.check("timer"), null);
-    assert.equal(models(), 2, "a turn that failed on sign-in checks again");
-    // Kiro: the key and kiro-cli are local and checked every time; the reachability probe follows the same rule.
-    const kiroBin = process.env.KIRO_BIN;
-    process.env.KIRO_BIN = process.execPath;
-    let probes = 0;
-    try {
-      const kiro = createEngines({ kiro: "ksk_x" }, { base: () => "" }, { reachable: async () => (probes++, true) }).kiro;
-      assert.equal(await kiro.check("start"), null);
-      for (let i = 0; i < 5; i++) await kiro.check("timer");
-      assert.equal(probes, 1);
-    } finally {
-      if (kiroBin === undefined) delete process.env.KIRO_BIN;
-      else process.env.KIRO_BIN = kiroBin;
+    assert.equal(lines(calls, "models"), 0);
+    process.env.AGY_BIN = join(dir, "not-installed");
+    assert.match(await engine.check("connect"), /agy is not installed/, "it still has to be installed");
+  });
+});
+
+await step("the 5-minute re-check starts no helper: 300 ticks, zero processes", async () => {
+  const calls = join(dir, "tick-calls");
+  writeFileSync(calls, "");
+  const agy = counting("agy-tick", calls, `[ "$1" = "--version" ] && { echo 1.5.21; exit 0; }\necho gemini-test`);
+  const kiro = counting("kiro-tick", calls, "echo 1.0.0");
+  let probes = 0;
+  await withEnv({ AGY_BIN: agy, KIRO_BIN: kiro }, async () => {
+    const engines = createEngines({ kiro: "ksk_x" }, { base: () => "" }, { reachable: async () => (probes++, true) });
+    assert.equal(await engines.agy.check("start"), null);
+    assert.equal(await engines.kiro.check("start"), null);
+    const started = lines(calls);
+    assert.equal(started, 3, "agy --version, agy models, kiro-cli --version");
+    for (let i = 0; i < 300; i++) {
+      assert.equal(await engines.agy.check("timer"), null);
+      assert.equal(await engines.kiro.check("timer"), null);
     }
+    assert.equal(lines(calls), started, "no process on the timer");
+    assert.equal(probes, 1, "and Kiro's reachability, being up, is not asked again");
+    await engines.agy.check("connect");
+    assert.equal(lines(calls, "--version"), 3, "a new connection looks at the executables again");
+    assert.equal(lines(calls, "models"), 1, "but not at the account");
+  });
+});
+
+await step("a check whose helper ignores SIGTERM and holds its pipes is killed with its group at the deadline", async () => {
+  const pids = join(dir, "check-pids");
+  const bin = resolve(join(dir, "agy-stuck"));
+  writeFileSync(bin, `#!/bin/sh\ntrap '' TERM\necho 'Authentication required: open the link in a browser'\nsleep 60 &\necho $! > '${pids}'\nsleep 60\n`, { mode: 0o755 });
+  const started = Date.now();
+  assert.match(await agySignedIn(bin, 500), /Not signed in to agy/);
+  assert.equal(await agyInstalled(bin, 500), false);
+  assert.ok(Date.now() - started < 4000, "neither waited for the helper");
+  await tick(200);
+  const child = Number(readFileSync(pids, "utf8"));
+  assert.throws(() => process.kill(child, 0), "the child holding the pipes is gone");
+});
+
+await step("a re-check never starts while the last one is still running", async () => {
+  const net = hubSide();
+  let timerChecks = 0;
+  const engines = { agy: { check: (when) => (when === "timer" ? (timerChecks++, new Promise(() => {})) : Promise.resolve(null)), turn: async () => {} } };
+  mock.timers.enable({ apis: ["setInterval"] });
+  const link = runLink({ url: "wss://r", token: "bt_test", engines, name: "M", WebSocketImpl: net.Socket, backoff: FAST });
+  try {
+    await tick(20);
+    for (let i = 0; i < 36; i++) {
+      mock.timers.tick(25_000);
+      await tick();
+    }
+    assert.equal(timerChecks, 1, "three 5-minute ticks, one check (still running)");
   } finally {
-    if (bin === undefined) delete process.env.AGY_BIN;
-    else process.env.AGY_BIN = bin;
+    link.stop();
+    mock.timers.reset();
   }
 });
 

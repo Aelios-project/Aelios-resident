@@ -46,6 +46,7 @@ export function runLink({ url, token, name, engines, secrets = () => [], WebSock
   let offered = { up: [], down: {} };
   let measuring = false;
   let connectedOnce = false;
+  let rechecking = false;
 
   const blank = (text) => secrets().reduce((out, secret) => (secret ? out.split(secret).join("[key]") : out), text);
   const tokenSecret = typeof token === "string" && token.length >= 4 ? token : "";
@@ -195,9 +196,15 @@ export function runLink({ url, token, name, engines, secrets = () => [], WebSock
           ws.send("ping");
         }, PING_MS),
         // A plug that came up (IPv4 egress, a key) or went down is announced by a fresh hello on a fresh connection.
-        // Nothing here asks a helper's account on its own: see upstreamCheck in engines.mjs.
+        // This starts no helper and asks no account on its own (engines.mjs), and never overlaps the last one.
         setInterval(async () => {
-          if (JSON.stringify(await plugs("timer")) !== JSON.stringify(now)) close(1000, "plugs changed");
+          if (rechecking) return;
+          rechecking = true;
+          try {
+            if (JSON.stringify(await plugs("timer")) !== JSON.stringify(now)) close(1000, "plugs changed");
+          } finally {
+            rechecking = false;
+          }
         }, RECHECK_MS)
       ];
     };

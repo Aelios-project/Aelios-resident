@@ -262,6 +262,40 @@ await step("agy: one that ignores SIGTERM is killed with its whole process group
   assert.ok(!alive(agy) && !alive(child), "agy and what it started are gone");
 });
 
+await step("agy: a version on stderr is read; one that cannot be read is not called old; a held-open answer is still read", async () => {
+  writeFileSync(LOG, "");
+  const onStderr = await quota.agyQuota({ bin: fakeAgy("agy-stderr", { FAKE_AGY_VERSION_ON_STDERR: "1" }) });
+  assert.equal(onStderr.meters.length, 4, "1.5.21 on stderr is 1.5.21");
+  writeFileSync(LOG, "");
+  const unknown = await quota.agyQuota({ bin: fakeAgy("agy-odd", { FAKE_AGY_VERSION: "agy dev build" }) });
+  assert.equal(unknown.error, SAY.agyVersion);
+  assert.ok(!unknown.stop, "not a state only a person can fix: asked again later");
+  assert.equal(asked(), 0, "and /usage is not asked of it");
+  const oldOne = await quota.agyQuota({ bin: fakeAgy("agy-old2", { FAKE_AGY_VERSION: "1.4.9" }) });
+  assert.deepEqual([oldOne.error, oldOne.stop], [SAY.agyOld, true]);
+  const pids = join(work, "held.json");
+  const started = Date.now();
+  const held = await quota.agyQuota({ bin: fakeAgy("agy-held", { FAKE_AGY_HOLD: "1", FAKE_AGY_PIDS: pids }), deadlineMs: 800 });
+  assert.equal(held.meters.length, 4, "the whole answer was printed before the deadline");
+  assert.ok(Date.now() - started < 5000);
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  assert.ok(!alive(JSON.parse(readFileSync(pids, "utf8"))[0]), "the child holding the pipes is gone");
+});
+
+await step("on quit, a helper still running for a quota read is killed with its group", async () => {
+  const pids = join(work, "quit.json");
+  const reading = quota.agyQuota({ bin: fakeAgy("agy-quit", { FAKE_AGY_HANG: "1", FAKE_AGY_PIDS: pids }), deadlineMs: 30_000 });
+  const started = Date.now();
+  while (!existsSync(pids) && Date.now() - started < 5000) await new Promise((resolve) => setTimeout(resolve, 50));
+  quota.stopHelpers();
+  const report = await reading;
+  assert.ok(Date.now() - started < 5000, "it did not wait for the deadline");
+  assert.ok(report.error);
+  const [agy, child] = JSON.parse(readFileSync(pids, "utf8"));
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  assert.ok(!alive(agy) && !alive(child));
+});
+
 await step("agy: its error text, an email in it, stays in the box's log; the resident gets a fixed sentence", async () => {
   boxLog.length = 0;
   const report = await quota.agyQuota({ bin: fakeAgy("agy-error", { FAKE_AGY_ERROR: `quota lookup failed for ${EMAIL} under /home/someone` }) });

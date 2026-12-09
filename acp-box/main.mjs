@@ -19,7 +19,7 @@ import { parseArgs } from "node:util";
 import { terminalAsk } from "./ask.mjs";
 import { configDir, loadCredentials, loadLink, saveLink } from "./config.mjs";
 import { createEngines } from "./engines.mjs";
-import { configureQuota } from "./quota.mjs";
+import { configureQuota, stopHelpers } from "./quota.mjs";
 import { runLink } from "./link.mjs";
 import { startLocal } from "./local.mjs";
 import { computerName, linkUrl, pair, residentUrl } from "./pair.mjs";
@@ -54,6 +54,8 @@ const connection = runLink({ url: linkUrl(link.resident), token: link.token, nam
 // Stopping: the link closes, and every live session goes with its home (the resident seeds new ones from the conversation).
 const quit = async () => {
   connection.stop();
+  // A helper still running for a quota read or a check (in its own process group) is not left behind.
+  stopHelpers();
   local.server.close();
   await Promise.all([...byAddress.values()].map((session) => session.drop("the box stopped")));
   process.exit(0);

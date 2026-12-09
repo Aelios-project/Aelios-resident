@@ -48,6 +48,7 @@ export const SAY = {
   kiroAuth: "Kiro refused the sign-in: check KIRO_API_KEY on the box machine",
   agyMissing: "agy is not installed on this machine",
   agyOld: "This agy may spend a model turn on /usage: update agy to 1.5.21 or later",
+  agyVersion: "The box could not tell this agy's version, so it does not ask /usage",
   agyTurn: "This agy sent /usage to the model: it is not asked again until agy is updated",
   agySignedOut: "Not signed in to agy: run agy acp --login on the box machine",
   agyVerify: "Google asks to verify this agy account: sign in to agy again in a browser",
@@ -73,6 +74,35 @@ let stateDir = null;
 export function configureQuota({ dir = null, log = () => {} } = {}) {
   stateDir = dir;
   say = log;
+}
+
+/** A small record the box keeps in its config folder (0600), or null when there is none or no folder. */
+export async function loadState(name) {
+  if (!stateDir) return null;
+  try {
+    return JSON.parse(await readFile(join(stateDir, name), "utf8"));
+  } catch {
+    return null;
+  }
+}
+/** Keeps a small record in the config folder; with no folder it lives only in the caller's memory. */
+export async function saveState(name, data) {
+  if (stateDir) await writePrivate(stateDir, name, data).catch((error) => say(`could not keep ${name}: ${error?.message ?? error}`));
+}
+
+// The process groups of helpers the box started for a quota read or a check and that are still running.
+const running = new Set();
+const killGroup = (pid) => {
+  try {
+    process.kill(-pid, "SIGKILL");
+  } catch {
+    // Already gone.
+  }
+};
+/** On quit (main.mjs): every helper still running for a quota read or a check goes, with whatever it started. */
+export function stopHelpers() {
+  for (const pid of running) killGroup(pid);
+  running.clear();
 }
 
 const finite = (value) => typeof value === "number" && Number.isFinite(value);
@@ -157,19 +187,16 @@ export function runGroup(command, args, { cwd, env, deadlineMs }) {
     let done = false;
     let timer = null;
     let child;
-    const kill = () => {
-      try {
-        process.kill(-child.pid, "SIGKILL");
-      } catch {
-        // Already gone.
-      }
-    };
+    const kill = () => killGroup(child.pid);
     const finish = (how) => {
       if (done) return;
       done = true;
       clearTimeout(timer);
       // Whatever it left behind in its group goes too.
-      if (child?.pid) kill();
+      if (child?.pid) {
+        kill();
+        running.delete(child.pid);
+      }
       resolve({ stdout: out, stderr: err, ...how });
     };
     try {
@@ -177,6 +204,7 @@ export function runGroup(command, args, { cwd, env, deadlineMs }) {
     } catch (error) {
       return finish({ error });
     }
+    if (child.pid) running.add(child.pid);
     child.stdout.setEncoding("utf8").on("data", (chunk) => (out = (out + chunk).slice(0, 1 << 20)));
     child.stderr.setEncoding("utf8").on("data", (chunk) => (err = (err + chunk).slice(-8000)));
     child.on("error", (error) => finish({ error }));
@@ -276,6 +304,7 @@ export async function kiroQuota(key, deadlineMs = KIRO_DEADLINE_MS) {
     const run = { home, work, key, system: "", model: "auto", tool: null };
     await kiro.setup(run);
     conn = new AcpConnection(kiro.launch(run), {}).start();
+    if (conn.child?.pid) running.add(conn.child.pid);
     await conn.request("initialize", { protocolVersion: PROTOCOL_VERSION, clientCapabilities: {}, clientInfo: { name: "acp-box", version: "1" } }, deadlineMs);
     const { sessionId } = await conn.request("session/new", { cwd: work, mcpServers: [] }, deadlineMs);
     const report = kiroReport(await conn.request("_kiro.dev/commands/execute", { sessionId, command: { command: "usage", args: {} } }, deadlineMs));
@@ -290,6 +319,7 @@ export async function kiroQuota(key, deadlineMs = KIRO_DEADLINE_MS) {
   } finally {
     clearTimeout(timer);
     await conn?.close(1000);
+    if (conn?.child?.pid) running.delete(conn.child.pid);
     await rm(home, { recursive: true, force: true }).catch(() => {});
   }
 }
@@ -356,18 +386,24 @@ export async function agyQuota({ bin = process.env.AGY_BIN || "agy", deadlineMs 
   try {
     const asked = await runGroup(bin, ["--version"], { cwd, env, deadlineMs: 10_000 });
     if (asked.error || asked.timedOut || asked.code !== 0) return failed(SAY.agyMissing);
-    const parts = versionOf(asked.stdout);
-    if (!parts || older(parts, AGY_MIN_VERSION)) return failed(SAY.agyOld, Date.now(), true);
+    // Some builds print it on stderr. One that cannot be read is not called old: it is only not asked, this time.
+    const parts = versionOf(`${asked.stdout}\n${asked.stderr}`);
+    if (!parts) {
+      note("agy", `no version in: ${`${asked.stdout} ${asked.stderr}`.trim().slice(0, 200)}`);
+      return failed(SAY.agyVersion);
+    }
+    if (older(parts, AGY_MIN_VERSION)) return failed(SAY.agyOld, Date.now(), true);
     const version = parts.join(".");
     if (await spentOn(version)) return failed(SAY.agyTurn, Date.now(), true);
     const ran = await runGroup(bin, ["-p", "/usage", "--output-format", "json"], { cwd, env, deadlineMs });
     const output = `${ran.stdout}`.trim() || `${ran.stderr}`.trim();
-    // An agy that is not signed in prints its sign-in link and waits for a browser; the deadline ends it.
-    if (ran.timedOut && !/Authentication required/i.test(output)) {
+    const report = agyReport(output);
+    // An agy that is not signed in prints its sign-in link and waits for a browser; the deadline ends it. One that
+    // printed its whole answer but was held open (a child keeping the pipes) still gave that answer.
+    if (ran.timedOut && report.error && !report.spent && !/Authentication required/i.test(output)) {
       note("agy", "no answer to /usage in time");
       return failed(SAY.agyLate);
     }
-    const report = agyReport(output);
     if (report.error) note("agy", output.slice(0, 600));
     if (report.spent) {
       if (stateDir) await writePrivate(stateDir, AGY_STATE, { noUsage: version }).catch(() => {});

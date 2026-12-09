@@ -1,20 +1,35 @@
 // The plugs this box can offer, each with a check for whether it can work on this machine right now and a way to run
 // a turn. The helper's key comes from this machine (config.mjs), never from the turn: whatever the resident's turn says
 // about keys is overwritten here. A plug that cannot work is announced as unavailable with a one-line reason (link.mjs
-// puts it in `hello`), instead of failing every turn. A check that reaches the helper's provider is not run on a timer
-// (upstreamCheck): the box asks the owner's account only when it starts, rarely on a new connection, or after a turn
-// failed on it. `quota()` reads what the helper has left (quota.mjs).
-import { execFile } from "node:child_process";
+// puts it in `hello`), instead of failing every turn. `quota()` reads what the helper has left (quota.mjs).
+//
+// `check(when)` runs on "start", on each new connection ("connect") and on the 5-minute re-check ("timer"). A
+// signed-in account must not be touched on a timer, in a crash loop, or again and again after failures:
+//   - helpers' own processes (`kiro-cli --version`, `agy --version`) start only on "start" and "connect"; the timer
+//     reuses what they said. Each runs in its own process group, killed at its deadline (runGroup).
+//   - agy's account check (`agy models`, which asks Google as the box's user) is kept in the config folder with when
+//     it ran (accountCheck), so a restart does not repeat it; AGY_ACCOUNT_CHECK=off never runs it.
+//   - Kiro's reachability is a request with no key; it is repeated on the timer only while it fails.
 import { homedir } from "node:os";
 import { problem, takeTurn } from "./kiro-turn.mjs";
 import { turn as claudeTurn } from "./claude/run.mjs";
 import { agyEnv } from "./plugs/agy.mjs";
-import { AGY_DEADLINE_MS, agyQuota, claudeQuota, KIRO_DEADLINE_MS, kiroQuota, quotaReader } from "./quota.mjs";
+import { AGY_DEADLINE_MS, agyQuota, claudeQuota, KIRO_DEADLINE_MS, kiroQuota, loadState, quotaReader, runGroup, saveState } from "./quota.mjs";
 
 // Kiro's servers have no IPv6, so a Kiro plug needs IPv4 egress. Any answer (even a refusal) proves the way is open.
 const KIRO_REACH = "https://q.us-east-1.amazonaws.com/";
 export const KIRO_UNREACHABLE = "Kiro's servers cannot be reached from here: they have no IPv6, so this machine needs IPv4 egress (home network, or WARP)";
-const run = (command, args) => new Promise((resolve) => execFile(command, args, { timeout: 5000 }, (error) => resolve(!error)));
+const AGY_MISSING = "agy is not installed on this machine";
+const AGY_SIGNED_OUT = "Not signed in to agy: run agy acp --login on the box machine to sign in with Google";
+/** How long the box waits for a helper's `--version`, and for `agy models`, before it kills the helper's group. */
+export const VERSION_MS = 10_000;
+export const MODELS_MS = 15_000;
+
+/** Whether a helper runs here at all (`<bin> --version`; nothing leaves the machine). */
+async function answers(bin, env, deadlineMs = VERSION_MS) {
+  const ran = await runGroup(bin, ["--version"], { env, deadlineMs });
+  return !ran.error && !ran.timedOut && ran.code === 0;
+}
 
 /** Whether the machine reaches Kiro's endpoint over the network it has. */
 export async function kiroReachable(fetchImpl = fetch, url = process.env.KIRO_REACH_URL || KIRO_REACH) {
@@ -26,23 +41,19 @@ export async function kiroReachable(fetchImpl = fetch, url = process.env.KIRO_RE
   }
 }
 
-const AGY_MISSING = "agy is not installed on this machine";
-
 /** Whether agy runs here at all (`agy --version`, nothing leaves the machine). */
-export function agyInstalled(bin = process.env.AGY_BIN || "agy") {
-  const env = agyEnv(process.env.HOME || homedir());
-  return new Promise((resolve) => execFile(bin, ["--version"], { env, timeout: 5000 }, (error) => resolve(!error)));
+export function agyInstalled(bin = process.env.AGY_BIN || "agy", deadlineMs = VERSION_MS) {
+  return answers(bin, agyEnv(process.env.HOME || homedir()), deadlineMs);
 }
 
-/** An explicit sign-in failure when agy's model list needs one. This asks Google with the box user's account. */
-export function agySignedIn(bin = process.env.AGY_BIN || "agy") {
-  const env = agyEnv(process.env.HOME || homedir());
-  return new Promise((resolve) => {
-    execFile(bin, ["models"], { env, timeout: 15_000 }, (error, stdout, stderr) => {
-      const needsLogin = error && /auth|login|log in|sign in|credential|401/i.test(`${stdout}\n${stderr}`);
-      resolve(needsLogin ? "Not signed in to agy: run agy acp --login on the box machine to sign in with Google" : null);
-    });
-  });
+/**
+ * An explicit sign-in failure when agy's model list needs one (null otherwise). This asks Google with the box user's
+ * account. An agy that is not signed in may print its sign-in link and wait for a browser: the deadline ends it.
+ */
+export async function agySignedIn(bin = process.env.AGY_BIN || "agy", deadlineMs = MODELS_MS) {
+  const ran = await runGroup(bin, ["models"], { env: agyEnv(process.env.HOME || homedir()), deadlineMs });
+  const failed = ran.error || ran.timedOut || ran.code !== 0;
+  return failed && SIGNED_OUT.test(`${ran.stdout}\n${ran.stderr}`) ? AGY_SIGNED_OUT : null;
 }
 
 /** Check that agy is installed and report an explicit sign-in failure when its model list needs one. */
@@ -50,52 +61,113 @@ export async function checkAgy(bin = process.env.AGY_BIN || "agy") {
   return (await agyInstalled(bin)) ? agySignedIn(bin) : AGY_MISSING;
 }
 
-/** How old a check that reaches a helper's provider may be before a new connection runs it again. */
-export const UPSTREAM_MS = 6 * 60 * 60_000;
-// A turn that failed like this makes the next 5-minute check of its plug ask the provider again.
-const AGY_SIGN_IN = /sign[- ]?in|log ?in|authenticat|credential|\b40[13]\b|verify your account|not eligible/i;
+// What agySignedIn can see, and so the only failed turns that make the box check agy's account again. A state it
+// cannot see (Google asking to verify the account, 403) would only set off a check that finds nothing, turn after turn.
+const SIGNED_OUT = /auth|log ?in|sign ?in|credential|\b401\b/i;
+const AGY_SIGN_IN = /sign[- ]?in|log ?in|authenticat|credential|\b401\b/i;
 const NETWORK = /ENOTFOUND|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENETUNREACH|EHOSTUNREACH|EAI_AGAIN|dispatch failure|unreachable|network/i;
 
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
 /**
- * A check that reaches a helper's provider (agy's model list asks Google with the box user's account), kept so the
- * account is not polled: it runs when the box starts (`when` "start", the default); on a new connection ("connect")
- * only once it is UPSTREAM_MS old; on the box's 5-minute re-check ("timer") only after a turn failed in a way it
- * would catch, or, with `whileDown`, while it says the plug is down (Kiro's reachability, which carries no key, so a
- * machine that gets IPv4 later is noticed). A turn that went well counts as a good check, and nothing is asked.
+ * How old agy's last account check must be before the box runs it again. While it said agy works, the account is
+ * signed in: rarely (6 hours on start or a new connection; on the timer only after a turn failed on sign-in, and an
+ * hour apart). While it said agy is signed out, no account is in play: a restart after signing in recovers at once
+ * (a minute apart, which still bounds a crash loop), and the timer looks every half hour.
  */
-export function upstreamCheck(check, { failedTurn = null, whileDown = false, everyMs = UPSTREAM_MS, now = Date.now } = {}) {
-  let last = null;
+export const ACCOUNT_MS = { okStart: 6 * HOUR, okFailedTurn: HOUR, downStart: MINUTE, downTimer: 30 * MINUTE };
+const AGY_ACCOUNT = "agy-account.json";
+
+// Whether agy's account check is due now (accountCheck).
+function due(when, last, age, suspect, limits) {
+  if (!last) return true;
+  if (last.why !== null) return age >= (when === "timer" ? limits.downTimer : limits.downStart);
+  if (when === "timer") return suspect && age >= limits.okFailedTurn;
+  return age >= limits.okStart || (suspect && age >= limits.okFailedTurn);
+}
+
+/**
+ * agy's account check, kept as { at, why } in the config folder (in memory without one), so a restart or a crash loop
+ * does not repeat it. `turned(end)`: a turn that went well is a good check (nothing is run); one that failed on sign-in
+ * lets the timer check again once the last check is ACCOUNT_MS.okFailedTurn old.
+ */
+export function accountCheck(check, { file = AGY_ACCOUNT, limits = ACCOUNT_MS, failedTurn = AGY_SIGN_IN, now = Date.now } = {}) {
+  let last;
   let suspect = false;
+  const keep = (record) => {
+    last = record;
+    return saveState(file, record);
+  };
   const kept = async (when = "start") => {
-    const due = !last || suspect || when === "start" || (when === "connect" && now() - last.at >= everyMs) || (whileDown && last.why !== null);
-    if (due) {
+    if (last === undefined) {
+      const saved = await loadState(file);
+      // A record from the future (a clock set back) counts from now.
+      last = saved && Number.isFinite(saved.at) && (saved.why === null || typeof saved.why === "string") ? { at: Math.min(saved.at, now()), why: saved.why } : null;
+    }
+    if (due(when, last, last ? now() - last.at : Infinity, suspect, limits)) {
       suspect = false;
-      last = { at: now(), why: await check() };
+      await keep({ at: now(), why: await check() });
     }
     return last.why;
   };
   kept.turned = (end) => {
-    if (end?.status === "done") last = { at: now(), why: null };
-    else if (failedTurn?.test(String(end?.error ?? ""))) suspect = true;
+    if (end?.status === "done") {
+      suspect = false;
+      // Kept on disk at most once a minute, not on every turn.
+      if (!last || last.why !== null || now() - last.at >= MINUTE) void keep({ at: now(), why: null });
+    } else if (failedTurn.test(String(end?.error ?? ""))) suspect = true;
   };
   return kept;
 }
 
 /**
+ * Kiro's reachability (no key goes with it): on start and on each new connection, and on the timer only while it
+ * failed, so a machine that gets IPv4 later is noticed. A turn that went well counts as reachable.
+ */
+export function reachCheck(check, { failedTurn = NETWORK } = {}) {
+  let last;
+  let suspect = false;
+  const kept = async (when = "start") => {
+    if (last === undefined || when !== "timer" || last !== null || suspect) {
+      suspect = false;
+      last = await check();
+    }
+    return last;
+  };
+  kept.turned = (end) => {
+    if (end?.status === "done") last = null;
+    else if (failedTurn.test(String(end?.error ?? ""))) suspect = true;
+  };
+  return kept;
+}
+
+/** What a helper's `--version` said at the last start or connection; the timer does not start it again. */
+function localCheck(check) {
+  let last;
+  return async (when = "start") => {
+    if (last === undefined || when !== "timer") last = await check();
+    return last;
+  };
+}
+
+const off = (value) => String(value ?? "").trim().toLowerCase() === "off";
+
+/**
  * The engines by plug name. `creds` is { kiro?, claude? } from this machine; `ctx` is the loopback server's { base }.
  * `check(when)` says why a plug cannot work now (null when it can); `turned(end)` hears how each turn ended.
  */
-export function createEngines(creds, ctx, { reachable = kiroReachable, agyAccountCheck = agySignedIn } = {}) {
+export function createEngines(creds, ctx, { reachable = kiroReachable, agyAccountCheck = agySignedIn, now = Date.now } = {}) {
   const forPlug = (plug) => ({ ...ctx, credential: () => creds[plug] ?? "" });
-  const kiroReach = upstreamCheck(async () => ((await reachable()) ? null : KIRO_UNREACHABLE), { failedTurn: NETWORK, whileDown: true });
-  const agyAccount = upstreamCheck(() => agyAccountCheck(process.env.AGY_BIN || "agy"), { failedTurn: AGY_SIGN_IN });
+  const kiroCli = localCheck(() => answers(process.env.KIRO_BIN || "kiro-cli", process.env));
+  const kiroReach = reachCheck(async () => ((await reachable()) ? null : KIRO_UNREACHABLE));
+  const agyHere = localCheck(() => agyInstalled(process.env.AGY_BIN || "agy"));
+  const agyAccount = accountCheck(() => agyAccountCheck(process.env.AGY_BIN || "agy"), { now });
   return {
     kiro: {
-      // The key and kiro-cli are this machine's, checked every time; reaching Kiro's servers is kept (upstreamCheck).
       async check(when) {
         const local = process.env.KIRO_BOX_LOCAL_LOGIN === "1";
         if (!creds.kiro && !local) return "No Kiro API key on this machine (set KIRO_API_KEY)";
-        if (!(await run(process.env.KIRO_BIN || "kiro-cli", ["--version"]))) return "kiro-cli is not installed on this machine";
+        if (!(await kiroCli(when))) return "kiro-cli is not installed on this machine";
         return kiroReach(when);
       },
       turned: kiroReach.turned,
@@ -109,11 +181,14 @@ export function createEngines(creds, ctx, { reachable = kiroReachable, agyAccoun
       quota: quotaReader(() => kiroQuota(creds.kiro ?? ""), { deadlineMs: KIRO_DEADLINE_MS + 5000 })
     },
     agy: {
-      // Whether agy is installed is local and checked every time; its sign-in is kept (upstreamCheck).
       async check(when) {
-        return (await agyInstalled(process.env.AGY_BIN || "agy")) ? agyAccount(when) : AGY_MISSING;
+        if (!(await agyHere(when))) return AGY_MISSING;
+        // AGY_ACCOUNT_CHECK=off: the account is never asked; an installed agy counts as usable.
+        return off(process.env.AGY_ACCOUNT_CHECK) ? null : agyAccount(when);
       },
-      turned: agyAccount.turned,
+      turned: (end) => {
+        if (!off(process.env.AGY_ACCOUNT_CHECK)) agyAccount.turned(end);
+      },
       async turn(body, write, signal) {
         const turn = { ...body, helper: "agy", key: "" };
         const why = problem(turn);
