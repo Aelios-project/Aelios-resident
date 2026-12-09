@@ -348,19 +348,42 @@ await test("the adapter: a timer that comes while nothing can go out is set agai
   assert.equal(await gone.hold.holding("HerUser"), false, "and not kept");
 });
 
-await test("the adapter: /new and /handoff drop pictures still waiting; /status leaves them", async () => {
+await test("the adapter: commands leave pictures waiting; they go with her next words", async () => {
   const d = door();
   await d.send(pic(1));
-  await d.send(d.text(2, "/status"));
+  for (const [n, command] of [[2, "/status"], [3, "/new"], [4, "/handoff"]]) {
+    await d.send(d.text(n, command));
+    assert.equal(await d.hold.holding("HerUser"), true, command);
+  }
+  assert.deepEqual(d.commands, ["status", "new", "handoff"]);
+  assert.equal(d.handed.length, 0);
+  await d.send(d.text(5, "下一句"));
+  assert.deepEqual(d.handed.map((m) => m.attachments.map((a) => a.fetchMetadata.fileId)), [["m1"]], "with her words");
+});
+
+await test("the adapter: a storage error while taking what is held leaves nothing marked as waiting", async () => {
+  const d = door();
+  const take = d.hold.take.bind(d.hold);
+  d.hold.take = async () => { throw new Error("storage is down"); };
+  await assert.rejects(d.send(d.text(1, "一句话")));
+  d.hold.take = take;
+  // Past the moment after her message, nothing of hers is waiting for an answer: a picture is held again.
+  await new Promise((resolve) => setTimeout(resolve, 1100));
+  await d.send(pic(2));
   assert.equal(await d.hold.holding("HerUser"), true);
-  await d.send(d.text(3, "/new"));
-  assert.deepEqual(d.commands, ["status", "new"]);
-  assert.equal(await d.hold.holding("HerUser"), false, "dropped");
-  await d.send(d.text(4, "下一句"));
-  assert.deepEqual(d.handed.map((m) => m.attachments.length), [0], "nothing from before the new window");
-  await d.send(pic(5));
-  await d.send(d.text(6, "/handoff"));
-  assert.equal(await d.hold.holding("HerUser"), false);
+  assert.equal(d.handed.length, 0);
+});
+
+await test("a hold that could not be answered for a day is given up, with no new timer", async () => {
+  const { hold, store, timers } = holdOf();
+  await hold.add("HerUser", pic(1));
+  assert.equal(await hold.postpone(timers[0].due), true);
+  const key = [...store.keys()][0];
+  store.set(key, { ...store.get(key), at: Date.now() - 25 * 60 * 60_000 });
+  const before = timers.length;
+  assert.equal(await hold.postpone(timers[0].due), false);
+  assert.equal(timers.length, before, "no timer set");
+  assert.equal(await hold.holding("HerUser"), false);
 });
 
 await test("the adapter: no timer means it is answered now; the picture that makes nine sends them all on", async () => {

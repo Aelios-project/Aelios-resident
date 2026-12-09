@@ -4,7 +4,8 @@
 // turn. More pictures join it, up to HOLD_MAX, which are answered at once. When no words come within
 // WECOM_HOLD_SECONDS (two minutes by default) of the first, what is held is answered by itself, as it would have been
 // without the hold. Voice messages are words (they are heard), and so are locations and links: they are never held,
-// and they bring what is held with them. /new and /handoff drop what is held, so it does not cross into a new window.
+// and they bring what is held with them. Commands (/status, /new …) are not her words: what is held keeps waiting, and
+// after /new it is answered in the new window, with her next words.
 
 import { timingSafeEqual } from "./telegram";
 
@@ -14,6 +15,8 @@ type Push = Record<string, string>;
 export const HOLD_SECONDS = 120;
 /** At most this many pictures wait; the one that makes it this many sends them all on. */
 export const HOLD_MAX = 9;
+/** A hold that could not be answered for this long (the relay taken away and never put back) is given up. */
+const GIVE_UP_MS = 24 * 60 * 60_000;
 const KEY_PREFIX = "wecom_hold:";
 
 /** WECOM_HOLD_SECONDS: how long a picture with no words waits for them; 0 or off holds nothing. */
@@ -163,11 +166,20 @@ export class WecomHold {
     return held.pushes;
   }
 
-  /** The timer came while nothing could be answered: it is set again, and the hold stays as it is. */
-  async postpone(due: HoldDue): Promise<void> {
+  /**
+   * The timer came while nothing could be answered: it is set again, and the hold stays as it is. Returns false when
+   * the hold is GIVE_UP_MS old instead: it is dropped, and no timer is set.
+   */
+  async postpone(due: HoldDue): Promise<boolean> {
+    const before = await this.current(due);
+    if (before && Date.now() - before.at >= GIVE_UP_MS) {
+      await this.host.storage.delete(this.key(due.user));
+      return false;
+    }
     const { id } = await this.host.schedule(Math.max(60, this.seconds()), due);
     const held = await this.current(due);
     if (held) await this.host.storage.put(this.key(due.user), { ...held, scheduleId: id });
     else await this.host.cancelSchedule(id).catch(() => false);
+    return true;
   }
 }

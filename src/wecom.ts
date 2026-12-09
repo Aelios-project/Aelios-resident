@@ -562,9 +562,6 @@ export type WecomAdapterOptions = {
   answering?: (threadId: string) => boolean;
 };
 
-/** Commands that start the conversation over: pictures still waiting for words are dropped, not carried across. */
-const DROPS_HOLD = new Set(["new", "handoff"]);
-
 /** "/status" → "status"; anything else → null. */
 function commandOf(text: string): string | null {
   return text.trim().match(/^\/([a-z_]+)(?:\s|$)/i)?.[1]?.toLowerCase() ?? null;
@@ -619,11 +616,8 @@ export class WecomAdapter implements Adapter<{ user: string }, WecomPush> {
     if (!read) return ok();
     const command = read.attachments.length ? null : commandOf(read.text);
     if (command) {
-      if (this.options.hold && DROPS_HOLD.has(command)) {
-        const dropped = await this.options.hold.take(user);
-        if (dropped.length) console.log("wecom: pictures waiting for words were dropped by a command", { command, count: dropped.length });
-      }
-      // Answered without a model turn, as on Telegram.
+      // Answered without a model turn, as on Telegram. Pictures waiting for her words keep waiting: a command is not
+      // her words, and /new only opens a window once it is confirmed.
       this.options.waitUntil(
         this.options
           .command(command, { key: `wecom:${user}`, messageId: fields.MsgId || `${user}:${fields.CreateTime}:${fields.MsgType}` })
@@ -650,7 +644,13 @@ export class WecomAdapter implements Adapter<{ user: string }, WecomPush> {
     }
     // Marked as waiting at once, so a picture that comes while what was held is taken out goes with this message.
     const done = this.#handed.mark(user);
-    const held = hold ? await hold.take(user) : [];
+    let held: WecomPush[] = [];
+    try {
+      if (hold) held = await hold.take(user);
+    } catch (error) {
+      done();
+      throw error;
+    }
     this.handOn(this.toMessage(fields, read, held), done, options);
     return ok();
   }
@@ -676,8 +676,9 @@ export class WecomAdapter implements Adapter<{ user: string }, WecomPush> {
     }
     // #chat is set: the Chat SDK starts its adapters before it hands a request to one (Chat.handleWebhook).
     if (!canSend(config) || !this.#chat) {
-      await hold.postpone(due);
-      return new Response("cannot answer now; trying again later", { status: 503 });
+      if (await hold.postpone(due)) return new Response("cannot answer now; trying again later", { status: 503 });
+      console.log("wecom: held pictures dropped: they could not be answered for a day", { user: due.user });
+      return new Response("", { status: 200 });
     }
     const pushes = await hold.due(due);
     if (!pushes?.length) return new Response("nothing held", { status: 404 });
