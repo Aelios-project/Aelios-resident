@@ -80,6 +80,8 @@ export const FIELDS: readonly Field[] = [
   // edit_persona: it changes its own persona (persona-edit.ts).
   { key: "PERSONA_EDIT", kind: "choice", choices: ["on", "off"] },
   { key: "LETTER_IDLE_MINUTES", kind: "text", check: minutes },
+  // The saved walk of the conversation (path-cache.ts), on unless off.
+  { key: "PATH_CACHE", kind: "choice", choices: ["on", "off"] },
   { key: "LETTER_TOKEN_THRESHOLD", kind: "text", check: letterThreshold },
   { key: "THINKING_EFFORT", kind: "choice", choices: ["auto", ...EFFORTS] },
   // Gemini turn guards (gemini-guards.ts, gemini-continue.ts); they only touch Gemini models reached through Aelios.

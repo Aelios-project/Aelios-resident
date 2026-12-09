@@ -6,6 +6,7 @@ import { cacheTtlMs, opensWindow } from "../cache-window";
 import { hasMessagesAfter, rowSeq, type ContextWindowStore, type NewWindowConfirmStore } from "../context-window";
 import { installEffectiveHistory } from "../effective-history";
 import { historyPathComplete } from "../history-path";
+import { installPathCache, PathCache } from "../path-cache";
 import type { Sql } from "../sticker-store";
 
 // Claude models ("anthropic/…") go out on Anthropic's Messages API, where this asks for prompt caching:
@@ -205,13 +206,17 @@ export class CacheWindowService {
     return now;
   }
 
-  private readonly effectiveHistories = new WeakMap<ThinkSession, ReturnType<typeof installEffectiveHistory>>();
+  private readonly effectiveHistories = new WeakMap<ThinkSession, ReturnType<typeof installEffectiveHistory> & Pick<PathCache, "exact">>();
+  #paths: PathCache | null = null;
 
   /** Install on the actual session handle before Think hydrates it; never patch SDK prototypes. */
   historyControl(session: ThinkSession = this.host.session()) {
     let control = this.effectiveHistories.get(session);
     if (!control) {
-      control = installEffectiveHistory(session, {
+      const paths = this.#paths ??= new PathCache(this.host.sql, () => this.host.cfg?.().PATH_CACHE?.trim().toLowerCase() !== "off");
+      // Reads walk only the messages added since the saved walk, not the whole branch (path-cache.ts).
+      installPathCache(session, paths);
+      const effective = installEffectiveHistory(session, {
         budget: () => this.host.hydrationByteBudget(),
         startAfter: () => this.host.contextReset?.windows.latest() ?? null,
         rowSeq: (id) => rowSeq(this.host.sql, session.sessionId, id),
@@ -219,9 +224,11 @@ export class CacheWindowService {
           if (leafId === null) {
             return this.host.sql`SELECT id FROM cf_agents_session_messages WHERE session_id = ${session.sessionId} LIMIT 1`.length === 0;
           }
-          return historyPathComplete(this.host.sql, session.sessionId, leafId);
+          return paths.complete(session.sessionId, leafId) ?? historyPathComplete(this.host.sql, session.sessionId, leafId);
         }
       });
+      // A letter's reads go to Sessions itself (path-cache.ts).
+      control = Object.assign(effective, { exact: <T>(work: () => Promise<T>) => paths.exact(work) });
       this.effectiveHistories.set(session, control);
     }
     return control;

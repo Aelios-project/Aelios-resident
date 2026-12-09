@@ -62,7 +62,8 @@ type LettersHost = {
   hasContextWindow?: () => boolean;
   canOfferProactiveCall(now: number): boolean;
   session(): ThinkSession;
-  historyControl(session?: ThinkSession): Pick<ReturnType<typeof installEffectiveHistory>, "admission" | "recovery">;
+  historyControl(session?: ThinkSession): Pick<ReturnType<typeof installEffectiveHistory>, "admission" | "recovery">
+    & { exact?<T>(work: () => Promise<T>): Promise<T> };
   hydrationByteBudget(): number;
   markFolded(): void;
   schedule(...call: LetterSchedule): Promise<{ id: string }>;
@@ -393,7 +394,9 @@ export class LettersService {
 
   private async letterExclusive<T>(work: () => Promise<T>): Promise<T> {
     if (this.#letterPromise) return this.#letterPromise as Promise<T>;
-    const running = work();
+    // What a letter folds stays folded: it reads the branch through Sessions itself, not the saved walk.
+    const exact = this.host.historyControl?.().exact;
+    const running = exact ? exact(work) : work();
     this.#letterPromise = running;
     try {
       return await running;
