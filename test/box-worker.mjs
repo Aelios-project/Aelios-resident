@@ -46,7 +46,7 @@ async function pairAndConnect(label, offered = engines(label), WebSocketImpl = u
   const response = await fetch(`${WORKER}/box/v1/pair`, { method: "POST", body: JSON.stringify({ code, name: label }) });
   assert.equal(response.status, 200);
   const { token } = await response.json();
-  const link = runLink({ url: `${WORKER.replace("http", "ws")}/box/v1/link`, token, name: label, engines: offered, backoff: { min: 200, max: 1000 }, ...(WebSocketImpl ? { WebSocketImpl } : {}) });
+  const link = runLink({ url: `${WORKER.replace("http", "ws")}/box/v1/link`, token, name: label, version: "v1.2.3-test", engines: offered, backoff: { min: 200, max: 1000 }, ...(WebSocketImpl ? { WebSocketImpl } : {}) });
   return { code, token, link };
 }
 const lastReply = async () => {
@@ -66,6 +66,7 @@ await step("pairing needs the web key for the code; the code works once; a wrong
 await step("the list shows the box online with its plugs, and the plug that is down with why", async () => {
   const box = await until(async () => (await json("/web/boxes")).boxes.find((one) => one.online));
   assert.equal(box.name, "甲");
+  assert.equal(box.version, "v1.2.3-test");
   assert.deepEqual(box.plugs, ["kiro"]);
   assert.match(box.unavailable.claude, /No Claude setup token/);
   assert.deepEqual(box.serves, ["kiro"]);
@@ -73,7 +74,11 @@ await step("the list shows the box online with its plugs, and the plug that is d
 
 await step("the profile page's read (?ask=0) asks no box: nothing stored yet, nothing asked", async () => {
   assert.equal((await fetch(`${WORKER}/web/boxes/quota?ask=0`)).status, 401);
-  assert.deepEqual(await json("/web/boxes/quota?ask=0"), { quotas: [], asking: false, online: 1 }, "one box connected, never asked");
+  const [box] = (await json("/web/boxes")).boxes;
+  assert.deepEqual(await json("/web/boxes/quota?ask=0"), {
+    quotas: [], asking: false, online: 1,
+    boxes: [{ id: box.id, name: "甲", version: "v1.2.3-test", askedAt: null, answeredAt: null, quotaCapable: true }]
+  }, "one box connected, never asked");
   await sleep(1000);
   assert.equal(quotaReads, 0, "the box was not asked to read");
 });
@@ -82,12 +87,23 @@ await step("the quota page's read: the hub asks the online box, keeps its answer
   assert.equal((await fetch(`${WORKER}/web/boxes/quota`)).status, 401);
   const first = await json("/web/boxes/quota");
   assert.equal(first.asking, true);
+  assert.equal(first.boxes.length, 1);
+  const [asked] = first.boxes;
+  assert.equal(asked.name, "甲");
+  assert.equal(asked.version, "v1.2.3-test");
+  assert.equal(asked.quotaCapable, true);
+  assert.ok(Number.isSafeInteger(asked.askedAt) && asked.askedAt > 0);
+  assert.equal(asked.answeredAt, null);
   // The page asks again while `asking`: it stays true until the box says it is done.
   const answered = await until(async () => {
     const data = await json("/web/boxes/quota");
     return data.quotas.length && !data.asking ? data : null;
   });
-  assert.equal((await json("/web/boxes/quota")).asking, false, "asked a moment ago: not asked again");
+  assert.deepEqual(answered.boxes, [{ ...asked, answeredAt: answered.boxes[0].answeredAt }]);
+  assert.ok(answered.boxes[0].answeredAt >= asked.askedAt);
+  const polled = await json("/web/boxes/quota");
+  assert.equal(polled.asking, false, "asked a moment ago: not asked again");
+  assert.deepEqual(polled.boxes, answered.boxes);
   assert.deepEqual(answered.quotas.map(({ boxName, plug, report }) => [boxName, plug, report.plan, report.meters]),
     [["甲", "kiro", "PRO", [{ name: "Credits", left: 40, used: 600, limit: 1000, unit: "credits" }]]]);
   assert.equal(quotaReads, 1);
@@ -205,14 +221,17 @@ await step("a box whose features header did not arrive (a proxy dropped it) is a
   const offered = { kiro: { check: async () => null, turn: async () => {}, quota: async () => (read++, { at: Date.now(), meters: [] }) } };
   const box = await pairAndConnect("走代理的盒子", offered, NoHeader);
   try {
-    await until(async () => (await json("/web/boxes")).boxes.find((one) => one.online && one.name === "走代理的盒子"));
-    assert.equal((await json("/web/boxes/quota")).asking, true);
+    const online = await until(async () => (await json("/web/boxes")).boxes.find((one) => one.online && one.name === "走代理的盒子"));
+    assert.equal(online.version, null, "a proxy can also drop the version header");
+    const asked = await json("/web/boxes/quota");
+    assert.equal(asked.asking, true);
+    assert.equal(asked.boxes.find((one) => one.id === online.id).quotaCapable, false);
     const data = await until(async () => {
       const now = await json("/web/boxes/quota");
       return !now.asking && now.quotas.some((row) => row.boxName === "走代理的盒子") ? now : null;
     });
     assert.equal(read, 1);
-    assert.ok(data);
+    assert.equal(data.boxes.find((one) => one.id === online.id).quotaCapable, true, "a valid reply establishes quota support");
   } finally {
     box.link.stop();
   }

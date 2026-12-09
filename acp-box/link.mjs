@@ -14,6 +14,7 @@
 // Frames the protocol does not name are dropped, and `secrets` (the helpers' keys) are blanked out of anything sent,
 // as a last guard: nothing of them is meant to be there (but for a picture's own bytes, which are left whole).
 import { offReport, quotaOff, SAY } from "./quota.mjs";
+import { boxVersion, validVersion } from "./version.mjs";
 
 const PROTOCOL = "aelios-box/1";
 const PING_MS = 25_000;
@@ -29,13 +30,29 @@ const QUOTA_FIELDS = ["t"];
 const QUOTA_ORDER = ["claude", "kiro", "agy", "codex"];
 /** Tells the resident, on the upgrade, that this box answers quota asks. An older resident ignores the header. */
 export const FEATURES_HEADER = "x-aelios-box-features";
+/** Tells the resident, on the upgrade, which version this box is running. */
+export const VERSION_HEADER = "x-aelios-box-version";
+const DROP_LOG_COOLDOWN_MS = 10_000;
 const MCP_SECRET = /\/mcp\/[0-9a-f-]{36}\/[0-9a-f]{64}/gi;
 export const REVOKED = 4401;
 
 /** Whether an object has exactly these fields and no others. */
 const only = (frame, fields) => Object.keys(frame).every((key) => fields.includes(key)) && fields.every((key) => key in frame);
 
-export function runLink({ url, token, name, engines, secrets = () => [], WebSocketImpl = WebSocket, log = () => {}, backoff = { min: 1000, max: 60_000 } }) {
+export function runLink({ url, token, name, engines, version, secrets = () => [], WebSocketImpl = WebSocket, log = () => {}, backoff = { min: 1000, max: 60_000 } }) {
+  const boxVer = version === undefined ? boxVersion() : validVersion(version);
+  const dropLogs = new Map();
+  const logDrop = (reason) => {
+    const now = Date.now();
+    const entry = dropLogs.get(reason);
+    if (entry === undefined || now - entry.at >= DROP_LOG_COOLDOWN_MS) {
+      const extra = entry?.suppressed ? ` (+${entry.suppressed} suppressed)` : "";
+      dropLogs.set(reason, { at: now, suppressed: 0 });
+      log(`dropped frame; ${reason}${extra}`);
+      return;
+    }
+    entry.suppressed += 1;
+  };
   let stopped = false;
   let socket = null;
   let closeSocket = null;
@@ -135,11 +152,16 @@ export function runLink({ url, token, name, engines, secrets = () => [], WebSock
    * that asked as soon as it is read, then an empty answer for "done". Only fixed sentences leave on failure.
    */
   async function quota(ws) {
-    if (measuring) return;
+    if (measuring) {
+      log("quota skip; already measuring");
+      return;
+    }
     measuring = true;
+    const order = QUOTA_ORDER.filter((name) => offered.up.includes(name)).concat(offered.up.filter((name) => !QUOTA_ORDER.includes(name)));
+    log(`quota start; ${JSON.stringify({ plugs: order, busy: running.size > 0 })}`);
     try {
       const said = {};
-      for (const plug of QUOTA_ORDER.filter((name) => offered.up.includes(name)).concat(offered.up.filter((name) => !QUOTA_ORDER.includes(name)))) {
+      for (const plug of order) {
         const read = engines[plug]?.quota;
         if (!read) continue;
         let report;
@@ -166,7 +188,9 @@ export function runLink({ url, token, name, engines, secrets = () => [], WebSock
     connectedOnce = true;
     if (stopped) return;
     offered = now;
-    const ws = new WebSocketImpl(url, { headers: { authorization: `Bearer ${token}`, [FEATURES_HEADER]: "quota" } });
+    const headers = { authorization: `Bearer ${token}`, [FEATURES_HEADER]: "quota" };
+    if (boxVer) headers[VERSION_HEADER] = boxVer;
+    const ws = new WebSocketImpl(url, { headers });
     socket = ws;
     let heard = Date.now();
     let openedAt = null;
@@ -189,7 +213,7 @@ export function runLink({ url, token, name, engines, secrets = () => [], WebSock
       openedAt = Date.now();
       wait = backoff.min;
       sendOn(ws, { t: "hello", proto: PROTOCOL, name, plugs: now.up, down: now.down });
-      log(`connected; plugs: ${now.up.join(", ") || "none"}${Object.keys(now.down).length ? `; unavailable: ${Object.entries(now.down).map(([p, w]) => `${p} (${w})`).join("; ")}` : ""}`);
+      log(`connected; plugs: ${now.up.join(", ") || "none"}${Object.keys(now.down).length ? `; unavailable: ${Object.entries(now.down).map(([p, w]) => `${p} (${w})`).join("; ")}` : ""}${boxVer ? `; version: ${boxVer}` : ""}`);
       timers = [
         setInterval(() => {
           if (Date.now() - heard > SILENT_MS) return close(4000, "silent");
@@ -211,23 +235,33 @@ export function runLink({ url, token, name, engines, secrets = () => [], WebSock
     };
     ws.onmessage = (event) => {
       // A socket given up on may still deliver: a turn that came on it could answer only on the next connection.
-      if (gone) return;
+      if (gone) return logDrop("stale socket");
       heard = Date.now();
       if (event.data === "pong") {
         lastPong = heard;
         return;
       }
-      if (typeof event.data !== "string") return;
+      if (typeof event.data !== "string") return logDrop("non-string message");
       let frame;
       try {
         frame = JSON.parse(event.data);
       } catch {
-        return;
+        return logDrop("invalid json");
       }
-      if (!frame || typeof frame !== "object" || Array.isArray(frame)) return;
-      if (frame.t === "turn" && only(frame, TURN_FIELDS) && typeof frame.id === "string" && !running.has(frame.id)) void turn(frame, ws);
-      else if (frame.t === "cancel" && only(frame, CANCEL_FIELDS)) running.get(frame.id)?.abort();
-      else if (frame.t === "quota" && only(frame, QUOTA_FIELDS)) void quota(ws);
+      if (!frame || typeof frame !== "object" || Array.isArray(frame)) return logDrop("invalid frame");
+      if (frame.t === "turn") {
+        if (!only(frame, TURN_FIELDS) || typeof frame.id !== "string") return logDrop("invalid turn frame");
+        if (running.has(frame.id)) return logDrop("duplicate turn");
+        void turn(frame, ws);
+      } else if (frame.t === "cancel") {
+        if (!only(frame, CANCEL_FIELDS) || typeof frame.id !== "string") return logDrop("invalid cancel frame");
+        running.get(frame.id)?.abort();
+      } else if (frame.t === "quota") {
+        if (!only(frame, QUOTA_FIELDS)) return logDrop("invalid quota frame");
+        void quota(ws);
+      } else {
+        logDrop("unknown frame");
+      }
     };
     /** The socket is gone, however that was reported: the first report counts, the rest change nothing. */
     function lost(event) {

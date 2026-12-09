@@ -6,7 +6,7 @@
 // This is the old ClaudeBox class (the Claude box once ran in a container started from here), renamed by migration
 // v3, so no new Durable Object class is made.
 import { DurableObject } from "cloudflare:workers";
-import { BOX_PROTOCOL, CLOSE_PROTOCOL, CLOSE_REVOKED, FEATURES_HEADER, parseBoxFrame } from "./box-protocol";
+import { BOX_PROTOCOL, CLOSE_PROTOCOL, CLOSE_REVOKED, FEATURES_HEADER, VERSION_HEADER, cleanVersion, parseBoxFrame } from "./box-protocol";
 import { BoxRegistry, boxReply } from "./box-registry";
 import { BoxTurns } from "./box-turns";
 import type { Sql } from "./sticker-store";
@@ -22,7 +22,8 @@ const QUOTA_UNSURE_WAIT_MS = 15_000;
 // quota: the box answers quota asks: it said so on the upgrade, or it has answered one on this connection (a proxy
 // in front of the resident may drop the header). asked / answered: when it was last asked, and when it last said it
 // was done.
-type Link = { boxId: string; conn: string; ready: boolean; at: number; quota?: boolean; asked?: number; answered?: number };
+type Link = { boxId: string; conn: string; ready: boolean; at: number; name?: string; version?: string | null; quota?: boolean; asked?: number; answered?: number };
+export type BoxQuotaDiag = { id: string; name: string; version: string | null; askedAt: number | null; answeredAt: number | null; quotaCapable: boolean };
 
 export class BoxHub extends DurableObject<Env> {
   readonly #registry: BoxRegistry;
@@ -66,7 +67,8 @@ export class BoxHub extends DurableObject<Env> {
     for (const ws of this.ctx.getWebSockets()) if (this.#link(ws)?.boxId === box.id) ws.close(4000, "replaced");
     this.ctx.acceptWebSocket(server);
     const quota = /(?:^|[\s,])quota(?:$|[\s,])/.test(request.headers.get(FEATURES_HEADER) ?? "");
-    server.serializeAttachment({ boxId: box.id, conn: crypto.randomUUID(), ready: false, at: Date.now(), quota } satisfies Link);
+    const version = cleanVersion(request.headers.get(VERSION_HEADER));
+    server.serializeAttachment({ boxId: box.id, conn: crypto.randomUUID(), ready: false, at: Date.now(), name: box.name, version, quota } satisfies Link);
     return new Response(null, { status: 101, webSocket: client });
   }
 
@@ -79,8 +81,9 @@ export class BoxHub extends DurableObject<Env> {
       return ws.close(CLOSE_PROTOCOL, "protocol");
     }
     if (frame.t === "hello") {
-      this.#registry.hello(link.boxId, frame.name, frame.plugs, frame.down);
-      ws.serializeAttachment({ ...link, ready: true, at: Date.now() } satisfies Link);
+      const version = cleanVersion(link.version ?? null);
+      this.#registry.hello(link.boxId, frame.name, frame.plugs, frame.down, version);
+      ws.serializeAttachment({ ...link, name: frame.name, version, ready: true, at: Date.now() } satisfies Link);
     } else if (frame.t === "quota") {
       if (Object.keys(frame.plugs).length) {
         this.#registry.quota(link.boxId, frame.plugs);
@@ -143,18 +146,41 @@ export class BoxHub extends DurableObject<Env> {
     const now = Date.now();
     let asking = false;
     const live = this.#live();
+    const boxes: BoxQuotaDiag[] = [];
+    let fallbackNames: Map<string, string> | null = null;
     for (const { ws, link } of live.values()) {
+      let current = link;
       if (ask && (!link.asked || now - link.asked >= QUOTA_ASK_MS)) {
         try {
           ws.send(JSON.stringify({ t: "quota" }));
-          ws.serializeAttachment({ ...link, asked: now } satisfies Link);
+          current = { ...link, asked: now };
+          ws.serializeAttachment(current);
           asking = true;
+          console.log("box-quota:", JSON.stringify({
+            boxId: current.boxId,
+            version: cleanVersion(current.version),
+            quotaCapable: Boolean(current.quota),
+            at: now
+          }));
         } catch {
           // A socket that just broke: its box is asked next time.
         }
-      } else if (link.asked && now - link.asked < (link.quota ? QUOTA_WAIT_MS : QUOTA_UNSURE_WAIT_MS) && (link.answered ?? 0) < link.asked) asking = true;
+      } else if (current.asked && now - current.asked < (current.quota ? QUOTA_WAIT_MS : QUOTA_UNSURE_WAIT_MS) && (current.answered ?? 0) < current.asked) asking = true;
+      let name = current.name;
+      if (!name) {
+        fallbackNames ??= this.#registry.names();
+        name = fallbackNames.get(current.boxId) ?? "Box";
+      }
+      boxes.push({
+        id: current.boxId,
+        name,
+        version: cleanVersion(current.version),
+        askedAt: current.asked ?? null,
+        answeredAt: current.answered ?? null,
+        quotaCapable: Boolean(current.quota)
+      });
     }
-    return { quotas: this.#registry.quotas(), asking, online: live.size };
+    return { quotas: this.#registry.quotas(), asking, online: live.size, boxes };
   }
 
   revoke(id: string) {

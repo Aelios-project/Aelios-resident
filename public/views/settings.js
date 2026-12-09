@@ -246,7 +246,7 @@
             <code class="copy" x-show="boxes.code" x-text="boxCommand()"></code>
             <template x-for="box in boxes.list" :key="box.id">
               <div class="set">
-                <div class="inline"><span x-text="box.name"></span><span class="spacer"></span><span class="pill" :class="box.online ? 'ok' : ''" x-text="boxState(box)"></span>
+                <div class="inline"><span x-text="box.name"></span><span class="pill" x-show="typeof box.version === 'string' && box.version.length > 0 && box.version.length <= 32 && !/[^0-9A-Za-z._+-]/.test(box.version)" x-text="typeof box.version === 'string' && box.version.length > 0 && box.version.length <= 32 && !/[^0-9A-Za-z._+-]/.test(box.version) ? box.version : ''"></span><span class="spacer"></span><span class="pill" :class="box.online ? 'ok' : ''" x-text="boxState(box)"></span>
                   <button class="icon-btn sm danger" type="button" :disabled="boxes.busy" @click="boxRevoke(box)" title="撤销这台盒子" aria-label="撤销这台盒子"><i class="i i-trash" aria-hidden="true"></i></button></div>
                 <p class="hint" x-text="'插头：' + (box.plugs.length ? box.plugs.join('、') : '还没连上过')"></p>
               </div>

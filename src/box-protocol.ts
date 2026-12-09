@@ -21,6 +21,8 @@
 
 export const BOX_PROTOCOL = "aelios-box/1";
 export const FEATURES_HEADER = "x-aelios-box-features";
+export const VERSION_HEADER = "x-aelios-box-version";
+const BOX_VERSION_BAD = /[^0-9A-Za-z._+-]/;
 export const PLUG_NAME = /^[a-z][a-z0-9-]{0,19}$/;
 export const TURN_ID = /^[0-9a-f]{32}$/;
 export const BOX_NAME_MAX = 60;
@@ -59,6 +61,11 @@ const FIELDS: Record<string, string[]> = { hello: ["t", "proto", "name", "plugs"
 // eslint-disable-next-line no-control-regex
 const text = (value: unknown, max: number) => (typeof value === "string" ? value.replace(/[\x00-\x1f\x7f]/g, " ").trim().slice(0, max) : "");
 const num = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? value : undefined);
+
+/** A box's reported version when it is a short safe token; missing or invalid values become null. */
+export function cleanVersion(value: unknown): string | null {
+  return typeof value === "string" && value.length >= 1 && value.length <= 32 && !BOX_VERSION_BAD.test(value) ? value : null;
+}
 
 /** A report as the resident keeps it: only the fields named above, with their types and lengths; others are dropped. */
 export function cleanQuota(value: unknown, now = Date.now()): QuotaReport | null {
