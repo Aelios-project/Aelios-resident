@@ -17,8 +17,11 @@ const STALE_MS = 90_000;
 const QUOTA_ASK_MS = 60_000;
 /** An ask not answered ("done") in this long is no longer waited for. */
 const QUOTA_WAIT_MS = 90_000;
-// quota: the box said on the upgrade that it answers quota asks; asked / answered: when it was last asked, and when
-// it last said it was done.
+/** A box not known to answer quota asks (an older box drops the frame) is waited for only this long. */
+const QUOTA_UNSURE_WAIT_MS = 15_000;
+// quota: the box answers quota asks: it said so on the upgrade, or it has answered one on this connection (a proxy
+// in front of the resident may drop the header). asked / answered: when it was last asked, and when it last said it
+// was done.
 type Link = { boxId: string; conn: string; ready: boolean; at: number; quota?: boolean; asked?: number; answered?: number };
 
 export class BoxHub extends DurableObject<Env> {
@@ -79,8 +82,10 @@ export class BoxHub extends DurableObject<Env> {
       this.#registry.hello(link.boxId, frame.name, frame.plugs, frame.down);
       ws.serializeAttachment({ ...link, ready: true, at: Date.now() } satisfies Link);
     } else if (frame.t === "quota") {
-      if (Object.keys(frame.plugs).length) this.#registry.quota(link.boxId, frame.plugs);
-      else ws.serializeAttachment({ ...link, answered: Date.now() } satisfies Link);
+      if (Object.keys(frame.plugs).length) {
+        this.#registry.quota(link.boxId, frame.plugs);
+        if (!link.quota) ws.serializeAttachment({ ...link, quota: true } satisfies Link);
+      } else ws.serializeAttachment({ ...link, quota: true, answered: Date.now() } satisfies Link);
     }
     else if (frame.t === "line") this.#turns.line(owner!, frame.id, frame.line, ws);
     else this.#turns.end(owner!, frame.id);
@@ -127,15 +132,15 @@ export class BoxHub extends DurableObject<Env> {
   }
 
   /**
-   * The usage page's helper quotas: the last each box reported. Online boxes that answer quota asks and were not asked
-   * in the last minute are asked now; their readings land over the next seconds, and `asking` stays true until each
-   * asked box said it is done (or a while has passed), so the page knows to look again.
+   * The usage page's helper quotas: the last each box reported. Every online box not asked in the last minute is
+   * asked now, whether or not it said it answers (the header that says so does not survive every proxy, and a box
+   * that does not know the frame drops it). Readings land over the next seconds, and `asking` stays true until each
+   * asked box said it is done, or a while has passed: a short while for a box not known to answer.
    */
   quotas() {
     const now = Date.now();
     let asking = false;
     for (const { ws, link } of this.#live().values()) {
-      if (!link.quota) continue;
       if (!link.asked || now - link.asked >= QUOTA_ASK_MS) {
         try {
           ws.send(JSON.stringify({ t: "quota" }));
@@ -144,7 +149,7 @@ export class BoxHub extends DurableObject<Env> {
         } catch {
           // A socket that just broke: its box is asked next time.
         }
-      } else if (now - link.asked < QUOTA_WAIT_MS && (link.answered ?? 0) < link.asked) asking = true;
+      } else if (now - link.asked < (link.quota ? QUOTA_WAIT_MS : QUOTA_UNSURE_WAIT_MS) && (link.answered ?? 0) < link.asked) asking = true;
     }
     return { quotas: this.#registry.quotas(), asking };
   }
