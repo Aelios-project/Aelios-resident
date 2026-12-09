@@ -109,6 +109,9 @@ interface Env {
   WECOM_STICKERS?: string;
   // What a see-through sticker background is filled with on WeCom: a colour like #EDEDED, or "none".
   WECOM_STICKER_BACKGROUND?: string;
+  // How long a picture or video she sends on WeCom with no words waits for her words, to be answered with them as one
+  // turn (wecom-hold.ts): 120 seconds by default, 0 or off to answer it at once.
+  WECOM_HOLD_SECONDS?: string;
   // The bot token can be saved on the settings page too; the webhook secret is then made by the resident.
   TG_BOT_TOKEN?: string;
   TG_WEBHOOK_SECRET?: string;

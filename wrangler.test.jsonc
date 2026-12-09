@@ -25,6 +25,8 @@
     "TG_ALLOWED": "@her_test",
     "TIME_ZONE": "Asia/Shanghai",
     "DEBOUNCE_SECONDS": "1",
+    // A WeCom picture with no words waits this long for them (wecom-hold.ts); 120 outside the tests.
+    "WECOM_HOLD_SECONDS": "4",
     "LETTER_IDLE_MINUTES": "off",
     // Tests run at any hour of the day: no quiet hours unless a test sets them.
     "QUIET_HOURS": "off",

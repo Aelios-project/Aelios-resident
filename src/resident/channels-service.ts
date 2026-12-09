@@ -20,7 +20,10 @@ import {
   timingSafeEqual, useBubbles, webhookInfo, type BubbleAdapter, type TelegramConfig, type VoiceOut
 } from "../telegram";
 import { noteVoiceLengths, speaker } from "../voice";
-import { WecomAdapter, WecomApi, canSend, wecomConfig, wecomGap, wecomVerify, type Abilities } from "../wecom";
+import {
+  HOLD_DUE_HEADER, WECOM_WEBHOOK_PATH, WecomAdapter, WecomApi, canSend, wecomConfig, wecomGap, wecomVerify, type Abilities
+} from "../wecom";
+import { WecomHold, holdSeconds, type HoldDue } from "../wecom-hold";
 import { searchEngines } from "../web/search";
 import type { LastUsage, LetterOutcome } from "./types";
 
@@ -59,7 +62,20 @@ type ChannelsHost = {
   saveWebhookSecret(value: string): void;
   noteOrigin(origin: string): Promise<void>;
   restart(reason: string): void;
-  waitUntil(work: Promise<unknown>): void;
+  /**
+   * The resident itself: work kept going after a request answers, and for a WeCom hold (wecom-hold.ts) whether her
+   * WeCom turn is running, its timer, which calls the resident's wecomHoldDue, and a request to its own handler, as if
+   * it had come from the Worker (Think's messengers are there).
+   */
+  resident: {
+    ctx: Pick<DurableObjectState, "waitUntil">;
+    readonly activeTurn?: unknown;
+    getMessengerContext(): { thread: { id: string } } | undefined;
+    debounceMs(): number;
+    schedule(when: number, callback: "wecomHoldDue", payload: HoldDue): Promise<{ id: string }>;
+    cancelSchedule(id: string): Promise<boolean>;
+    onRequest(request: Request): Response | Promise<Response>;
+  };
   hasPendingSticker(thread: string): boolean;
   flushStickers(thread: string): Promise<Posted | null>;
   markedSticker(thread: string, handle: string): Promise<Posted | null>;
@@ -201,10 +217,13 @@ export class ChannelsService {
       config: () => wecomConfig(this.host.cfg()),
       api: this.wecomApi(),
       userName: "resident",
-      waitUntil: (work) => this.host.waitUntil(work),
+      waitUntil: (work) => this.host.resident.ctx.waitUntil(work),
       command: (name, caller) => this.command(name, caller),
       onUserMessage: () => this.clearNewWindowConfirm(),
-      refused: (user) => this.host.storage.put("wecom_refused", { user, at: Date.now() })
+      refused: (user) => this.host.storage.put("wecom_refused", { user, at: Date.now() }),
+      hold: this.wecomHold,
+      burstMs: () => this.host.resident.debounceMs(),
+      answering: (thread) => Boolean(this.host.resident.activeTurn) && this.host.resident.getMessengerContext()?.thread.id === thread
     });
     const definition = chatSdkMessenger({
       adapter: adapter as unknown as Adapter,
@@ -229,6 +248,32 @@ export class ChannelsService {
 
   #wecomApi: WecomApi | null = null;
   #wecomTrouble = false;
+
+  /** Pictures she sends on WeCom with no words, held in storage until her words come (wecom-hold.ts). */
+  #wecomHold: WecomHold | null = null;
+  private get wecomHold(): WecomHold {
+    return this.#wecomHold ??= new WecomHold({
+      storage: this.host.storage,
+      seconds: () => holdSeconds(this.host.cfg().WECOM_HOLD_SECONDS),
+      schedule: (seconds, due) => this.host.resident.schedule(seconds, "wecomHoldDue", due),
+      cancelSchedule: (id) => this.host.resident.cancelSchedule(id)
+    });
+  }
+
+  /**
+   * A WeCom hold's time ran out with no words from her: what is held is answered by itself. It goes in the way a push
+   * does, through Think's messenger, which is what answers on WeCom; the adapter checks the hold's token.
+   */
+  async wecomHoldDue(due: HoldDue): Promise<void> {
+    const response = await this.host.resident.onRequest(
+      new Request(`https://resident${WECOM_WEBHOOK_PATH}`, {
+        method: "POST",
+        headers: { [HOLD_DUE_HEADER]: "1", "content-type": "application/json" },
+        body: JSON.stringify(due)
+      })
+    );
+    if (!response.ok && response.status !== 404) console.error("wecom: a held picture was not answered yet", { status: response.status });
+  }
 
   /** WeCom's API through the relay. What last went wrong is kept for /status and the settings page. */
   wecomApi(): WecomApi {
@@ -566,7 +611,7 @@ export class ChannelsService {
   private restartSoon(reason: string): void {
     if (this.#restarting) return;
     this.#restarting = true;
-    this.host.waitUntil(
+    this.host.resident.ctx.waitUntil(
       (async () => {
         await new Promise((resolve) => setTimeout(resolve, 1000));
         console.log("resident: starting again", { reason });

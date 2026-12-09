@@ -3,70 +3,70 @@ import crypto from "node:crypto";
 import { GIF, WEBM, zip } from "../zip.mjs";
 import { WORKER, MOCK, sleep, log, plain, sent, post, web, waitForSends, step } from "./helpers.mjs";
 
+const KEY = "test-web-key";
+const CORP = "wwtest0001";
+const AGENT = "1000002";
+const TOKEN = "wecomTestToken42";
+const AES = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG";
+const RELAY_KEY = "relay-key-for-tests-0123456789abcdef";
+const set = async (settings) => {
+  for (const [key, text] of Object.entries(settings)) {
+    const response = await web("/web/config", KEY, { key, text });
+    assert.equal(response.status, 200, `${key}: ${await response.clone().text()}`);
+  }
+};
+const state = async () => (await (await web("/web/config", KEY)).json()).wecom;
+const ofKind = async (kind) => (await log()).filter((e) => e.kind === kind);
+const wecomSent = async () => ofKind("wecom.send");
+const texts = async () => (await wecomSent()).filter((e) => e.body.msgtype === "text").map((e) => e.body.text.content);
+const waitFor = async (read, before, count, timeoutMs = 20000) => {
+  const start = Date.now();
+  for (;;) {
+    const all = await read();
+    if (all.length >= before + count) return all.slice(before);
+    if (Date.now() - start > timeoutMs) throw new Error(`timed out: wanted ${count} more, have ${all.length - before}: ${JSON.stringify(all.slice(before))}`);
+    await sleep(200);
+  }
+};
+// What WeCom does: AES-256-CBC with the EncodingAESKey, 16 random bytes, the length, the XML, the CorpID, padded to 32.
+const encrypt = (text, corp = CORP) => {
+  const key = Buffer.from(`${AES}=`, "base64");
+  const message = Buffer.from(text);
+  const length = Buffer.alloc(4);
+  length.writeUInt32BE(message.length);
+  let plain = Buffer.concat([crypto.randomBytes(16), length, message, Buffer.from(corp)]);
+  const pad = 32 - (plain.length % 32);
+  plain = Buffer.concat([plain, Buffer.alloc(pad, pad)]);
+  const cipher = crypto.createCipheriv("aes-256-cbc", key, key.subarray(0, 16));
+  cipher.setAutoPadding(false);
+  return Buffer.concat([cipher.update(plain), cipher.final()]).toString("base64");
+};
+const sign = (timestamp, nonce, encrypted, token = TOKEN) =>
+  crypto.createHash("sha1").update([token, timestamp, nonce, encrypted].sort().join("")).digest("hex");
+const signed = (encrypted, { token, timestamp = Math.floor(Date.now() / 1000) } = {}) => {
+  const nonce = `n${Math.floor(Math.random() * 1e9)}`;
+  return `msg_signature=${sign(String(timestamp), nonce, encrypted, token)}&timestamp=${timestamp}&nonce=${nonce}`;
+};
+let msgId = 7000000000000000;
+const push = async (fields, { user = "HerUser", token, timestamp, corp } = {}) => {
+  const all = { ToUserName: CORP, FromUserName: user, CreateTime: String(Math.floor(Date.now() / 1000)), AgentID: AGENT, MsgId: String(msgId++), ...fields };
+  const xml = `<xml>${Object.entries(all).map(([k, v]) => `<${k}><![CDATA[${v}]]></${k}>`).join("")}</xml>`;
+  const encrypted = encrypt(xml, corp);
+  const response = await fetch(`${WORKER}/messengers/wecom/webhook?${signed(encrypted, { token, timestamp })}`, {
+    method: "POST",
+    headers: { "content-type": "text/xml" },
+    body: `<xml><ToUserName><![CDATA[${CORP}]]></ToUserName><Encrypt><![CDATA[${encrypted}]]></Encrypt><AgentID><![CDATA[${AGENT}]]></AgentID></xml>`
+  });
+  return { status: response.status, body: await response.text(), fields: all };
+};
+const verify = async (echo, options) => {
+  const encrypted = encrypt(echo);
+  const response = await fetch(`${WORKER}/messengers/wecom/webhook?${signed(encrypted, options)}&echostr=${encodeURIComponent(encrypted)}`);
+  return { status: response.status, body: await response.text() };
+};
+
 export async function wecom() {
   await fetch(`${MOCK}/__reset`);
-  const KEY = "test-web-key";
-  const CORP = "wwtest0001";
-  const AGENT = "1000002";
-  const TOKEN = "wecomTestToken42";
-  const AES = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG";
-  const RELAY_KEY = "relay-key-for-tests-0123456789abcdef";
-  const set = async (settings) => {
-    for (const [key, text] of Object.entries(settings)) {
-      const response = await web("/web/config", KEY, { key, text });
-      assert.equal(response.status, 200, `${key}: ${await response.clone().text()}`);
-    }
-  };
-  const state = async () => (await (await web("/web/config", KEY)).json()).wecom;
-  const ofKind = async (kind) => (await log()).filter((e) => e.kind === kind);
-  const wecomSent = async () => ofKind("wecom.send");
-  const texts = async () => (await wecomSent()).filter((e) => e.body.msgtype === "text").map((e) => e.body.text.content);
-  const waitFor = async (read, before, count, timeoutMs = 20000) => {
-    const start = Date.now();
-    for (;;) {
-      const all = await read();
-      if (all.length >= before + count) return all.slice(before);
-      if (Date.now() - start > timeoutMs) throw new Error(`timed out: wanted ${count} more, have ${all.length - before}: ${JSON.stringify(all.slice(before))}`);
-      await sleep(200);
-    }
-  };
-  // What WeCom does: AES-256-CBC with the EncodingAESKey, 16 random bytes, the length, the XML, the CorpID, padded to 32.
-  const encrypt = (text, corp = CORP) => {
-    const key = Buffer.from(`${AES}=`, "base64");
-    const message = Buffer.from(text);
-    const length = Buffer.alloc(4);
-    length.writeUInt32BE(message.length);
-    let plain = Buffer.concat([crypto.randomBytes(16), length, message, Buffer.from(corp)]);
-    const pad = 32 - (plain.length % 32);
-    plain = Buffer.concat([plain, Buffer.alloc(pad, pad)]);
-    const cipher = crypto.createCipheriv("aes-256-cbc", key, key.subarray(0, 16));
-    cipher.setAutoPadding(false);
-    return Buffer.concat([cipher.update(plain), cipher.final()]).toString("base64");
-  };
-  const sign = (timestamp, nonce, encrypted, token = TOKEN) =>
-    crypto.createHash("sha1").update([token, timestamp, nonce, encrypted].sort().join("")).digest("hex");
-  const signed = (encrypted, { token, timestamp = Math.floor(Date.now() / 1000) } = {}) => {
-    const nonce = `n${Math.floor(Math.random() * 1e9)}`;
-    return `msg_signature=${sign(String(timestamp), nonce, encrypted, token)}&timestamp=${timestamp}&nonce=${nonce}`;
-  };
-  let msgId = 7000000000000000;
-  const push = async (fields, { user = "HerUser", token, timestamp, corp } = {}) => {
-    const all = { ToUserName: CORP, FromUserName: user, CreateTime: String(Math.floor(Date.now() / 1000)), AgentID: AGENT, MsgId: String(msgId++), ...fields };
-    const xml = `<xml>${Object.entries(all).map(([k, v]) => `<${k}><![CDATA[${v}]]></${k}>`).join("")}</xml>`;
-    const encrypted = encrypt(xml, corp);
-    const response = await fetch(`${WORKER}/messengers/wecom/webhook?${signed(encrypted, { token, timestamp })}`, {
-      method: "POST",
-      headers: { "content-type": "text/xml" },
-      body: `<xml><ToUserName><![CDATA[${CORP}]]></ToUserName><Encrypt><![CDATA[${encrypted}]]></Encrypt><AgentID><![CDATA[${AGENT}]]></AgentID></xml>`
-    });
-    return { status: response.status, body: await response.text(), fields: all };
-  };
-  const verify = async (echo, options) => {
-    const encrypted = encrypt(echo);
-    const response = await fetch(`${WORKER}/messengers/wecom/webhook?${signed(encrypted, options)}&echostr=${encodeURIComponent(encrypted)}`);
-    return { status: response.status, body: await response.text() };
-  };
-
   await step("off until it is set up: the address answers nothing, and the settings page says it is not connected", async () => {
     assert.equal((await state()).gap, "off");
     assert.equal((await verify("123")).status, 404);
@@ -180,6 +180,51 @@ export async function wecom() {
     const out = await waitFor(texts, before, 1);
     assert.match(out.join("\n"), /看到 1 张图/);
     assert.ok((await ofKind("wecom.get")).some((e) => e.id === "pic-1"));
+  });
+
+  // WECOM_HOLD_SECONDS is 4 in wrangler.test.jsonc, DEBOUNCE_SECONDS 1.
+  await step("pictures with no words wait for her words, past the burst: one turn with all of them, nothing after", async () => {
+    // The last turn is over: a picture while her turn is still being answered goes with it instead.
+    await sleep(2000);
+    const before = (await texts()).length;
+    const first = await push({ MsgType: "image", MediaId: "pic-2", PicUrl: "http://example.com/2.png" });
+    assert.deepEqual([first.status, first.body], [200, ""]);
+    await sleep(300);
+    await push({ MsgType: "image", MediaId: "pic-3", PicUrl: "http://example.com/3.png" });
+    await push({ MsgType: "image", MediaId: "pic-2", MsgId: first.fields.MsgId }, { timestamp: Number(first.fields.CreateTime) });
+    await sleep(2500);
+    assert.equal((await texts()).length, before, "no answer to the pictures alone");
+    assert.ok(!(await ofKind("wecom.get")).some((e) => e.id === "pic-2" || e.id === "pic-3"), "not even downloaded yet");
+    await push({ MsgType: "text", Content: "看图，刚才那两张" });
+    const out = await waitFor(texts, before, 1);
+    assert.match(out[0], /^看到 2 张图/, "both pictures, once each, in her turn");
+    await sleep(4500);
+    assert.equal((await texts()).length, before + 1, "the hold's timer found nothing left");
+  });
+
+  await step("a picture and no words: answered by itself once WECOM_HOLD_SECONDS have passed", async () => {
+    const before = (await texts()).length;
+    const start = Date.now();
+    await push({ MsgType: "image", MediaId: "pic-4", PicUrl: "http://example.com/4.png" });
+    await sleep(2500);
+    assert.equal((await texts()).length, before, "still waiting for her words");
+    const out = await waitFor(texts, before, 1);
+    assert.ok(Date.now() - start >= 3500, `answered after ${Date.now() - start} ms`);
+    assert.match(out[0], /^收到：\[\d\d-\d\d 周. \d\d:\d\d\]/);
+    assert.ok((await ofKind("wecom.get")).some((e) => e.id === "pic-4"), "the picture came down for the model");
+  });
+
+  await step("a picture right after her words is not held: it goes with them, in the same turn", async () => {
+    const before = (await texts()).length;
+    const start = Date.now();
+    await push({ MsgType: "text", Content: "看图" });
+    await sleep(300);
+    await push({ MsgType: "image", MediaId: "pic-5", PicUrl: "http://example.com/5.png" });
+    const out = await waitFor(texts, before, 1);
+    assert.match(out[0], /^看到 1 张图/);
+    assert.ok(Date.now() - start < 3500, `answered after ${Date.now() - start} ms, not after a hold`);
+    await sleep(4500);
+    assert.equal((await texts()).length, before + 1, "and not answered again by itself");
   });
 
   await step("stickers are off on WeCom unless turned on: the mark is only taken out, nothing is uploaded", async () => {
@@ -312,5 +357,55 @@ export async function wecom() {
     await fetch(`${WORKER}/tasks/${id}/result`, { method: "POST", headers: { "content-type": "application/json", "x-task-code": code }, body: JSON.stringify({ status: "done", summary: "又改好了。" }) });
     assert.match((await waitForSends(tg, 1)).join("\n"), /云端回来了/);
     assert.equal((await texts()).length, wecom, "not to WeCom");
+  });
+}
+
+/**
+ * A hold outlives the resident starting again (wecom-hold-1, then the Worker restarted on the same state with
+ * --var WECOM_HOLD_SECONDS:30, then wecom-hold-2). Her picture's time runs out in a resident no push has woken since,
+ * and Other's held picture is still there for Other's words.
+ */
+export async function wecomHold(phase) {
+  const touser = (who) => async () => (await wecomSent()).filter((e) => e.body.touser === who && e.body.msgtype === "text").map((e) => e.body.text.content);
+  if (phase === "wecom-hold-1") {
+    await fetch(`${MOCK}/__reset`);
+    await step("set up, two people's pictures with no words are held", async () => {
+      await set({
+        WECOM_CORP_ID: CORP, WECOM_TOKEN: TOKEN, WECOM_AES_KEY: AES, WECOM_AGENT_ID: AGENT, WECOM_SECRET: "wecom-secret",
+        WECOM_RELAY_URL: `${MOCK}/wecom-relay`, WECOM_RELAY_KEY: RELAY_KEY, WECOM_ALLOWED: "heruser, other"
+      });
+      assert.equal((await push({ MsgType: "image", MediaId: "pic-held-her", MsgId: "8100000000000001" })).status, 200);
+      await sleep(10_000);
+      assert.equal((await push({ MsgType: "image", MediaId: "pic-held-other", MsgId: "8100000000000002" }, { user: "Other" })).status, 200);
+      await sleep(1500);
+      assert.equal((await wecomSent()).length, 0, "nothing answered yet");
+    });
+    return;
+  }
+  await step("started again: her picture is answered by itself when its time runs out, though no push came since", async () => {
+    const out = await waitFor(touser("HerUser"), 0, 1, 40_000);
+    assert.match(out[0], /^收到：/);
+    assert.ok((await ofKind("wecom.get")).some((e) => e.id === "pic-held-her"));
+    assert.equal((await touser("Other")()).length, 0, "Other's is still held");
+  });
+  await step("started again: Other's held picture goes with Other's words, as one turn", async () => {
+    await push({ MsgType: "text", Content: "看图", MsgId: "8100000000000003" }, { user: "Other" });
+    const out = await waitFor(touser("Other"), 0, 1);
+    assert.match(out[0], /^看到 1 张图/);
+    await sleep(2000);
+    assert.equal((await touser("Other")()).length, 1);
+  });
+  await step("a picture sent while her turn is still being answered, past the burst window, is not held: answered right after", async () => {
+    const before = (await touser("HerUser")()).length;
+    await push({ MsgType: "text", Content: "慢慢说", MsgId: "8100000000000004" });
+    // The burst window (1 s) and the moment after it (1 s) are over; the reply takes 4 s more.
+    await sleep(3000);
+    assert.ok((await touser("HerUser")()).length < before + 3, "still being answered");
+    const start = Date.now();
+    await push({ MsgType: "image", MediaId: "pic-while-answering", MsgId: "8100000000000005" });
+    const out = await waitFor(touser("HerUser"), before, 4, 15_000);
+    assert.deepEqual(out.slice(0, 3), ["第一段，慢慢说。", "第二段，还在说。", "第三段，说完了。"]);
+    assert.match(out[3], /^收到：/, "the picture, answered after it");
+    assert.ok(Date.now() - start < 15_000, "not after WECOM_HOLD_SECONDS (30 s)");
   });
 }
