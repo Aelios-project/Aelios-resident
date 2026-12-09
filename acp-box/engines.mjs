@@ -12,14 +12,19 @@
 //   - Kiro's reachability is a request with no key; it is repeated on the timer only while it fails.
 import { homedir } from "node:os";
 import { problem, takeTurn } from "./kiro-turn.mjs";
+import { problem as codexProblem, takeCodexTurn } from "./codex-turn.mjs";
 import { turn as claudeTurn } from "./claude/run.mjs";
 import { agyEnv } from "./plugs/agy.mjs";
-import { AGY_DEADLINE_MS, agyQuota, claudeQuota, KIRO_DEADLINE_MS, kiroQuota, loadState, quotaReader, runGroup, saveState } from "./quota.mjs";
+import { codexEnv } from "./plugs/codex.mjs";
+import { join } from "node:path";
+import { AGY_DEADLINE_MS, agyQuota, claudeQuota, CODEX_DEADLINE_MS, codexQuota, KIRO_DEADLINE_MS, kiroQuota, loadState, quotaReader, runGroup, saveState } from "./quota.mjs";
 
 // Kiro's servers have no IPv6, so a Kiro plug needs IPv4 egress. Any answer (even a refusal) proves the way is open.
 const KIRO_REACH = "https://q.us-east-1.amazonaws.com/";
 export const KIRO_UNREACHABLE = "Kiro's servers cannot be reached from here: they have no IPv6, so this machine needs IPv4 egress (home network, or WARP)";
 const AGY_MISSING = "agy is not installed on this machine";
+const CODEX_MISSING = "codex is not installed on this machine";
+const CODEX_SIGNED_OUT = "Not signed in to Codex: run codex login on the box machine to sign in with ChatGPT";
 const AGY_SIGNED_OUT = "Not signed in to agy: run agy acp --login on the box machine to sign in with Google";
 const AGY_FLAGGED = "Google asks to verify this agy account: sign in to agy again in a browser, then restart the box";
 /** How long the box waits for a helper's `--version`, and for `agy models`, before it kills the helper's group. */
@@ -58,6 +63,32 @@ export async function agySignedIn(bin = process.env.AGY_BIN || "agy", deadlineMs
   const said = `${ran.stdout}\n${ran.stderr}`;
   if (FLAGGED.test(said)) return AGY_FLAGGED;
   return SIGNED_OUT.test(said) ? AGY_SIGNED_OUT : null;
+}
+
+/** The environment codex runs in as this machine's own user (its sign-in lives in ~/.codex). */
+export function codexRealEnv(parent = process.env) {
+  const home = parent.HOME || homedir();
+  return { ...codexEnv(home, "", parent), CODEX_HOME: join(home, ".codex") };
+}
+
+/** Whether codex runs here at all (`codex --version`, nothing leaves the machine). */
+export function codexInstalled(bin = process.env.CODEX_BIN || "codex", deadlineMs = VERSION_MS) {
+  return answers(bin, codexRealEnv(), deadlineMs);
+}
+
+/**
+ * Why codex says it is not signed in, or null when `codex login status` answers 0. Local only: it reads the
+ * sign-in this machine already has; it starts no turn and asks no account upstream.
+ */
+export async function codexSignedIn(bin = process.env.CODEX_BIN || "codex", deadlineMs = VERSION_MS) {
+  const ran = await runGroup(bin, ["login", "status"], { env: codexRealEnv(), deadlineMs });
+  if (!ran.error && !ran.timedOut && ran.code === 0) return null;
+  return CODEX_SIGNED_OUT;
+}
+
+/** Check that codex is installed and signed in; both are local checks, reused by the timer (localCheck). */
+export async function checkCodex(bin = process.env.CODEX_BIN || "codex") {
+  return (await codexInstalled(bin)) ? codexSignedIn(bin) : CODEX_MISSING;
 }
 
 /** Check that agy is installed and report an explicit sign-in failure when its model list needs one. */
@@ -170,6 +201,7 @@ export function createEngines(creds, ctx, { reachable = kiroReachable, agyAccoun
   const kiroCli = localCheck(() => answers(process.env.KIRO_BIN || "kiro-cli", process.env));
   const kiroReach = reachCheck(async () => ((await reachable()) ? null : KIRO_UNREACHABLE));
   const agyHere = localCheck(() => agyInstalled(process.env.AGY_BIN || "agy"));
+  const codexHere = localCheck(() => checkCodex(process.env.CODEX_BIN || "codex"));
   const agyAccount = accountCheck(() => agyAccountCheck(process.env.AGY_BIN || "agy"), { now });
   return {
     kiro: {
@@ -206,6 +238,19 @@ export function createEngines(creds, ctx, { reachable = kiroReachable, agyAccoun
       },
       // agy shares its sign-in with the chat's sessions: never read while a turn runs.
       quota: quotaReader(() => agyQuota(), { deadlineMs: AGY_DEADLINE_MS + 15_000, skipWhenBusy: true })
+    },
+    codex: {
+      async check(when) {
+        return codexHere(when);
+      },
+      async turn(body, write, signal) {
+        const turn = { ...body, helper: "codex" };
+        const why = codexProblem(turn);
+        if (why) return void write({ error: why });
+        await takeCodexTurn(turn, write, signal, ctx);
+      },
+      // The quota read starts an app server: never while a chat turn runs.
+      quota: quotaReader(() => codexQuota(), { deadlineMs: CODEX_DEADLINE_MS + 5000, skipWhenBusy: true })
     },
     claude: {
       async check() {

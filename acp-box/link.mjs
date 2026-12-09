@@ -26,7 +26,7 @@ const TURN_FIELDS = ["t", "id", "plug", "body"];
 const CANCEL_FIELDS = ["t", "id"];
 const QUOTA_FIELDS = ["t"];
 // The order plugs are read in: the one that costs nothing first.
-const QUOTA_ORDER = ["claude", "kiro", "agy"];
+const QUOTA_ORDER = ["claude", "kiro", "agy", "codex"];
 /** Tells the resident, on the upgrade, that this box answers quota asks. An older resident ignores the header. */
 export const FEATURES_HEADER = "x-aelios-box-features";
 const MCP_SECRET = /\/mcp\/[0-9a-f-]{36}\/[0-9a-f]{64}/gi;
