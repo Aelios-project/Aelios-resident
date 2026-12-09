@@ -4,7 +4,8 @@
 // The resident sends turns down; the box streams each reply back a line at a time. No port is opened for this.
 // When the resident asks (`{ t: "quota" }`, its usage page) the box answers with what each plug it serves has left
 // (quota.mjs); it never sends one unasked, so a resident that does not know the frame never gets one, and it says on
-// the upgrade (FEATURES_HEADER) that it can, so a resident asks only boxes that answer.
+// the upgrade (FEATURES_HEADER) that it can, so the resident knows to wait for its answer (a proxy may drop the
+// header: the resident asks every box all the same).
 //
 // It reconnects with backoff after any loss: a close event, an error before the socket opened, or a close the box asked
 // for that is not answered within a few seconds. Node 22's WebSocket fires no close event for the last two (a dial with

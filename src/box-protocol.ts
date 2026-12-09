@@ -16,7 +16,8 @@
 //
 // "ping" / "pong" are plain strings answered by the runtime without waking the hub (hibernation).
 // A box that answers quota asks says so on the upgrade, in FEATURES_HEADER ("quota"); a field in hello would make an
-// older resident refuse a newer box.
+// older resident refuse a newer box. The header is only a hint for how long to wait: a proxy in front of the resident
+// may drop it, so every online box is asked.
 
 export const BOX_PROTOCOL = "aelios-box/1";
 export const FEATURES_HEADER = "x-aelios-box-features";

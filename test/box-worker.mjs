@@ -178,25 +178,47 @@ await step("an agy/ model routes attachments and chat or call effort to the agy 
   }
 });
 
-await step("a box from before quota (no features header) is never asked, and the page is not left waiting", async () => {
-  // An older box dials without the header; it would ignore the frame anyway, and the page must not wait for it.
-  class OldBox extends WebSocket {
+await step("a box whose features header did not arrive (a proxy dropped it) is asked all the same, and its quota shows", async () => {
+  class NoHeader extends WebSocket {
     constructor(url, options) {
       super(url, { ...options, headers: { authorization: options.headers.authorization } });
     }
   }
   let read = 0;
   const offered = { kiro: { check: async () => null, turn: async () => {}, quota: async () => (read++, { at: Date.now(), meters: [] }) } };
-  const old = await pairAndConnect("旧盒子", offered, OldBox);
+  const box = await pairAndConnect("走代理的盒子", offered, NoHeader);
   try {
-    await until(async () => (await json("/web/boxes")).boxes.find((box) => box.online && box.name === "旧盒子"));
-    const data = await json("/web/boxes/quota");
-    assert.equal(data.asking, false);
-    await sleep(500);
-    assert.equal(read, 0);
+    await until(async () => (await json("/web/boxes")).boxes.find((one) => one.online && one.name === "走代理的盒子"));
+    assert.equal((await json("/web/boxes/quota")).asking, true);
+    const data = await until(async () => {
+      const now = await json("/web/boxes/quota");
+      return !now.asking && now.quotas.some((row) => row.boxName === "走代理的盒子") ? now : null;
+    });
+    assert.equal(read, 1);
+    assert.ok(data);
+  } finally {
+    box.link.stop();
+  }
+});
+
+await step("a box from before quota drops the ask: the page waits for it a short while only", async () => {
+  const { code } = await json("/web/boxes/code", {});
+  const { token } = await (await fetch(`${WORKER}/box/v1/pair`, { method: "POST", body: JSON.stringify({ code, name: "旧盒子" }) })).json();
+  const ws = new WebSocket(`${WORKER.replace("http", "ws")}/box/v1/link`, { headers: { authorization: `Bearer ${token}` } });
+  const got = [];
+  ws.onmessage = (event) => got.push(String(event.data));
+  try {
+    await new Promise((resolve, reject) => ((ws.onopen = resolve), (ws.onerror = reject)));
+    ws.send(JSON.stringify({ t: "hello", proto: "aelios-box/1", name: "旧盒子", plugs: ["kiro"], down: {} }));
+    await until(async () => (await json("/web/boxes")).boxes.find((one) => one.online && one.name === "旧盒子"));
+    assert.equal((await json("/web/boxes/quota")).asking, true, "asked: it may answer");
+    await until(() => got.some((frame) => frame.includes('"quota"')));
+    const start = Date.now();
+    await until(async () => !(await json("/web/boxes/quota")).asking, 25_000);
+    assert.ok(Date.now() - start < 20_000, "not waited for as long as a box that answers");
     assert.ok(!(await json("/web/boxes/quota")).quotas.some((row) => row.boxName === "旧盒子"));
   } finally {
-    old.link.stop();
+    ws.close();
   }
 });
 
