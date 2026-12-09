@@ -21,6 +21,7 @@ const KIRO_REACH = "https://q.us-east-1.amazonaws.com/";
 export const KIRO_UNREACHABLE = "Kiro's servers cannot be reached from here: they have no IPv6, so this machine needs IPv4 egress (home network, or WARP)";
 const AGY_MISSING = "agy is not installed on this machine";
 const AGY_SIGNED_OUT = "Not signed in to agy: run agy acp --login on the box machine to sign in with Google";
+const AGY_FLAGGED = "Google asks to verify this agy account: sign in to agy again in a browser, then restart the box";
 /** How long the box waits for a helper's `--version`, and for `agy models`, before it kills the helper's group. */
 export const VERSION_MS = 10_000;
 export const MODELS_MS = 15_000;
@@ -47,13 +48,16 @@ export function agyInstalled(bin = process.env.AGY_BIN || "agy", deadlineMs = VE
 }
 
 /**
- * An explicit sign-in failure when agy's model list needs one (null otherwise). This asks Google with the box user's
- * account. An agy that is not signed in may print its sign-in link and wait for a browser: the deadline ends it.
+ * Why agy's model list did not come, when it says so: Google asking to verify the account, or no sign-in (null
+ * otherwise). This asks Google with the box user's account. An agy that wants a browser prints a link and waits: the
+ * deadline ends it. "Verify your account" is read first: its link has "signin" in it, and it is not a signed-out agy.
  */
 export async function agySignedIn(bin = process.env.AGY_BIN || "agy", deadlineMs = MODELS_MS) {
   const ran = await runGroup(bin, ["models"], { env: agyEnv(process.env.HOME || homedir()), deadlineMs });
-  const failed = ran.error || ran.timedOut || ran.code !== 0;
-  return failed && SIGNED_OUT.test(`${ran.stdout}\n${ran.stderr}`) ? AGY_SIGNED_OUT : null;
+  if (!ran.error && !ran.timedOut && ran.code === 0) return null;
+  const said = `${ran.stdout}\n${ran.stderr}`;
+  if (FLAGGED.test(said)) return AGY_FLAGGED;
+  return SIGNED_OUT.test(said) ? AGY_SIGNED_OUT : null;
 }
 
 /** Check that agy is installed and report an explicit sign-in failure when its model list needs one. */
@@ -61,35 +65,38 @@ export async function checkAgy(bin = process.env.AGY_BIN || "agy") {
   return (await agyInstalled(bin)) ? agySignedIn(bin) : AGY_MISSING;
 }
 
-// What agySignedIn can see, and so the only failed turns that make the box check agy's account again. A state it
-// cannot see (Google asking to verify the account, 403) would only set off a check that finds nothing, turn after turn.
-const SIGNED_OUT = /auth|log ?in|sign ?in|credential|\b401\b/i;
-const AGY_SIGN_IN = /sign[- ]?in|log ?in|authenticat|credential|\b401\b/i;
+// What agySignedIn can see, and so the only failed turns that let the box check agy's account again (an hour apart at
+// most). A state it cannot see (a bare 403) would only set off a check that finds nothing, turn after turn.
+const FLAGGED = /verify your account|not eligible|eligibility check/i;
+const SIGNED_OUT = /authenticat|log ?in|sign ?in|credential|\b401\b/i;
+const AGY_SIGN_IN = /sign[- ]?in|log ?in|authenticat|credential|\b401\b|verify your account|not eligible|eligibility check/i;
 const NETWORK = /ENOTFOUND|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENETUNREACH|EHOSTUNREACH|EAI_AGAIN|dispatch failure|unreachable|network/i;
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 /**
- * How old agy's last account check must be before the box runs it again. While it said agy works, the account is
- * signed in: rarely (6 hours on start or a new connection; on the timer only after a turn failed on sign-in, and an
- * hour apart). While it said agy is signed out, no account is in play: a restart after signing in recovers at once
- * (a minute apart, which still bounds a crash loop), and the timer looks every half hour.
+ * How old agy's last account check must be before the box runs it again. Whatever it said, the account may be in
+ * play (a signed-out agy has none, but an account Google wants verified is one), so it is always rare:
+ *   - every: on its own, once in 6 hours at most. While it said agy works, only a start or a new connection asks
+ *     then; while it said it does not, the 5-minute re-check asks too, so the plug comes back without a restart.
+ *   - failedTurn: after a turn failed on sign-in, an hour apart.
+ *   - downStart: a start of the box while it said agy does not work (signed in again, then restarted) asks at once,
+ *     5 minutes apart, which still bounds a crash loop.
  */
-export const ACCOUNT_MS = { okStart: 6 * HOUR, okFailedTurn: HOUR, downStart: MINUTE, downTimer: 30 * MINUTE };
+export const ACCOUNT_MS = { every: 6 * HOUR, failedTurn: HOUR, downStart: 5 * MINUTE };
 const AGY_ACCOUNT = "agy-account.json";
 
 // Whether agy's account check is due now (accountCheck).
 function due(when, last, age, suspect, limits) {
   if (!last) return true;
-  if (last.why !== null) return age >= (when === "timer" ? limits.downTimer : limits.downStart);
-  if (when === "timer") return suspect && age >= limits.okFailedTurn;
-  return age >= limits.okStart || (suspect && age >= limits.okFailedTurn);
+  if (last.why === null) return (suspect && age >= limits.failedTurn) || (when !== "timer" && age >= limits.every);
+  return age >= limits.every || (when === "start" && age >= limits.downStart);
 }
 
 /**
  * agy's account check, kept as { at, why } in the config folder (in memory without one), so a restart or a crash loop
  * does not repeat it. `turned(end)`: a turn that went well is a good check (nothing is run); one that failed on sign-in
- * lets the timer check again once the last check is ACCOUNT_MS.okFailedTurn old.
+ * lets it check again once the last check is ACCOUNT_MS.failedTurn old.
  */
 export function accountCheck(check, { file = AGY_ACCOUNT, limits = ACCOUNT_MS, failedTurn = AGY_SIGN_IN, now = Date.now } = {}) {
   let last;
@@ -104,6 +111,8 @@ export function accountCheck(check, { file = AGY_ACCOUNT, limits = ACCOUNT_MS, f
       // A record from the future (a clock set back) counts from now.
       last = saved && Number.isFinite(saved.at) && (saved.why === null || typeof saved.why === "string") ? { at: Math.min(saved.at, now()), why: saved.why } : null;
     }
+    // A clock set back while the box runs: the last check counts from now, it is not waited for until the clock catches up.
+    if (last && last.at > now()) last = { ...last, at: now() };
     if (due(when, last, last ? now() - last.at : Infinity, suspect, limits)) {
       suspect = false;
       await keep({ at: now(), why: await check() });
