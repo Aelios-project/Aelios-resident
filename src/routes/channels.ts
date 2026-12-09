@@ -1,7 +1,8 @@
 import { commandOf, isAllowed, type TelegramUpdate } from "../telegram";
+import { WECOM_WEBHOOK_PATH } from "../wecom";
 import { AGENT_NAME, NO_STORE, readBoundedText, residentOf, type At } from "./http";
 
-export const WECOM_PATH = "/messengers/wecom/webhook";
+export const WECOM_PATH = WECOM_WEBHOOK_PATH;
 // A WeCom push is a few kilobytes of XML.
 const WECOM_MAX_BYTES = 64 * 1024;
 

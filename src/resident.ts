@@ -183,6 +183,7 @@ export class Resident extends Think<Env> {
 
   override getMessengers(): ThinkMessengers { return this.#services.channels().getMessengers(); }
   async wecomVerify(search: string) { return this.#services.channels().wecomVerify(search); }
+  async wecomHoldDue(due: { user: string; token: string }): Promise<void> { return this.#services.channels().wecomHoldDue(due); }
 
   /**
    * A Telegram turn: the voice messages she sent go into her message as text (voice.ts), and the photos as pictures
@@ -515,7 +516,8 @@ export class Resident extends Think<Env> {
       deliverNotice: (notice, target) => this.deliverNotice(notice, target),
       reconcileScheduledTasks: () => this.internal_reconcileScheduledTasks(),
       destroy: () => this.destroy(),
-      getTools: () => this.getTools()
+      getTools: () => this.getTools(),
+      onRequest: (request) => this.onRequest(request)
     });
   }
 }

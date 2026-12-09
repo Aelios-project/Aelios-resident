@@ -24,7 +24,10 @@
 //              --var LETTER_TOKEN_THRESHOLD:100000 --var ALARM_MINUTE_SECONDS:0.05)
 //   alarms   alarms the resident sets itself (start wrangler with --var ALARM_MINUTE_SECONDS:0.05)
 //   wecom    the WeCom door: its address check, pushes opened and checked, replies, stickers and voice messages
-//            through the fake relay, a relay without --media, a wrong relay key, out-of-turn messages
+//            through the fake relay, a relay without --media, a wrong relay key, out-of-turn messages, pictures
+//            held for her words
+//   wecom-hold-1  pictures held on WeCom (start wrangler with --var WECOM_HOLD_SECONDS:30); restart on the same
+//                 state, then wecom-hold-2: the holds are still there and answered
 //   web      the web page's own ways to talk: pictures, a quote, a voice message recorded there and replies said back,
 //            a sticker, the command buttons, a model change in the chat, its name and avatar, notifications, moving an
 //            alarm, answering a thread that needs her, searching the conversation, taking back its latest reply, messages
@@ -61,7 +64,7 @@ import { voice } from "./run/voice.mjs";
 import { voiceDesign, voiceDesignRecovery } from "./run/voice-design.mjs";
 import { tasks } from "./run/tasks.mjs";
 import { sites } from "./run/sites.mjs";
-import { wecom } from "./run/wecom.mjs";
+import { wecom, wecomHold } from "./run/wecom.mjs";
 import { telegram, menu } from "./run/telegram.mjs";
 import { stall, crash1, crash2 } from "./run/turn-recovery.mjs";
 import { webSuite } from "./run/web.mjs";
@@ -91,6 +94,8 @@ const stages = {
   heartbeat,
   alarms,
   wecom,
+  "wecom-hold-1": wecomHold,
+  "wecom-hold-2": wecomHold,
   telegram,
   menu,
   stall,

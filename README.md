@@ -219,6 +219,7 @@ The **WeCom** line of `/status`, and the WeCom card under Chat channels on the s
 **What works**:
 
 - Text both ways; pictures you send; voice messages both ways with `--media`. Without `--media` its voice replies go out as text, and it may not be able to hear yours.
+- A picture or video sent with no words waits for them: what you type next (or say in a voice message) is answered together with it as one turn, so you can send the photo first and then say what it is about. More pictures join it. Sent right after your words, while those are still being answered, it goes with them instead. If no words come within 2 minutes (`WECOM_HOLD_SECONDS`) of the first picture, the pictures are answered by themselves. Nothing is answered while it waits; it is kept in the resident's storage, so the wait survives the resident going to sleep.
 - Stickers, as still pictures, once you turn on **Send stickers on WeCom** (「在企业微信上发表情包」; off by default). WeCom has no sticker message, only pictures, and it plays no animation and turns a see-through background black. So an animated GIF goes as a PNG of its fullest frame, what was see-through is filled with **Sticker background** (「表情包垫的底色」, `#EDEDED` by default, WeChat's light-mode chat grey, so the sticker looks set on the chat; pick dark mode's or type your own colour), and a small one is enlarged with its pixels kept sharp. PNG stickers are filled the same way, JPEG goes as it is, and Telegram's WebP and WebM stickers need `--media`. When off, the stickers it sends are left out there, and still show on the web and Telegram.
 - `/status`, `/letter`, `/handoff` and `/new`, as on Telegram.
 - Check-ins, heartbeats, alarms and cloud jobs report to the chat you last wrote from, so if that was WeCom, they come to WeCom.
@@ -600,7 +601,7 @@ The chat can run on your own Claude Pro or Max plan (`claude-code/…`, such as 
 
 ## All settings
 
-Everything is changed on the settings page, except `WEB_KEY` (a Cloudflare secret) and `TG_BOT_USERNAME` and `DEBOUNCE_SECONDS`, which are set in Cloudflare if at all.
+Everything is changed on the settings page, except `WEB_KEY` (a Cloudflare secret) and `TG_BOT_USERNAME`, `DEBOUNCE_SECONDS` and `WECOM_HOLD_SECONDS`, which are set in Cloudflare if at all.
 
 | Variable | Default | What it does |
 | --- | --- | --- |
@@ -617,6 +618,7 @@ Everything is changed on the settings page, except `WEB_KEY` (a Cloudflare secre
 | `WEB_PUSH` | `on` | Notifications on the devices that turned them on: `on` sends what did not reach you on Telegram or WeCom (it reached out, a thread finished, an alarm rang) and answers on the web after you left the page; `always` also what went to Telegram or WeCom; `off` none |
 | `TIME_ZONE` | `Asia/Singapore` | The time zone for message times and schedules |
 | `DEBOUNCE_SECONDS` | `3` | Messages sent within this many seconds count as one turn (Telegram, WeCom and the web door) |
+| `WECOM_HOLD_SECONDS` | `120` | How long a picture or video sent on WeCom with no words waits for your words, to be answered with them as one turn; `0` or `off` answers it at once |
 | `CHECKIN_SCHEDULE` | empty (no check-ins) | Times like `every day at 09:00`, `every weekday at 21:30`, `every 3 hours` |
 | `HEARTBEAT` | `3` | When the quiet time is up but the chat is below the letter threshold (or there is nothing to fold), ask whether it wants to reach out, then again after each further quiet time, at most this many times per silence. `0` turns it off, `10` at most |
 | `QUIET_HOURS` | `00:00-08:00` | Hours in `TIME_ZONE` when the heartbeat does not ask and proactive calls do not ring; hours past midnight such as `23:00-07:00` work. `off` for none |

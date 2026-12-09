@@ -1,5 +1,5 @@
 // Unit tests for the WeCom door (src/wecom.ts): opening what WeCom pushes (checked against Node's own AES), the XML,
-// what she sent, the text that goes back. Usage: node test/wecom.mjs
+// what she sent, the text that goes back, and pictures held for her words (src/wecom-hold.ts). Usage: node test/wecom.mjs
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
@@ -9,9 +9,9 @@ import { build } from "esbuild";
 
 mkdirSync("node_modules/.cache", { recursive: true });
 const dir = mkdtempSync(join("node_modules/.cache", "resident-wecom-"));
-const out = join(dir, "wecom.mjs");
-await build({ entryPoints: ["src/wecom.ts"], bundle: true, platform: "node", format: "esm", outfile: out, logLevel: "error" });
-const w = await import(pathToFileURL(join(process.cwd(), out)).href);
+await build({ entryPoints: ["src/wecom.ts", "src/wecom-hold.ts"], bundle: true, platform: "node", format: "esm", outdir: dir, outExtension: { ".js": ".mjs" }, logLevel: "error" });
+const w = await import(pathToFileURL(join(process.cwd(), dir, "wecom.mjs")).href);
+const h = await import(pathToFileURL(join(process.cwd(), dir, "wecom-hold.mjs")).href);
 rmSync(dir, { recursive: true, force: true });
 
 async function test(name, fn) {
@@ -150,4 +150,68 @@ await test("WeCom's errors in words she can act on", () => {
   assert.match(w.wecomProblem(new w.WecomError(60020, "not allow to access from your ip")), /企业可信 IP.*60020/);
   assert.match(w.wecomProblem(new w.WecomError(99999, "something")), /something（99999）/);
   assert.equal(w.wecomProblem(new Error("plain")), "plain");
+});
+
+await test("the hold's setting: two minutes by default, 0 or off holds nothing, nonsense is the default", () => {
+  assert.equal(h.holdSeconds(undefined), 120);
+  assert.equal(h.holdSeconds(" "), 120);
+  assert.equal(h.holdSeconds("30"), 30);
+  assert.equal(h.holdSeconds("0"), 0);
+  assert.equal(h.holdSeconds("OFF"), 0);
+  assert.equal(h.holdSeconds("soon"), 120);
+  assert.equal(h.holdSeconds("-5"), 120);
+});
+
+await test("only a picture or a video with nothing to read or hear is held; voice, text, places and links are words", () => {
+  assert.ok(h.onlyMedia({ MsgType: "image", MediaId: "m1" }));
+  assert.ok(h.onlyMedia({ MsgType: "video", MediaId: "m2" }));
+  assert.ok(!h.onlyMedia({ MsgType: "image" }), "no MediaId, nothing to hold");
+  for (const MsgType of ["voice", "text", "location", "link", "event"]) assert.ok(!h.onlyMedia({ MsgType, MediaId: "x", Content: "x" }), MsgType);
+});
+
+function holdOf({ seconds = 120 } = {}) {
+  const store = new Map();
+  const timers = [];
+  const cancelled = [];
+  const hold = new h.WecomHold({
+    storage: {
+      get: async (key) => structuredClone(store.get(key)),
+      put: async (key, value) => void store.set(key, structuredClone(value)),
+      delete: async (key) => store.delete(key)
+    },
+    seconds: () => seconds,
+    schedule: async (after, due) => {
+      timers.push({ after, due });
+      return { id: `timer-${timers.length}` };
+    },
+    cancelSchedule: async (id) => (cancelled.push(id), true)
+  });
+  return { hold, store, timers, cancelled };
+}
+
+await test("a held picture: one timer for her, more pictures join in order, WeCom's retry is not held twice, per person", async () => {
+  const { hold, timers } = holdOf({ seconds: 90 });
+  assert.equal(await hold.holding("HerUser"), false);
+  await hold.add("HerUser", { MsgType: "image", MediaId: "a", MsgId: "1" });
+  await hold.add("heruser", { MsgType: "image", MediaId: "b", MsgId: "2" });
+  await hold.add("HerUser", { MsgType: "image", MediaId: "a", MsgId: "1" });
+  await hold.add("Other", { MsgType: "video", MediaId: "c", MsgId: "3" });
+  assert.equal(await hold.holding("HERUSER"), true);
+  assert.deepEqual(timers.map((timer) => [timer.after, timer.due.user]), [[90, "HerUser"], [90, "Other"]]);
+  assert.deepEqual((await hold.take("HerUser")).map((push) => push.MediaId), ["a", "b"]);
+  assert.equal(await hold.holding("HerUser"), false);
+  assert.deepEqual((await hold.take("HerUser")), [], "taken once");
+  assert.deepEqual((await hold.take("Other")).map((push) => push.MediaId), ["c"]);
+});
+
+await test("her words stop the timer; a timer that finds its hold gone, or another one, answers nothing", async () => {
+  const { hold, timers, cancelled } = holdOf();
+  await hold.add("HerUser", { MsgType: "image", MediaId: "a", MsgId: "1" });
+  await hold.take("HerUser");
+  assert.deepEqual(cancelled, ["timer-1"]);
+  assert.equal(await hold.due(timers[0].due), null, "already answered with her words");
+  await hold.add("HerUser", { MsgType: "image", MediaId: "b", MsgId: "2" });
+  assert.equal(await hold.due({ user: "HerUser", token: "not-this-one" }), null);
+  assert.deepEqual((await hold.due(timers[1].due)).map((push) => push.MediaId), ["b"]);
+  assert.equal(await hold.holding("HerUser"), false);
 });

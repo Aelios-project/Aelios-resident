@@ -45,7 +45,7 @@ export interface ResidentHost extends Pick<Think<Env>,
   "session" | "messages" | "activeTurn" | "hydrationByteBudget" | "mcp" | "dynamicAgents" |
   "resolveModel" | "getGateway" | "cancelSchedule" | "saveMessages" | "addMessages" |
   "submitMessages" | "inspectSubmission" | "cancelSubmission" | "cancelChat" | "addMcpServer" |
-  "removeMcpServer" | "getMcpServers" | "deliverNotice" | "destroy" | "getTools"
+  "removeMcpServer" | "getMcpServers" | "deliverNotice" | "destroy" | "getTools" | "onRequest"
 > {
   readonly env: Env;
   readonly ctx: DurableObjectState;
@@ -55,7 +55,7 @@ export interface ResidentHost extends Pick<Think<Env>,
   schedule<T>(
     when: Date | number | string,
     callback: "alarmRings" | "deliverLetters" | "groupTurn" | "heartbeatAgain" | "idleLetter" | "machineNote" |
-      "proactiveCallTimeout" | "residentWipeAgain" | "resumeLetter" | "runLocalTask" | "taskQuiet" | "threadWaitCheck",
+      "proactiveCallTimeout" | "residentWipeAgain" | "resumeLetter" | "runLocalTask" | "taskQuiet" | "threadWaitCheck" | "wecomHoldDue",
     payload?: T,
     options?: Parameters<Think<Env>["schedule"]>[3]
   ): Promise<{ id: string }>;
@@ -244,7 +244,7 @@ export class ResidentServices {
       saveWebhookSecret: (value) => this.config().storeConfig("TG_WEBHOOK_SECRET", value),
       noteOrigin: (origin) => this.noteOrigin(origin),
       restart: (reason) => this.host.ctx.abort(reason),
-      waitUntil: (work) => this.host.ctx.waitUntil(work),
+      resident: this.host,
       hasPendingSticker: (thread) => this.stickers().hasPendingChat(thread),
       flushStickers: (thread) => this.stickers().flushChat(thread),
       markedSticker: (thread, handle) => this.stickers().markedSticker(thread, handle),
