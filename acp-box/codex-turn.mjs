@@ -186,7 +186,7 @@ export class CodexSession extends Session {
     child.on("exit", () => {
       record.exited = true;
       settleDone();
-      if (false) {
+      if (child.pid && !record.groupKilled) {
         killGroup(child.pid);
         record.groupKilled = true;
       }
@@ -340,8 +340,8 @@ export class CodexSession extends Session {
       if (!this.reply && this.asked.length > 0) void this.drop("codex ended before the resident's results came back");
       return;
     }
-    if (error) {
-      run.failed ??= error.message;
+    if (error || run.failed) {
+      run.failed ??= error?.message;
       void this._retrySeeded(run, run.failed).then((retried) => {
         if (retried || this.dropped || this.run !== run) return;
         if (this.reply) void this.drop(run.failed);

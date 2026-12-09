@@ -16,6 +16,7 @@
 //   login-killed  `login status` is stopped by a signal (no exit code)
 //   linger-stdout like linger, but the sleeper inherits stdout (so the exec's stdout stays open)
 //   resume-turnfailed a resumed exec reports turn.failed, then hangs until killed; a fresh exec works
+//   resume-turnfailed-exit0 a resumed exec reports turn.failed, then exits 0; a fresh exec works
 //   error-exit    a non-fatal-looking error event, then exit 1 with a generic stderr line
 //   refresh-rename exec refreshes the sign-in by writing auth.json.tmp and renaming it over auth.json
 const { appendFileSync, existsSync, readFileSync, renameSync, writeFileSync } = require("node:fs");
@@ -124,6 +125,11 @@ if (args[0] === "app-server") {
       send({ type: "turn.failed", error: { message: "no rollout found for thread" } });
       setInterval(() => {}, 60000); // until the box kills the group
       return;
+    }
+    if (mode() === "resume-turnfailed-exit0" && resumeAt >= 0) {
+      send({ type: "turn.started" });
+      send({ type: "turn.failed", error: { message: "no rollout found for thread" } });
+      process.exit(0);
     }
     if (mode() === "refresh-rename" && codexHome) {
       // A refresh the way an atomic writer does it: the link is replaced by a file of its own.

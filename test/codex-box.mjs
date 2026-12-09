@@ -11,7 +11,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
 import { createEngines, codexSignedIn } from "../acp-box/engines.mjs";
 import { startLocal } from "../acp-box/local.mjs";
-import codex, { codexArgs, codexEnv, configToml, realCodexHome } from "../acp-box/plugs/codex.mjs";
+import codex, { codexArgs, codexEnv, configToml, linkAuth, realCodexHome, reclaimAuth } from "../acp-box/plugs/codex.mjs";
 import { codexQuota, codexReport, offReport, quotaOff, quotaReader, SAY } from "../acp-box/quota.mjs";
 import { byAddress, byConversation, TURN_MS } from "../acp-box/session.mjs";
 
@@ -29,8 +29,8 @@ writeFileSync(log, "");
 writeFileSync(modeFile, "ok");
 const fake = fileURLToPath(new URL("./fake-codex.cjs", import.meta.url));
 writeFileSync(bin, `#!/bin/sh\nFAKE_CODEX_LOG=${shellArg(log)} FAKE_CODEX_MODE_FILE=${shellArg(modeFile)} exec ${shellArg(process.execPath)} ${shellArg(fake)} "$@"\n`, { mode: 0o755 });
-const oldEnv = Object.fromEntries(["HOME", "CODEX_BIN", "CODEX_QUOTA", "BOX_QUOTA", "BOX_STALL_MS"].map((key) => [key, process.env[key]]));
-Object.assign(process.env, { HOME: home, CODEX_BIN: bin });
+const oldEnv = Object.fromEntries(["HOME", "CODEX_HOME", "CODEX_BIN", "CODEX_QUOTA", "BOX_QUOTA", "BOX_STALL_MS"].map((key) => [key, process.env[key]]));
+Object.assign(process.env, { HOME: home, CODEX_HOME: join(home, ".codex"), CODEX_BIN: bin });
 const setMode = (mode) => writeFileSync(modeFile, mode);
 const said = (text, mark, who = "User") => ({ who, text, mark });
 const tools = [{ name: "memory_recall", description: "recall", input_schema: { type: "object", properties: { query: { type: "string" } } } }];
@@ -55,10 +55,22 @@ try {
   const processGone = (pid) => until(() => {
     try {
       process.kill(pid, 0);
-      return false;
     } catch (error) {
       return error.code === "ESRCH";
     }
+    if (process.platform === "linux") {
+      try {
+        const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+        const closeParen = stat.lastIndexOf(")");
+        if (closeParen >= 0) {
+          const state = stat.slice(closeParen + 1).trimStart()[0];
+          if (state === "Z" || state === "X") return true;
+        }
+      } catch (error) {
+        if (error.code === "ENOENT") return true;
+      }
+    }
+    return false;
   });
   async function engineTurn(body, { signal = new AbortController().signal } = {}) {
     const lines = [];
@@ -388,6 +400,65 @@ try {
     setMode("ok");
   });
 
+  await test("a resumed turn that fails with turn.failed and exits 0 before seedBuild resolves still runs the seeded retry", async () => {
+    setMode("resume-turnfailed-exit0");
+    const first = await engineTurn({ conversation: "retry-exit0", tools });
+    assert.equal(joined(first), "Hello from codex", JSON.stringify(first));
+    const session = byConversation.get("codex:retry-exit0");
+    const before = execs().length;
+    let releaseSeed;
+    const seedReady = new Promise((resolve) => (releaseSeed = resolve));
+    const lines = [];
+    const replyDone = session.prompt(
+      "User: again",
+      (line) => lines.push(line),
+      new AbortController().signal,
+      { count: 3, hash: "m3" },
+      async () => {
+        await seedReady;
+        return "User: hi\nYou: Hello from codex\nUser: again";
+      }
+    );
+    const failedChild = session.child;
+    const closed = new Promise((resolve) => failedChild.once("close", resolve));
+    await closed;
+    await delay(20);
+    assert.equal(session.dropped, false, "exit 0 after turn.failed must not drop the session while seedBuild is pending");
+    releaseSeed();
+    await replyDone;
+    assert.equal(joined(lines), "Hello from codex", JSON.stringify(lines));
+    assert.deepEqual(lines.at(-1), { done: { credits: null } }, JSON.stringify(lines));
+    const tried = execs().slice(before);
+    assert.equal(tried.length, 2, "the failed resume, then the seeded retry");
+    assert.ok(tried[0].args.includes("resume"));
+    assert.ok(!tried[1].args.includes("resume"));
+    assert.match(tried[1].prompt, /SYSTEM/);
+    assert.match(tried[1].prompt, /User: again/);
+    await session.drop("done");
+
+    // If seedBuild rejects after exit 0, the earlier specific turn.failed message is preserved.
+    await engineTurn({ conversation: "retry-exit0-reject", tools });
+    const session2 = byConversation.get("codex:retry-exit0-reject");
+    let rejectSeed;
+    const seedFail = new Promise((_, reject) => (rejectSeed = reject));
+    const lines2 = [];
+    const replyDone2 = session2.prompt(
+      "User: again",
+      (line) => lines2.push(line),
+      new AbortController().signal,
+      { count: 3, hash: "m3" },
+      () => seedFail
+    );
+    const closed2 = new Promise((resolve) => session2.child.once("close", resolve));
+    await closed2;
+    await delay(20);
+    assert.equal(session2.dropped, false);
+    rejectSeed(new Error("seed failed"));
+    await replyDone2;
+    assert.deepEqual(lines2.at(-1), { error: "no rollout found for thread" }, JSON.stringify(lines2));
+    setMode("ok");
+  });
+
   await test("resumed turns write nothing again: the session's files do not grow with each turn", async () => {
     setMode("ok");
     const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 5, 6, 7, 8]).toString("base64");
@@ -434,6 +505,60 @@ try {
       assert.ok(later.some((line) => /changed meanwhile/.test(line)), JSON.stringify(later));
     } finally {
       writeFileSync(real, '{"synthetic":true}');
+      setMode("ok");
+    }
+  });
+
+  await test("concurrent reclaimAuth on the same linked.real serializes write-back so sessions cannot overwrite each other", async () => {
+    const fixture = mkdtempSync(join(temp, "reclaim-race-"));
+    const realHome = join(fixture, "real");
+    const real = join(realHome, "auth.json");
+    const [h1, h2, h3] = ["s1", "s2", "s3"].map((name) => join(fixture, name));
+    mkdirSync(realHome, { recursive: true });
+    for (const dirPath of [h1, h2, h3]) mkdirSync(dirPath, { recursive: true });
+    writeFileSync(real, '{"synthetic":true,"session":0}', { mode: 0o600 });
+
+    const [l1, l2] = await Promise.all([linkAuth(h1, realHome), linkAuth(h2, realHome)]);
+    for (const [dirPath, n] of [[h1, 1], [h2, 2]]) {
+      rmSync(join(dirPath, "auth.json"));
+      writeFileSync(join(dirPath, "auth.json"), JSON.stringify({ synthetic: true, session: n }), { mode: 0o600 });
+    }
+    const [logs1, logs2] = [[], []];
+    await Promise.all([
+      reclaimAuth(h1, l1, (line) => logs1.push(line)),
+      reclaimAuth(h2, l2, (line) => logs2.push(line))
+    ]);
+    assert.deepEqual(JSON.parse(readFileSync(real, "utf8")), { synthetic: true, session: 1 }, "first write-back wins and second does not overwrite");
+    assert.ok(logs1.some((line) => /written back to the machine's auth\.json$/.test(line)), JSON.stringify(logs1));
+    assert.ok(logs2.some((line) => /changed meanwhile/.test(line)), JSON.stringify(logs2));
+    assert.deepEqual(readdirSync(realHome), ["auth.json"]);
+
+    // After the concurrent chain finishes and cleans up its tail, a subsequent reclaim still succeeds.
+    const l3 = await linkAuth(h3, realHome);
+    rmSync(join(h3, "auth.json"));
+    writeFileSync(join(h3, "auth.json"), '{"synthetic":true,"session":3}', { mode: 0o600 });
+    const logs3 = [];
+    await reclaimAuth(h3, l3, (line) => logs3.push(line));
+    assert.deepEqual(JSON.parse(readFileSync(real, "utf8")), { synthetic: true, session: 3 });
+    assert.ok(logs3.some((line) => /written back to the machine's auth\.json$/.test(line)), JSON.stringify(logs3));
+
+    // Also verify two concurrent fake sessions dropping together serialize against the shared fake auth.json.
+    const sharedReal = join(home, ".codex", "auth.json");
+    try {
+      writeFileSync(sharedReal, '{"synthetic":true}', { mode: 0o600 });
+      setMode("refresh-rename");
+      await engineTurn({ conversation: "refresh-race-1", tools });
+      const firstPid = lastExec().pid;
+      await engineTurn({ conversation: "refresh-race-2", tools });
+      const printed = await logsOf(() => Promise.all([
+        byConversation.get("codex:refresh-race-1").drop("done"),
+        byConversation.get("codex:refresh-race-2").drop("done")
+      ]));
+      assert.equal(JSON.parse(readFileSync(sharedReal, "utf8")).refreshed, firstPid);
+      assert.equal(printed.filter((line) => /written back to the machine's auth\.json$/.test(line)).length, 1, JSON.stringify(printed));
+      assert.equal(printed.filter((line) => /changed meanwhile/.test(line)).length, 1, JSON.stringify(printed));
+    } finally {
+      writeFileSync(sharedReal, '{"synthetic":true}', { mode: 0o600 });
       setMode("ok");
     }
   });

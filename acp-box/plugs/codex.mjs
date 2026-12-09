@@ -74,16 +74,9 @@ export async function linkAuth(home, realHome = realCodexHome()) {
   return { real, seen: seen?.isFile() ? { ino: seen.ino, mtimeMs: seen.mtimeMs, size: seen.size } : null };
 }
 
-/**
- * At a session's end, before its home goes: if codex replaced the auth.json link with a file of its own (a
- * refresh written to a temporary file and renamed over the link), that refreshed sign-in is written back over
- * the machine's own auth.json, atomically (a temporary file beside it, mode 0600, renamed). Only when the real
- * file is still exactly the one that was linked: one changed meanwhile (another session's write-back, a new
- * `codex login`) is newer than this session knows, and is left alone. A copy that is not a whole JSON object is
- * never written. Each outcome is one log line; the contents never are.
- */
-export async function reclaimAuth(home, linked, log = (line) => console.log(`codex: ${line}`)) {
-  if (!home || !linked) return;
+const reclaimLocks = new Map();
+
+async function reclaimAuthOnce(home, linked, log) {
   const local = join(home, "auth.json");
   const here = await lstat(local).catch(() => null);
   if (!here || here.isSymbolicLink()) return;
@@ -108,6 +101,26 @@ export async function reclaimAuth(home, linked, log = (line) => console.log(`cod
     return void log(`the session's refreshed sign-in could not be written back (${error?.code ?? "error"}); the machine's was left as it is`);
   }
   log("the session's refreshed sign-in replaced its auth.json link; it was written back to the machine's auth.json");
+}
+
+/**
+ * At a session's end, before its home goes: if codex replaced the auth.json link with a file of its own (a
+ * refresh written to a temporary file and renamed over the link), that refreshed sign-in is written back over
+ * the machine's own auth.json, atomically (a temporary file beside it, mode 0600, renamed). Only when the real
+ * file is still exactly the one that was linked: one changed meanwhile (another session's write-back, a new
+ * `codex login`) is newer than this session knows, and is left alone. A copy that is not a whole JSON object is
+ * never written. Each outcome is one log line; the contents never are.
+ */
+export async function reclaimAuth(home, linked, log = (line) => console.log(`codex: ${line}`)) {
+  if (!home || !linked?.real) return;
+  const key = linked.real;
+  const previous = reclaimLocks.get(key) ?? Promise.resolve();
+  const run = () => reclaimAuthOnce(home, linked, log);
+  const current = previous.then(run, run).finally(() => {
+    if (reclaimLocks.get(key) === current) reclaimLocks.delete(key);
+  });
+  reclaimLocks.set(key, current);
+  return current;
 }
 
 /** Writes one run's config.toml into its CODEX_HOME. */
