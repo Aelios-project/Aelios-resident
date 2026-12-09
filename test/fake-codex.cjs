@@ -6,6 +6,13 @@
 //   signedout     `login status` fails; exec exits 1 with a not-logged-in line on stderr
 //   quota-empty   the app server answers the rate-limit read with no windows
 //   quota-fail    the app server answers the rate-limit read with an error
+//   resume-fail   a resumed exec exits 1 before any event; a fresh exec works
+//   tool-die      the MCP tool call is fired, then the turn completes and the process exits while parked
+//   linger        the normal reply is streamed, leaving a sleeper child in the process group
+//   turnfailed    a turn.failed event, then exit 1
+//   turnfail-events a non-fatal error event ("Reconnecting… 1/5"), then the normal reply
+//   garbled       a non-JSON line and a thread.started line split across two writes
+//   login-hang    `login status` hangs until killed
 const { appendFileSync, existsSync, readFileSync } = require("node:fs");
 const { join } = require("node:path");
 const { createInterface } = require("node:readline");
@@ -69,6 +76,10 @@ if (args[0] === "app-server") {
     console.error("Not logged in. Run codex login.");
     process.exit(1);
   }
+  if (mode() === "login-hang") {
+    setInterval(() => {}, 60000);
+    return;
+  }
   console.log("Logged in using ChatGPT");
 } else if (args[0] === "exec") {
   const chunks = [];
@@ -94,17 +105,50 @@ if (args[0] === "app-server") {
         hasMcpToken: Boolean(process.env.AELIOS_RESIDENT_MCP_TOKEN)
       }
     });
+    if (mode() === "resume-fail" && resumeAt >= 0) {
+      console.error("thread not found");
+      process.exit(1);
+    }
     if (mode() === "signedout" || prompt.includes("login required")) {
       console.error("Not logged in (401 Unauthorized)");
       process.exit(1);
     }
-    send({ type: "thread.started", thread_id: threadId });
+    if (mode() === "garbled") {
+      process.stdout.write("this is not json at all\n");
+      process.stdout.write('{"type":"thread.started","thread_id":"fake-thr');
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      process.stdout.write('ead-1"}\n');
+    } else {
+      send({ type: "thread.started", thread_id: threadId });
+    }
     send({ type: "turn.started" });
     send({
       type: "item.completed",
       item: { id: "reason-1", type: "reasoning", text: "thinking out loud" }
     });
-    if (prompt.includes("use memory")) {
+    if (mode() === "turnfailed") {
+      send({ type: "turn.failed", error: { message: "boom turn failed" } });
+      process.exit(1);
+    }
+    if (mode() === "turnfail-events") {
+      send({ type: "error", message: "Reconnecting… 1/5 (stream disconnected)" });
+    }
+    if (prompt.includes("use memory") && mode() === "tool-die") {
+      const url = config.match(/url\s*=\s*"([^"]+)"/)?.[1];
+      const token = process.env.AELIOS_RESIDENT_MCP_TOKEN || "";
+      // Fire the tool call and do not wait for it: the box parks it, ends the reply at the call, and this
+      // process goes on to finish the turn anyway (a tool timeout upstream), then exits.
+      fetch(url, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "memory_recall", arguments: { query: "hello" } } })
+      }).catch(() => {});
+      await new Promise((resolve) => setTimeout(resolve, 700));
+      send({
+        type: "item.completed",
+        item: { id: "msg-1", type: "agent_message", text: "gave up waiting" }
+      });
+    } else if (prompt.includes("use memory")) {
       // Call the resident's MCP server from the config this run was given; the box parks it until the
       // resident's results come back, which is exactly the pause under test.
       const url = config.match(/url\s*=\s*"([^"]+)"/)?.[1];
@@ -134,6 +178,10 @@ if (args[0] === "app-server") {
       setInterval(() => {}, 60000); // until the box kills the group
       return;
     } else {
+      if (mode() === "linger") {
+        const sleeper = require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "ignore" });
+        log({ lingerPid: sleeper.pid });
+      }
       send({
         type: "item.updated",
         item: { id: "msg-1", type: "agent_message", text: "Hello " }

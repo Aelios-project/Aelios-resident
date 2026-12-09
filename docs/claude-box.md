@@ -115,6 +115,22 @@ KIRO_API_KEY=ksk_… CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat… sudo -E ./install.sh 
 
 不想让盒子读额度，在盒子的环境变量里（systemd 装的写在 `/etc/aelios-box/env`）写 `BOX_QUOTA=off` 全关，或者 `CLAUDE_QUOTA=off`、`KIRO_QUOTA=off`、`AGY_QUOTA=off`、`CODEX_QUOTA=off` 只关一个，然后重启盒子。关掉的插头什么都不跑，「帮手额度」页上写盒子上关掉了读额度。这几个只管读额度；要连 agy 的账号检查（`agy models`）也关掉，再写 `AGY_ACCOUNT_CHECK=off`（见上面「帮手能不能连上它的服务商」一节）。盒子停下（SIGTERM、Ctrl-C）时，还在读额度或做检查的帮手进程连同它起的进程一起杀掉。
 
+## 还没验证的和现状（`codex`）
+
+真登录、真跑一轮还没在真 Codex 上试过（写这份文档时只用假的 codex 测过盒子）。已用真二进制的 `--help` 核对过的：`codex exec --json`、`codex exec resume <id> -` 从 stdin 读 prompt、`codex app-server --stdio` 这个开关存在、`codex login status` 这个子命令；配置项名 `tool_timeout_sec` 是照 Codex 官方配置参考和源码核对的。
+
+还没验证、写错了会影响实际使用的：
+
+- app-server 的 `initialize` 参数形状和 `account/rateLimits/read` 回答的外层形状（解析都集中在 `acp-box/quota.mjs` 的 `codexReport` 一处；解析不出窗口时，回答的前 600 字会进盒子自己的日志，照着改解析处即可）。
+- `codex login status` 的退出码语义：现在只有「干净地非 0 退出」才报没登录；超时或起不来报原始原因，不误报没登录。
+- 会话 home 里链接的 `auth.json`：如果 Codex 刷新 token 是「写临时文件再 rename」，链接会被换成普通文件、真实登录变成旧 token 被登出。如果实测发现被登出，把会话 home 里的链接换成拷贝即可（`acp-box/plugs/codex.mjs` 的 `linkAuth` 一处）。
+
+现状如实写明：
+
+- system 提示词只是放在 prompt 最前的一段文字，不是 Codex 的独立开发者通道，Codex 自己的代理提示仍是底座（和 kiro/agy 的自定义 agent 不同）。
+- `THINKING_EFFORT` 和通话的思考强度对 `codex/…` 不生效，盒子不传。
+- 用户发的图片存进会话工作目录的 `attachments/`，prompt 里只给路径；不会被当成帮手画的图回传。
+
 ## 从旧的 Tunnel 盒子搬过来
 
 旧版的盒子是住户经 Cloudflare Tunnel 去连的 HTTP 服务，钥匙填在设置页。新版反过来：

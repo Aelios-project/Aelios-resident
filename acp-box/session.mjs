@@ -21,10 +21,10 @@ import { callResult, toolsFor } from "./tools.mjs";
 const GRACE_MS = 300;
 // How long a turn that stopped at the resident's calls waits for their results before the session is dropped.
 export const WAIT_MS = Number(process.env.BOX_WAIT_MS || 9 * 60_000);
-const TURN_MS = Number(process.env.BOX_TURN_MS || 30 * 60_000);
+export const TURN_MS = Number(process.env.BOX_TURN_MS || 30 * 60_000);
 export const DEFAULT_STALL_MS = 180_000;
 // A session nobody talked to for this long is dropped (its process and files go).
-const IDLE_MS = Number(process.env.BOX_IDLE_MS || 60 * 60_000);
+export const IDLE_MS = Number(process.env.BOX_IDLE_MS || 60 * 60_000);
 
 function stallMs() {
   const value = Number(process.env.BOX_STALL_MS);
@@ -88,8 +88,8 @@ export class Session {
     return this.opening || Boolean(this.reply) || this.asked.length > 0;
   }
 
-  #armStall() {
-    this.#clearStall();
+  _armStall() {
+    this._clearStall();
     const reply = this.reply;
     if (this.dropped || !reply || reply.calls.length) return;
     this.stallTimer = setTimeout(() => {
@@ -99,7 +99,7 @@ export class Session {
     this.stallTimer.unref?.();
   }
 
-  #clearStall() {
+  _clearStall() {
     clearTimeout(this.stallTimer);
     this.stallTimer = null;
   }
@@ -126,13 +126,13 @@ export class Session {
       this.pictureHome = home;
       let created;
       try {
-        created = await this.#start(run, tool);
+        created = await this._start(run, tool);
       } catch (error) {
         // A helper that refuses an optional tool of the plug's gets one more try without it.
-        if (this.dropped || !this.plug.retryWithout?.(`${this.#failure(error)}\n${this.conn?.stderr ?? ""}`)) throw error;
+        if (this.dropped || !this.plug.retryWithout?.(`${this._failure(error)}\n${this.conn?.stderr ?? ""}`)) throw error;
         await this.conn?.close(0);
         this.conn = null;
-        created = await this.#start(run, tool);
+        created = await this._start(run, tool);
       }
       this.sessionId = created.sessionId;
       await this.plug.configureSession?.(this.conn, created, { model: this.model, effort: this.effort });
@@ -142,21 +142,21 @@ export class Session {
         if (!this.conn && this.home) await rm(this.home, { recursive: true, force: true }).catch(() => {});
         throw new Error(this.dropReason);
       }
-      throw new Error(scrub(this.#failure(error), this.apiKey, this.secret).slice(0, 400));
+      throw new Error(scrub(this._failure(error), this.apiKey, this.secret).slice(0, 400));
     } finally {
       signal?.removeEventListener("abort", cancel);
     }
   }
 
   /** Writes the plug's files, starts the helper and opens a session: what session/new answered. */
-  async #start(run, tool) {
+  async _start(run, tool) {
     await this.plug.setup(run);
     if (this.dropped) throw new Error(this.dropReason);
     this.conn = new AcpConnection(this.plug.launch(run), {
-      onNotification: (method, params) => this.#update(method, params),
+      onNotification: (method, params) => this._update(method, params),
       onRequest: async (method, params) => {
         if (method !== "session/request_permission") throw new AcpError("method not found", -32601);
-        this.#armStall();
+        this._armStall();
         return this.plug.permission?.(params) ?? { outcome: { outcome: "cancelled" } };
       }
     }).start();
@@ -168,7 +168,7 @@ export class Session {
     return created;
   }
 
-  #failure(error, fallback = String(error)) {
+  _failure(error, fallback = String(error)) {
     const lines = this.conn?.stderr.trim().split("\n") ?? [];
     if (this.plug.name === "agy") {
       if (error instanceof AcpError && error.message) return error.message;
@@ -178,12 +178,12 @@ export class Session {
     return lines.at(-1) || error?.message || fallback;
   }
 
-  #update(method, params) {
+  _update(method, params) {
     if (!this.collecting) return;
     const credits = this.plug.credits(method, params);
     if (credits !== null) this.credits = credits;
     if (method !== "session/update") return;
-    this.#armStall();
+    this._armStall();
     const update = params?.update;
     if (this.reply) notePictures(update, this.reply.pictures);
     if (update?.content?.type !== "text" || !update.content.text) return;
@@ -193,7 +193,7 @@ export class Session {
   }
 
   /** Streams the next reply to this /turn; settles when that reply ended (at calls, or at the end of the turn). */
-  #attach(write, signal, sync) {
+  _attach(write, signal, sync) {
     clearTimeout(this.timer);
     this.sync = sync;
     return new Promise((resolve) => {
@@ -203,7 +203,7 @@ export class Session {
       if (signal.aborted) reply.cancel();
       else {
         signal.addEventListener("abort", reply.cancel, { once: true });
-        this.#armStall();
+        this._armStall();
       }
     });
   }
@@ -216,7 +216,7 @@ export class Session {
       write({ error: `The helper does not support image prompts. Update ${helper} or use a model with image support.` });
       return this.drop("image prompts unsupported");
     }
-    const replied = this.#attach(write, signal, sync);
+    const replied = this._attach(write, signal, sync);
     if (this.dropped) return replied;
     this.collecting = true;
     const stuck = this.turnTimer = setTimeout(() => void this.drop("the turn took too long"), TURN_MS);
@@ -228,7 +228,7 @@ export class Session {
         const reason = String(result.stopReason ?? "end_turn");
         if (reason !== "end_turn") return this.drop(reason === "cancelled" ? "cancelled" : `the helper stopped (${reason})`);
         const reply = this.reply;
-        await this.#sendPictures(reply);
+        await this._sendPictures(reply);
         if (this.dropped || this.reply !== reply) return;
         this.finish(null);
         // Idle: kept for the next turn of the conversation; a turn on its own ends its session.
@@ -236,7 +236,7 @@ export class Session {
         this.timer = setTimeout(() => void this.drop("idle"), IDLE_MS);
         this.timer.unref?.();
       })
-      .catch((error) => this.drop(`the helper stopped: ${this.#failure(error, "no answer")}`))
+      .catch((error) => this.drop(`the helper stopped: ${this._failure(error, "no answer")}`))
       .finally(() => {
         clearTimeout(stuck);
         if (this.turnTimer === stuck) this.turnTimer = null;
@@ -250,7 +250,7 @@ export class Session {
     this.reply = null;
     clearTimeout(reply.timer);
     reply.signal.removeEventListener("abort", reply.cancel);
-    this.#clearStall();
+    this._clearStall();
     try {
       reply.write(failure ? { error: scrub(failure, this.apiKey, this.secret).slice(0, 400) } : { done: { credits: this.credits } });
     } catch {
@@ -268,13 +268,13 @@ export class Session {
     if (!reply) return Promise.resolve(LATE);
     const id = `toolu_${randomBytes(12).toString("hex")}`;
     reply.calls.push({ id, name: String(params?.name ?? ""), input: params?.arguments ?? {} });
-    this.#clearStall();
-    reply.timer ??= setTimeout(() => this.#stopAt(reply), GRACE_MS);
+    this._clearStall();
+    reply.timer ??= setTimeout(() => this._stopAt(reply), GRACE_MS);
     return new Promise((resolve) => this.parked.set(id, resolve));
   }
 
   /** The pictures a reply made, as lines before it ends; none once the reply is no longer this session's. */
-  async #sendPictures(reply) {
+  async _sendPictures(reply) {
     if (!reply) return;
     const log = (line) => console.log(`${this.plug.name}: ${line}`);
     const scan = this.plug.pictureScanDirs?.({ home: this.pictureHome, sessionId: this.sessionId }) ?? [];
@@ -284,9 +284,9 @@ export class Session {
   }
 
   /** The reply reached its calls: it ends with them, and the turn waits for the resident's results. */
-  async #stopAt(reply) {
+  async _stopAt(reply) {
     if (this.reply !== reply || this.dropped) return;
-    await this.#sendPictures(reply);
+    await this._sendPictures(reply);
     if (this.reply !== reply || this.dropped) return;
     this.asked = reply.calls;
     for (const use of this.asked) {
@@ -308,7 +308,7 @@ export class Session {
     const asked = this.asked;
     this.asked = [];
     for (const use of asked) byCall.delete(use.id);
-    const replied = this.#attach(write, signal, sync);
+    const replied = this._attach(write, signal, sync);
     for (const use of asked) {
       const block = results.find((item) => item.tool_use_id === use.id);
       const answer = this.parked.get(use.id);
@@ -324,21 +324,27 @@ export class Session {
     this.dropped = true;
     this.dropReason = reason;
     this.opening = false;
-    this.#dropping = this.#dropNow(reason);
+    this.#dropping = this._dropNow(reason);
     return this.#dropping;
   }
 
-  async #dropNow(reason) {
+  async _dropNow(reason) {
     clearTimeout(this.timer);
     clearTimeout(this.turnTimer);
-    this.#clearStall();
+    this._clearStall();
     for (const use of this.asked) if (byCall.get(use.id) === this) byCall.delete(use.id);
     for (const resolve of this.parked.values()) resolve(UNANSWERED);
     this.parked.clear();
     byAddress.delete(this.id);
     if (this.key && byConversation.get(this.key) === this) byConversation.delete(this.key);
     if (!["done", "idle"].includes(reason)) this.finish(reason);
-    await this.conn?.close(0);
+    await this._closeProcess();
     if (this.home) await rm(this.home, { recursive: true, force: true }).catch(() => {});
+  }
+
+  /** Stops the helper process of this session and waits for it (and its group) to be gone; a plug with no
+   * long-lived connection overrides what stopping means here (codex-turn.mjs). */
+  async _closeProcess() {
+    await this.conn?.close(0);
   }
 }

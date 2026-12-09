@@ -9,12 +9,11 @@ import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
-import { codexSessions } from "../acp-box/codex-turn.mjs";
-import { createEngines } from "../acp-box/engines.mjs";
+import { createEngines, codexSignedIn } from "../acp-box/engines.mjs";
 import { startLocal } from "../acp-box/local.mjs";
-import codex, { codexArgs, codexEnv, configToml } from "../acp-box/plugs/codex.mjs";
+import codex, { codexArgs, codexEnv, configToml, realCodexHome } from "../acp-box/plugs/codex.mjs";
 import { codexQuota, codexReport, offReport, quotaOff, quotaReader, SAY } from "../acp-box/quota.mjs";
-import { byAddress } from "../acp-box/session.mjs";
+import { byAddress, byConversation } from "../acp-box/session.mjs";
 
 mkdirSync("node_modules/.cache", { recursive: true });
 const dir = mkdtempSync("node_modules/.cache/codex-box-");
@@ -82,6 +81,9 @@ try {
     assert.match(toml, /\[mcp_servers\.resident\]/);
     assert.match(toml, /bearer_token_env_var = "AELIOS_RESIDENT_MCP_TOKEN"/);
     assert.ok(!toml.includes("the-token"), "the secret never lands in a file");
+    assert.match(toml, /tool_timeout_sec = 600/, "a resident tool may outlast codex's own default timeout");
+    assert.equal(realCodexHome({ CODEX_HOME: "/x/codex" }), "/x/codex");
+    assert.equal(realCodexHome({ HOME: "/h" }), "/h/.codex");
   });
 
   await test("a turn streams thought and text, ends done, and resumes its thread next time with only what is new", async () => {
@@ -97,7 +99,7 @@ try {
     assert.equal(started.authLinked, true, "the box user's sign-in is linked into the session home");
     assert.match(started.config, /mcp_servers\.resident/);
     assert.equal(started.hasMcpToken, true);
-    assert.ok(!started.config.includes(codexSessions.get("codex:chat").secret));
+    assert.ok(!started.config.includes(byConversation.get("codex:chat").secret));
 
     const second = await engineTurn({
       conversation: "chat",
@@ -110,7 +112,7 @@ try {
     assert.match(resumed.prompt, /User: again/);
     assert.doesNotMatch(resumed.prompt, /User: hi/);
     assert.doesNotMatch(resumed.prompt, /SYSTEM/);
-    await codexSessions.get("codex:chat").drop("done");
+    await byConversation.get("codex:chat").drop("done");
   });
 
   await test("a resident tool call parks inside the exec process and its result continues the same process", async () => {
@@ -129,7 +131,7 @@ try {
     assert.equal(joined(second), "Memory: remembered", JSON.stringify(second));
     assert.equal(execs().length, before + 1, "one exec process for both segments");
     assert.equal(logged().findLast((entry) => entry.toolResult)?.toolResult, "remembered");
-    await codexSessions.get("codex:tools").drop("done");
+    await byConversation.get("codex:tools").drop("done");
   });
 
   await test("a turn stopped midway ends cancelled and its process group is gone", async () => {
@@ -155,6 +157,11 @@ try {
     assert.match(worker.acpError("Not logged in (401)", "codex"), /Codex sign-in is missing.*codex login/);
     setMode("ok");
     assert.equal(await createEngines({}, { base: local.base }).codex.check("start"), null);
+    setMode("login-hang");
+    const hung = await codexSignedIn(bin, 400);
+    assert.match(hung, /did not answer in time/);
+    assert.doesNotMatch(hung, /Not signed in to Codex/);
+    setMode("ok");
   });
 
   await test("quota: the assumed app-server sample parses to 5h and 7d meters; empty answers fail in a fixed sentence", () => {
@@ -212,6 +219,11 @@ try {
     const busyBefore = asked();
     assert.equal((await busyReads({ busy: true })).note, SAY.busy);
     assert.equal(asked(), busyBefore, "nothing is run while a turn runs");
+
+    setMode("quota-fail");
+    const stopped = await codexQuota({ bin });
+    assert.deepEqual([stopped.error, stopped.stop], [SAY.codexSignedOut, true], "a refused sign-in is a stop, read again only after restart or a good turn");
+    setMode("ok");
   });
 
   await test("CODEX_QUOTA=off turns the reading off for this plug alone", () => {
@@ -220,6 +232,89 @@ try {
     assert.equal(quotaOff("codex", { BOX_QUOTA: "off" }), true);
     assert.equal(quotaOff("agy", { CODEX_QUOTA: "off" }), false);
     assert.deepEqual(offReport(123), { at: 123, meters: [], off: true, note: SAY.off });
+  });
+
+  await test("the resident's own picture is saved for the helper, not sent back as its picture, on first and resumed turns", async () => {
+    setMode("ok");
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]).toString("base64");
+    const withPic = (text, mark, who = "User") => ({ who, text, mark, images: [{ type: "image", data: png, mimeType: "image/png" }] });
+    const first = await engineTurn({ conversation: "pics", tools, messages: [withPic("look at this", "m1")] });
+    assert.equal(joined(first), "Hello from codex", JSON.stringify(first));
+    assert.deepEqual(first.filter((line) => line.image), [], "her picture is not echoed back as the helper's");
+    assert.match(lastExec().prompt, /\[Image saved at .*attachments.image-1\.png\]/);
+    const second = await engineTurn({
+      conversation: "pics",
+      tools,
+      messages: [withPic("look at this", "m1"), said("Hello from codex", "m2", "You"), withPic("and this one", "m3")]
+    });
+    assert.equal(joined(second), "Hello from codex", JSON.stringify(second));
+    assert.deepEqual(second.filter((line) => line.image), []);
+    assert.ok(lastExec().args.includes("resume"));
+    assert.match(lastExec().prompt, /and this one\n\[Image saved at .*attachments.image-1\.png\]/, JSON.stringify(lastExec().prompt));
+    await byConversation.get("codex:pics").drop("done");
+  });
+
+  await test("a resume that fails before producing anything is retried seeded in the same turn", async () => {
+    setMode("resume-fail");
+    // The first turn is fresh (no resume yet), so it succeeds and learns a thread id.
+    const first = await engineTurn({ conversation: "retry", tools });
+    assert.equal(joined(first), "Hello from codex", JSON.stringify(first));
+    const before = execs().length;
+    const second = await engineTurn({
+      conversation: "retry",
+      tools,
+      messages: [said("hi", "m1"), said("Hello from codex", "m2", "You"), said("again", "m3")]
+    });
+    assert.equal(joined(second), "Hello from codex", "no error reaches the resident for a dead thread");
+    assert.ok(!second.some((line) => line.error), JSON.stringify(second));
+    const tried = execs().slice(before);
+    assert.equal(tried.length, 2, "the failed resume, then the seeded retry");
+    assert.ok(tried[0].args.includes("resume"));
+    assert.match(tried[1].prompt, /SYSTEM/);
+    assert.match(tried[1].prompt, /User: hi/);
+    assert.match(tried[1].prompt, /User: again/);
+    setMode("ok");
+    await byConversation.get("codex:retry").drop("done");
+  });
+
+  await test("a process that ends while a tool call is parked drops the session instead of resuming against it", async () => {
+    setMode("tool-die");
+    const first = await engineTurn({ conversation: "tool-die", tools, messages: [said("use memory", "m1")] });
+    const call = first.find((line) => line.tool)?.tool;
+    assert.equal(call?.name, "memory_recall", JSON.stringify(first));
+    await until(() => !byConversation.has("codex:tool-die"));
+    setMode("ok");
+  });
+
+  await test("a normal end kills what the helper left in its process group, and drop waits then removes the home", async () => {
+    setMode("linger");
+    const lines = await engineTurn({ conversation: "linger", tools });
+    assert.equal(joined(lines), "Hello from codex", JSON.stringify(lines));
+    const lingerPid = logged().findLast((entry) => entry.lingerPid)?.lingerPid;
+    assert.ok(lingerPid, "the fake left a sleeper behind");
+    await processGone(lingerPid);
+    const session = byConversation.get("codex:linger");
+    const home = session.home;
+    const pid = lastExec().pid;
+    await session.drop("done");
+    assert.equal(existsSync(home), false, "the session home (with its codex sessions) is gone");
+    await processGone(pid);
+    setMode("ok");
+  });
+
+  await test("turn.failed fails the turn, a reconnect error event does not, and garbled lines are skipped", async () => {
+    setMode("turnfailed");
+    const failed = await engineTurn({});
+    assert.match(failed.at(-1).error ?? "", /boom turn failed/, JSON.stringify(failed));
+    setMode("turnfail-events");
+    const reconnected = await engineTurn({});
+    assert.equal(joined(reconnected), "Hello from codex", JSON.stringify(reconnected));
+    assert.deepEqual(reconnected.at(-1), { done: { credits: null } });
+    setMode("garbled");
+    const garbled = await engineTurn({ conversation: "garbled", tools });
+    assert.equal(joined(garbled), "Hello from codex", JSON.stringify(garbled));
+    await byConversation.get("codex:garbled").drop("done");
+    setMode("ok");
   });
 
   await test("the resident routes codex/… to a box plug named codex and streams its reply", async () => {
@@ -252,7 +347,7 @@ try {
     assert.ok(!("helper" in sent[0]) && !("key" in sent[0]));
   });
 } finally {
-  await Promise.all([...codexSessions.values()].map((session) => session.drop("done")));
+  await Promise.all([...byConversation.values()].map((session) => session.drop("done")));
   await Promise.all([...byAddress.values()].map((session) => session.drop?.("done")));
   local?.server.close();
   local?.server.closeAllConnections?.();

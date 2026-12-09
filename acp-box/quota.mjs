@@ -17,9 +17,9 @@
 // Reading a helper touches its account upstream, so it is done sparingly (quotaReader): a reading is kept 15 minutes,
 // a failure waits longer each time (up to hours), and a state only a person can fix (signed out, Google asking to
 // verify the account, permission denied) is not tried again until the box restarts or a turn on that plug succeeds.
-// agy is never read while a chat turn runs. Errors leave the box only as the fixed sentences in SAY; what a helper
+// agy and codex are never read while a chat turn runs. Errors leave the box only as the fixed sentences in SAY; what a helper
 // said is kept in the box's own log, and names that are passed on (a plan, a bonus) are scrubbed first. BOX_QUOTA=off
-// (or CLAUDE_QUOTA, KIRO_QUOTA, AGY_QUOTA=off) in the box's environment turns reading off: nothing is run for it.
+// (or CLAUDE_QUOTA, KIRO_QUOTA, AGY_QUOTA, CODEX_QUOTA=off) in the box's environment turns reading off: nothing is run for it.
 import { spawn } from "node:child_process";
 import { mkdir, mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
@@ -27,7 +27,7 @@ import { join } from "node:path";
 import { writePrivate } from "./config.mjs";
 import { AcpConnection, PROTOCOL_VERSION } from "./acp.mjs";
 import { agyEnv } from "./plugs/agy.mjs";
-import { codexEnv } from "./plugs/codex.mjs";
+import { codexEnv, realCodexHome } from "./plugs/codex.mjs";
 import kiro from "./plugs/kiro.mjs";
 
 export const OK_MS = 15 * 60_000;
@@ -69,7 +69,7 @@ export const SAY = {
 
 /**
  * Whether quota reading is off for a plug on this machine: BOX_QUOTA=off for every helper, or CLAUDE_QUOTA, KIRO_QUOTA,
- * AGY_QUOTA=off for one. Then the box runs nothing for it and answers only `{ off: true }`.
+ * AGY_QUOTA, CODEX_QUOTA=off for one. Then the box runs nothing for it and answers only `{ off: true }`.
  */
 export function quotaOff(plug, env = process.env) {
   const off = (value) => String(value ?? "").trim().toLowerCase() === "off";
@@ -474,14 +474,16 @@ export async function codexQuota({ bin = process.env.CODEX_BIN || "codex", deadl
   }, deadlineMs);
   try {
     conn = new AcpConnection(
-      { command: bin, args: ["app-server", "--stdio"], env: { ...codexEnv(process.env.HOME || homedir()), CODEX_HOME: join(process.env.HOME || homedir(), ".codex") }, cwd },
+      { command: bin, args: ["app-server", "--stdio"], env: { ...codexEnv(process.env.HOME || homedir()), CODEX_HOME: realCodexHome() }, cwd },
       {}
     ).start();
     if (conn.child?.pid) running.add(conn.child.pid);
     await conn.request("initialize", { clientInfo: { name: "acp-box", version: "1" }, capabilities: {} }, deadlineMs);
     conn.notify("initialized", {});
-    const report = codexReport(await conn.request("account/rateLimits/read", {}, deadlineMs));
-    if (report.error) note("codex", "no rate-limit windows in the answer");
+    const payload = await conn.request("account/rateLimits/read", {}, deadlineMs);
+    const report = codexReport(payload);
+    // The answer's shape goes to the box's own log (scrubbed by note), so an unverified shape can be fixed from the log.
+    if (report.error) note("codex", `no rate-limit windows in the answer: ${JSON.stringify(payload)?.slice(0, 600)}`);
     return report;
   } catch (error) {
     const said = `${error?.message ?? error} ${conn?.stderr ?? ""}`;
