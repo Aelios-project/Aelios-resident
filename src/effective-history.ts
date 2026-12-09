@@ -18,9 +18,10 @@ export interface EffectiveHistoryOptions {
   startAfter?: () => { afterMessageId: string; afterSeq: number } | null;
   rowSeq?: (id: string) => number | null;
   /**
-   * Content-free SQL verification supplied by the owner. Verify that the SDK's
-   * path reaches an existing root within its 10,000-depth limit, INCLUDING any
-   * hidden legacy overlay rows. Missing parents and cycles must return false.
+   * Content-free SQL verification supplied by the owner. Verify that the path
+   * the stats reader walked reaches an existing root within its depth limit
+   * (Sessions: 10,000; path-cache.ts: PATH_CEILING), INCLUDING any hidden
+   * legacy overlay rows. Missing parents and cycles must return false.
    * null means no visible stat rows: verify that the session really is empty.
    * Do not implement this with getLatestLeaf(), which hydrates a message.
    */
@@ -40,7 +41,7 @@ export interface EffectiveHistoryPlan {
 
 /**
  * Whether a letter writer would receive the whole effective branch. "incomplete":
- * the path does not verifiably reach its root (deeper than the SDK walks, or a
+ * the path does not verifiably reach its root (deeper than the reader walks, or a
  * missing parent). "budget": the effective view, plus the reserve, is too large.
  */
 export type HistoryAdmission = "fits" | "incomplete" | "budget";
@@ -58,8 +59,17 @@ interface Snapshot {
   records: StoredCompaction[];
   entries: Entry[];
   plan: EffectiveHistoryPlan;
-  fingerprint: string;
+  // What the read was taken from: compared whole, not as one long string (a branch can hold 100,000 rows).
+  key: { complete: boolean; boundary: unknown; records: string };
   windowed: boolean;
+}
+
+/** The same rows in the same order: what a snapshot compares, row by row. */
+export function sameRows(a: readonly SessionRowStat[], b: readonly SessionRowStat[]): boolean {
+  return a.length === b.length && a.every((row, index) => {
+    const other = b[index];
+    return row.id === other.id && row.role === other.role && row.bytes === other.bytes && row.tokenEstimate === other.tokenEstimate;
+  });
 }
 
 const encoder = new TextEncoder();
@@ -132,7 +142,7 @@ function effective(rows: SessionRowStat[], records: StoredCompaction[]) {
  * admission() is metadata-only and is NOT a lease: repeat it with the letter
  * prompt reserve at every letter admission boundary. Only admission() and
  * recovery() require a verified complete branch; ordinary reads of a branch
- * deeper than the SDK walks get the SDK's own (recent) view instead of failing.
+ * deeper than the reader walks get its own (recent) view instead of failing.
  *
  * Coherence is optimistic, not a transaction: one metadata snapshot plans each
  * read, and the hydrated messages must match it (ids, summaries, actual bytes).
@@ -200,12 +210,13 @@ export function installEffectiveHistory(session: HistorySession, options: Effect
       rows, records, entries: planned.entries, plan, windowed: Boolean(boundary),
       // Include even suppressed/off-branch records, not just effective bytes or
       // ids: moving a range or replacing a same-length summary must invalidate.
-      fingerprint: JSON.stringify([rows, records, complete, boundary]),
+      key: { complete, boundary: JSON.stringify(boundary), records: JSON.stringify(records) },
     };
   }
 
   function same(before: Snapshot, after: Snapshot) {
-    if (before.fingerprint !== after.fingerprint) {
+    const [a, b] = [before.key, after.key];
+    if (a.complete !== b.complete || a.boundary !== b.boundary || a.records !== b.records || !sameRows(before.rows, after.rows)) {
       throw new EffectiveHistoryError("changed", "History metadata changed during the read; retry admission");
     }
   }
@@ -267,7 +278,7 @@ export function installEffectiveHistory(session: HistorySession, options: Effect
     if (before.plan.effectiveBytes <= limit) {
       return {
         messages: await full(before, readOptions, limit),
-        // A path deeper than the SDK walks shows only its recent rows, as in the SDK.
+        // A path deeper than the reader walks shows only its recent rows, as in the SDK.
         truncated: !before.plan.complete,
         totalContentBytes: before.plan.rawBytes, // NOT the effective byte count
       };

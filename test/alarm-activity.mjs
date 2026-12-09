@@ -52,6 +52,8 @@ const built = await build({
           this.letters.letterJob = () => this.job;
           this.letters.letterState = () => ({ write: (value) => this.writes.push(value) });
           this.letters.finishLetter = async (...args) => { this.finished.push(args); };
+          // Writing the letter and folding the chat into it is the boundary here.
+          this.letters.foldWithLetter = async (...args) => this.fold(...args);
           this.turn = new TurnLifecycleService({
             sql: () => [], // Durable turn flags are exercised by schema-init.mjs.
             cfg: () => this.cfg,
@@ -132,7 +134,11 @@ function fixture(cfg = {}) {
   h.session = {
     getHistoryRowStats: async () => [{ bytes: 100_000 }],
     getHistory: async () => h.messages,
-    compact: async () => { h.compactions++; return { synthetic: "compacted" }; },
+  };
+  h.fold = async () => {
+    h.compactions++;
+    h.windows.push(["folded", 1]);
+    return { status: "written" };
   };
   h.schedule = async (seconds, callback, payload) => {
     const row = { id: `synthetic-schedule-${++serial}`, at: h.now + seconds * 1000, callback, payload };
@@ -360,7 +366,7 @@ test("alarm activity arriving during a letter is not overwritten when compaction
   const entering = new Promise((resolve) => { entered = resolve; });
   let finish;
   const pending = new Promise((resolve) => { finish = resolve; });
-  h.session.compact = async () => { entered(); return pending; };
+  h.fold = async () => { entered(); await pending; return { status: "written" }; };
   const writing = h.lettersService().writeLetter("handoff");
   await entering; // real performWriteLetter has cleared wrote_since_letter before compaction
   assert.equal(h.storage.values.get("wrote_since_letter"), false);

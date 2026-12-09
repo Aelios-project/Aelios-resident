@@ -1,5 +1,5 @@
 import type { Session, SessionMessage, SessionRowStat } from "agents/sessions";
-import { EffectiveHistoryError } from "./effective-history";
+import { EffectiveHistoryError, sameRows } from "./effective-history";
 
 // Raw stats deliberately bypass overlays and the guarded full-history reader.
 // The owner supplies a persisted auxiliary prompt id and serializes mutations.
@@ -16,12 +16,12 @@ async function snapshot(session: MetadataSession) {
     }
     seen.add(row.id);
   }
-  return { rows, fingerprint: JSON.stringify(rows) };
+  return { rows };
 }
 
 type Snapshot = Awaited<ReturnType<typeof snapshot>>;
 async function assertCurrent(session: MetadataSession, before: Snapshot): Promise<void> {
-  if (before.fingerprint !== (await snapshot(session)).fingerprint) {
+  if (!sameRows(before.rows, (await snapshot(session)).rows)) {
     throw new EffectiveHistoryError("changed", "Auxiliary history metadata changed; retry recovery");
   }
 }

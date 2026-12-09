@@ -1,7 +1,8 @@
 import type { Sql } from "./sticker-store";
 
-// Matches the pinned Sessions path traversal ceiling. This query reads IDs only,
-// including hidden legacy overlay rows: a filtered row count cannot prove completeness.
+// Matches the pinned Sessions path traversal ceiling, for reads Sessions itself answered (path-cache.ts answers
+// the others). This query reads IDs only, including hidden legacy overlay rows: a filtered row count cannot prove
+// completeness.
 const MAX_PATH_DEPTH = 10_000;
 
 /** Fail closed on a missing parent, cycle, or SDK-capped branch; never load content to check. */
