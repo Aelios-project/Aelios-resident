@@ -2,6 +2,8 @@
 // keeps the connection, with a ping every 25 seconds the resident's runtime answers without waking its object. On
 // every connection it says hello (name, the plugs it can serve now, and the ones it cannot with a one-line reason).
 // The resident sends turns down; the box streams each reply back a line at a time. No port is opened for this.
+// When the resident asks (`{ t: "quota" }`, its usage page) the box answers with what each plug it serves has left
+// (quota.mjs); it never sends one unasked, so a resident that does not know the frame never gets one.
 //
 // It reconnects with backoff after any loss: a close event, an error before the socket opened, or a close the box asked
 // for that is not answered within a few seconds. Node 22's WebSocket fires no close event for the last two (a dial with
@@ -18,6 +20,7 @@ export const CLOSE_GRACE_MS = 5_000;
 const ABNORMAL_CLOSE = { code: 1006, reason: "", wasClean: false };
 const TURN_FIELDS = ["t", "id", "plug", "body"];
 const CANCEL_FIELDS = ["t", "id"];
+const QUOTA_FIELDS = ["t"];
 const MCP_SECRET = /\/mcp\/[0-9a-f-]{36}\/[0-9a-f]{64}/gi;
 export const REVOKED = 4401;
 
@@ -34,6 +37,7 @@ export function runLink({ url, token, name, engines, secrets = () => [], WebSock
   const running = new Map();
   // What the last hello said: a plug that is down is never run, whatever a turn asks.
   let offered = { up: [], down: {} };
+  let measuring = false;
 
   const blank = (text) => secrets().reduce((out, secret) => (secret ? out.split(secret).join("[key]") : out), text);
   const tokenSecret = typeof token === "string" && token.length >= 4 ? token : "";
@@ -112,6 +116,22 @@ export function runLink({ url, token, name, engines, secrets = () => [], WebSock
     }
   }
 
+  /** What each plug that is up has left, sent back on the socket that asked; one reading at a time. */
+  async function quota(ws) {
+    if (measuring) return;
+    measuring = true;
+    try {
+      const plugs = {};
+      await Promise.all(offered.up.filter((plug) => engines[plug]?.quota).map(async (plug) => {
+        plugs[plug] = await engines[plug].quota().catch((error) => ({ at: Date.now(), meters: [], error: logText(error?.message ?? error)?.slice(0, 140) ?? "failed" }));
+      }));
+      sendOn(ws, { t: "quota", plugs });
+      log(`quota ${JSON.stringify(Object.fromEntries(Object.entries(plugs).map(([plug, report]) => [plug, report.error ? "error" : report.meters.length])))}`);
+    } finally {
+      measuring = false;
+    }
+  }
+
   async function connect() {
     if (stopped) return;
     const now = await plugs();
@@ -171,6 +191,7 @@ export function runLink({ url, token, name, engines, secrets = () => [], WebSock
       if (!frame || typeof frame !== "object" || Array.isArray(frame)) return;
       if (frame.t === "turn" && only(frame, TURN_FIELDS) && typeof frame.id === "string" && !running.has(frame.id)) void turn(frame, ws);
       else if (frame.t === "cancel" && only(frame, CANCEL_FIELDS)) running.get(frame.id)?.abort();
+      else if (frame.t === "quota" && only(frame, QUOTA_FIELDS)) void quota(ws);
     };
     /** The socket is gone, however that was reported: the first report counts, the rest change nothing. */
     function lost(event) {

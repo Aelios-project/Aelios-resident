@@ -2,9 +2,9 @@
 // pairing as the runner's (machine.ts): a one-time code from the settings page (10 minutes), traded once for the box's
 // own long-lived token. Only a hash of the token is kept; a revoked box's token is refused from then on.
 // Whether a box is online is the hub's to say (box-hub.ts): it holds the sockets. Plain SQL in, so a test runs it on
-// Node's SQLite.
+// Node's SQLite. It also keeps the last quota each box reported per plug (what the usage page shows).
 import type { Sql } from "./sticker-store";
-import { BOX_NAME_MAX, MAX_PLUGS, PLUG_NAME, REASON_MAX } from "./box-protocol";
+import { BOX_NAME_MAX, MAX_PLUGS, PLUG_NAME, REASON_MAX, type QuotaReport } from "./box-protocol";
 
 const CODE_MS = 10 * 60_000;
 const MAX_BOXES = 8;
@@ -22,6 +22,7 @@ const fail = (status: number, code: string, message: string): never => {
 };
 
 type Row = { id: string; token_hash: string; name: string; plugs: string; down: string; created_at: number; last_seen_at: number | null; connected_at: number | null; revoked_at: number | null };
+export type BoxQuota = { boxId: string; boxName: string; plug: string; report: QuotaReport };
 export type BoxInfo = { id: string; name: string; plugs: string[]; unavailable: Record<string, string>; pairedAt: number; lastSeenAt: number | null; connectedAt: number | null; online: boolean; serves: string[] };
 
 const hex = (bytes: number) => [...crypto.getRandomValues(new Uint8Array(bytes))].map((b) => b.toString(16).padStart(2, "0")).join("");
@@ -45,6 +46,24 @@ export class BoxRegistry {
     this.sql`CREATE TABLE IF NOT EXISTS res_box_code (code_hash TEXT PRIMARY KEY, expires_at INTEGER NOT NULL)`;
     this.sql`CREATE TABLE IF NOT EXISTS res_box_serve (plug TEXT PRIMARY KEY, box_id TEXT NOT NULL)`;
     this.sql`CREATE TABLE IF NOT EXISTS res_box_tries (at INTEGER NOT NULL)`;
+    this.sql`CREATE TABLE IF NOT EXISTS res_box_quota (box_id TEXT NOT NULL, plug TEXT NOT NULL, report TEXT NOT NULL, PRIMARY KEY (box_id, plug))`;
+  }
+
+  /** A box's answer to a quota ask replaces what it said before: a plug it no longer reports is no longer shown. */
+  quota(id: string, plugs: Record<string, QuotaReport>): void {
+    this.atomic(() => {
+      if (!this.sql<Row>`SELECT * FROM res_box WHERE id = ${id} AND revoked_at IS NULL`.length) return;
+      this.sql`DELETE FROM res_box_quota WHERE box_id = ${id}`;
+      for (const [plug, report] of Object.entries(plugs).slice(0, MAX_PLUGS)) {
+        if (PLUG_NAME.test(plug)) this.sql`INSERT INTO res_box_quota VALUES (${id}, ${plug}, ${JSON.stringify(report)})`;
+      }
+    });
+  }
+
+  /** The last quota of every paired box, by box (oldest paired first) and plug. */
+  quotas(): BoxQuota[] {
+    const rows = this.sql<{ box_id: string; name: string; plug: string; report: string }>`SELECT q.box_id, b.name, q.plug, q.report FROM res_box_quota q JOIN res_box b ON b.id = q.box_id WHERE b.revoked_at IS NULL ORDER BY b.created_at, q.plug`;
+    return rows.map((row) => ({ boxId: row.box_id, boxName: row.name, plug: row.plug, report: JSON.parse(row.report) as QuotaReport }));
   }
 
   /** A one-time pairing code, good for 10 minutes. Several may be open at once. */
@@ -113,6 +132,7 @@ export class BoxRegistry {
       if (!this.sql<Row>`SELECT * FROM res_box WHERE id = ${id} AND revoked_at IS NULL`.length) fail(404, "UNKNOWN_BOX", "没有这台盒子");
       this.sql`UPDATE res_box SET revoked_at = ${Date.now()} WHERE id = ${id}`;
       this.sql`DELETE FROM res_box_serve WHERE box_id = ${id}`;
+      this.sql`DELETE FROM res_box_quota WHERE box_id = ${id}`;
     });
   }
 

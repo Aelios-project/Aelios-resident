@@ -1,6 +1,7 @@
 // A fake box dialing a real local Worker (the box hub Durable Object with hibernation): pairing with a code, the
 // settings page's list, a turn through the socket into the chat, two boxes for one plug, revoking closing the socket at
-// once, and the offline fallback to the default model with one line in the chat.
+// once, the helpers' quota the usage page asks the boxes for, and the offline fallback to the default model with one
+// line in the chat.
 // Needs the mock server and `wrangler dev --config wrangler.test.jsonc` on a fresh state, like test/run.mjs.
 // Usage: node test/box-worker.mjs
 import assert from "node:assert/strict";
@@ -35,7 +36,8 @@ async function until(check, ms = 10000) {
 
 const turns = [];
 const engines = (label) => ({
-  kiro: { check: async () => null, turn: async (body, write) => (turns.push({ label, body }), write({ text: `来自盒子${label}` }), write({ done: { credits: 0.1 } })) },
+  kiro: { check: async () => null, turn: async (body, write) => (turns.push({ label, body }), write({ text: `来自盒子${label}` }), write({ done: { credits: 0.1 } })),
+    quota: async () => ({ at: Date.now(), plan: "PRO", meters: [{ name: "Credits", left: 40, used: 600, limit: 1000, unit: "credits", hidden: "dropped" }] }) },
   claude: { check: async () => "No Claude setup token on this machine", turn: async () => {} }
 });
 async function pairAndConnect(label, offered = engines(label)) {
@@ -66,6 +68,19 @@ await step("the list shows the box online with its plugs, and the plug that is d
   assert.deepEqual(box.plugs, ["kiro"]);
   assert.match(box.unavailable.claude, /No Claude setup token/);
   assert.deepEqual(box.serves, ["kiro"]);
+});
+
+await step("the usage page's quota: the hub asks the online box, keeps its answer, and asks again only after a minute", async () => {
+  assert.equal((await fetch(`${WORKER}/web/boxes/quota`)).status, 401);
+  const first = await json("/web/boxes/quota");
+  assert.equal(first.asking, true);
+  const answered = await until(async () => {
+    const data = await json("/web/boxes/quota");
+    return data.quotas.length ? data : null;
+  });
+  assert.equal(answered.asking, false, "asked a moment ago: not asked again");
+  assert.deepEqual(answered.quotas.map(({ boxName, plug, report }) => [boxName, plug, report.plan, report.meters]),
+    [["甲", "kiro", "PRO", [{ name: "Credits", left: 40, used: 600, limit: 1000, unit: "credits" }]]]);
 });
 
 await step("a kiro/ model's turn goes down the socket and the reply comes back into the chat", async () => {
@@ -101,6 +116,7 @@ await step("revoking closes the socket at once, and the old token is turned away
   assert.equal((await json("/web/boxes/revoke", { id: mine.id })).ok, true);
   assert.deepEqual(await Promise.race([a.link.finished, sleep(5000).then(() => "still open")]), { revoked: true });
   assert.equal((await json("/web/boxes")).boxes.length, 1);
+  assert.ok(!(await json("/web/boxes/quota")).quotas.some((row) => row.boxName === "甲"), "its quota goes with it");
 });
 
 await step("with no box online the turn runs on the default model and the chat says the box is offline", async () => {

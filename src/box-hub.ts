@@ -13,7 +13,9 @@ import type { Sql } from "./sticker-store";
 
 /** A box not heard from (not even its ping) for this long is not online. It pings every 25 seconds. */
 const STALE_MS = 90_000;
-type Link = { boxId: string; conn: string; ready: boolean; at: number };
+/** A box is asked for its quota at most this often; it keeps a helper's own reading a few minutes itself. */
+const QUOTA_ASK_MS = 60_000;
+type Link = { boxId: string; conn: string; ready: boolean; at: number; asked?: number };
 
 export class BoxHub extends DurableObject<Env> {
   readonly #registry: BoxRegistry;
@@ -71,7 +73,8 @@ export class BoxHub extends DurableObject<Env> {
     if (frame.t === "hello") {
       this.#registry.hello(link.boxId, frame.name, frame.plugs, frame.down);
       ws.serializeAttachment({ ...link, ready: true, at: Date.now() } satisfies Link);
-    } else if (frame.t === "line") this.#turns.line(owner!, frame.id, frame.line, ws);
+    } else if (frame.t === "quota") this.#registry.quota(link.boxId, frame.plugs);
+    else if (frame.t === "line") this.#turns.line(owner!, frame.id, frame.line, ws);
     else this.#turns.end(owner!, frame.id);
   }
 
@@ -113,6 +116,25 @@ export class BoxHub extends DurableObject<Env> {
       boxes: this.#registry.list(online).map((box) => ({ ...box, lastSeenAt: live.get(box.id)?.seen ?? box.lastSeenAt })),
       protocol: BOX_PROTOCOL
     };
+  }
+
+  /**
+   * The usage page's helper quotas: the last each box reported. Online boxes not asked in the last minute are asked
+   * now; their answers land a few seconds later (`asking` tells the page to look again). Old boxes never answer.
+   */
+  quotas() {
+    let asking = false;
+    for (const { ws, link } of this.#live().values()) {
+      if (link.asked && Date.now() - link.asked < QUOTA_ASK_MS) continue;
+      try {
+        ws.send(JSON.stringify({ t: "quota" }));
+        ws.serializeAttachment({ ...link, asked: Date.now() } satisfies Link);
+        asking = true;
+      } catch {
+        // A socket that just broke: its box is asked next time.
+      }
+    }
+    return { quotas: this.#registry.quotas(), asking };
   }
 
   revoke(id: string) {

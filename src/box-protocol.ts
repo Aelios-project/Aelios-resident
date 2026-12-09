@@ -6,8 +6,12 @@
 //                                                          the plugs it has but cannot use now ({ plug: one-line reason })
 //                     { t: "line", id, line }              one NDJSON line of turn `id` (text, tool, done, error …)
 //                     { t: "end", id }                     turn `id` is over
+//                     { t: "quota", plugs }                what each plug has left ({ plug: QuotaReport }), only as the
+//                                                          answer to the resident's ask
 //   resident -> box   { t: "turn", id, plug, body }        a turn for one plug; `body` is what the plug takes
 //                     { t: "cancel", id }                  stop turn `id`
+//                     { t: "quota" }                       ask what each plug has left (a box that does not know it
+//                                                          ignores it, so an older box never answers)
 //
 // "ping" / "pong" are plain strings answered by the runtime without waking the hub (hibernation).
 
@@ -32,12 +36,48 @@ export function plugOfModel(id: string): string | null {
   return PREFIXES.find(([prefix]) => id.startsWith(prefix))?.[1] ?? null;
 }
 
+/** One meter of a helper's: `left` is the percent still there (0-100) or null when unknown; times are milliseconds. */
+export type QuotaMeter = { name: string; left: number | null; used?: number; limit?: number; unit?: string; resetsAt?: number; expiresAt?: number };
+/** What one plug has left, as its box read it at `at`. No meters and an `error` or `note`: the helper cannot tell. */
+export type QuotaReport = { at: number; plan?: string; note?: string; error?: string; meters: QuotaMeter[] };
+export const MAX_METERS = 12;
+
 export type BoxFrame =
   | { t: "hello"; proto: string; name: string; plugs: string[]; down: Record<string, string> }
   | { t: "line"; id: string; line: Record<string, unknown> }
-  | { t: "end"; id: string };
+  | { t: "end"; id: string }
+  | { t: "quota"; plugs: Record<string, QuotaReport> };
 
-const FIELDS: Record<string, string[]> = { hello: ["t", "proto", "name", "plugs", "down"], line: ["t", "id", "line"], end: ["t", "id"] };
+const FIELDS: Record<string, string[]> = { hello: ["t", "proto", "name", "plugs", "down"], line: ["t", "id", "line"], end: ["t", "id"], quota: ["t", "plugs"] };
+// eslint-disable-next-line no-control-regex
+const text = (value: unknown, max: number) => (typeof value === "string" ? value.replace(/[\x00-\x1f\x7f]/g, " ").trim().slice(0, max) : "");
+const num = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? value : undefined);
+
+/** A report as the resident keeps it: only the fields named above, with their types and lengths; others are dropped. */
+export function cleanQuota(value: unknown, now = Date.now()): QuotaReport | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const given = value as Record<string, unknown>;
+  const at = num(given.at);
+  const report: QuotaReport = { at: at !== undefined && at > 0 && at <= now ? at : now, meters: [] };
+  for (const key of ["plan", "note", "error"] as const) {
+    const said = text(given[key], key === "plan" ? 60 : REASON_MAX);
+    if (said) report[key] = said;
+  }
+  for (const meter of Array.isArray(given.meters) ? given.meters.slice(0, MAX_METERS) : []) {
+    if (!meter || typeof meter !== "object") continue;
+    const m = meter as Record<string, unknown>;
+    const left = num(m.left);
+    const out: QuotaMeter = { name: text(m.name, 60) || "?", left: left === undefined ? null : Math.min(100, Math.max(0, left)) };
+    for (const key of ["used", "limit", "resetsAt", "expiresAt"] as const) {
+      const n = num(m[key]);
+      if (n !== undefined && n >= 0) out[key] = n;
+    }
+    const unit = text(m.unit, 20);
+    if (unit) out.unit = unit;
+    report.meters.push(out);
+  }
+  return report;
+}
 
 /** A frame of a box, or null when it is not one the protocol names (unknown field, wrong type, bad id). */
 export function parseBoxFrame(raw: string | ArrayBuffer): BoxFrame | null {
@@ -67,6 +107,17 @@ export function parseBoxFrame(raw: string | ArrayBuffer): BoxFrame | null {
       down[plug] = reason.replace(/[\x00-\x1f\x7f]/g, " ").trim().slice(0, REASON_MAX);
     }
     return { t: "hello", proto, name: clean, plugs: [...new Set(plugs as string[])].filter((plug) => !(plug in down)), down };
+  }
+  if (body.t === "quota") {
+    const given = body.plugs;
+    if (!given || typeof given !== "object" || Array.isArray(given) || Object.keys(given).length > MAX_PLUGS) return null;
+    const plugs: Record<string, QuotaReport> = {};
+    for (const [plug, report] of Object.entries(given)) {
+      const clean = PLUG_NAME.test(plug) ? cleanQuota(report) : null;
+      if (!clean) return null;
+      plugs[plug] = clean;
+    }
+    return { t: "quota", plugs };
   }
   if (typeof body.id !== "string" || !TURN_ID.test(body.id)) return null;
   if (body.t === "end") return { t: "end", id: body.id };

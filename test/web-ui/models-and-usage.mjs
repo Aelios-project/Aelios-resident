@@ -156,8 +156,16 @@ const firstRows = [
   { id: 3, at: Date.now(), model: 'anthropic/claude-opus-5-5', kind: 'chat', via: 'telegram', step: 0, input: 12, cacheRead: 30000, cacheWrite: 400, cacheWrite1h: 400, output: 250, reasoning: 80, tools: ['memory_recall'], cost: 0.0123 },
   { id: 2, at: Date.now(), model: '@cf/zai-org/glm-4.7-flash', kind: 'compress', via: '', step: 0, input: 2000, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, output: 100, reasoning: 0, tools: [], cost: null }
 ];
+const quotaAnswer = { asking: false, quotas: [
+  { boxId: 'b1', boxName: 'Mac', plug: 'kiro', report: { at: Date.now(), plan: 'KIRO PRO', meters: [
+    { name: 'Credits', left: 0, used: 1000, limit: 1000, unit: 'credits', resetsAt: Date.UTC(2027, 0, 1) },
+    { name: 'Event bonus', left: 83.84, used: 1616.25, limit: 10000, unit: 'credits', expiresAt: Date.now() + 86400000 }] } },
+  { boxId: 'b1', boxName: 'Mac', plug: 'claude', report: { at: Date.now(), meters: [], note: 'No Claude turn on this box since it started' } },
+  { boxId: 'b2', boxName: 'Cloud', plug: 'agy', report: { at: Date.now(), meters: [], error: 'Not signed in to agy' } }
+] };
 timeline.api = async (path) => {
   usageAsked.push(path);
+  if (path === '/web/boxes/quota') return quotaAnswer;
   return path === '/web/usage'
     ? { totals: { today: usageTotals(2), week: usageTotals(9, { unpriced: 3 }), month: usageTotals(4, { unpriced: 4, cost: 0 }) }, rows: firstRows, more: true, keepDays: 90 }
     : { totals: null, rows: [{ ...firstRows[1], id: 1 }], more: false, keepDays: 90 };
@@ -185,10 +193,48 @@ assert.equal(timeline.rowNums({ ...firstRows[0], model: 'openrouter/openai/gpt-6
 assert.equal(timeline.money(1.234), '$1.23');
 assert.equal(timeline.money(0.00042), '$0.0004');
 await timeline.moreUsage();
-assert.deepEqual(usageAsked, ['/web/usage', '/web/usage?before=2']);
+assert.deepEqual(usageAsked, ['/web/boxes/quota', '/web/usage', '/web/usage?before=2']);
 assert.equal(timeline.usage.rows.length, 3);
 assert.equal(timeline.usage.more, false);
 assert.equal(timeline.backText(), '回去');
 timeline.goBack();
 assert.equal(timeline.view, 'profile', 'back to the profile it was opened from');
 console.log('PASS the usage timeline opens from the profile, sums today, 7 and 30 days, lists each call and pages back');
+
+// Helper quota (帮手额度): what each box's helpers have left, as the boxes last reported it.
+const quotaMarkup = html.slice(html.indexOf('<div class="quota"'), html.indexOf('<template x-for="row in usage.rows"'));
+assert.match(quotaMarkup, /帮手额度/);
+assert.match(quotaMarkup, /x-text="quotaHead\(item\)"/);
+assert.match(quotaMarkup, /x-text="meterLeft\(meter\)"/);
+assert.match(quotaMarkup, /x-text="item.report.error"/);
+const [credits, claude, agyRow] = timeline.boxQuota.list;
+assert.equal(timeline.boxQuota.list.length, 3, 'the usage page loads the quota when it opens');
+assert.equal(timeline.quotaHead(credits), 'Kiro · KIRO PRO · Mac');
+assert.equal(timeline.quotaHead(agyRow), 'Antigravity · Cloud');
+assert.equal(timeline.meterLeft(credits.report.meters[0]), '剩 0%');
+assert.equal(timeline.meterLeft(credits.report.meters[1]), '剩 83.8%');
+assert.equal(timeline.meterLeft({ name: 'x', left: null }), '不知道');
+assert.match(timeline.meterDetail(credits.report.meters[0]), /^用了 1000 \/ 1000 credits · .+ 重置$/);
+assert.match(timeline.meterDetail(credits.report.meters[1]), /^用了 1616.25 \/ 10000 credits · .+ 过期$/);
+assert.equal(timeline.meterDetail({ name: '5h', left: 40 }), '');
+assert.match(timeline.quotaChecked(claude), /^查于 \d\d:\d\d$/);
+const asking = vm.runInContext('testPage()', context);
+let quotaCalls = 0;
+asking.view = 'usage';
+asking.api = async () => (quotaCalls += 1, { quotas: [], asking: true });
+const timers = [];
+context.setTimeout = (fn) => timers.push(fn);
+try {
+  await asking.loadQuota();
+  assert.equal(asking.boxQuota.asking, true);
+  assert.equal(timers.length, 1, 'the boxes just asked are looked at once more');
+  await timers[0]();
+  assert.equal(quotaCalls, 2);
+  assert.equal(timers.length, 1, 'only once');
+} finally {
+  context.setTimeout = setTimeout;
+}
+asking.api = async () => { throw new Error('offline'); };
+await asking.loadQuota(true);
+assert.deepEqual(Array.from(asking.boxQuota.list), []);
+console.log('PASS the usage page shows each box helper\'s quota: plan, left, used of limit, reset or expiry, last checked, and why when unknown');

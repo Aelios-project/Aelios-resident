@@ -18,7 +18,20 @@ if (args[0] === "models") {
   console.log("gemini-test");
   process.exit(0);
 }
-if (!args.includes("acp")) process.exit(2);
+// `agy -p /usage --output-format json` (acp-box/quota.mjs): the captured answer, no model turn. Not signed in, agy
+// prints its sign-in link and waits for a browser; FAKE_AGY_MODEL_TURN is an agy that sends /usage to the model.
+if (args[0] === "-p" && args[1] === "/usage") {
+  if (process.env.FAKE_AGY_LOG) appendFileSync(process.env.FAKE_AGY_LOG, `${JSON.stringify({ usage: { args, cwd: process.cwd() } })}\n`);
+  if (process.env.FAKE_AGY_AUTH_FAIL === "1") {
+    process.stdout.write(readFileSync(join(__dirname, "quota-samples", "agy-unsigned.txt"), "utf8"));
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 60_000);
+    process.exit(1);
+  } else {
+    const reply = process.env.FAKE_AGY_MODEL_TURN === "1" ? { conversation_id: "c1", status: "SUCCESS", response: "Usage?", num_turns: 1 } : null;
+    process.stdout.write(reply ? JSON.stringify(reply) : readFileSync(join(__dirname, "quota-samples", "agy-usage.json"), "utf8"));
+    process.exit(0);
+  }
+} else if (!args.includes("acp")) process.exit(2);
 
 const cwd = process.cwd();
 const isKiro = args.some((arg) => arg.startsWith("--trust-tools="));

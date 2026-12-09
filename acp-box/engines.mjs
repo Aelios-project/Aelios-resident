@@ -1,12 +1,13 @@
 // The plugs this box can offer, each with a check for whether it can work on this machine right now and a way to run
 // a turn. The helper's key comes from this machine (config.mjs), never from the turn: whatever the resident's turn says
 // about keys is overwritten here. A plug that cannot work is announced as unavailable with a one-line reason (link.mjs
-// puts it in `hello`), instead of failing every turn.
+// puts it in `hello`), instead of failing every turn. `quota()` reads what the helper has left (quota.mjs).
 import { execFile } from "node:child_process";
 import { homedir } from "node:os";
 import { problem, takeTurn } from "./kiro-turn.mjs";
 import { turn as claudeTurn } from "./claude/run.mjs";
 import { agyEnv } from "./plugs/agy.mjs";
+import { agyQuota, cached, claudeQuota, kiroQuota } from "./quota.mjs";
 
 // Kiro's servers have no IPv6, so a Kiro plug needs IPv4 egress. Any answer (even a refusal) proves the way is open.
 const KIRO_REACH = "https://q.us-east-1.amazonaws.com/";
@@ -54,7 +55,8 @@ export function createEngines(creds, ctx, { reachable = kiroReachable, agyCheck 
         const why = problem(turn);
         if (why) return void write({ error: why });
         await takeTurn(turn, write, signal, ctx);
-      }
+      },
+      quota: cached(() => kiroQuota(creds.kiro ?? ""))
     },
     agy: {
       check: () => agyCheck(process.env.AGY_BIN || "agy"),
@@ -63,7 +65,8 @@ export function createEngines(creds, ctx, { reachable = kiroReachable, agyCheck 
         const why = problem(turn);
         if (why) return void write({ error: why });
         await takeTurn(turn, write, signal, ctx);
-      }
+      },
+      quota: cached(() => agyQuota())
     },
     claude: {
       async check() {
@@ -75,7 +78,8 @@ export function createEngines(creds, ctx, { reachable = kiroReachable, agyCheck 
         }
         return null;
       },
-      turn: (body, write, signal) => claudeTurn(body, write, signal, forPlug("claude"))
+      turn: (body, write, signal) => claudeTurn(body, write, signal, forPlug("claude")),
+      quota: claudeQuota
     }
   };
 }

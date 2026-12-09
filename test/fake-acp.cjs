@@ -23,6 +23,12 @@ async function handle(message) {
   const { id, method, params } = message;
   if (method === "initialize") return send({ id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true, promptCapabilities: { image: !agent.prompt.includes("NO_IMAGES") } } } });
   if (method === "session/new") return send({ id, result: { sessionId: `s${(sessions += 1)}` } });
+  // Kiro's /usage over ACP (acp-box/quota.mjs): the captured answer, in a session that was never prompted.
+  if (method === "_kiro.dev/commands/execute") {
+    log({ execute: params });
+    if (params?.command?.command !== "usage" || typeof params.command.args !== "object") return send({ id, error: { code: -32700, message: "Parse error" } });
+    return send({ id, result: JSON.parse(fs.readFileSync(`${__dirname}/quota-samples/kiro-usage.json`, "utf8")) });
+  }
   if (method !== "session/prompt") return id === undefined ? undefined : send({ id, error: { code: -32601, message: "no" } });
   const text = params.prompt.map((block) => block.text).join("");
   const images = params.prompt.filter((block) => block.type === "image");
