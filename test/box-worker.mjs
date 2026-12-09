@@ -73,7 +73,7 @@ await step("the list shows the box online with its plugs, and the plug that is d
 
 await step("the profile page's read (?ask=0) asks no box: nothing stored yet, nothing asked", async () => {
   assert.equal((await fetch(`${WORKER}/web/boxes/quota?ask=0`)).status, 401);
-  assert.deepEqual(await json("/web/boxes/quota?ask=0"), { quotas: [], asking: false });
+  assert.deepEqual(await json("/web/boxes/quota?ask=0"), { quotas: [], asking: false, online: 1 }, "one box connected, never asked");
   await sleep(1000);
   assert.equal(quotaReads, 0, "the box was not asked to read");
 });

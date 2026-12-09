@@ -36,11 +36,11 @@ function quotaPage() {
   var percent = function (left) { return (left >= 10 || left === 0 ? Math.round(left) : Math.round(left * 10) / 10) + '%'; };
 
   return {
-    boxQuota: { loaded: false, list: [], asking: false },
+    boxQuota: { loaded: false, list: [], asking: false, online: 0 },
     quotaSaid: SAID,
     resetQuota() {
       quotaTurn += 1;
-      this.boxQuota = { loaded: false, list: [], asking: false };
+      this.boxQuota = { loaded: false, list: [], asking: false, online: 0 };
     },
     openQuota() {
       this.view = 'quota';
@@ -52,7 +52,7 @@ function quotaPage() {
       try {
         var data = await this.api('/web/boxes/quota?ask=0');
         if (turn !== quotaTurn) return;
-        this.boxQuota = { loaded: true, list: Array.isArray(data.quotas) ? data.quotas : [], asking: Boolean(data.asking) };
+        this.boxQuota = { loaded: true, list: Array.isArray(data.quotas) ? data.quotas : [], asking: Boolean(data.asking), online: Number(data.online) || 0 };
       } catch (error) { if (turn === quotaTurn) this.boxQuota = Object.assign({}, this.boxQuota, { loaded: true }); }
     },
     // The quota page asks the boxes; their readings land over the next seconds: look again until they are done (a few
@@ -63,10 +63,10 @@ function quotaPage() {
       try {
         var data = await this.api('/web/boxes/quota');
         if (turn !== quotaTurn) return;
-        this.boxQuota = { loaded: true, list: Array.isArray(data.quotas) ? data.quotas : [], asking: Boolean(data.asking) };
+        this.boxQuota = { loaded: true, list: Array.isArray(data.quotas) ? data.quotas : [], asking: Boolean(data.asking), online: Number(data.online) || 0 };
         var self = this;
         if (data.asking && left > 0) setTimeout(function () { return self.view === 'quota' && turn === quotaTurn ? self.loadQuota(left - 1) : null; }, 5000);
-      } catch (error) { if (turn === quotaTurn) this.boxQuota = { loaded: true, list: this.boxQuota.list, asking: false }; }
+      } catch (error) { if (turn === quotaTurn) this.boxQuota = Object.assign({}, this.boxQuota, { loaded: true, asking: false }); }
     },
     plugTitle(plug) {
       return TITLES[plug] || plug;
@@ -98,8 +98,10 @@ function quotaPage() {
         return boxes.indexOf(a.boxId) - boxes.indexOf(b.boxId) || rank(a.plug) - rank(b.plug) || (a.plug < b.plug ? -1 : a.plug > b.plug ? 1 : 0);
       });
     },
+    // There once a box has reported, while one is asked, or while one is connected (so the page can be reached before
+    // any box was ever asked).
     quotaRow() {
-      return this.boxQuota.list.length > 0 || this.boxQuota.asking;
+      return this.boxQuota.list.length > 0 || this.boxQuota.asking || this.boxQuota.online > 0;
     },
     // A report's meters in groups: "<group> · <window>" names (agy) by group, 5h before 7d; any other name in one
     // untitled group, in the order sent.

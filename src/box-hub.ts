@@ -137,11 +137,13 @@ export class BoxHub extends DurableObject<Env> {
    * a box that does not know the frame drops it). Readings land over the next seconds, and `asking` stays true until
    * each asked box said it is done, or a while has passed: a short while for a box not known to answer. Without `ask`
    * (the profile page's summary row) no box is asked anything: reading a helper touches its account upstream.
+   * `online` is how many boxes are connected now, so that row is there before any box was ever asked.
    */
   quotas(ask = true) {
     const now = Date.now();
     let asking = false;
-    for (const { ws, link } of this.#live().values()) {
+    const live = this.#live();
+    for (const { ws, link } of live.values()) {
       if (ask && (!link.asked || now - link.asked >= QUOTA_ASK_MS)) {
         try {
           ws.send(JSON.stringify({ t: "quota" }));
@@ -152,7 +154,7 @@ export class BoxHub extends DurableObject<Env> {
         }
       } else if (link.asked && now - link.asked < (link.quota ? QUOTA_WAIT_MS : QUOTA_UNSURE_WAIT_MS) && (link.answered ?? 0) < link.asked) asking = true;
     }
-    return { quotas: this.#registry.quotas(), asking };
+    return { quotas: this.#registry.quotas(), asking, online: live.size };
   }
 
   revoke(id: string) {

@@ -58,7 +58,10 @@ assert.equal(profile.quotaRow(), true, 'a box being asked shows the row too');
 assert.equal(profile.quotaSummary().text, '正在问盒子…');
 profile.boxQuota = { loaded: true, list: quotaList().slice(3), asking: false };
 assert.equal(profile.quotaSummary().text, '看看', 'readings with no number');
-profile.boxQuota = { loaded: true, list: [], asking: false };
+profile.boxQuota = { loaded: true, list: [], asking: false, online: 1 };
+assert.equal(profile.quotaRow(), true, 'a box is connected and was never asked: the row is the way to the page');
+assert.equal(profile.quotaSummary().text, '看看');
+profile.boxQuota = { loaded: true, list: [], asking: false, online: 0 };
 assert.equal(profile.quotaRow(), false, 'a resident with no box sees no row');
 console.log('PASS the profile row under 用量 shows the tightest meter from the stored readings, asks no box, and is not there without readings');
 
