@@ -12,6 +12,10 @@
 // auxiliary: Aelios neither recalls for them nor records them as something she said.
 // Chat carries THINKING_EFFORT for models that take it (thinking.ts). The Messages API also asks for Claude's
 // thinking to be shown.
+// On the ChatGPT plan (chatgpt/…) her turns can offer the Responses API's own image_generation tool (IMAGE_GENERATION).
+// Aelios hands a picture back on the chat chunk as `images: [{ type: "image_url", image_url: { url: "data:…" } }]`;
+// it is taken out of the stream here and goes to the reply (made-files.ts handPicture). A route that refuses the tool
+// gets the same turn again without it, and is not offered it for an hour.
 
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { createOpenAI } from "@ai-sdk/openai";
@@ -22,6 +26,7 @@ import { withoutOldThinkingIn } from "./claude-run";
 import { withContinuation } from "./gemini-continue";
 import { framingApplies, NO_GEMINI_GUARDS, withFraming, withOutputFloor, type GeminiGuards } from "./gemini-guards";
 import { isGeminiModel, isThoughtSignatureError, prepareGeminiSignatures, stripGeminiSignaturesOnError } from "./gemini-signatures";
+import { bytesOf } from "./base64";
 import { isNote } from "./prompts";
 import { fallbackReasoningEffort, isReasoningEffortError, withReasoningEffort, withThinking, type Effort } from "./thinking";
 
@@ -144,7 +149,85 @@ export type Thinking = { effort: Effort | null | (() => Effort | null) };
 /** The id a reply asked for again goes out with (REQUEST_ID_HEADER), or null. */
 export type Redo = () => string | null;
 
-function sender(messages: boolean, auxiliary: boolean, report?: MemoryReport, thinking?: Thinking, redo?: Redo, completionTokens = false, session?: () => string | null, geminiModel?: string, guards?: () => GeminiGuards): typeof fetch {
+/** ChatGPT's image_generation tool on her turns: whether the owner turned it on, and where a picture it made goes. */
+export type ImageGeneration = { on(): boolean; picture(file: { name: string; bytes: Uint8Array }): void };
+
+export const IMAGE_TOOL = { type: "image_generation" };
+const IMAGE_REFUSAL_MS = 3600_000;
+/** Models whose route refused the image tool, and when. */
+const imagesRefused = new Map<string, number>();
+
+/**
+ * Whether a 400 is the route turning down the image tool: one that names image_generation, or the plan's
+ * unsupported-capability error pointing at the image tool's own place in `tools` (`at`). One about another tool is
+ * left to the other retries.
+ */
+export function refusesImageTool(detail: string, at = -1): boolean {
+  if (/image_generation/i.test(detail)) return true;
+  const param = /"param"\s*:\s*"tools\W*(\d+)/i.exec(detail);
+  return at >= 0 && /unsupported_capability/i.test(detail) && Number(param?.[1]) === at;
+}
+
+const isImageTool = (tool: unknown) => (tool as { type?: unknown } | null)?.type === "image_generation";
+
+/** The pictures of one chat chunk or completion (`images` on its delta or message), taken out of it. */
+function takeImages(data: unknown, picture: ImageGeneration["picture"]): boolean {
+  let took = false;
+  for (const choice of (data as { choices?: unknown[] } | null)?.choices ?? []) {
+    for (const holder of [(choice as { delta?: unknown })?.delta, (choice as { message?: unknown })?.message]) {
+      const images = (holder as { images?: unknown } | undefined)?.images;
+      if (!Array.isArray(images)) continue;
+      delete (holder as { images?: unknown }).images;
+      took = true;
+      for (const image of images) {
+        const url = (image as { image_url?: { url?: unknown } })?.image_url?.url;
+        const encoded = typeof url === "string" ? /^data:image\/[\w.+-]+;base64,(.*)$/s.exec(url)?.[1] : undefined;
+        const bytes = encoded ? bytesOf(encoded) : null;
+        if (bytes?.length) picture({ name: "picture", bytes });
+      }
+    }
+  }
+  return took;
+}
+
+/** The answer with its pictures taken out on the way: a chat stream line by line, or a whole completion. */
+async function withoutPictures(response: Response, picture: ImageGeneration["picture"]): Promise<Response> {
+  if (!response.ok || !response.body) return response;
+  const init = { status: response.status, statusText: response.statusText, headers: response.headers };
+  if (!(response.headers.get("content-type") ?? "").includes("text/event-stream")) {
+    const text = await response.text();
+    let data: unknown;
+    try {
+      data = JSON.parse(text);
+    } catch {
+      return new Response(text, init);
+    }
+    return new Response(takeImages(data, picture) ? JSON.stringify(data) : text, init);
+  }
+  let rest = "";
+  const line = (text: string) => {
+    if (!text.startsWith("data:") || !text.includes('"images"')) return text;
+    try {
+      const data = JSON.parse(text.slice(5));
+      return takeImages(data, picture) ? `data: ${JSON.stringify(data)}` : text;
+    } catch {
+      return text;
+    }
+  };
+  const lines = new TransformStream<string, string>({
+    transform(chunk, controller) {
+      const parts = (rest + chunk).split("\n");
+      rest = parts.pop() ?? "";
+      if (parts.length) controller.enqueue(`${parts.map(line).join("\n")}\n`);
+    },
+    flush(controller) {
+      if (rest) controller.enqueue(line(rest));
+    }
+  });
+  return new Response(response.body.pipeThrough(new TextDecoderStream()).pipeThrough(lines).pipeThrough(new TextEncoderStream()), init);
+}
+
+function sender(messages: boolean, auxiliary: boolean, report?: MemoryReport, thinking?: Thinking, redo?: Redo, completionTokens = false, session?: () => string | null, geminiModel?: string, guards?: () => GeminiGuards, images?: ImageGeneration): typeof fetch {
   return async (input, init) => {
     // Like every request to Aelios: the key is not carried to a redirect target.
     if (typeof init?.body !== "string") return fetch(input, { ...init, redirect: "manual" });
@@ -175,13 +258,25 @@ function sender(messages: boolean, auxiliary: boolean, report?: MemoryReport, th
       if (active.framing && hers && framingApplies(body)) body = withFraming(body);
       body = prepareGeminiSignatures(geminiModel, body);
     }
+    const model = String(body.model ?? "");
+    let drawing = Boolean(hers && images?.on() && (imagesRefused.get(model) ?? 0) <= Date.now());
+    if (drawing) body = { ...body, tools: [...(Array.isArray(body.tools) ? body.tools.filter((tool) => !isImageTool(tool)) : []), IMAGE_TOOL] };
     const send = () => fetch(input, { ...init, headers, body: JSON.stringify(body), redirect: "manual" });
     let response = await send();
     let strippedSignatures = false;
     let effortRetries = 0;
-    while (response.status === 400 && ((geminiModel && !strippedSignatures) || (addedEffort && effortRetries < 3))) {
+    while (response.status === 400 && (drawing || (geminiModel && !strippedSignatures) || (addedEffort && effortRetries < 3))) {
       const detail = await response.clone().text().catch(() => "");
-      if (geminiModel && !strippedSignatures && isThoughtSignatureError(detail)) {
+      if (drawing && refusesImageTool(detail, (body.tools as unknown[]).findIndex(isImageTool))) {
+        // The same request again without the tool. Aelios keeps her message by the conversation it ends, not by the
+        // request's tools, so the retry does not record it twice (as with the effort retry below).
+        drawing = false;
+        imagesRefused.set(model, Date.now() + IMAGE_REFUSAL_MS);
+        console.log("image_generation refused by the route; this turn goes on without it", { model });
+        const tools = (Array.isArray(body.tools) ? body.tools : []).filter((tool) => !isImageTool(tool));
+        const { tools: _dropped, ...rest } = body;
+        body = tools.length ? { ...rest, tools } : rest;
+      } else if (geminiModel && !strippedSignatures && isThoughtSignatureError(detail)) {
         const retry = stripGeminiSignaturesOnError(geminiModel, body);
         if (!retry.changed) break;
         strippedSignatures = true;
@@ -198,7 +293,7 @@ function sender(messages: boolean, auxiliary: boolean, report?: MemoryReport, th
     }
     const status = response.headers.get(MEMORY_HEADER);
     if (hers && status && report) report(status);
-    return response;
+    return drawing && images ? withoutPictures(response, images.picture) : response;
   };
 }
 
@@ -230,7 +325,7 @@ function videoAsImageUrl(inner: typeof globalThis.fetch): typeof globalThis.fetc
 export function aeliosModel(
   memory: AeliosConfig,
   id: string,
-  { auxiliary = false, report, thinking, redo, session, videoInput = false, guards }: { auxiliary?: boolean; report?: MemoryReport; thinking?: Thinking; redo?: Redo; session?: () => string | null; videoInput?: boolean; guards?: () => GeminiGuards } = {}
+  { auxiliary = false, report, thinking, redo, session, videoInput = false, guards, images }: { auxiliary?: boolean; report?: MemoryReport; thinking?: Thinking; redo?: Redo; session?: () => string | null; videoInput?: boolean; guards?: () => GeminiGuards; images?: ImageGeneration } = {}
 ): LanguageModel {
   const name = aeliosName(id);
   const baseURL = aeliosBase(memory);
@@ -244,7 +339,8 @@ export function aeliosModel(
     // Replies the route cut short are continued inside the call (gemini-continue.ts), when the owner asks.
     return guards?.().continueOnCut ? withContinuation(model) : model;
   }
-  const fetch = sender(false, auxiliary, report, thinking, redo, takesCompletionTokens(name), /^chatgpt\//i.test(name) ? session : undefined);
+  const plan = /^chatgpt\//i.test(name);
+  const fetch = sender(false, auxiliary, report, thinking, redo, takesCompletionTokens(name), plan ? session : undefined, undefined, undefined, plan ? images : undefined);
   // Aelios translates plan reasoning summaries to reasoning_content, a Chat extension
   // the strict OpenAI adapter discards even while retaining reasoning token usage.
   // The compatible adapter also emits video_url parts for video input.

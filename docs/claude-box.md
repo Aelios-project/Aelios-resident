@@ -29,7 +29,7 @@
 - 要 `claude`：Claude Pro 或 Max 订阅，和一台装了 Claude Code 的电脑，跑 `claude setup-token` 拿 setup token（`sk-ant-oat…`）。
 - 要 `kiro`：机器上装好 [Kiro CLI](https://kiro.dev/docs/cli/)，在 Kiro 后台生成一个无头模式的 API key（`ksk_` 开头，见 [Kiro headless mode](https://kiro.dev/docs/cli/headless/)）。
 
-- 要 `agy`，在盒子机器上运行 `curl -fsSL https://antigravity.google/cli/install.sh | bash` 安装 Antigravity CLI。以运行盒子的系统用户执行 `agy acp --login` 登录一次 Google，之后复用该用户的登录。`agy` 用自己的工具和 agent 循环。盒子用 `agy acp --process-per-session`，开会话时就把住户的记忆、闹钟等 MCP 工具接上。`agy` 开着 `--dangerously-skip-permissions`，建议在独立的机器、虚拟机或沙箱里跑盒子。 [Antigravity ACP 文档](https://antigravity.google/docs/ide/extensions/acp) · [Antigravity 条款](https://antigravity.google/terms/)
+- 要 `agy`，在盒子机器上运行 `curl -fsSL https://antigravity.google/cli/install.sh | bash` 安装 Antigravity CLI。以运行盒子的系统用户执行 `agy acp --login` 登录一次 Google，之后复用该用户的登录。`agy` 用自己的工具和 agent 循环。盒子用 `agy acp --process-per-session`，开会话时就把住户的记忆、闹钟等 MCP 工具接上。它画的图在那条回复结束前传回住户，挂在回复下面（和 `make_file` 的文件一起，一条最多 3 个）。图片文件只从会话的工作目录和 agy 存图的目录（`~/.gemini/antigravity/brain/`，以及 `~/.gemini/antigravity-cli/brain/`）里拿，`/etc/aelios-box/env` 里的 `AGY_IMAGE_DIR` 可以再加一个绝对路径；点开头的目录、链到这些目录外面的、文件头对不上的都不拿，每张最多 10 MB、一条合计最多 12 MB，同一个会话里同一张只传一次。不想让它画图，在 `/etc/aelios-box/env` 里写 `AGY_IMAGES=off`。`agy` 开会话时不认 `generate_image` 的话，盒子会去掉它再开一次，直到盒子重启都不再带（日志里有一行）。Kiro 插头只从它自己的工作目录拿图。`agy` 开着 `--dangerously-skip-permissions`，建议在独立的机器、虚拟机或沙箱里跑盒子。 [Antigravity ACP 文档](https://antigravity.google/docs/ide/extensions/acp) · [Antigravity 条款](https://antigravity.google/terms/)
 
 ## 1. 在设置页拿配对码
 

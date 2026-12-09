@@ -1,12 +1,12 @@
 import type { ModelMessage, UIMessage } from "ai";
 import { aeliosConfig } from "../aelios";
 import type { CacheControl } from "../cache-window";
-import type { FileHost, MadeFiles } from "../made-files";
+import { handPicture, type FileHost, type MadeFiles } from "../made-files";
 import type { MediaStore } from "../media-store";
 import { pictureKey, swapSummarizedPictures } from "../picture-summary";
 import { refusalOf, refusedNotice, withoutRefused } from "../refused-pictures";
-import { chatIdOf, sendDocument } from "../telegram";
-import { userOf } from "../wecom";
+import { chatIdOf, sendDocument, sendMedia } from "../telegram";
+import { userOf, WecomError } from "../wecom";
 import type { Compressor } from "../web/compress";
 import { learnFromSearch, type Searched } from "../web/learn";
 import type { ChannelsService } from "./channels-service";
@@ -52,6 +52,7 @@ export class MediaLifecycleService {
     return {
       turn: () => (this.host.requestId()),
       made: (turn) => this.host.madeFiles().madeIn(turn),
+      pictureSeen: (turn, mark) => this.host.madeFiles().pictureSeen(turn, mark),
       keep: (turn, name, type, bytes) => {
         const kept = this.host.media().put("file", type, bytes);
         if (!("error" in kept)) this.host.madeFiles().add(turn, kept.key, name, bytes.length);
@@ -62,11 +63,48 @@ export class MediaLifecycleService {
         const thread = this.host.turnThread(turn) ?? (trigger === "scheduled" || trigger === "submission" ? await this.host.herThread() : null);
         const chat = thread ? chatIdOf(thread) : null;
         const user = thread ? userOf(thread) : null;
-        if (chat) await sendDocument(this.host.telegramConfig(), chat, file);
-        else if (user) await this.host.wecomApi().sendFile(user, "file", file);
+        if (chat) await this.toTelegram(chat, file);
+        else if (user) {
+          // WeCom shows a JPEG or PNG as a picture; anything else, or one it turns down, goes as a file. Only a
+          // refusal from WeCom itself is sure to have sent nothing: a lost answer may have, and is not sent again.
+          const api = this.host.wecomApi();
+          if (/^image\/(png|jpeg)$/.test(file.type)) {
+            await api.sendFile(user, "image", file).catch((error) => {
+              if (!(error instanceof WecomError)) throw error;
+              return api.sendFile(user, "file", file);
+            });
+          } else await api.sendFile(user, "file", file);
+        }
         return chat ? "Telegram" : user ? "WeCom" : null;
       }
     };
+  }
+
+  /**
+   * A PNG, JPEG or WebP picture as a photo and a GIF as an animation; a photo Telegram turns down, and anything else,
+   * as a file. sendMedia returns Telegram's refusal (nothing was sent) and throws when the answer was lost (it may have
+   * been), which is not sent again; sendDocument throws for either.
+   */
+  private async toTelegram(chat: string, file: { name: string; type: string; bytes: Uint8Array }): Promise<void> {
+    const kind = /^image\/(png|jpeg|webp)$/.test(file.type) ? "photo" : file.type === "image/gif" ? "animation" : null;
+    if (kind && !("error" in (await sendMedia(this.host.telegramConfig(), chat, { kind, file })))) return;
+    await sendDocument(this.host.telegramConfig(), chat, file);
+  }
+
+  /**
+   * A picture the model made in this turn (an agy box's image, a ChatGPT image_generation result): kept under the
+   * reply on the web page and sent to the chat the turn answers, in the background. Nothing for a turn that has no
+   * reply to show it under, past the limit, bytes that are no picture, or one handed over already; only the reason is
+   * logged. One that could not reach her chat says so on the web page (`notice`), where it shows.
+   */
+  handPicture(file: { name?: string; bytes: Uint8Array }, notice: (text: string) => void): void {
+    const handed = handPicture(this.fileHost(), file);
+    if ("error" in handed) return void console.log("picture not handed over", { error: handed.error, size: file.bytes.length });
+    this.host.waitUntil(handed.sent.catch((error) => {
+      const reason = String(error instanceof Error ? error.message : error).slice(0, 160);
+      console.error("picture not sent to the chat", { error: reason });
+      notice(`画的图 ${handed.picture.name} 没能发到聊天里（${reason}），在网页上这条回复下面能看到`);
+    }));
   }
 
   async clearPictureCacheHints(): Promise<void> {

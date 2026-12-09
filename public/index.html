@@ -342,7 +342,17 @@ document.addEventListener('alpine:init', function () {
                   <span class="txt"><b x-text="p.title"></b><span x-text="p.host"></span></span>
                 </a>
               </template>
-              <template x-for="f in row.line.files || []" :key="f.key">
+              <template x-if="madePicsOf(row.line).length">
+                <div class="pics" :class="madePicsOf(row.line).length === 1 && 'one'">
+                  <template x-for="f in madePicsOf(row.line)" :key="f.key">
+                    <button type="button" @click="lightbox = madePicUrl(f)" aria-label="看大图" :title="f.name">
+                      <template x-if="madePicUrl(f)"><img :src="madePicUrl(f)" :alt="f.name"></template>
+                      <template x-if="!madePicUrl(f)"><span class="missing">图片</span></template>
+                    </button>
+                  </template>
+                </div>
+              </template>
+              <template x-for="f in madeDocsOf(row.line)" :key="f.key">
                 <button class="page-card" type="button" @click="openChatFile(f)">
                   <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4M9 12h6M9 16h6"/></svg></span>
                   <span class="txt"><b x-text="f.name"></b><span x-text="sizeText(f.size)"></span></span>

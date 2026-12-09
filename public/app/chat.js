@@ -32,6 +32,10 @@ function residentChatPage(getEpoch, pollMs) {
   var refreshSequence = 0;
   var lastCallPoll = 0;
   var picLoading = {};
+  // Files a reply handed over that the page shows as pictures, by extension. An SVG only ever goes into an <img>, where
+  // its scripts never run: never put one inline in the page or open its blob in a tab of its own.
+  var PICTURE_TYPES = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', svg: 'image/svg+xml' };
+  function pictureTypeOf(name) { var ext = /\.([A-Za-z0-9]+)$/.exec(name || ''); return ext ? PICTURE_TYPES[ext[1].toLowerCase()] || '' : ''; }
   // Her lines from the server that already took the place of one sent from here.
   var settled = {};
   var seq = 0;
@@ -43,6 +47,12 @@ function residentChatPage(getEpoch, pollMs) {
       this.resetChatRevision();
       settled = {};
       picLoading = {};
+      // The pictures replies handed over are let go of with the conversation they belong to (another resident's).
+      var kept = {};
+      Object.keys(this.picUrls).forEach(function (key) {
+        if (key.indexOf('file:') === 0) { if (this.picUrls[key]) URL.revokeObjectURL(this.picUrls[key]); } else kept[key] = this.picUrls[key];
+      }, this);
+      this.picUrls = kept;
     },
     // the conversation
     lines: [],
@@ -233,6 +243,27 @@ function residentChatPage(getEpoch, pollMs) {
       this.api('/web/picture?id=' + encodeURIComponent(id) + '&n=' + n, { blob: true }).then(function (blob) {
         var next = Object.assign({}, self.picUrls);
         next[key] = URL.createObjectURL(blob);
+        self.picUrls = next;
+      }).catch(function () {
+        var next = Object.assign({}, self.picUrls);
+        next[key] = '';
+        self.picUrls = next;
+      });
+      return '';
+    },
+    // The files a reply handed over: pictures show as pictures, the rest as cards.
+    madePicsOf(line) { return (line.files || []).filter(function (file) { return pictureTypeOf(file.name); }); },
+    madeDocsOf(line) { return (line.files || []).filter(function (file) { return !pictureTypeOf(file.name); }); },
+    // Read once, when the reply first shows, like her pictures (picUrl); kept until the conversation is let go of.
+    madePicUrl(file) {
+      var key = 'file:' + file.key;
+      var url = this.picUrls[key];
+      if (url !== undefined || picLoading[key]) return url || '';
+      picLoading[key] = true;
+      var self = this;
+      this.api('/web/file?key=' + encodeURIComponent(file.key), { bytes: true }).then(function (bytes) {
+        var next = Object.assign({}, self.picUrls);
+        next[key] = URL.createObjectURL(new Blob([bytes], { type: pictureTypeOf(file.name) }));
         self.picUrls = next;
       }).catch(function () {
         var next = Object.assign({}, self.picUrls);

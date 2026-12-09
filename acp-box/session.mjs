@@ -7,12 +7,14 @@
 // The resident's tools reach the helper through an MCP server the box serves (tools.mjs). A call parks there, the
 // reply streams back with the call and ends, the resident runs the tool itself, and its next request carries the
 // result, which answers the parked call; the same helper then goes on, and its next reply streams to that request.
+// Pictures the helper made during a reply go back as `image` lines just before the reply ends (pictures.mjs).
 
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { AcpConnection, AcpError, PROTOCOL_VERSION } from "./acp.mjs";
+import { gatherPictures, newCollection, notePictures } from "./pictures.mjs";
 import { callResult, toolsFor } from "./tools.mjs";
 
 // How long a reply that reached a tool call waits for more calls (and for the text before them to arrive).
@@ -69,6 +71,9 @@ export class Session {
     this.credits = null;
     this.dropped = false;
     this.dropReason = null;
+    // What this session has sent as pictures, so a reply that goes on after the resident's tools does not resend them.
+    this.sentPictures = new Set();
+    this.pictureRoots = [];
     this.opening = false;
     this.collecting = false;
     this.timer = null;
@@ -116,21 +121,18 @@ export class Session {
       const endpoint = this.plug.mcpPathSecret ? `${this.id}/${this.secret}` : this.id;
       const tool = this.tools.length ? { url: `${this.ctx.base()}/mcp/${endpoint}`, secret: this.secret, timeoutMs: WAIT_MS + 60_000 } : null;
       const run = { home, work: this.work, key: this.apiKey, system: this.system, model: this.model, tool };
-      await this.plug.setup(run);
-      if (this.dropped) throw new Error(this.dropReason);
-      this.conn = new AcpConnection(this.plug.launch(run), {
-        onNotification: (method, params) => this.#update(method, params),
-        onRequest: async (method, params) => {
-          if (method !== "session/request_permission") throw new AcpError("method not found", -32601);
-          this.#armStall();
-          return this.plug.permission?.(params) ?? { outcome: { outcome: "cancelled" } };
-        }
-      }).start();
-      const initialized = await this.conn.request("initialize", { protocolVersion: PROTOCOL_VERSION, clientCapabilities: {}, clientInfo: { name: "acp-box", version: "1" } }, 30_000);
-      this.supportsImages = initialized.agentCapabilities?.promptCapabilities?.image === true;
-      const mcpServers = this.plug.mcpServers?.(tool) ?? [];
-      const created = await this.conn.request("session/new", { cwd: this.work, mcpServers }, 60_000);
-      if (typeof created.sessionId !== "string" || !created.sessionId) throw new AcpError("the helper gave no session id", -32603);
+      // Pictures the helper made are only read from these folders (pictures.mjs).
+      this.pictureRoots = [this.work, ...(this.plug.pictureDirs?.({ home }) ?? [])];
+      let created;
+      try {
+        created = await this.#start(run, tool);
+      } catch (error) {
+        // A helper that refuses an optional tool of the plug's gets one more try without it.
+        if (this.dropped || !this.plug.retryWithout?.(`${this.#failure(error)}\n${this.conn?.stderr ?? ""}`)) throw error;
+        await this.conn?.close(0);
+        this.conn = null;
+        created = await this.#start(run, tool);
+      }
       this.sessionId = created.sessionId;
       await this.plug.configureSession?.(this.conn, created, { model: this.model, effort: this.effort });
     } catch (error) {
@@ -143,6 +145,26 @@ export class Session {
     } finally {
       signal?.removeEventListener("abort", cancel);
     }
+  }
+
+  /** Writes the plug's files, starts the helper and opens a session: what session/new answered. */
+  async #start(run, tool) {
+    await this.plug.setup(run);
+    if (this.dropped) throw new Error(this.dropReason);
+    this.conn = new AcpConnection(this.plug.launch(run), {
+      onNotification: (method, params) => this.#update(method, params),
+      onRequest: async (method, params) => {
+        if (method !== "session/request_permission") throw new AcpError("method not found", -32601);
+        this.#armStall();
+        return this.plug.permission?.(params) ?? { outcome: { outcome: "cancelled" } };
+      }
+    }).start();
+    const initialized = await this.conn.request("initialize", { protocolVersion: PROTOCOL_VERSION, clientCapabilities: {}, clientInfo: { name: "acp-box", version: "1" } }, 30_000);
+    this.supportsImages = initialized.agentCapabilities?.promptCapabilities?.image === true;
+    const mcpServers = this.plug.mcpServers?.(tool) ?? [];
+    const created = await this.conn.request("session/new", { cwd: this.work, mcpServers }, 60_000);
+    if (typeof created.sessionId !== "string" || !created.sessionId) throw new AcpError("the helper gave no session id", -32603);
+    return created;
   }
 
   #failure(error, fallback = String(error)) {
@@ -162,6 +184,7 @@ export class Session {
     if (method !== "session/update") return;
     this.#armStall();
     const update = params?.update;
+    if (this.reply) notePictures(update, this.reply.pictures);
     if (update?.content?.type !== "text" || !update.content.text) return;
     // Thought chunks come from models that think (Kiro sends them when the model's reasoning is on).
     if (update.sessionUpdate === "agent_message_chunk") this.reply?.write({ text: update.content.text });
@@ -173,7 +196,7 @@ export class Session {
     clearTimeout(this.timer);
     this.sync = sync;
     return new Promise((resolve) => {
-      const reply = { write, resolve, calls: [], timer: null, signal, cancel: null };
+      const reply = { write, resolve, calls: [], timer: null, signal, cancel: null, pictures: newCollection() };
       this.reply = reply;
       reply.cancel = () => this.reply === reply && void this.drop("cancelled");
       if (signal.aborted) reply.cancel();
@@ -199,10 +222,13 @@ export class Session {
     stuck.unref?.();
     this.conn
       .request("session/prompt", { sessionId: this.sessionId, prompt })
-      .then((result) => {
+      .then(async (result) => {
         if (this.dropped) return;
         const reason = String(result.stopReason ?? "end_turn");
         if (reason !== "end_turn") return this.drop(reason === "cancelled" ? "cancelled" : `the helper stopped (${reason})`);
+        const reply = this.reply;
+        await this.#sendPictures(reply);
+        if (this.dropped || this.reply !== reply) return;
         this.finish(null);
         // Idle: kept for the next turn of the conversation; a turn on its own ends its session.
         if (!this.key) return this.drop("done");
@@ -246,8 +272,19 @@ export class Session {
     return new Promise((resolve) => this.parked.set(id, resolve));
   }
 
+  /** The pictures a reply made, as lines before it ends; none once the reply is no longer this session's. */
+  async #sendPictures(reply) {
+    if (!reply) return;
+    const log = (line) => console.log(`${this.plug.name}: ${line}`);
+    const pictures = await gatherPictures(reply.pictures, { work: this.work, roots: this.pictureRoots, sent: this.sentPictures, log });
+    if (this.reply !== reply || this.dropped) return;
+    for (const image of pictures) reply.write({ image });
+  }
+
   /** The reply reached its calls: it ends with them, and the turn waits for the resident's results. */
-  #stopAt(reply) {
+  async #stopAt(reply) {
+    if (this.reply !== reply || this.dropped) return;
+    await this.#sendPictures(reply);
     if (this.reply !== reply || this.dropped) return;
     this.asked = reply.calls;
     for (const use of this.asked) {

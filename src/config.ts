@@ -95,6 +95,8 @@ export const FIELDS: readonly Field[] = [
   { key: "WEB_FETCH", kind: "choice", choices: ["on", "off"], applyAll: true },
   { key: "XHS_READ", kind: "choice", choices: ["on", "off"], applyAll: true },
   { key: "READING_NOTES", kind: "choice", choices: ["on", "off"], applyAll: true },
+  // ChatGPT's image_generation tool on her turns on the plan (chatgpt/…), via-aelios.ts; off by default.
+  { key: "IMAGE_GENERATION", kind: "choice", choices: ["off", "on"] },
   { key: "WEB_FETCH_MODEL", kind: "text", applyAll: true },
   { key: "XAI_API_KEY", kind: "secret", applyAll: true },
   { key: "XAI_MODEL", kind: "text", applyAll: true },

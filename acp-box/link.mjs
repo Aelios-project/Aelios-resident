@@ -8,7 +8,7 @@
 // no network, refused or answered 502; a peer that is gone), so waiting for one would leave the box offline for good.
 // A close with code 4401 means the token was revoked: it stops for good.
 // Frames the protocol does not name are dropped, and `secrets` (the helpers' keys) are blanked out of anything sent,
-// as a last guard: nothing of them is meant to be there.
+// as a last guard: nothing of them is meant to be there (but for a picture's own bytes, which are left whole).
 const PROTOCOL = "aelios-box/1";
 const PING_MS = 25_000;
 const SILENT_MS = 75_000;
@@ -39,9 +39,16 @@ export function runLink({ url, token, name, engines, secrets = () => [], WebSock
   const tokenSecret = typeof token === "string" && token.length >= 4 ? token : "";
   const redact = (text) => blank(tokenSecret ? text.replaceAll(tokenSecret, "[key]") : text).replace(MCP_SECRET, "/mcp/[key]");
   const logText = (value) => value ? redact(String(value)).slice(0, 240) : null;
+  // A picture's base64 is left as it is: blanking a short key out of it would only break the picture.
+  const scrubFrame = (frame) => {
+    const image = frame.line?.image;
+    if (typeof image?.data !== "string") return blank(JSON.stringify(frame));
+    const rest = blank(JSON.stringify({ ...frame, line: { ...frame.line, image: { ...image, data: "" } } }));
+    return rest.replace('"data":""', () => `"data":${JSON.stringify(image.data)}`);
+  };
   const sendOn = (ws, frame) => {
     if (socket !== ws || ws.readyState !== 1) return;
-    const data = blank(JSON.stringify(frame));
+    const data = scrubFrame(frame);
     try {
       ws.send(data);
     } catch {

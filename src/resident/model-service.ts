@@ -47,6 +47,8 @@ type ModelHost = {
   pageCache(): ReturnType<ConfigService["pageCache"]>;
   media(): MediaStore;
   addNotice(text: string): void;
+  /** A picture the model made in this turn, for the reply (media-lifecycle-service.ts). */
+  handPicture?(file: { name: string; bytes: Uint8Array }): void;
   waitUntil(work: Promise<unknown>): void;
 };
 
@@ -90,8 +92,11 @@ export class ModelService {
       this.host.waitUntil(this.host.storage.put("aelios_memory", { status, model: id, at: Date.now() }));
     };
     // Think uses an empty ID for its primary session. The Durable Object owns that transcript.
+    const outside = auxiliary || this.host.isVoiceDesignTurn();
     return aeliosModel(memory, id, {
-      auxiliary: auxiliary || this.host.isVoiceDesignTurn(),
+      auxiliary: outside,
+      // ChatGPT's image_generation tool, on the plan (chatgpt/…) only, when the owner turned it on.
+      ...(outside ? {} : { images: { on: () => this.host.cfg().IMAGE_GENERATION?.trim().toLowerCase() === "on", picture: (file) => this.host.handPicture?.(file) } }),
       report,
       thinking,
       redo: () => this.host.redoId(),
@@ -140,6 +145,7 @@ export class ModelService {
       ...(auxiliary ? {} : { conversation: this.host.residentId(), markSalt: this.host.windowMarkSalt?.() }),
       send: (body) => boxTurn(this.host.env, this.host.residentId(), "kiro", body),
       credits: (credits) => this.recordCredits(credits, id),
+      ...(auxiliary ? {} : { picture: (file) => this.host.handPicture?.(file) }),
       ...(memory ? this.memoryHooks(memory, id) : {})
     });
   }
@@ -151,6 +157,8 @@ export class ModelService {
       ...(auxiliary ? {} : { conversation: this.host.residentId(), markSalt: this.host.windowMarkSalt?.() }),
       thinking,
       send: (body) => boxTurn(this.host.env, this.host.residentId(), "agy", body),
+      // A picture the agent made on the box (generate_image, a file it wrote) comes back for the reply.
+      ...(auxiliary ? {} : { picture: (file) => this.host.handPicture?.(file) }),
       file: (key) => {
         const media = this.host.media();
         return media.kindOf(key) === "file" ? media.get(key) : null;

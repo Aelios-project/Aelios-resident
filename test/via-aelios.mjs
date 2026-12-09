@@ -9,7 +9,7 @@ mkdirSync("node_modules/.cache", { recursive: true });
 const dir = mkdtempSync(join("node_modules/.cache", "resident-via-aelios-"));
 const out = join(dir, "via-aelios.mjs");
 await build({ entryPoints: ["src/via-aelios.ts", "src/thinking.ts"], bundle: true, platform: "node", format: "esm", outdir: dir, outExtension: { ".js": ".mjs" }, logLevel: "error" });
-const { aeliosBase, aeliosModel, aeliosName, isAuxiliary, listModels, modelsOf, onMessages, takesCompletionTokens } = await import(pathToFileURL(join(process.cwd(), out)).href);
+const { aeliosBase, aeliosModel, aeliosName, isAuxiliary, listModels, modelsOf, onMessages, refusesImageTool, takesCompletionTokens } = await import(pathToFileURL(join(process.cwd(), out)).href);
 const { claudeEffort, claudeOf, effortOf, reasoningEffortFor, withReasoningEffort, withThinking } = await import(pathToFileURL(join(process.cwd(), dir, "thinking.mjs")).href);
 rmSync(dir, { recursive: true, force: true });
 
@@ -408,4 +408,109 @@ test("the framing note joins her adult turns on Gemini only: not daily talk, not
     await off.doGenerate({ prompt: adult });
     assert.equal(noted(sent.at(-1)), false);
   } finally { globalThis.fetch = real; }
+});
+
+test("on the ChatGPT plan her turns offer image_generation when it is on, and the picture comes out of the stream", async () => {
+  const real = globalThis.fetch;
+  const bodies = [];
+  const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47]), Buffer.alloc(12, 1)]);
+  const url = `data:image/png;base64,${png.toString("base64")}`;
+  const chunk = (delta, finish = null) => `data: ${JSON.stringify({ id: "c", object: "chat.completion.chunk", created: 0, model: "m", choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
+  globalThis.fetch = async (_url, init) => {
+    const body = JSON.parse(init.body);
+    bodies.push(body);
+    if (!body.stream) {
+      return Response.json({ id: "c", object: "chat.completion", created: 0, model: "m",
+        choices: [{ index: 0, message: { role: "assistant", content: "画好了", images: [{ type: "image_url", image_url: { url } }] }, finish_reason: "stop" }] });
+    }
+    const sse = chunk({ role: "assistant", content: "" }) + chunk({ content: "给你画了" }) + chunk({ images: [{ type: "image_url", image_url: { url } }] }) + chunk({ content: "一只猫" }) + chunk({}, "stop") + "data: [DONE]\n\n";
+    // Split mid-line, as a network would.
+    const bytes = new TextEncoder().encode(sse);
+    const cut = Math.floor(bytes.length / 2);
+    return new Response(new ReadableStream({ start(c) { c.enqueue(bytes.slice(0, cut)); c.enqueue(bytes.slice(cut)); c.close(); } }), { headers: { "content-type": "text/event-stream" } });
+  };
+  try {
+    const memory = { url: "https://a.example", key: "k", namespace: "default", identity: "" };
+    const pictures = [];
+    let on = true;
+    const images = { on: () => on, picture: (file) => pictures.push(file) };
+    const prompt = [{ role: "user", content: [{ type: "text", text: hers }] }];
+    const model = aeliosModel(memory, "chatgpt/gpt-6.2-sol", { images });
+    const { stream } = await model.doStream({ prompt });
+    let said = "";
+    for await (const part of stream) if (part.type === "text-delta") said += part.delta;
+    assert.equal(said, "给你画了一只猫");
+    assert.deepEqual(bodies[0].tools, [{ type: "image_generation" }]);
+    assert.deepEqual(pictures.map((file) => [file.name, Buffer.from(file.bytes).equals(png)]), [["picture", true]]);
+
+    const whole = await model.doGenerate({ prompt });
+    assert.equal(whole.content.find((part) => part.type === "text").text, "画好了");
+    assert.equal(pictures.length, 2);
+
+    on = false;
+    await model.doGenerate({ prompt });
+    await aeliosModel(memory, "chatgpt/gpt-6.2-sol", { images: { ...images, on: () => true }, auxiliary: true }).doGenerate({ prompt });
+    await aeliosModel(memory, "chatgpt/gpt-6.2-sol", { images: { ...images, on: () => true } }).doGenerate({ prompt: [{ role: "user", content: [{ type: "text", text: note }] }] });
+    await aeliosModel(memory, "openai/gpt-5", { images: { ...images, on: () => true } }).doGenerate({ prompt });
+    assert.deepEqual(bodies.slice(2).map((body) => body.tools), [undefined, undefined, undefined, undefined], "off, outside the conversation, a system note, not the plan");
+  } finally { globalThis.fetch = real; }
+});
+
+test("a route that refuses the image tool gets the same turn without it, and is not offered it again for a while", async () => {
+  const real = globalThis.fetch;
+  const bodies = [];
+  globalThis.fetch = async (_url, init) => {
+    const body = JSON.parse(init.body);
+    bodies.push(body);
+    if (body.tools?.some((tool) => tool.type === "image_generation")) {
+      return Response.json({ error: { message: 'The "image_generation" tool is not available with ChatGPT plan usage.', type: "invalid_request_error", param: "tools.1" } }, { status: 400 });
+    }
+    return Response.json({ id: "c", object: "chat.completion", created: 0, model: "m", choices: [{ index: 0, message: { role: "assistant", content: "ok" }, finish_reason: "stop" }] });
+  };
+  const quiet = console.log;
+  console.log = () => {};
+  try {
+    const memory = { url: "https://a.example", key: "k", namespace: "default", identity: "" };
+    const model = aeliosModel(memory, "chatgpt/gpt-6.3-refused", { images: { on: () => true, picture: () => {} } });
+    const tools = { memory_recall: { type: "function", name: "memory_recall", inputSchema: { type: "object", properties: {} } } };
+    const ask = () => model.doGenerate({ prompt: [{ role: "user", content: [{ type: "text", text: hers }] }], tools: Object.values(tools) });
+    const first = await ask();
+    assert.equal(first.content.find((part) => part.type === "text").text, "ok");
+    await ask();
+    assert.deepEqual(bodies.map((body) => body.tools.map((tool) => tool.type === "function" ? tool.function.name : tool.type)),
+      [["memory_recall", "image_generation"], ["memory_recall"], ["memory_recall"]]);
+  } finally {
+    globalThis.fetch = real;
+    console.log = quiet;
+  }
+});
+
+test("only a 400 about the image tool itself counts as its refusal", () => {
+  assert.equal(refusesImageTool('{"error":{"message":"The \\"image_generation\\" tool is not available."}}'), true);
+  const plan = (at) => `{"error":{"message":"This capability is not supported.","code":"subscription_sharing_unsupported_capability","param":"tools[${at}]"}}`;
+  assert.equal(refusesImageTool(plan(1), 1), true, "the plan's refusal at the image tool's place");
+  assert.equal(refusesImageTool(plan(0), 1), false, "the same refusal about a function tool");
+  assert.equal(refusesImageTool('{"error":{"code":"subscription_sharing_unsupported_capability","param":"tools"}}', 1), false);
+  assert.equal(refusesImageTool('{"error":{"message":"Invalid schema for function memory_recall"}}', 1), false);
+});
+
+test("a 400 about another tool is hers to see: the image tool is not dropped or held back for it", async () => {
+  const real = globalThis.fetch;
+  const bodies = [];
+  globalThis.fetch = async (_url, init) => {
+    const body = JSON.parse(init.body);
+    bodies.push(body);
+    return Response.json({ error: { message: "This capability is not supported.", code: "subscription_sharing_unsupported_capability", param: "tools[0]" } }, { status: 400 });
+  };
+  try {
+    const memory = { url: "https://a.example", key: "k", namespace: "default", identity: "" };
+    const model = aeliosModel(memory, "chatgpt/gpt-6.3-other-tool", { images: { on: () => true, picture: () => {} } });
+    const tools = [{ type: "function", name: "memory_recall", inputSchema: { type: "object", properties: {} } }];
+    await assert.rejects(model.doGenerate({ prompt: [{ role: "user", content: [{ type: "text", text: "hi" }] }], tools }));
+    assert.ok(bodies.length >= 1);
+    assert.ok(bodies.every((body) => body.tools.some((tool) => tool.type === "image_generation")), "never sent again without it for this");
+    assert.equal(bodies[0].tools.filter((tool) => tool.type === "image_generation").length, 1);
+  } finally {
+    globalThis.fetch = real;
+  }
 });

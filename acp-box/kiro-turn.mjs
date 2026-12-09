@@ -5,6 +5,7 @@
 // and its reply goes back as lines:
 //                    { "text": "…" } …                    a piece of the reply
 //                    { "tool": { id, name, input } } …    a call of the resident's tools the reply stops at
+//                    { "image": { name, mimeType, data } } a picture the helper made (base64), just before the reply ends
 //                    { "done": { "credits": n } }          the reply ended (n: what the helper reports, or null)
 //                    { "error": "…" }                      instead of done when the turn failed
 // The API key is not in the turn: the box adds its own (engines.mjs).
