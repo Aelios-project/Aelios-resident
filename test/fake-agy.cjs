@@ -123,7 +123,7 @@ async function handle({ id, method, params, result: answer }) {
         return;
       }
       const png = (n) => Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(24, n)]);
-      const brain = join(process.env.HOME, ".gemini", "antigravity-cli", "brain", sessionId);
+      const brain = join(process.env.HOME, ".gemini", "antigravity", "brain", sessionId);
       const update = (value) => send({ method: "session/update", params: { sessionId, update: value } });
       const inline = (n) => ({ type: "image", mimeType: "image/png", data: png(n).toString("base64") });
       if (text.endsWith("User: draw")) {

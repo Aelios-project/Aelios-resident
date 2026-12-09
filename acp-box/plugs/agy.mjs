@@ -12,8 +12,9 @@ export const IMAGE_TOOL = "generate_image";
 export const AGENT_TOOLS = ["search_web", "read_file", "write_file", "edit_file", "run_command", IMAGE_TOOL];
 // Where agy keeps each conversation's artifacts, generate_image's pictures among them (from agy 1.5's own text:
 // "Images are saved straight into the main agent's artifact directory"; the folder is not confirmed on a signed-in
-// agy). AGY_IMAGE_DIR names one more folder pictures may come from.
-export const ARTIFACT_DIR = [".gemini", "antigravity-cli", "brain"];
+// agy; its binary names ~/.gemini/antigravity/brain, and the CLI keeps its own state under antigravity-cli, so both
+// are taken). AGY_IMAGE_DIR names one more folder pictures may come from.
+export const ARTIFACT_DIRS = [[".gemini", "antigravity", "brain"], [".gemini", "antigravity-cli", "brain"]];
 const REFUSED_TOOL = new RegExp([
   "generate_image[^\\n]{0,80}\\b(?:unknown|not found|invalid|unsupported|not supported|not allowed|not available|not recognized)",
   "\\b(?:unknown|invalid|unsupported|unrecognized)\\b[^\\n]{0,80}generate_image",
@@ -147,7 +148,7 @@ export default {
   },
   pictureDirs({ home }) {
     const extra = process.env.AGY_IMAGE_DIR?.trim();
-    return [join(home, ...ARTIFACT_DIR), ...(extra && isAbsolute(extra) ? [extra] : [])];
+    return [...ARTIFACT_DIRS.map((dir) => join(home, ...dir)), ...(extra && isAbsolute(extra) ? [extra] : [])];
   },
   launch({ home, work }) {
     return { command: process.env.AGY_BIN || "agy", args: agyArgs(), env: agyEnv(home), cwd: work };
