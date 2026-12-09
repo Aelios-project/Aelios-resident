@@ -35,8 +35,9 @@
               <div class="small" x-show="meterDetail(meter)" x-text="meterDetail(meter)"></div>
             </div>
           </template>
-          <div class="small" x-show="!item.report.meters.length && !item.report.error">还不知道</div>
-          <div class="small" x-show="item.report.note" x-text="item.report.note"></div>
+          <div class="small" x-show="item.report.off">关闭（盒子上关掉了读额度）</div>
+          <div class="small" x-show="!item.report.off && !item.report.meters.length && !item.report.error">还不知道</div>
+          <div class="small" x-show="!item.report.off && item.report.note" x-text="item.report.note"></div>
           <div class="small error" x-show="item.report.error" x-text="item.report.error"></div>
         </div>
       </template>

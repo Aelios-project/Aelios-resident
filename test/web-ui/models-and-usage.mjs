@@ -214,6 +214,10 @@ assert.equal(timeline.quotaHead(agyRow), 'Antigravity · Cloud');
 assert.equal(timeline.meterLeft(credits.report.meters[0]), '剩 0%');
 assert.equal(timeline.meterLeft(credits.report.meters[1]), '剩 83.8%');
 assert.equal(timeline.meterLeft({ name: 'x', left: null }), '不知道');
+assert.equal(timeline.meterLeft({ name: 'x', left: null, resetsAt: Date.now() - 1000 }), '已重置', 'a window whose reset has passed');
+assert.match(timeline.meterDetail(credits.report.meters[1]), /^用了 1616.25 \/ 10000 credits · 约 \d+-\d+ 过期$/, 'Kiro counts whole days: the date is rough');
+assert.equal(timeline.meterDetail({ name: '5h', left: null, resetsAt: Date.now() - 1000 }), '', 'a reset already passed is not shown as coming');
+assert.match(quotaMarkup, /x-show="item.report.off">关闭/, 'a helper whose reading is turned off on the box says so');
 assert.match(timeline.meterDetail(credits.report.meters[0]), /^用了 1000 \/ 1000 credits · .+ 重置$/);
 assert.match(timeline.meterDetail(credits.report.meters[1]), /^用了 1616.25 \/ 10000 credits · .+ 过期$/);
 assert.equal(timeline.meterDetail({ name: '5h', left: 40 }), '');
@@ -227,10 +231,24 @@ context.setTimeout = (fn) => timers.push(fn);
 try {
   await asking.loadQuota();
   assert.equal(asking.boxQuota.asking, true);
-  assert.equal(timers.length, 1, 'the boxes just asked are looked at once more');
-  await timers[0]();
-  assert.equal(quotaCalls, 2);
-  assert.equal(timers.length, 1, 'only once');
+  assert.equal(timers.length, 1, 'the boxes being asked are looked at again');
+  while (timers.length) await timers.shift()();
+  assert.equal(quotaCalls, 13, 'a box that never finishes is given up after a few tries');
+  // It stops as soon as the boxes have answered.
+  quotaCalls = 0;
+  asking.api = async () => (quotaCalls += 1, { quotas: quotaAnswer.quotas, asking: quotaCalls < 3 });
+  await asking.loadQuota();
+  while (timers.length) await timers.shift()();
+  assert.equal(quotaCalls, 3);
+  assert.equal(asking.boxQuota.asking, false);
+  assert.equal(asking.boxQuota.list.length, 3);
+  // Leaving the page stops it.
+  quotaCalls = 0;
+  asking.api = async () => (quotaCalls += 1, { quotas: [], asking: true });
+  await asking.loadQuota();
+  asking.view = 'chat';
+  while (timers.length) await timers.shift()();
+  assert.equal(quotaCalls, 1);
 } finally {
   context.setTimeout = setTimeout;
 }

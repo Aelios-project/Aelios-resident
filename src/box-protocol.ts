@@ -7,15 +7,19 @@
 //                     { t: "line", id, line }              one NDJSON line of turn `id` (text, tool, done, error …)
 //                     { t: "end", id }                     turn `id` is over
 //                     { t: "quota", plugs }                what each plug has left ({ plug: QuotaReport }), only as the
-//                                                          answer to the resident's ask
+//                                                          answer to the resident's ask: one frame per plug as it is read,
+//                                                          then `plugs: {}` for "done". A bad entry is dropped, not refused
 //   resident -> box   { t: "turn", id, plug, body }        a turn for one plug; `body` is what the plug takes
 //                     { t: "cancel", id }                  stop turn `id`
 //                     { t: "quota" }                       ask what each plug has left (a box that does not know it
 //                                                          ignores it, so an older box never answers)
 //
 // "ping" / "pong" are plain strings answered by the runtime without waking the hub (hibernation).
+// A box that answers quota asks says so on the upgrade, in FEATURES_HEADER ("quota"); a field in hello would make an
+// older resident refuse a newer box.
 
 export const BOX_PROTOCOL = "aelios-box/1";
+export const FEATURES_HEADER = "x-aelios-box-features";
 export const PLUG_NAME = /^[a-z][a-z0-9-]{0,19}$/;
 export const TURN_ID = /^[0-9a-f]{32}$/;
 export const BOX_NAME_MAX = 60;
@@ -39,7 +43,8 @@ export function plugOfModel(id: string): string | null {
 /** One meter of a helper's: `left` is the percent still there (0-100) or null when unknown; times are milliseconds. */
 export type QuotaMeter = { name: string; left: number | null; used?: number; limit?: number; unit?: string; resetsAt?: number; expiresAt?: number };
 /** What one plug has left, as its box read it at `at`. No meters and an `error` or `note`: the helper cannot tell. */
-export type QuotaReport = { at: number; plan?: string; note?: string; error?: string; meters: QuotaMeter[] };
+/** `off`: quota reading is turned off for this helper on the box (it runs nothing for it). */
+export type QuotaReport = { at: number; plan?: string; note?: string; error?: string; off?: true; meters: QuotaMeter[] };
 export const MAX_METERS = 12;
 
 export type BoxFrame =
@@ -59,6 +64,7 @@ export function cleanQuota(value: unknown, now = Date.now()): QuotaReport | null
   const given = value as Record<string, unknown>;
   const at = num(given.at);
   const report: QuotaReport = { at: at !== undefined && at > 0 && at <= now ? at : now, meters: [] };
+  if (given.off === true) report.off = true;
   for (const key of ["plan", "note", "error"] as const) {
     const said = text(given[key], key === "plan" ? 60 : REASON_MAX);
     if (said) report[key] = said;
@@ -110,12 +116,12 @@ export function parseBoxFrame(raw: string | ArrayBuffer): BoxFrame | null {
   }
   if (body.t === "quota") {
     const given = body.plugs;
-    if (!given || typeof given !== "object" || Array.isArray(given) || Object.keys(given).length > MAX_PLUGS) return null;
+    if (!given || typeof given !== "object" || Array.isArray(given)) return null;
     const plugs: Record<string, QuotaReport> = {};
-    for (const [plug, report] of Object.entries(given)) {
+    // A quota reading is not worth a box's connection (and its turns): an entry that is wrong is only dropped.
+    for (const [plug, report] of Object.entries(given).slice(0, MAX_PLUGS)) {
       const clean = PLUG_NAME.test(plug) ? cleanQuota(report) : null;
-      if (!clean) return null;
-      plugs[plug] = clean;
+      if (clean) plugs[plug] = clean;
     }
     return { t: "quota", plugs };
   }

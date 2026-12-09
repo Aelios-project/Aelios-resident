@@ -6,16 +6,20 @@
 // This is the old ClaudeBox class (the Claude box once ran in a container started from here), renamed by migration
 // v3, so no new Durable Object class is made.
 import { DurableObject } from "cloudflare:workers";
-import { BOX_PROTOCOL, CLOSE_PROTOCOL, CLOSE_REVOKED, parseBoxFrame } from "./box-protocol";
+import { BOX_PROTOCOL, CLOSE_PROTOCOL, CLOSE_REVOKED, FEATURES_HEADER, parseBoxFrame } from "./box-protocol";
 import { BoxRegistry, boxReply } from "./box-registry";
 import { BoxTurns } from "./box-turns";
 import type { Sql } from "./sticker-store";
 
 /** A box not heard from (not even its ping) for this long is not online. It pings every 25 seconds. */
 const STALE_MS = 90_000;
-/** A box is asked for its quota at most this often; it keeps a helper's own reading a few minutes itself. */
+/** A box is asked for its quota at most this often; it keeps a helper's own reading longer itself. */
 const QUOTA_ASK_MS = 60_000;
-type Link = { boxId: string; conn: string; ready: boolean; at: number; asked?: number };
+/** An ask not answered ("done") in this long is no longer waited for. */
+const QUOTA_WAIT_MS = 90_000;
+// quota: the box said on the upgrade that it answers quota asks; asked / answered: when it was last asked, and when
+// it last said it was done.
+type Link = { boxId: string; conn: string; ready: boolean; at: number; quota?: boolean; asked?: number; answered?: number };
 
 export class BoxHub extends DurableObject<Env> {
   readonly #registry: BoxRegistry;
@@ -58,7 +62,8 @@ export class BoxHub extends DurableObject<Env> {
     // One connection per box: a new one replaces the old.
     for (const ws of this.ctx.getWebSockets()) if (this.#link(ws)?.boxId === box.id) ws.close(4000, "replaced");
     this.ctx.acceptWebSocket(server);
-    server.serializeAttachment({ boxId: box.id, conn: crypto.randomUUID(), ready: false, at: Date.now() } satisfies Link);
+    const quota = /(?:^|[\s,])quota(?:$|[\s,])/.test(request.headers.get(FEATURES_HEADER) ?? "");
+    server.serializeAttachment({ boxId: box.id, conn: crypto.randomUUID(), ready: false, at: Date.now(), quota } satisfies Link);
     return new Response(null, { status: 101, webSocket: client });
   }
 
@@ -73,7 +78,10 @@ export class BoxHub extends DurableObject<Env> {
     if (frame.t === "hello") {
       this.#registry.hello(link.boxId, frame.name, frame.plugs, frame.down);
       ws.serializeAttachment({ ...link, ready: true, at: Date.now() } satisfies Link);
-    } else if (frame.t === "quota") this.#registry.quota(link.boxId, frame.plugs);
+    } else if (frame.t === "quota") {
+      if (Object.keys(frame.plugs).length) this.#registry.quota(link.boxId, frame.plugs);
+      else ws.serializeAttachment({ ...link, answered: Date.now() } satisfies Link);
+    }
     else if (frame.t === "line") this.#turns.line(owner!, frame.id, frame.line, ws);
     else this.#turns.end(owner!, frame.id);
   }
@@ -119,20 +127,24 @@ export class BoxHub extends DurableObject<Env> {
   }
 
   /**
-   * The usage page's helper quotas: the last each box reported. Online boxes not asked in the last minute are asked
-   * now; their answers land a few seconds later (`asking` tells the page to look again). Old boxes never answer.
+   * The usage page's helper quotas: the last each box reported. Online boxes that answer quota asks and were not asked
+   * in the last minute are asked now; their readings land over the next seconds, and `asking` stays true until each
+   * asked box said it is done (or a while has passed), so the page knows to look again.
    */
   quotas() {
+    const now = Date.now();
     let asking = false;
     for (const { ws, link } of this.#live().values()) {
-      if (link.asked && Date.now() - link.asked < QUOTA_ASK_MS) continue;
-      try {
-        ws.send(JSON.stringify({ t: "quota" }));
-        ws.serializeAttachment({ ...link, asked: Date.now() } satisfies Link);
-        asking = true;
-      } catch {
-        // A socket that just broke: its box is asked next time.
-      }
+      if (!link.quota) continue;
+      if (!link.asked || now - link.asked >= QUOTA_ASK_MS) {
+        try {
+          ws.send(JSON.stringify({ t: "quota" }));
+          ws.serializeAttachment({ ...link, asked: now } satisfies Link);
+          asking = true;
+        } catch {
+          // A socket that just broke: its box is asked next time.
+        }
+      } else if (now - link.asked < QUOTA_WAIT_MS && (link.answered ?? 0) < link.asked) asking = true;
     }
     return { quotas: this.#registry.quotas(), asking };
   }

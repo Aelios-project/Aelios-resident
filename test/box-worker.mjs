@@ -40,12 +40,12 @@ const engines = (label) => ({
     quota: async () => ({ at: Date.now(), plan: "PRO", meters: [{ name: "Credits", left: 40, used: 600, limit: 1000, unit: "credits", hidden: "dropped" }] }) },
   claude: { check: async () => "No Claude setup token on this machine", turn: async () => {} }
 });
-async function pairAndConnect(label, offered = engines(label)) {
+async function pairAndConnect(label, offered = engines(label), WebSocketImpl = undefined) {
   const { code } = await json("/web/boxes/code", {});
   const response = await fetch(`${WORKER}/box/v1/pair`, { method: "POST", body: JSON.stringify({ code, name: label }) });
   assert.equal(response.status, 200);
   const { token } = await response.json();
-  const link = runLink({ url: `${WORKER.replace("http", "ws")}/box/v1/link`, token, name: label, engines: offered, backoff: { min: 200, max: 1000 } });
+  const link = runLink({ url: `${WORKER.replace("http", "ws")}/box/v1/link`, token, name: label, engines: offered, backoff: { min: 200, max: 1000 }, ...(WebSocketImpl ? { WebSocketImpl } : {}) });
   return { code, token, link };
 }
 const lastReply = async () => {
@@ -74,11 +74,12 @@ await step("the usage page's quota: the hub asks the online box, keeps its answe
   assert.equal((await fetch(`${WORKER}/web/boxes/quota`)).status, 401);
   const first = await json("/web/boxes/quota");
   assert.equal(first.asking, true);
+  // The page asks again while `asking`: it stays true until the box says it is done.
   const answered = await until(async () => {
     const data = await json("/web/boxes/quota");
-    return data.quotas.length ? data : null;
+    return data.quotas.length && !data.asking ? data : null;
   });
-  assert.equal(answered.asking, false, "asked a moment ago: not asked again");
+  assert.equal((await json("/web/boxes/quota")).asking, false, "asked a moment ago: not asked again");
   assert.deepEqual(answered.quotas.map(({ boxName, plug, report }) => [boxName, plug, report.plan, report.meters]),
     [["甲", "kiro", "PRO", [{ name: "Credits", left: 40, used: 600, limit: 1000, unit: "credits" }]]]);
 });
@@ -174,6 +175,28 @@ await step("an agy/ model routes attachments and chat or call effort to the agy 
     assert.ok(!("effort" in turns.at(-1)));
   } finally {
     link.stop();
+  }
+});
+
+await step("a box from before quota (no features header) is never asked, and the page is not left waiting", async () => {
+  // An older box dials without the header; it would ignore the frame anyway, and the page must not wait for it.
+  class OldBox extends WebSocket {
+    constructor(url, options) {
+      super(url, { ...options, headers: { authorization: options.headers.authorization } });
+    }
+  }
+  let read = 0;
+  const offered = { kiro: { check: async () => null, turn: async () => {}, quota: async () => (read++, { at: Date.now(), meters: [] }) } };
+  const old = await pairAndConnect("旧盒子", offered, OldBox);
+  try {
+    await until(async () => (await json("/web/boxes")).boxes.find((box) => box.online && box.name === "旧盒子"));
+    const data = await json("/web/boxes/quota");
+    assert.equal(data.asking, false);
+    await sleep(500);
+    assert.equal(read, 0);
+    assert.ok(!(await json("/web/boxes/quota")).quotas.some((row) => row.boxName === "旧盒子"));
+  } finally {
+    old.link.stop();
   }
 });
 

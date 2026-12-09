@@ -20,7 +20,7 @@ const protocol = await at(join(dir, "box-protocol.mjs"));
 const { BoxTurns } = await at(join(dir, "box-turns.mjs"));
 const { runLink, REVOKED, CLOSE_GRACE_MS } = await at("acp-box/link.mjs");
 const config = await at("acp-box/config.mjs");
-const { createEngines, KIRO_UNREACHABLE } = await at("acp-box/engines.mjs");
+const { createEngines, KIRO_UNREACHABLE, upstreamCheck, UPSTREAM_MS } = await at("acp-box/engines.mjs");
 
 let failures = 0;
 async function step(name, fn) {
@@ -382,6 +382,86 @@ fi
   }
 });
 
+await step("a check that reaches a helper's provider runs on start, rarely on reconnect, and on the timer only after a failed turn", async () => {
+  let clock = 0;
+  let asked = 0;
+  let answer = null;
+  const check = upstreamCheck(async () => (asked++, answer), { failedTurn: /sign in/i, now: () => clock });
+  assert.equal(await check("start"), null);
+  assert.equal(asked, 1);
+  for (let i = 0; i < 300; i++) await check("timer");
+  assert.equal(asked, 1, "the 5-minute re-check does not ask the provider");
+  clock += UPSTREAM_MS - 1;
+  await check("connect");
+  assert.equal(asked, 1, "a reconnect inside the interval does not ask");
+  clock += 1;
+  await check("connect");
+  assert.equal(asked, 2, "a reconnect after the interval asks once");
+  await check("connect");
+  assert.equal(asked, 2);
+  check.turned({ status: "error", error: "the helper ended without a result" });
+  await check("timer");
+  assert.equal(asked, 2, "a failure that is not about signing in does not ask");
+  answer = "Not signed in";
+  check.turned({ status: "error", error: "Please sign in again" });
+  assert.equal(await check("timer"), "Not signed in", "a sign-in failure makes the next re-check ask");
+  assert.equal(asked, 3);
+  assert.equal(await check("timer"), "Not signed in");
+  assert.equal(asked, 3, "and only that once");
+  check.turned({ status: "done" });
+  assert.equal(await check("timer"), null, "a turn that went well marks it working without asking");
+  assert.equal(asked, 3);
+  // Kiro's reachability carries no key; it is tried again on the timer only while it says Kiro is down.
+  let reach = false;
+  let tries = 0;
+  const reachable = upstreamCheck(async () => (tries++, reach ? null : "down"), { whileDown: true, now: () => clock });
+  assert.equal(await reachable("start"), "down");
+  reach = true;
+  assert.equal(await reachable("timer"), null);
+  await reachable("timer");
+  await reachable("timer");
+  assert.equal(tries, 2, "once it is up the timer leaves it alone");
+});
+
+await step("the agy plug asks agy's model list on start and after a sign-in failure, not on the timer", async () => {
+  const bin = process.env.AGY_BIN;
+  const fake = join(dir, "fake-agy-count");
+  const calls = join(dir, "agy-calls");
+  writeFileSync(calls, "");
+  writeFileSync(fake, `#!/bin/sh\necho "$1" >> '${calls}'\nif [ "$1" = "--version" ]; then echo 1.5.21; exit 0; fi\necho gemini-test\n`, { mode: 0o755 });
+  const models = () => readFileSync(calls, "utf8").split("\n").filter((line) => line === "models").length;
+  try {
+    process.env.AGY_BIN = resolve(fake);
+    const engine = createEngines({}, { base: () => "" }).agy;
+    assert.equal(await engine.check("start"), null);
+    assert.equal(models(), 1);
+    for (let i = 0; i < 5; i++) assert.equal(await engine.check("timer"), null);
+    await engine.check("connect");
+    assert.equal(models(), 1, "neither the timer nor a quick reconnect lists models again");
+    const versions = () => readFileSync(calls, "utf8").split("\n").filter((line) => line === "--version").length;
+    assert.equal(versions(), 7, "whether agy is installed is local and looked at every time");
+    engine.turned({ status: "error", error: "agy: Authentication required, sign in with Google" });
+    assert.equal(await engine.check("timer"), null);
+    assert.equal(models(), 2, "a turn that failed on sign-in checks again");
+    // Kiro: the key and kiro-cli are local and checked every time; the reachability probe follows the same rule.
+    const kiroBin = process.env.KIRO_BIN;
+    process.env.KIRO_BIN = process.execPath;
+    let probes = 0;
+    try {
+      const kiro = createEngines({ kiro: "ksk_x" }, { base: () => "" }, { reachable: async () => (probes++, true) }).kiro;
+      assert.equal(await kiro.check("start"), null);
+      for (let i = 0; i < 5; i++) await kiro.check("timer");
+      assert.equal(probes, 1);
+    } finally {
+      if (kiroBin === undefined) delete process.env.KIRO_BIN;
+      else process.env.KIRO_BIN = kiroBin;
+    }
+  } finally {
+    if (bin === undefined) delete process.env.AGY_BIN;
+    else process.env.AGY_BIN = bin;
+  }
+});
+
 await step("a lost box ends its turn with the reason and only the new turn replies on reconnect", async () => {
   const net = hubSide();
   const logs = [];
@@ -389,7 +469,9 @@ await step("a lost box ends its turn with the reason and only the new turn repli
   const finishOld = Promise.withResolvers();
   let aborted = false;
   let oldId;
-  const engines = { agy: { check: async () => null, turn: async (body, write, signal) => {
+  const whens = [];
+  const ends = [];
+  const engines = { agy: { check: async (when) => (whens.push(when), null), turned: (end) => ends.push(end.status), turn: async (body, write, signal) => {
     if (body.hang) {
       write({ text: "half" });
       signal.addEventListener("abort", () => { aborted = true; }, { once: true });
@@ -426,11 +508,15 @@ await step("a lost box ends its turn with the reason and only the new turn repli
     await tick(80);
     assert.equal(net.state.hellos.length, 2, "it dialed again and said hello again");
     assert.deepEqual(await read(net.turn("agy", { model: "default" })), [{ text: "new reply" }, { done: { credits: null } }]);
+    assert.deepEqual(whens.slice(0, 2), ["start", "connect"], "the first hello is a start, the next a reconnect");
+    await tick();
+    assert.deepEqual(ends, ["done"], "the plug hears how its turn ended");
     finishOld.resolve();
     await tick();
     assert.ok(oldId);
     assert.deepEqual(frames.filter((frame) => frame.id === oldId), [{ owner: "box.1", id: oldId }]);
     assert.equal(logRecord(logs, `turn ${oldId.slice(0, 8)} end `).error, "old turn ended");
+    assert.deepEqual(ends, ["done", "error"]);
     assert.equal(net.turns.open, 0);
   } finally {
     finishOld.resolve();

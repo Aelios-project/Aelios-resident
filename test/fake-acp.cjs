@@ -27,6 +27,9 @@ async function handle(message) {
   if (method === "_kiro.dev/commands/execute") {
     log({ execute: params });
     if (params?.command?.command !== "usage" || typeof params.command.args !== "object") return send({ id, error: { code: -32700, message: "Parse error" } });
+    // FAKE_KIRO_QUOTA: "hang" never answers; "auth" is a refused sign-in that names the account.
+    if (process.env.FAKE_KIRO_QUOTA === "hang") return undefined;
+    if (process.env.FAKE_KIRO_QUOTA === "auth") return send({ id, error: { code: -32000, message: "401 Unauthorized: invalid api key for someone@example.com" } });
     return send({ id, result: JSON.parse(fs.readFileSync(`${__dirname}/quota-samples/kiro-usage.json`, "utf8")) });
   }
   if (method !== "session/prompt") return id === undefined ? undefined : send({ id, error: { code: -32601, message: "no" } });

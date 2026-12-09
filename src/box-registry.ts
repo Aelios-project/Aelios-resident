@@ -49,13 +49,12 @@ export class BoxRegistry {
     this.sql`CREATE TABLE IF NOT EXISTS res_box_quota (box_id TEXT NOT NULL, plug TEXT NOT NULL, report TEXT NOT NULL, PRIMARY KEY (box_id, plug))`;
   }
 
-  /** A box's answer to a quota ask replaces what it said before: a plug it no longer reports is no longer shown. */
+  /** A box's reading of some plugs replaces what it said of those before. */
   quota(id: string, plugs: Record<string, QuotaReport>): void {
     this.atomic(() => {
       if (!this.sql<Row>`SELECT * FROM res_box WHERE id = ${id} AND revoked_at IS NULL`.length) return;
-      this.sql`DELETE FROM res_box_quota WHERE box_id = ${id}`;
       for (const [plug, report] of Object.entries(plugs).slice(0, MAX_PLUGS)) {
-        if (PLUG_NAME.test(plug)) this.sql`INSERT INTO res_box_quota VALUES (${id}, ${plug}, ${JSON.stringify(report)})`;
+        if (PLUG_NAME.test(plug)) this.sql`INSERT OR REPLACE INTO res_box_quota VALUES (${id}, ${plug}, ${JSON.stringify(report)})`;
       }
     });
   }
@@ -119,6 +118,11 @@ export class BoxRegistry {
   /** A box connected and said who it is: its name and plugs are kept, and it counts as seen and just connected. */
   hello(id: string, name: string, plugs: string[], down: Record<string, string> = {}): void {
     const now = Date.now();
+    // A plug the box no longer offers has no quota to show.
+    const offered = new Set(plugs);
+    for (const row of this.sql<{ plug: string }>`SELECT plug FROM res_box_quota WHERE box_id = ${id}`) {
+      if (!offered.has(row.plug)) this.sql`DELETE FROM res_box_quota WHERE box_id = ${id} AND plug = ${row.plug}`;
+    }
     this.sql`UPDATE res_box SET name = ${clean(name, BOX_NAME_MAX) || "Box"}, plugs = ${JSON.stringify(plugs.filter((p) => PLUG_NAME.test(p)).slice(0, MAX_PLUGS))}, down = ${JSON.stringify(Object.fromEntries(Object.entries(down).filter(([plug]) => PLUG_NAME.test(plug)).map(([plug, why]) => [plug, why.slice(0, REASON_MAX)])))}, last_seen_at = ${now}, connected_at = ${now} WHERE id = ${id} AND revoked_at IS NULL`;
   }
 

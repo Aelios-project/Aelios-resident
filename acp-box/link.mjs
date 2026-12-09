@@ -3,7 +3,8 @@
 // every connection it says hello (name, the plugs it can serve now, and the ones it cannot with a one-line reason).
 // The resident sends turns down; the box streams each reply back a line at a time. No port is opened for this.
 // When the resident asks (`{ t: "quota" }`, its usage page) the box answers with what each plug it serves has left
-// (quota.mjs); it never sends one unasked, so a resident that does not know the frame never gets one.
+// (quota.mjs); it never sends one unasked, so a resident that does not know the frame never gets one, and it says on
+// the upgrade (FEATURES_HEADER) that it can, so a resident asks only boxes that answer.
 //
 // It reconnects with backoff after any loss: a close event, an error before the socket opened, or a close the box asked
 // for that is not answered within a few seconds. Node 22's WebSocket fires no close event for the last two (a dial with
@@ -11,6 +12,8 @@
 // A close with code 4401 means the token was revoked: it stops for good.
 // Frames the protocol does not name are dropped, and `secrets` (the helpers' keys) are blanked out of anything sent,
 // as a last guard: nothing of them is meant to be there (but for a picture's own bytes, which are left whole).
+import { offReport, quotaOff, SAY } from "./quota.mjs";
+
 const PROTOCOL = "aelios-box/1";
 const PING_MS = 25_000;
 const SILENT_MS = 75_000;
@@ -21,6 +24,10 @@ const ABNORMAL_CLOSE = { code: 1006, reason: "", wasClean: false };
 const TURN_FIELDS = ["t", "id", "plug", "body"];
 const CANCEL_FIELDS = ["t", "id"];
 const QUOTA_FIELDS = ["t"];
+// The order plugs are read in: the one that costs nothing first.
+const QUOTA_ORDER = ["claude", "kiro", "agy"];
+/** Tells the resident, on the upgrade, that this box answers quota asks. An older resident ignores the header. */
+export const FEATURES_HEADER = "x-aelios-box-features";
 const MCP_SECRET = /\/mcp\/[0-9a-f-]{36}\/[0-9a-f]{64}/gi;
 export const REVOKED = 4401;
 
@@ -38,6 +45,7 @@ export function runLink({ url, token, name, engines, secrets = () => [], WebSock
   // What the last hello said: a plug that is down is never run, whatever a turn asks.
   let offered = { up: [], down: {} };
   let measuring = false;
+  let connectedOnce = false;
 
   const blank = (text) => secrets().reduce((out, secret) => (secret ? out.split(secret).join("[key]") : out), text);
   const tokenSecret = typeof token === "string" && token.length >= 4 ? token : "";
@@ -60,12 +68,12 @@ export function runLink({ url, token, name, engines, secrets = () => [], WebSock
     }
   };
 
-  /** What can be served now, and what cannot with why. */
-  async function plugs() {
+  /** What can be served now, and what cannot with why. `when`: "start", "connect" or "timer" (engines.mjs). */
+  async function plugs(when) {
     const up = [];
     const down = {};
     for (const [plug, engine] of Object.entries(engines)) {
-      const why = await engine.check().catch((error) => String(error?.message ?? error));
+      const why = await engine.check(when).catch((error) => String(error?.message ?? error));
       if (why) down[plug] = String(why).slice(0, 140);
       else up.push(plug);
     }
@@ -112,21 +120,39 @@ export function runLink({ url, token, name, engines, secrets = () => [], WebSock
       running.delete(id);
       sendOn(ws, { t: "end", id });
       const end = outcome ?? { status: "error", error: stop.signal.aborted ? "aborted" : "the helper ended without a result" };
+      // How it ended tells the plug's checks whether to ask the provider again; a turn that went well also lets a
+      // quota reading that failed be tried again.
+      engine?.turned?.(end);
+      if (end.status === "done") engine?.quota?.recovered?.();
       log(`turn ${tag} end ${JSON.stringify({ plug: plugName, ...end, ms: Date.now() - started })}`);
     }
   }
 
-  /** What each plug that is up has left, sent back on the socket that asked; one reading at a time. */
+  /**
+   * What each plug that is up has left, one plug at a time (a helper may be started for it), each sent on the socket
+   * that asked as soon as it is read, then an empty answer for "done". Only fixed sentences leave on failure.
+   */
   async function quota(ws) {
     if (measuring) return;
     measuring = true;
     try {
-      const plugs = {};
-      await Promise.all(offered.up.filter((plug) => engines[plug]?.quota).map(async (plug) => {
-        plugs[plug] = await engines[plug].quota().catch((error) => ({ at: Date.now(), meters: [], error: logText(error?.message ?? error)?.slice(0, 140) ?? "failed" }));
-      }));
-      sendOn(ws, { t: "quota", plugs });
-      log(`quota ${JSON.stringify(Object.fromEntries(Object.entries(plugs).map(([plug, report]) => [plug, report.error ? "error" : report.meters.length])))}`);
+      const said = {};
+      for (const plug of QUOTA_ORDER.filter((name) => offered.up.includes(name)).concat(offered.up.filter((name) => !QUOTA_ORDER.includes(name)))) {
+        const read = engines[plug]?.quota;
+        if (!read) continue;
+        let report;
+        try {
+          // Turned off on this machine: nothing is run for the helper, the page shows it as off.
+          report = quotaOff(plug) ? offReport() : await read({ busy: running.size > 0 });
+        } catch (error) {
+          log(`quota ${plug}: ${logText(error?.message ?? error)}`);
+          report = { at: Date.now(), meters: [], error: SAY.failed };
+        }
+        said[plug] = report.off ? "off" : report.error ? "error" : report.meters.length;
+        sendOn(ws, { t: "quota", plugs: { [plug]: report } });
+      }
+      sendOn(ws, { t: "quota", plugs: {} });
+      log(`quota ${JSON.stringify(said)}`);
     } finally {
       measuring = false;
     }
@@ -134,10 +160,11 @@ export function runLink({ url, token, name, engines, secrets = () => [], WebSock
 
   async function connect() {
     if (stopped) return;
-    const now = await plugs();
+    const now = await plugs(connectedOnce ? "connect" : "start");
+    connectedOnce = true;
     if (stopped) return;
     offered = now;
-    const ws = new WebSocketImpl(url, { headers: { authorization: `Bearer ${token}` } });
+    const ws = new WebSocketImpl(url, { headers: { authorization: `Bearer ${token}`, [FEATURES_HEADER]: "quota" } });
     socket = ws;
     let heard = Date.now();
     let openedAt = null;
@@ -168,8 +195,9 @@ export function runLink({ url, token, name, engines, secrets = () => [], WebSock
           ws.send("ping");
         }, PING_MS),
         // A plug that came up (IPv4 egress, a key) or went down is announced by a fresh hello on a fresh connection.
+        // Nothing here asks a helper's account on its own: see upstreamCheck in engines.mjs.
         setInterval(async () => {
-          if (JSON.stringify(await plugs()) !== JSON.stringify(now)) close(1000, "plugs changed");
+          if (JSON.stringify(await plugs("timer")) !== JSON.stringify(now)) close(1000, "plugs changed");
         }, RECHECK_MS)
       ];
     };
