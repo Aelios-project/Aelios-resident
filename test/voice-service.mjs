@@ -72,12 +72,29 @@ for (const removed of ["message", "binding", "audio", "user audio"]) {
     else f.media.remove(key);
     const previous = f.media.voiceText(key);
     translated.resolve("译文");
-    assert.match((await pending).error, /找不到|已经不在/);
+    // Her pruned recording still gets its words translated, but nothing is cached for a removed key.
+    if (removed === "user audio") assert.deepEqual(await pending, { translation: "译文" });
+    else assert.match((await pending).error, /找不到|已经不在/);
     assert.deepEqual(f.media.voiceText(key), previous);
     if (removed !== "message") assert.equal(previous, null);
     assert.equal(f.changes(), 0);
   });
 }
+
+test("her recording whose audio was pruned still translates its words, without caching them", async t => {
+  let calls = 0;
+  const f = fixture(t, async text => { calls += 1; assert.equal(text, "她说的话"); return "译文"; });
+  const key = f.put("voice");
+  f.messages.set("hers", { id: "hers", role: "user", text: "她说的话", metadata: { voice: { key } } });
+  f.media.remove(key);
+  for (let i = 0; i < 2; i++) assert.deepEqual(await f.service.webTranslateVoice("hers", key), { translation: "译文" });
+  assert.equal(f.media.voiceText(key), null);
+  assert.equal(f.media.kindOf(key), null);
+  assert.equal(f.changes(), 0);
+  assert.equal(calls, 2, "not cached, so asked again");
+  const other = f.put("voice");
+  assert.match((await f.service.webTranslateVoice("hers", other)).error, /不在这条消息里/, "only her own message's key");
+});
 
 test("translation of a current voice is cached and does not call the model twice", async t => {
   let calls = 0;

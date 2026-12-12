@@ -438,7 +438,9 @@ export class VoiceService {
       if (!source && voices.length === 1 && !hasSendVoiceTool(message)) source = withoutStickerMarks(this.host.textOf(message)).trim();
     } else if (message.role === "user") {
       const own = message.metadata as { voice?: { key?: string } } | undefined;
-      if (own?.voice?.key !== key || media.kindOf(key) !== "voice") return { error: "这段语音不在这条消息里" };
+      // Her audio may since have been pruned: its words still translate, only nothing is cached for it then.
+      const kind = media.kindOf(key);
+      if (own?.voice?.key !== key || (kind !== null && kind !== "voice")) return { error: "这段语音不在这条消息里" };
       if (!source) source = this.host.userVoiceText(message);
     } else {
       return { error: "这条消息没有语音" };
@@ -458,11 +460,13 @@ export class VoiceService {
       const translation = await work;
       const latest = await this.host.message(id).catch(() => null);
       if (!latest) return { error: "找不到这条消息了" };
-      const stillBound = latest.role === "assistant"
-        ? media.kindOf(key) === "spoken" && media.spokenAllFor(id).some(voice => voice.key === key)
-        : latest.role === "user" && media.kindOf(key) === "voice"
-          && (latest.metadata as { voice?: { key?: string } } | undefined)?.voice?.key === key;
-      if (!stillBound) return { error: "这段语音已经不在了" };
+      if (latest.role === "user") {
+        if ((latest.metadata as { voice?: { key?: string } } | undefined)?.voice?.key !== key) return { error: "这段语音已经不在了" };
+        // Her audio gone (pruned, before or meanwhile): the translation is given, but no row is made for a removed key.
+        if (media.kindOf(key) !== "voice") return { translation };
+      } else if (latest.role !== "assistant" || media.kindOf(key) !== "spoken" || !media.spokenAllFor(id).some(voice => voice.key === key)) {
+        return { error: "这段语音已经不在了" };
+      }
       media.putVoiceText(key, source);
       media.setVoiceTranslation(key, translation);
       // The page's next look brings it with the message, so a refresh that replaced the lines keeps it.

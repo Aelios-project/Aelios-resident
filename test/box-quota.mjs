@@ -352,6 +352,10 @@ await step("the resident keeps each box's last reading per plug, drops plugs it 
   store.quota(a.boxId, { claude: { at: 2, meters: [{ name: "5h", left: 50 }] } });
   store.quota(b.boxId, { agy: { at: 3, meters: [] } });
   assert.deepEqual(rows(), [["Mac", "claude", 2], ["Mac", "kiro", 1], ["Cloud", "agy", 3]]);
+  // Paired in the same millisecond, they still come in the order they were paired (box ids are random).
+  db.exec("UPDATE res_box SET created_at = 1");
+  assert.deepEqual(rows(), [["Mac", "claude", 2], ["Mac", "kiro", 1], ["Cloud", "agy", 3]], "same created_at, paired order");
+  assert.deepEqual(store.list(new Set()).map((box) => box.name), ["Mac", "Cloud"]);
   store.quota(a.boxId, { claude: { at: 4, meters: [] } });
   assert.deepEqual(rows(), [["Mac", "claude", 4], ["Mac", "kiro", 1], ["Cloud", "agy", 3]], "one plug's reading leaves the others");
   store.hello(a.boxId, "Mac", ["claude"], { kiro: "No Kiro API key on this machine" });

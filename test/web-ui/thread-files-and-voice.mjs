@@ -411,6 +411,11 @@ assert.equal(voicePage.playing, '', 'a cancelled request cannot start playing la
   assert.deepEqual(copy(multi.voicesOf({ voice: line.voices[0] })).map(voice => voice.key), ['v1'], 'older single-voice lines still render');
   assert.equal(multi.canTranslate(line, line.voices[0]), true);
   assert.equal(multi.canTranslate(line, { key: 'v5', seconds: 1 }), false, 'no words, no translation button');
+  const sent = { ...line, text: '补发文字', voices: [line.voices[0], { key: 'v6', seconds: 1 }] };
+  assert.equal(multi.canTranslate(sent, sent.voices[1]), false, 'of several voices, one without its own words has no button');
+  assert.equal(multi.canTranslate(sent, sent.voices[0]), true);
+  const readOut = { id: 'm5', role: 'assistant', kind: 'chat', text: '念出来的话', voices: [{ key: 'v7', seconds: 1 }] };
+  assert.equal(multi.canTranslate(readOut, readOut.voices[0]), true, 'a single read-out still translates the message text');
   const calls = [];
   multi.api = async (path, options) => { calls.push([path, options]); return { translation: '第二条' }; };
   multi.resettle = () => {};

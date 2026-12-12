@@ -360,7 +360,9 @@ function residentVoicePage() {
       return (voice && (voice.translation || (voice.key && this.translations[voice.key]))) || '';
     },
     canTranslate(line, voice) {
-      return Boolean(line && voice && voice.key && !voice.live && !voice.missed && (voice.text || line.text));
+      // With several voices, the message's text is none of theirs: only a voice's own words can be translated.
+      var own = Array.isArray(line && line.voices) && line.voices.length > 1 ? voice && voice.text : voice && (voice.text || line.text);
+      return Boolean(line && voice && voice.key && !voice.live && !voice.missed && own);
     },
     async translateVoice(line, voice) {
       if (!line || !voice || !voice.key || this.translating[voice.key] || this.translationOf(voice)) return;
