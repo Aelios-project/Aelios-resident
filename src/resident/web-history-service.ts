@@ -159,7 +159,7 @@ type WebHistoryHost = {
   contextWindows?: () => readonly ContextWindow[];
   hydrationByteBudget(): number;
   stickers(): Pick<StickerService, "byKey" | "sentStickers">;
-  media(): Pick<MediaStore, "spokenAllOf" | "keptAmong" | "voiceText">;
+  media(): Pick<MediaStore, "spokenAllOf" | "keptKeysAmong" | "voiceTextsOf">;
   madeFiles(): Pick<MadeFiles, "ofReplies">;
   tasks(): Pick<TasksService, "cards">;
   voice(): Pick<VoiceService, "getFinishingVoice" | "callTiming"> & Partial<Pick<VoiceService, "emitCallEvent">>;
@@ -416,20 +416,20 @@ export class WebHistoryService {
     const replies = lines.filter((line) => line.role === "assistant" && line.kind === "chat").map((line) => line.id);
     const media = this.host.media();
     const spoken = media.spokenAllOf(replies);
-    const keptIds = lines.filter((line) => line.role === "user" && line.voice?.key).map((line) => line.id);
+    const userVoices = lines.filter((line) => line.role === "user" && line.voice?.key);
+    const keptIds = userVoices.map((line) => line.id);
     for (const [id, voices] of spoken) {
-      for (const [index, voice] of voices.entries()) {
-        keptIds.push(`${id}#${voice.key}`);
-        if (index === 0) keptIds.push(id);
-      }
+      keptIds.push(id);
+      for (const voice of voices) keptIds.push(`${id}#${voice.key}`);
     }
-    const kept = media.keptAmong(keptIds);
+    const keptKeys = media.keptKeysAmong(keptIds);
+    const userTexts = media.voiceTextsOf(userVoices.flatMap((line) => line.voice?.key ? [line.voice.key] : []));
     const files = this.host.madeFiles().ofReplies(replies);
     const cards = new Map(this.host.tasks().cards([...new Set([...taskIds.values()].flat())])?.map((card) => [card.id, card]));
     const decorated = lines.map((line) => {
-      const voices = (spoken.get(line.id) ?? []).map((voice, index) => ({
+      const voices = (spoken.get(line.id) ?? []).map((voice) => ({
         ...voice,
-        ...(kept.has(`${line.id}#${voice.key}`) || (index === 0 && kept.has(line.id)) ? { kept: true } : {})
+        ...(keptKeys.get(`${line.id}#${voice.key}`)?.has(voice.key) || keptKeys.get(line.id)?.has(voice.key) ? { kept: true } : {})
       }));
       const voice = voices[0];
       const finishing = voice ? undefined : this.host.voice().getFinishingVoice(line.id);
@@ -437,9 +437,10 @@ export class WebHistoryService {
       const voicePending = Boolean(finishing);
       const made = files.get(line.id);
       const tasks = taskIds.get(line.id)?.map((id) => cards.get(id)).filter((card) => card !== undefined);
-      const isKept = kept.has(line.id) || voices.some(item => item.kept);
+      const isKept = line.role === "user"
+        ? Boolean(line.voice?.key && keptKeys.get(line.id)?.has(line.voice.key)) : voices.some(item => item.kept);
       // Her own recordings keep their transcript and any translation by audio key.
-      const own = line.role === "user" && line.voice?.key ? media.voiceText(line.voice.key) : null;
+      const own = line.role === "user" && line.voice?.key ? userTexts.get(line.voice.key) : null;
       const ownVoice = own && line.voice
         ? { ...line.voice, ...(own.text ? { text: own.text } : {}), ...(own.translation ? { translation: own.translation } : {}) }
         : line.voice;

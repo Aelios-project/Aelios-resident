@@ -22,11 +22,13 @@ try {
 
 const MB = 1024 * 1024;
 // `db` to open the same SQLite again (a new isolate), `sentAwayAs` as the resident gives it (the earlier draft's name).
-const store = (onAwayRemoved, { db = new DatabaseSync(":memory:"), sentAwayAs } = {}) => {
+const store = (onAwayRemoved, { db = new DatabaseSync(":memory:"), sentAwayAs, countRead } = {}) => {
   const sql = (strings, ...values) => {
     const statement = db.prepare(strings.join("?"));
     const bound = values.map((value) => (value instanceof ArrayBuffer ? new Uint8Array(value) : value)); // Node's SQLite takes views, Workers' takes buffers
-    return statement.columns().length ? statement.all(...bound) : (statement.run(...bound), []);
+    const rows = statement.columns().length ? statement.all(...bound) : (statement.run(...bound), []);
+    countRead?.(rows.length);
+    return rows;
   };
   const m = new media.MediaStore(sql, undefined, onAwayRemoved, sentAwayAs);
   m.db = db;
@@ -79,6 +81,58 @@ const bucket = ({ failPut = false, failDeletes = 0 } = {}) => {
 const audio = (size, fill = 1) => new Uint8Array(size).fill(fill);
 const putVoice = (m, size = 5 * MB, fill = 1) => m.put("voice", "audio/wav", audio(size, fill), 3).key;
 const voiceOf = (message, keys) => ({ message, role: "user", text: "今天好累呀", keys, seconds: 3, at: 1000 });
+
+await test("spoken history returns only the requested messages, media and text rows", () => {
+  const db = new DatabaseSync(":memory:");
+  let rowsRead = 0;
+  let queries = 0;
+  const m = store(undefined, { db, countRead: count => { rowsRead += count; queries += 1; } });
+  try {
+    const addMedia = db.prepare("INSERT INTO res_media (key,kind,type,size,seconds,at) VALUES (?,'spoken','audio/mpeg',5000,1,?)");
+    const link = db.prepare("INSERT INTO res_media_spoken (message,key,at) VALUES (?,?,?)");
+    const addWords = db.prepare("INSERT INTO res_media_voice_text (key,text,translation) VALUES (?,'original','translated')");
+    let count = 0;
+    for (const total of [100, 1000, 10000]) {
+      db.exec("BEGIN");
+      while (count < total) {
+        const key = (++count).toString(16).padStart(32, "0");
+        addMedia.run(key, count);
+        link.run(`message-${count}`, key, count);
+        addWords.run(key);
+      }
+      db.exec("COMMIT");
+      rowsRead = queries = 0;
+      assert.deepEqual(m.spokenAllFor("message-1").map(voice => [voice.seconds, voice.text, voice.translation]), [[1, "original", "translated"]]);
+      assert.deepEqual([rowsRead, queries], [3, 3], `${total} stored messages`);
+      const size = Math.min(205, total);
+      const ids = Array.from({ length: size }, (_, i) => `message-${i + 1}`);
+      rowsRead = queries = 0;
+      assert.equal(m.spokenAllOf([...ids, ids[0], "absent"]).size, size);
+      assert.equal(rowsRead, size * 3);
+      assert.equal(queries, size > 200 ? 6 : 3);
+      rowsRead = queries = 0;
+      assert.deepEqual(m.spokenAllFor("absent"), []);
+      assert.deepEqual([rowsRead, queries], [0, 1]);
+    }
+  } finally {
+    db.close();
+  }
+});
+
+await test("kept lookup returns only the active audio keys of requested records", () => {
+  const m = store();
+  try {
+    const a = putVoice(m, 100);
+    const b = putVoice(m, 100);
+    assert.ok(m.keep(voiceOf("legacy", [a])));
+    assert.ok(m.keep(voiceOf(`reply#${b}`, [b])));
+    assert.deepEqual([...m.keptKeysAmong(["legacy"]).get("legacy")], [a]);
+    assert.ok(m.unkeep("legacy"));
+    assert.deepEqual(m.keptKeysAmong(["legacy", `reply#${b}`, "missing"]), new Map([[`reply#${b}`, new Set([b])]]));
+  } finally {
+    m.db.close();
+  }
+});
 
 await test("a reply keeps every independently sent voice message, with its words and translation", () => {
   const m = store();

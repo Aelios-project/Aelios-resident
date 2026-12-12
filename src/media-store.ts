@@ -20,6 +20,7 @@ export const FILE_MAX_BYTES = 20 * 1024 * 1024;
  * icons are never pruned, and neither are voices she keeps (keep), which do not count towards it either.
  */
 const KEEP_BYTES = 200 * 1024 * 1024;
+const QUERY_CHUNK = 200;
 
 /** A voice message, hers or the resident's, kept from being pruned (keep): what was said and where its audio is. */
 export type KeptVoice = {
@@ -49,6 +50,8 @@ export type MediaFile = { type: string; bytes: Uint8Array; seconds: number | nul
 
 /** One independently sent voice message. `parts` is only for the clips of one long read-out. */
 export type SpokenVoice = VoicePlayback & { text?: string; translation?: string; kept?: boolean };
+
+type VoiceText = { text: string; translation: string | null };
 
 type SpokenEntry = { key: string; parts?: VoiceClip[] };
 type SpokenRow = { message: string; key: string; at: number; parts: string | null; voices: string | null };
@@ -240,8 +243,16 @@ export class MediaStore {
 
   /** Which of these messages have a kept voice. */
   keptAmong(messages: readonly string[]): Set<string> {
-    const wanted = new Set(messages);
-    return new Set(this.sql<{ message: string }>`SELECT message FROM res_media_kept WHERE let_go IS NULL`.map(row => row.message).filter(id => wanted.has(id)));
+    return new Set(this.keptKeysAmong(messages).keys());
+  }
+
+  /** Active kept records with the keys they actually own, including legacy records. */
+  keptKeysAmong(messages: readonly string[]): Map<string, Set<string>> {
+    type Row = Pick<KeptRow, "message" | "keys">;
+    const rows = this.selectByIds(messages, (first, batch) => batch
+      ? this.sql<Row>`SELECT message, keys FROM res_media_kept WHERE let_go IS NULL AND message IN (SELECT value FROM json_each(${batch}))`
+      : this.sql<Row>`SELECT message, keys FROM res_media_kept WHERE let_go IS NULL AND message = ${first}`);
+    return new Map(rows.map(row => [row.message, new Set<string>(JSON.parse(row.keys))]));
   }
 
   /** Whether a file belongs to a kept voice. */
@@ -332,14 +343,20 @@ export class MediaStore {
   /** Every voice of these replies, by message id, with its words and cached translation. */
   spokenAllOf(messages: readonly string[]): Map<string, SpokenVoice[]> {
     const found = new Map<string, SpokenVoice[]>();
-    if (!messages.length) return found;
-    const wanted = new Set(messages);
-    const seconds = new Map(this.sql<{ key: string; seconds: number | null }>`SELECT key, seconds FROM res_media
-      WHERE kind IN ('voice', 'spoken')`.map(row => [row.key, row.seconds]));
-    const words = this.voiceTexts();
-    for (const row of this.sql<SpokenRow>`SELECT message, key, at, parts, voices FROM res_media_spoken`) {
-      if (!wanted.has(row.message)) continue;
-      const voices = this.spokenEntries(row).flatMap((entry): SpokenVoice[] => {
+    const rows = this.selectByIds(messages, (first, batch) => batch
+      ? this.sql<SpokenRow>`SELECT message, key, at, parts, voices FROM res_media_spoken WHERE message IN (SELECT value FROM json_each(${batch}))`
+      : this.sql<SpokenRow>`SELECT message, key, at, parts, voices FROM res_media_spoken WHERE message = ${first}`);
+    const entries = rows.map(row => ({ message: row.message, voices: this.spokenEntries(row) }));
+    const keys = entries.flatMap(row => row.voices.map(voice => voice.key));
+    if (!keys.length) return found;
+    type Row = { key: string; seconds: number | null };
+    const durations = this.selectByIds(keys, (first, batch) => batch
+      ? this.sql<Row>`SELECT key, seconds FROM res_media WHERE kind IN ('voice', 'spoken') AND key IN (SELECT value FROM json_each(${batch}))`
+      : this.sql<Row>`SELECT key, seconds FROM res_media WHERE kind IN ('voice', 'spoken') AND key = ${first}`);
+    const seconds = new Map(durations.map(row => [row.key, row.seconds]));
+    const words = this.voiceTextsOf(keys);
+    for (const row of entries) {
+      const voices = row.voices.flatMap((entry): SpokenVoice[] => {
         if (!seconds.has(entry.key)) return [];
         const base = entry.parts?.length ? playbackOf(entry.parts) : null;
         const text = words.get(entry.key);
@@ -394,9 +411,22 @@ export class MediaStore {
       ON CONFLICT(key) DO UPDATE SET translation = excluded.translation`;
   }
 
-  private voiceTexts(): Map<string, { text: string; translation: string | null }> {
-    return new Map(this.sql<{ key: string; text: string; translation: string | null }>`SELECT key, text, translation FROM res_media_voice_text`
-      .map(row => [row.key, { text: row.text, translation: row.translation }]));
+  voiceTextsOf(keys: readonly string[]): Map<string, VoiceText> {
+    type Row = VoiceText & { key: string };
+    const rows = this.selectByIds(keys, (first, batch) => batch
+      ? this.sql<Row>`SELECT key, text, translation FROM res_media_voice_text WHERE key IN (SELECT value FROM json_each(${batch}))`
+      : this.sql<Row>`SELECT key, text, translation FROM res_media_voice_text WHERE key = ${first}`);
+    return new Map(rows.map(({ key, text, translation }) => [key, { text, translation }]));
+  }
+
+  private selectByIds<T>(ids: readonly string[], select: (first: string, batch?: string) => T[]): T[] {
+    const unique = [...new Set(ids)];
+    const rows: T[] = [];
+    for (let i = 0; i < unique.length; i += QUERY_CHUNK) {
+      const batch = unique.slice(i, i + QUERY_CHUNK);
+      rows.push(...select(batch[0], batch.length > 1 ? JSON.stringify(batch) : undefined));
+    }
+    return rows;
   }
 
   private spokenEntries(row: SpokenRow): SpokenEntry[] {
@@ -438,7 +468,10 @@ export class MediaStore {
   }
 
   spokenParts(key: string): VoiceClip[] | null {
-    for (const row of this.sql<SpokenRow>`SELECT message, key, at, parts, voices FROM res_media_spoken`) {
+    const primary = this.sql<SpokenRow>`SELECT message, key, at, parts, voices FROM res_media_spoken WHERE key = ${key}`;
+    const rows = primary.length ? primary : this.sql<SpokenRow>`SELECT message, key, at, parts, voices FROM res_media_spoken
+      WHERE voices IS NOT NULL AND instr(voices, ${key}) > 0`;
+    for (const row of rows) {
       const entry = this.spokenEntries(row).find(item => item.key === key);
       if (entry?.parts?.length) return entry.parts;
     }
