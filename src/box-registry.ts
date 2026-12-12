@@ -62,7 +62,7 @@ export class BoxRegistry {
 
   /** The last quota of every paired box, by box (oldest paired first) and plug. */
   quotas(): BoxQuota[] {
-    const rows = this.sql<{ box_id: string; name: string; plug: string; report: string }>`SELECT q.box_id, b.name, q.plug, q.report FROM res_box_quota q JOIN res_box b ON b.id = q.box_id WHERE b.revoked_at IS NULL ORDER BY b.created_at, q.plug`;
+    const rows = this.sql<{ box_id: string; name: string; plug: string; report: string }>`SELECT q.box_id, b.name, q.plug, q.report FROM res_box_quota q JOIN res_box b ON b.id = q.box_id WHERE b.revoked_at IS NULL ORDER BY b.created_at, b.rowid, q.plug`;
     return rows.map((row) => ({ boxId: row.box_id, boxName: row.name, plug: row.plug, report: JSON.parse(row.report) as QuotaReport }));
   }
 
@@ -175,7 +175,7 @@ export class BoxRegistry {
 
   /** The settings page's list: every paired box, with the plugs it serves now. */
   list(online: ReadonlySet<string>): BoxInfo[] {
-    const rows = this.sql<Row & { version: string | null }>`SELECT b.*, v.version AS version FROM res_box b LEFT JOIN res_box_version v ON v.box_id = b.id WHERE b.revoked_at IS NULL ORDER BY b.created_at`;
+    const rows = this.sql<Row & { version: string | null }>`SELECT b.*, v.version AS version FROM res_box b LEFT JOIN res_box_version v ON v.box_id = b.id WHERE b.revoked_at IS NULL ORDER BY b.created_at, b.rowid`;
     const plugs = [...new Set(rows.flatMap(plugsOf))];
     const servedBy = new Map(plugs.map((plug) => [plug, this.pick(plug, online)?.id]));
     return rows.map((row) => ({
