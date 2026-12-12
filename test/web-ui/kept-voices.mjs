@@ -197,3 +197,39 @@ console.log('PASS 语音收藏: every write under way on a resident is waited fo
   assert.equal(line.kept, true);
   assert.equal(page.keptVoices.items[0].id, line.id);
 }
+
+// The aggregate message flag must not stand in for any voice in a newer response.
+{
+  const voicesPage = vm.runInContext('resident()', context);
+  const calls = [];
+  voicesPage.api = async (path, { body }) => {
+    assert.equal(path, '/web/voice/keep');
+    calls.push([body.key, body.on]);
+    return { kept: body.on };
+  };
+  voicesPage.refresh = async () => {};
+  const makeLine = (first = false, second = false) => {
+    const voices = [{ key: 'first', kept: first || undefined }, { key: 'second', kept: second || undefined }];
+    return { id: 'multi', voice: { ...voices[0] }, voices, kept: first || second || undefined };
+  };
+  for (const order of [[1, 0], [0, 1]]) {
+    const line = makeLine();
+    calls.length = 0;
+    for (const index of order) await voicesPage.toggleKept(line, line.voices[index]);
+    assert.deepEqual(calls, order.map(index => [line.voices[index].key, true]));
+    await voicesPage.toggleKept(line, line.voices[0]);
+    assert.deepEqual(calls.at(-1), ['first', false]);
+    assert.deepEqual([line.kept, line.voice.kept, ...line.voices.map(voice => voice.kept)], [true, undefined, undefined, true]);
+    await voicesPage.toggleKept(line, line.voices[1]);
+    assert.deepEqual(calls.at(-1), ['second', false]);
+    assert.equal(line.kept, undefined);
+  }
+  const refreshed = makeLine(false, true);
+  assert.equal(voicesPage.isVoiceKept(refreshed, refreshed.voices[0]), false);
+  await voicesPage.toggleKept(refreshed, refreshed.voices[0]);
+  assert.deepEqual(calls.at(-1), ['first', true]);
+  const legacy = { id: 'legacy', voice: { key: 'old' }, kept: true };
+  assert.equal(voicesPage.isVoiceKept(legacy, legacy.voice), true);
+  await voicesPage.toggleKept(legacy, legacy.voice);
+  assert.deepEqual(calls.at(-1), ['old', false]);
+}

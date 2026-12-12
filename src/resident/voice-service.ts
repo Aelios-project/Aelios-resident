@@ -52,6 +52,11 @@ type IncomingVoice = {
 type CallReply = { callId: string; callTurnId: string };
 type FinishingVoice = { speech: ReplyVoice; requestId?: string; call?: CallReply };
 
+function hasSendVoiceTool(message: SessionMessage): boolean {
+  return (message.parts ?? []).some(part => part.type === "tool-send_voice"
+    || (part.type === "dynamic-tool" && part.toolName === "send_voice"));
+}
+
 /** Voice delivery, playback and collection for a single resident. */
 export class VoiceService {
   #heardVoice = false;
@@ -425,19 +430,20 @@ export class VoiceService {
     const media = this.host.media();
     const message = await this.host.message(id).catch(() => null);
     if (!message) return { error: "找不到这条消息了" };
-    let source = media.voiceText(key)?.text ?? "";
+    const saved = media.voiceText(key);
+    let source = saved?.text ?? "";
     if (message.role === "assistant") {
       const voices = media.spokenAllFor(id);
       if (!voices.some(voice => voice.key === key)) return { error: "这段语音不在这条消息里" };
-      if (!source && voices.length === 1) source = withoutStickerMarks(this.host.textOf(message)).trim();
+      if (!source && voices.length === 1 && !hasSendVoiceTool(message)) source = withoutStickerMarks(this.host.textOf(message)).trim();
     } else if (message.role === "user") {
       const own = message.metadata as { voice?: { key?: string } } | undefined;
-      if (own?.voice?.key !== key) return { error: "这段语音不在这条消息里" };
+      if (own?.voice?.key !== key || media.kindOf(key) !== "voice") return { error: "这段语音不在这条消息里" };
       if (!source) source = this.host.userVoiceText(message);
     } else {
       return { error: "这条消息没有语音" };
     }
-    const cached = media.voiceText(key)?.translation;
+    const cached = saved?.translation;
     if (cached) return { translation: cached };
     if (!source.trim()) return { error: "这段语音没有原文，翻译不了" };
     const text = source.trim().slice(0, 4000);
@@ -450,6 +456,13 @@ export class VoiceService {
     if (!pending) this.#translating.set(key, work);
     try {
       const translation = await work;
+      const latest = await this.host.message(id).catch(() => null);
+      if (!latest) return { error: "找不到这条消息了" };
+      const stillBound = latest.role === "assistant"
+        ? media.kindOf(key) === "spoken" && media.spokenAllFor(id).some(voice => voice.key === key)
+        : latest.role === "user" && media.kindOf(key) === "voice"
+          && (latest.metadata as { voice?: { key?: string } } | undefined)?.voice?.key === key;
+      if (!stillBound) return { error: "这段语音已经不在了" };
       media.putVoiceText(key, source);
       media.setVoiceTranslation(key, translation);
       // The page's next look brings it with the message, so a refresh that replaced the lines keeps it.
@@ -495,13 +508,9 @@ export class VoiceService {
 
   // ---- 语音收藏: voice messages she keeps (kept-voices.ts) ----
 
-  /** The kept row for one voice of a reply: the message id for the first, a key-qualified id for the others. */
-  private keepIdFor(id: string, key: string, index: number): string {
-    if (index > 0) return `${id}#${key}`;
-    const media = this.host.media();
-    if (media.keptRecord(id)?.keys.includes(key)) return id;
-    if (media.keptRecord(`${id}#${key}`)) return `${id}#${key}`;
-    return id;
+  /** Reuse the old message-id record only for the audio it already belongs to. */
+  private keepIdFor(id: string, key: string): string {
+    return this.host.media().keptRecord(id)?.keys.includes(key) ? id : `${id}#${key}`;
   }
 
   /**
@@ -512,44 +521,34 @@ export class VoiceService {
   async webKeepVoice(id: string, on: boolean, key?: string): Promise<{ kept: boolean; memory?: boolean } | { error: string }> {
     const kept = this.keptVoices();
     const media = this.host.media();
-    // The first voice of a reply keeps the message's id, as before; later ones get their own id.
     let keepId = id;
     // All of it in its turn, the message read included, so the last asked is how it ends.
     const done = await kept.run(async (): Promise<KeptVoice | { kept: false } | { error: string }> => {
       if (kept.closing) return { error: "这个住户正在删，收藏不了" };
+      const bare = media.kept(id);
+      const voices = key || !bare ? media.spokenAllFor(id) : [];
+      const selected = key ? voices.find(voice => voice.key === key) : voices[0];
+      if (key && voices.length && !selected) return { error: "这段语音不在这条消息里" };
+      if (selected) keepId = this.keepIdFor(id, selected.key);
+      let voice: Omit<KeptVoice, "keptAt" | "memory"> | null = keepId === id ? bare : media.kept(keepId);
+      if (key && voice && !voice.keys.includes(key)) return { error: "这段语音不在这条消息里" };
       if (!on) {
-        if (key) {
-          const voices = media.spokenAllFor(id);
-          const index = voices.findIndex(voice => voice.key === key);
-          if (voices.length && index < 0) return { error: "这段语音不在这条消息里" };
-          if (index >= 0) keepId = this.keepIdFor(id, key, index);
-        }
         const gone = await kept.unkeepNow(keepId);
         return "error" in gone ? gone : { kept: false };
       }
-      let voice: Omit<KeptVoice, "keptAt" | "memory"> | null = null;
-      if (key) {
-        const voices = media.spokenAllFor(id);
-        const index = voices.findIndex(item => item.key === key);
-        if (voices.length && index < 0) return { error: "这段语音不在这条消息里" };
-        if (index >= 0) keepId = this.keepIdFor(id, key, index);
-      }
-      voice = media.kept(keepId);
       if (!voice) {
         const message = await this.host.message(id).catch(() => null);
         if (!message || (message.role !== "user" && message.role !== "assistant")) return { error: "找不到这条消息了" };
         const at = (message.metadata as { at?: number } | undefined)?.at ?? null;
         if (message.role === "assistant") {
           const voices = media.spokenAllFor(id);
-          const index = key ? voices.findIndex(item => item.key === key) : 0;
-          if (key && index < 0) return { error: "这段语音不在这条消息里" };
-          const spoken = voices[index];
+          const spoken = key ? voices.find(item => item.key === key) : voices[0];
+          if (key && !spoken) return { error: "这段语音不在这条消息里" };
           if (!spoken && this.#finishingVoices.has(id)) return { error: "语音还在生成，等它说完再收藏" };
           if (spoken) {
-            keepId = this.keepIdFor(id, spoken.key, index);
-            const text = voices.length > 1
-              ? (spoken.text || withoutStickerMarks(this.host.textOf(message)).trim())
-              : (withoutStickerMarks(this.host.textOf(message)).trim() || spoken.text || "");
+            keepId = this.keepIdFor(id, spoken.key);
+            const text = spoken.text?.trim()
+              || (voices.length === 1 && !hasSendVoiceTool(message) ? withoutStickerMarks(this.host.textOf(message)).trim() : "");
             voice = { message: keepId, role: "assistant", at, keys: spoken.parts ?? [spoken.key], seconds: spoken.seconds, text };
           }
         } else {

@@ -183,7 +183,7 @@ export async function webSuite() {
     assert.equal(sameAgain[0].body.client_key, reply.body.client_key);
     assert.match(mine.body.client_key, new RegExp(`^aelios-resident/default/voice/${hers.id}$`));
     assert.match(mine.body.content, new RegExp(`^我的语音：「${hers.text}」（语音收藏，resident 音频 ${hers.voice.key}）$`));
-    assert.ok(reply.body.content.includes(its.voice.key) && reply.body.content.includes(its.text), reply.body.content);
+    assert.ok(reply.body.content.includes(its.voice.key) && its.voice.text && reply.body.content.includes(its.voice.text), reply.body.content);
     assert.deepEqual((await json("/web/voice/keep", { id: hers.id })).data, { kept: true, memory: true }, "kept twice, it goes into Aelios once");
     assert.equal((await precious()).length, before + 2);
 
@@ -191,7 +191,7 @@ export async function webSuite() {
     assert.equal(shown.find((line) => line.id === hers.id).kept, true);
     assert.equal(shown.find((line) => line.id === its.id).kept, true);
     const listed = (await json("/web/voice/kept")).data.voices;
-    assert.deepEqual(listed.map((voice) => voice.id).sort(), [hers.id, its.id].sort());
+    assert.deepEqual(listed.map((voice) => voice.id).sort(), [hers.id, `${its.id}#${its.voice.key}`].sort());
     assert.deepEqual(listed.find((voice) => voice.id === hers.id).voice, { key: hers.voice.key, seconds: hers.voice.seconds });
     const download = await web(`/web/media?key=${hers.voice.key}&download=1`, KEY);
     assert.equal(download.status, 200);
@@ -208,7 +208,7 @@ export async function webSuite() {
     // Kept again after being let go, its words are already in Aelios: not written a second time.
     assert.deepEqual((await json("/web/voice/keep", { id: its.id })).data, { kept: true, memory: true });
     assert.equal((await precious()).length, before + 2, "kept again, it does not go into Aelios again");
-    assert.deepEqual((await json("/web/voice/kept")).data.voices.map((voice) => voice.id).sort(), [hers.id, its.id].sort());
+    assert.deepEqual((await json("/web/voice/kept")).data.voices.map((voice) => voice.id).sort(), [hers.id, `${its.id}#${its.voice.key}`].sort());
     assert.deepEqual((await json("/web/voice/keep", { id: its.id, on: false })).data, { kept: false });
   });
 

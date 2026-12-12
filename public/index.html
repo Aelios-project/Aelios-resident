@@ -312,8 +312,8 @@ document.addEventListener('alpine:init', function () {
                     <button class="translate" type="button" x-show="canTranslate(row.line, voice)" :disabled="Boolean(translating[voice.key])" @click="translateVoice(row.line, voice)" :aria-label="translationOf(voice) ? '已翻译' : '翻译成中文'" :title="translationOf(voice) ? '已翻译' : '翻译成中文'">
                       <span x-text="translating[voice.key] ? '…' : (translationOf(voice) ? '已译' : '译')"></span>
                     </button>
-                    <button class="keep" type="button" x-show="keepable(row.line, voice)" :class="voice.kept && 'on'" :disabled="keeping === row.line.id" @click="toggleKept(row.line, voice)" :aria-label="voice.kept ? '取消收藏' : '收藏这段语音'" :title="voice.kept ? '取消收藏' : '收藏这段语音'" :aria-pressed="String(Boolean(voice.kept))">
-                      <svg viewBox="0 0 24 24" :fill="voice.kept ? 'currentColor' : 'none'" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z"/></svg>
+                    <button class="keep" type="button" x-show="keepable(row.line, voice)" :class="isVoiceKept(row.line, voice) && 'on'" :disabled="keeping === row.line.id" @click="toggleKept(row.line, voice)" :aria-label="isVoiceKept(row.line, voice) ? '取消收藏' : '收藏这段语音'" :title="isVoiceKept(row.line, voice) ? '取消收藏' : '收藏这段语音'" :aria-pressed="String(Boolean(isVoiceKept(row.line, voice)))">
+                      <svg viewBox="0 0 24 24" :fill="isVoiceKept(row.line, voice) ? 'currentColor' : 'none'" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z"/></svg>
                     </button>
                   </div>
                   <div class="said translation" x-show="translationOf(voice)" x-text="translationOf(voice)"></div>

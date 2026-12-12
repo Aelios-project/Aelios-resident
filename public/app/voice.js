@@ -55,6 +55,18 @@ function residentVoicePage() {
     return '/web/media?key=' + encodeURIComponent(key) + (state.segmented ? '&part=1' : '');
   }
 
+  function setVoiceKept(line, key, on) {
+    var kept = on || undefined;
+    if (line.voice && (!key || line.voice.key === key)) line.voice.kept = kept;
+    if (Array.isArray(line.voices) && line.voices.length) {
+      var target = line.voices.find(function (voice) { return voice.key === key; });
+      if (target) target.kept = kept;
+      line.kept = line.voices.some(function (voice) { return voice.kept; }) || undefined;
+    } else {
+      line.kept = kept;
+    }
+  }
+
   return {
     hasLiveVoice() { return Boolean(playback?.live || this.calling); },
     isVoicePlaying() { return Boolean(playback); },
@@ -406,17 +418,22 @@ function residentVoicePage() {
       else this.keptVoices.loaded = false;
       this.refresh().catch(function () {});
     },
+    isVoiceKept(line, voice) {
+      var target = voice || (line && line.voice);
+      if (!target) return false;
+      if (Array.isArray(line && line.voices) && line.voices.length) return Boolean(target.kept);
+      return Boolean(target.kept ?? (line && line.kept));
+    },
     async toggleKept(line, voice) {
       var target = voice || (line && line.voice);
       if (!this.keepable(line, target) || this.keeping) return;
-      var on = !(target.kept ?? (line.voice && target.key === line.voice.key ? line.kept : false));
+      var on = !this.isVoiceKept(line, target);
       var turn = keptTurn;
       this.keeping = line.id;
       try {
         var result = await this.keptWrite(line.id, on, target.key);
         if (!result) return;
-        target.kept = on || undefined;
-        if (line.voice && target.key === line.voice.key) line.kept = on || undefined;
+        setVoiceKept(line, target.key, on);
         this.keptVoices.loaded = false;
         this.notify(on ? (result.memory ? '收藏好了，说的话也记进了 Aelios' : '收藏好了') : '取消收藏了');
         this.refresh().catch(function () {});
@@ -453,8 +470,11 @@ function residentVoicePage() {
       try {
         if (!(await this.keptWrite(item.id, false))) return;
         this.keptVoices.items = this.keptVoices.items.filter(function (other) { return other.id !== item.id; });
-        var line = this.lines.find(function (line) { return line.id === item.id; });
-        if (line) line.kept = undefined;
+        var hash = item.id.lastIndexOf('#');
+        var message = hash < 0 ? item.id : item.id.slice(0, hash);
+        var key = hash < 0 ? item.voice?.key : item.id.slice(hash + 1);
+        var line = this.lines.find(function (line) { return line.id === message; });
+        if (line) setVoiceKept(line, key, false);
         this.refresh().catch(function () {});
       } catch (error) {
         this.notify(error.message);
