@@ -79,6 +79,7 @@ NO_PROXY=127.0.0.1 node test/run.mjs main
 | `letter-state.mjs` | SQLite 写信状态与 outbox 持久化、事务、claim/崩溃租约、六次预算与退避、目标绑定及手动重试 |
 | `letter-delivery.mjs` | 发送凭据校验、安全错误、网络异常、目标与 key 轮换、用户状态文案；当前信携带固定投递 ID 和原始写信时间，重试保持同一份请求 |
 | `box-auto-recall.mjs` | 四种盒子的自动召回请求、上下文过滤、工具续轮、Claude 历史续接、旧版 Aelios 兼容和主动搜索隔离。 |
+| `memory-journal.mjs` | `memory_journal`（Aelios 的手记）：写、翻、搜、读、删都走 Aelios MCP 的 `journal`、带住户的空间；8000 字一条整条拿回来不截；没有 `journal` 的旧版 Aelios 回一句「还没有手记」、整轮不出错，连不上时照常说 memory unavailable；聊天规矩里那句把当天的感想和日记引到 `memory_journal`；线程进度写「正在写/搜/翻手记」。 |
 | `via-aelios.mjs` | 从 Aelios 过的规矩，以及 Aelios 的模型清单怎么读（`modelsOf`、`listModels`）；重回的那条带自己的请求号去 Aelios；ChatGPT 套餐上开了 `IMAGE_GENERATION` 时只有她的回合带 `image_generation`，流里和整条回复里的 `images` 交出来、不进 SDK，线路拒收时这一轮去掉它重发、一小时内不再带；只认点名 `image_generation` 的、或套餐的 unsupported_capability 指着它那一格的 400，别的工具的 400 照样给她看 |
 | `gemini-signatures.mjs` | Real AI SDK adapters with synthetic HTTP: streamed and non-streamed Gemini tool signatures, three parallel calls, continued text, JSON history round-trip through Agents' message builder and `convertToModelMessages`, and unchanged non-Gemini routing. No network or credentials. |
 | `gemini-guards.mjs` | Gemini 三个守卫的单元测试（`src/gemini-guards.ts`、`src/gemini-continue.ts`）：设置解析、输出保底只抬不降、成人语境门控与框架说明的插入位置和幂等；脚本化假模型上的续写——拦空重问、length 从原话处续、工具轮不续、续满上限就交回，流式续写合并成一个文本块和一个 finish |

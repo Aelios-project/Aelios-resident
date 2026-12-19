@@ -247,6 +247,13 @@ export function localStepProgress(toolName: string, input: unknown): string | nu
     if (action === "write" || action === "append") return name ? `正在写小本本：${name}` : "正在写小本本";
     return name ? `正在看小本本：${name}` : "正在看小本本";
   }
+  if (toolName === "memory_journal") {
+    const action = oneLine(args.action, 20);
+    if (action === "write") return "正在写手记";
+    if (action === "search") return "正在搜手记";
+    if (action === "delete") return "正在删手记";
+    return "正在翻手记";
+  }
   // The thread's own file tools (@cloudflare/computer's).
   if (toolName === "write" || toolName === "edit") return path ? `正在写文件：${path}` : "正在写文件";
   if (toolName === "read") return path ? `正在看文件：${path}` : "正在看文件";
