@@ -1,6 +1,6 @@
 // Aelios as long-term memory. The chat itself goes out through Aelios' model endpoint (via-aelios.ts), where
 // Aelios recalls for her message and records the exchange. Besides that:
-//   POST /v1/memory/recall   the memory_recall tool
+//   POST /v1/memory/recall   automatic box turns (mode: auto) and the memory_recall tool
 //   POST /v1/memory/ingest   handoff letters and check-ins, which Aelios does not record as conversation
 //   GET  /v1/memory_boot     yesterday's diary, added to the system prompt (precious notes and the glossary are
 //                            left to Aelios' recall, which brings them in on the turns they matter to)
@@ -59,6 +59,26 @@ export async function recall(config: AeliosConfig, query: string, k: number, sig
   if (!response.ok) throw new Error(`memory unavailable (${response.status})`);
   const body = (await response.json()) as { data?: Partial<RecallHit>[] };
   return (body.data ?? []).filter((hit): hit is RecallHit => typeof hit.content === "string" && hit.content.trim() !== "");
+}
+
+export type RecallContext = { role: "user" | "assistant"; content: string }[];
+
+/** One request per human turn. Only older servers need the original five-hit rendering. */
+export async function automaticRecall(config: AeliosConfig, query: string, history: RecallContext, signal?: AbortSignal): Promise<string> {
+  const response = await aelios(config, "/v1/memory/recall", {
+    method: "POST",
+    headers: { "X-Aelios-Require-Namespace": "1" },
+    body: JSON.stringify({ mode: "auto", namespace: config.namespace, identity: config.identity || undefined, query, history, k: 5 }),
+    signal
+  });
+  if (!response.ok) throw new Error(`automatic recall unavailable (${response.status})`);
+  const body = await response.json() as { patch?: unknown; data?: Partial<RecallHit>[]; meta?: { backend?: string } };
+  if (typeof body.patch === "string") return body.patch;
+  // A pre-auto server ignores mode and returns data. Never retry as a tool call
+  // or refill an empty patch (both would count another injection).
+  if (body.meta?.backend === "auto-recall" || !Array.isArray(body.data)) return "";
+  const lines = body.data.flatMap(hit => typeof hit.content === "string" && hit.content.trim() ? [`- ${hit.content}`] : []);
+  return lines.length ? `[Aelios 记忆]\n${lines.join("\n")}` : "";
 }
 
 const MCP_RESULT_MAX_CHARS = 4000;

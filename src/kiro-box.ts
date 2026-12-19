@@ -6,7 +6,7 @@
 import { createAnthropic } from "@ai-sdk/anthropic";
 import type { LanguageModel } from "ai";
 import { bytesOf } from "./base64";
-import { lines, messageOf, ownTools, refusal, saidIn, sse, systemText, type Message, type StreamEvent } from "./claude-code";
+import { lines, messageOf, ownTools, recallContext, refusal, saidIn, sse, systemText, type ClaudeCodeTurn, type Message, type StreamEvent } from "./claude-code";
 import { boxMessages, resultsIn, turnOf, type FileLoader } from "./kiro-messages";
 import type { Thinking } from "./via-aelios";
 
@@ -39,7 +39,7 @@ export type KiroTurn = {
   /** Sends a turn to the box (its WebSocket, box-hub.ts) and answers with its NDJSON stream. The API key stays on the box machine. */
   send(body: string, signal?: AbortSignal): Promise<Response>;
   /** What long-term memory brings up for what was said ("" for nothing). */
-  recall?(said: string): Promise<string>;
+  recall?: ClaudeCodeTurn["recall"];
   /** For their own turns, after the reply: what was said and what was answered. */
   record?(said: string, reply: string): void;
   /** What Kiro reported for the turn, in credits. */
@@ -173,7 +173,7 @@ export function kiroFetch(turn: KiroTurn): typeof fetch {
     if (messages.at(-1)?.role !== "user") return fail(400, "Nothing new to reply to");
     const { said, before, hers, goesOn } = turnOf(messages);
     // Recalled once, when the user's turn begins.
-    const note = hers && !goesOn && turn.recall ? await turn.recall(said).catch(() => "") : "";
+    const note = hers && !goesOn && turn.recall ? await turn.recall(said, recallContext(messages, messages.length - 1)).catch(() => "") : "";
     const setting = plug === "agy" ? turn.thinking?.effort : undefined;
     const effort = typeof setting === "function" ? setting() : setting;
     const basePayload = {

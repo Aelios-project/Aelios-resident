@@ -1,6 +1,6 @@
 import type { StepContext, Think, ThinkModel } from "@cloudflare/think";
 import { generateText, type LanguageModel, type ToolSet, type UIMessage } from "ai";
-import { aeliosConfig, ingest, recall, type AeliosConfig } from "../aelios";
+import { aeliosConfig, automaticRecall, ingest, type AeliosConfig, type RecallContext } from "../aelios";
 import { localOf } from "../alarms";
 import { plugOfModel } from "../box-protocol";
 import { BOX_OFFLINE_NOTICE, boxOnline, boxTurn } from "../box-use";
@@ -127,7 +127,7 @@ export class ModelService {
   /** Recall before a turn and record after it, for models that do not pass through Aelios themselves. */
   private memoryHooks(memory: AeliosConfig, id: string) {
     return {
-      recall: (said: string) => this.recallFor(memory, said),
+      recall: (said: string, history: RecallContext) => this.recallFor(memory, said, history),
       record: (said: string, reply: string) => {
         this.host.waitUntil(
           ingest(memory, [{ role: "user", content: said }, { role: "assistant", content: reply }], "aelios-resident").then((kept) =>
@@ -216,16 +216,15 @@ export class ModelService {
     });
   }
 
-  /** What Aelios brings up for her words, as a note put before them; "" when nothing, or Aelios cannot be asked. */
-  private async recallFor(memory: AeliosConfig, said: string): Promise<string> {
+  /** What Aelios brings up for her words, as a note after them; "" when nothing, or Aelios cannot be asked. */
+  private async recallFor(memory: AeliosConfig, said: string, history: RecallContext): Promise<string> {
     // Her words without the time stamp every message of hers starts with.
-    const query = said.replace(/^\[[^\]]*\]\s*/, "").slice(0, 2000);
+    const query = said.replace(STAMP_PREFIX, "");
     if (!query.trim()) return "";
     try {
-      const hits = await recall(memory, query, 5, AbortSignal.timeout(5_000));
-      return hits.length ? `[Aelios 记忆]\n${hits.map((hit) => `- ${hit.content}`).join("\n")}` : "";
+      return await automaticRecall(memory, query, history, AbortSignal.timeout(5_000));
     } catch (error) {
-      console.error("claude-code: recall failed", { error: String(error) });
+      console.error("box: recall failed", { error: String(error) });
       return "";
     }
   }

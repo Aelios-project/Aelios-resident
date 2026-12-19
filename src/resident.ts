@@ -37,7 +37,8 @@ import type { GroupSticker } from "./group";
 import { callbackPage } from "./mcp-servers";
 import type { MediaFile } from "./media-store";
 import { withFollowingPictures } from "./picture-summary";
-import { CHAT_RULES, DEFAULT_PERSONA, checkinPrompt, stamp } from "./prompts";
+import { plugOfModel } from "./box-protocol";
+import { chatRules, DEFAULT_PERSONA, checkinPrompt, stamp } from "./prompts";
 import { proactiveCallPromptHint } from "./proactive-call";
 import type { AlarmsService } from "./resident/alarms-service";
 import type { LettersService } from "./resident/letters-service";
@@ -177,8 +178,9 @@ export class Resident extends Think<Env> {
   // Think asks for this on every turn (nothing freezes it), so a persona saved on the web applies to the next message.
   override getSystemPrompt(): string {
     const voice = voiceRules(this.cfg);
+    const rules = chatRules(Boolean(plugOfModel(this.#services.savedModel() || this.#services.defaultModel)));
     const park = this.#services.playground().promptLine();
-    return `${this.#services.config().personas(1)[0]?.text || DEFAULT_PERSONA}\n\n${CHAT_RULES}${voice ? `\n${voice}` : ""}${park ? `\n\n${park}` : ""}`;
+    return `${this.#services.config().personas(1)[0]?.text || DEFAULT_PERSONA}\n\n${rules}${voice ? `\n${voice}` : ""}${park ? `\n\n${park}` : ""}`;
   }
 
   override getMessengers(): ThinkMessengers { return this.#services.channels().getMessengers(); }
