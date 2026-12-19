@@ -16,6 +16,7 @@ import { withoutStickerMarks } from "../sticker-marks";
 import type { Sql } from "../sticker-store";
 import { sniff } from "../stickers";
 import { takeBack } from "../take-back";
+import { brokenOff } from "../turn-failure";
 import type { StepLike, UsageLabel } from "../usage";
 import { VOICE_MARK } from "../voice";
 import { CALL_BURST_MS, CALL_HOLD_MS, CALL_IMMEDIATE_BURST_MS, WebBurst } from "../web-burst";
@@ -30,8 +31,6 @@ const WEB_PICTURES_MAX = 4;
 const WEB_PICTURE_MAX_BYTES = 12 * 1024 * 1024;
 // How much of a quoted message goes along.
 const QUOTE_MAX = 120;
-// The parts of a reply that are only what the model said or thought on the way (dropBrokenReply).
-const BROKEN_WORDS = new Set(["text", "reasoning", "step-start"]);
 
 /** A message from the web page (webSay): words, and any of pictures, a voice message, a sticker, a reply to. */
 export type WebSay = {
@@ -255,10 +254,12 @@ export class WebChatService {
   /**
    * A failed reply that is only words broken off leaves the conversation, as a stopped one does (finishTurn): her
    * message stays, and sending again is answered as if the broken words had never been. A reply in which a tool ran
-   * stays, with what it made (made-files.ts).
+   * stays, with what it made (made-files.ts). On Telegram or WeCom words already posted (a paragraph done before the
+   * break) stay in that chat though the conversation no longer has them; that is the price of not keeping half a
+   * reply the model would build on. What else the turn leaves is cleared by onChatResponse.
    */
   async dropBrokenReply(result: ChatResponseResult): Promise<boolean> {
-    if (result.status !== "error" || !result.message.parts.every((part) => BROKEN_WORDS.has(part.type))) return false;
+    if (!brokenOff(result)) return false;
     await this.host.session().deleteMessages([result.message.id]);
     return true;
   }

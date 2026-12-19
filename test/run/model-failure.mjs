@@ -31,7 +31,7 @@ const FAILURES = [
   ["html503", LIMIT],
   ["text503", LIMIT],
   ["json503", "Aelios 网关回了 503 overloaded_error"],
-  ["drop", "连不上 Aelios 网关，连接断了"],
+  ["drop", "和 Aelios 网关的连接断了"],
   ["midstream", "Aelios 网关的回复传到一半断了"]
 ];
 
@@ -63,12 +63,15 @@ export async function modelFailure() {
   for (const [kind, reason] of FAILURES) {
     await step(`Aelios' gateway fails (${kind}): the web page says why after her message, and keeps nothing else`, () => failing({ gateway: kind }, async () => {
       const said = `网页 ${kind}`;
+      const ingested = (await log()).filter((e) => e.kind === "aelios.ingest").length;
       const response = await web("/web/say", KEY, { text: said });
       assert.deepEqual(await response.json(), { status: "error" });
       const after = await from(said);
       onlyNotice(after, `这一轮没回出来：${reason}。再发一次试试`);
       const text = JSON.stringify(after);
       assert.ok(!/说到一半|PRIVATE|<html|http:\/\/|Ray ID/i.test(text), text);
+      // Aelios records her turns as they pass through it; the resident itself writes nothing for a failed one.
+      assert.equal((await log()).filter((e) => e.kind === "aelios.ingest").length, ingested, "no ingest for a failed turn");
     }));
 
     await step(`Aelios' gateway fails (${kind}): Telegram gets the door's error line with why`, () => failing({ gateway: kind }, async () => {
@@ -84,14 +87,17 @@ export async function modelFailure() {
     }));
   }
 
-  await step("on chat completions too (a Workers AI id through Aelios)", async () => {
+  await step("on chat completions too (a Workers AI id through Aelios): a 503 and a stream broken off", async () => {
     let response = await web("/web/model", KEY, { text: "@cf/test/glm" });
     assert.equal(response.status, 200);
-    await failing({ gateway: "html503" }, async () => {
-      const failed = await web("/web/say", KEY, { text: "换个接口也一样" });
-      assert.deepEqual(await failed.json(), { status: "error" });
-      onlyNotice(await from("换个接口也一样"), `这一轮没回出来：${LIMIT}。再发一次试试`);
-    });
+    for (const [kind, reason] of [["html503", LIMIT], ["midstream", "Aelios 网关的回复传到一半断了"]]) {
+      await failing({ gateway: kind }, async () => {
+        const said = `换个接口也一样 ${kind}`;
+        const failed = await web("/web/say", KEY, { text: said });
+        assert.deepEqual(await failed.json(), { status: "error" });
+        onlyNotice(await from(said), `这一轮没回出来：${reason}。再发一次试试`);
+      });
+    }
     response = await web("/web/model", KEY, { text: "anthropic/claude-test" });
     assert.equal(response.status, 200);
   });
@@ -106,5 +112,7 @@ export async function modelFailure() {
     assert.match(body, /网页 midstream/);
     assert.ok(!body.includes("说到一半"), "the broken-off words are not in the conversation");
     assert.ok(!body.includes("这一轮没回出来"), "the notice is the page's, not the model's");
+    assert.ok(!body.includes("我这边出错了"), "the door's error line is not part of the conversation");
+    assert.match(body, /TG json503/, "her Telegram message is kept too");
   });
 }
