@@ -11,10 +11,11 @@ type Failure = { statusCode?: unknown; responseBody?: unknown; message?: unknown
 /** Cloudflare's own page when a Worker is cut off for CPU or memory: Error 1102 "Worker exceeded resource limits". */
 const CLOUDFLARE_LIMIT = /error code:?\s*1102|error 1102|exceeded resource limits|exceeded cpu/i;
 /**
- * A connection that went away: workerd's "Network connection lost.", Node's "fetch failed" and the socket errors
- * under it. Not "terminated" or a bare "socket", which an abort or a timeout can say too.
+ * A connection that went away: workerd's "Network connection lost.", Node's "fetch failed" (which the AI SDK hands on
+ * as "Cannot connect to API: …") and the socket errors under it. Not "terminated" or a bare "socket", which an abort
+ * or a timeout can say too.
  */
-const CONNECTION = /network connection lost|fetch failed|connection (?:reset|refused|closed)|ECONNRESET|ECONNREFUSED|EPIPE/i;
+const CONNECTION = /network connection lost|fetch failed|cannot connect to api|connection (?:reset|refused|closed)|ECONNRESET|ECONNREFUSED|EPIPE/i;
 /** A call that ran out of time (AbortSignal.timeout throws a TimeoutError). */
 const TIMEOUT = /timed out|timeout/i;
 

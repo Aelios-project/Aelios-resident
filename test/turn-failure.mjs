@@ -51,6 +51,8 @@ test("failureReason: status, the provider's error type, Cloudflare's 1102, conne
     [new Error("Network connection lost."), true, "和 Aelios 网关的连接断了"],
     [new TypeError("fetch failed", { cause: Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" }) }), false, "和模型的连接断了"],
     ["Network connection lost.", true, "和 Aelios 网关的连接断了"],
+    // The AI SDK's own wrapping of a failed fetch (handleFetchError): no status, the cause's words in the message.
+    [Object.assign(new Error("Cannot connect to API: other side closed"), { name: "AI_APICallError", isRetryable: true }), true, "和 Aelios 网关的连接断了"],
     [Object.assign(new Error("The operation was aborted due to timeout"), { name: "TimeoutError" }), true, "Aelios 网关等太久没回"],
     // Words a timeout or an abort can use are not taken for a dropped connection.
     [new Error("terminated"), true, null],
