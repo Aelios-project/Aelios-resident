@@ -10,7 +10,7 @@ mkdirSync("node_modules/.cache", { recursive: true });
 const dir = mkdtempSync(join("node_modules/.cache", "resident-learn-"));
 const out = join(dir, "learn.mjs");
 await build({ entryPoints: ["src/web/learn.ts"], bundle: true, platform: "node", format: "esm", outfile: out, logLevel: "error", external: ["ai"] });
-const { asMemory, learnFromSearch, learnPrompt, parseFacts, searched, MAX_FACTS } = await import(pathToFileURL(join(process.cwd(), out)).href);
+const { asMemory, learnFromSearch, learnPrompt, parseFacts, rememberWrote, searched, MAX_FACTS } = await import(pathToFileURL(join(process.cwd(), out)).href);
 rmSync(dir, { recursive: true, force: true });
 
 async function test(name, fn) {
@@ -80,7 +80,7 @@ await test("each fact is saved with remember as world knowledge under a stable k
       reply: "抹茶是碾茶磨的粉。",
       day: "2026-10-15"
     });
-    assert.equal(saved, 1);
+    assert.deepEqual(saved, { saved: 1, skipped: 0 });
     assert.equal(calls.length, 2);
     const ok = calls[1];
     assert.equal(ok.url, "https://aelios.example/mcp");
@@ -97,4 +97,49 @@ await test("each fact is saved with remember as world knowledge under a stable k
   } finally {
     globalThis.fetch = realFetch;
   }
+});
+
+await test("a fact Aelios answers with needs_decision is not counted as saved; replaced and reused ones are", async () => {
+  const answers = {
+    "world:fresh": { data: { id: "mem_1", created: true, replaced: null, action: "created" } },
+    "world:again": { data: { id: "mem_2", created: false, replaced: null, action: "reused" } },
+    "world:newer": { data: { id: "mem_3", created: true, replaced: "mem_0", action: "replaced" } },
+    "world:held": { data: { id: null, created: false, replaced: null, action: "needs_decision",
+      candidates: [{ id: "mem_0", content: "旧的", fact_key: "world:held", score: null, valid_as_of: null, valid_until: null }] } }
+  };
+  const realFetch = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = async (_url, init) => {
+    calls += 1;
+    const key = JSON.parse(init.body).params.arguments.fact_key;
+    return Response.json({ jsonrpc: "2.0", id: 1, result: { content: [{ type: "text", text: JSON.stringify(answers[key], null, 2) }] } });
+  };
+  try {
+    const facts = ["fresh", "again", "held"].map((key) => ({ key, content: `${key} 的说法。(synthetic.example)` }));
+    const model = new MockLanguageModelV4({
+      doGenerate: async () => ({
+        content: [{ type: "text", text: JSON.stringify({ facts }) }],
+        finishReason: { unified: "stop", raw: "stop" },
+        usage: { inputTokens: { total: 10 }, outputTokens: { total: 10 } },
+        warnings: []
+      })
+    });
+    const result = await learnFromSearch({
+      model,
+      memory: { url: "https://aelios.example", key: "k", namespace: "default", identity: "" },
+      asked: "合成问题",
+      searches: [searched({ query: "合成" }, response)],
+      reply: "合成回答。",
+      day: "2026-10-15"
+    });
+    // No retry and no decision made here: one call per fact.
+    assert.equal(calls, 3);
+    assert.deepEqual(result, { saved: 2, skipped: 1 });
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+  assert.equal(rememberWrote(JSON.stringify(answers["world:newer"])), true);
+  assert.equal(rememberWrote(JSON.stringify(answers["world:held"])), false);
+  assert.equal(rememberWrote("{}"), true);
+  assert.equal(rememberWrote("not json"), true);
 });
