@@ -126,11 +126,19 @@ export class ModelService {
 
   /** Recall before a turn and record after it, for models that do not pass through Aelios themselves. */
   private memoryHooks(memory: AeliosConfig, id: string) {
+    // The recall of the turn under way, confirmed by that turn's record (a turn that fails records nothing).
+    let recalled: { said: string; id: string } | null = null;
     return {
-      recall: (said: string, history: RecallContext) => this.recallFor(memory, said, history),
+      recall: async (said: string, history: RecallContext) => {
+        const { patch, recallId } = await this.recallFor(memory, said, history);
+        recalled = recallId ? { said, id: recallId } : null;
+        return patch;
+      },
       record: (said: string, reply: string) => {
+        const recallId = recalled?.said === said ? recalled.id : undefined;
+        recalled = null;
         this.host.waitUntil(
-          ingest(memory, [{ role: "user", content: said }, { role: "assistant", content: reply }], "aelios-resident").then((kept) =>
+          ingest(memory, [{ role: "user", content: said }, { role: "assistant", content: reply }], "aelios-resident", recallId).then((kept) =>
             this.host.storage.put("aelios_memory", { status: kept ? "on" : "off", model: id, at: Date.now() })
           )
         );
@@ -216,16 +224,17 @@ export class ModelService {
     });
   }
 
-  /** What Aelios brings up for her words, as a note after them; "" when nothing, or Aelios cannot be asked. */
-  private async recallFor(memory: AeliosConfig, said: string, history: RecallContext): Promise<string> {
+  /** What Aelios brings up for her words, as a note after them, and the recall_id to confirm it with; an empty patch
+   * when nothing, or Aelios cannot be asked. */
+  private async recallFor(memory: AeliosConfig, said: string, history: RecallContext): Promise<{ patch: string; recallId?: string }> {
     // Her words without the time stamp every message of hers starts with.
     const query = said.replace(STAMP_PREFIX, "");
-    if (!query.trim()) return "";
+    if (!query.trim()) return { patch: "" };
     try {
       return await automaticRecall(memory, query, history, AbortSignal.timeout(5_000));
     } catch (error) {
       console.error("box: recall failed", { error: String(error) });
-      return "";
+      return { patch: "" };
     }
   }
 

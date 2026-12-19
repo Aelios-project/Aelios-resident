@@ -11,7 +11,7 @@ import type { MadeFile, MadeFiles } from "../made-files";
 import type { MediaStore, SpokenVoice } from "../media-store";
 import { isPicturePart, pictureKey } from "../picture-summary";
 import { PIC_SUMMARY, UNCLOSED_PIC_SUMMARY } from "../pic-summaries";
-import { isCheckin, isNote, SKIP } from "../prompts";
+import { isCheckin, isNote, SKIP, STAMP_PREFIX } from "../prompts";
 import { isProactiveCallNote, placedProactiveCall, type IncomingCallView } from "../proactive-call";
 import { REFUSED_PICTURE } from "../refused-pictures";
 import { residentPrefix } from "../residents";
@@ -71,7 +71,7 @@ type WebNotice = { id: string; at: number; text: string };
 type StoredWebHistory = { lines: WebLine[]; taskIds: Map<string, string[]> };
 type StoredWebView = { lines: WebLine[]; notices: WebNotice[] };
 
-export const STAMP_PREFIX = /^\[\d\d-\d\d [^\]]*\]\s*/;
+export { STAMP_PREFIX };
 // What Think leaves of a picture once it has aged out of the conversation (its media eviction).
 const EVICTED_PICTURE = /\[evicted image\/[^\]]*\]/g;
 

@@ -101,6 +101,9 @@ export function heartbeatPrompt(now: string, minutes: number, n: number, times: 
 export const SKIP = "SKIP";
 
 /** "10-13 周一 21:05" in the given time zone. */
+/** The time stamp in front of her message (stamp() in brackets), so recall can leave it out. */
+export const STAMP_PREFIX = /^\[\d\d-\d\d [^\]]*\]\s*/;
+
 export function stamp(date: Date, timeZone: string): string {
   const parts = new Intl.DateTimeFormat("zh-CN", {
     timeZone,

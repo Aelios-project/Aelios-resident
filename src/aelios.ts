@@ -63,8 +63,10 @@ export async function recall(config: AeliosConfig, query: string, k: number, sig
 
 export type RecallContext = { role: "user" | "assistant"; content: string }[];
 
-/** One request per human turn. Only older servers need the original five-hit rendering. */
-export async function automaticRecall(config: AeliosConfig, query: string, history: RecallContext, signal?: AbortSignal): Promise<string> {
+/** One request per human turn. Only older servers need the original five-hit rendering. A non-empty patch comes
+ * with the recall_id that the turn's ingest passes back, so Aelios counts the injection only once a reply exists. */
+export async function automaticRecall(config: AeliosConfig, query: string, history: RecallContext,
+  signal?: AbortSignal): Promise<{ patch: string; recallId?: string }> {
   const response = await aelios(config, "/v1/memory/recall", {
     method: "POST",
     headers: { "X-Aelios-Require-Namespace": "1" },
@@ -72,13 +74,15 @@ export async function automaticRecall(config: AeliosConfig, query: string, histo
     signal
   });
   if (!response.ok) throw new Error(`automatic recall unavailable (${response.status})`);
-  const body = await response.json() as { patch?: unknown; data?: Partial<RecallHit>[]; meta?: { backend?: string } };
-  if (typeof body.patch === "string") return body.patch;
+  const body = await response.json() as { patch?: unknown; recall_id?: unknown; data?: Partial<RecallHit>[]; meta?: { backend?: string } };
+  if (typeof body.patch === "string") {
+    return body.patch && typeof body.recall_id === "string" ? { patch: body.patch, recallId: body.recall_id } : { patch: body.patch };
+  }
   // A pre-auto server ignores mode and returns data. Never retry as a tool call
   // or refill an empty patch (both would count another injection).
-  if (body.meta?.backend === "auto-recall" || !Array.isArray(body.data)) return "";
+  if (body.meta?.backend === "auto-recall" || !Array.isArray(body.data)) return { patch: "" };
   const lines = body.data.flatMap(hit => typeof hit.content === "string" && hit.content.trim() ? [`- ${hit.content}`] : []);
-  return lines.length ? `[Aelios 记忆]\n${lines.join("\n")}` : "";
+  return { patch: lines.length ? `[Aelios 记忆]\n${lines.join("\n")}` : "" };
 }
 
 const MCP_RESULT_MAX_CHARS = 4000;
@@ -163,7 +167,7 @@ export function memoryTools(config: AeliosConfig): ToolSet {
 export type IngestMessage = { role: "user" | "assistant"; content: string };
 
 /** Record messages in Aelios and report whether they were accepted. */
-export async function ingest(config: AeliosConfig, messages: IngestMessage[], source: string): Promise<boolean> {
+export async function ingest(config: AeliosConfig, messages: IngestMessage[], source: string, recallId?: string): Promise<boolean> {
   try {
     const response = await aelios(config, "/v1/memory/ingest", {
       method: "POST",
@@ -171,7 +175,8 @@ export async function ingest(config: AeliosConfig, messages: IngestMessage[], so
         namespace: config.namespace,
         conversation_id: `${config.namespace}:aelios-resident`,
         source,
-        messages
+        messages,
+        ...(recallId ? { recall_id: recallId } : {})
       })
     });
     if (!response.ok) console.error("aelios: ingest failed", { status: response.status });

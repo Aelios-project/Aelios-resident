@@ -21,7 +21,8 @@ import { createAnthropic } from "@ai-sdk/anthropic";
 import type { LanguageModel } from "ai";
 import type { RecallContext } from "./aelios";
 import { addsNothing } from "./after-tools";
-import { isNote } from "./prompts";
+import { withoutPicSummaries } from "./pic-summaries";
+import { isNote, STAMP_PREFIX } from "./prompts";
 import { claudeEffort, thinksUnasked } from "./thinking";
 import type { Thinking } from "./via-aelios";
 
@@ -199,20 +200,34 @@ export function saidIn(content: unknown): string {
 }
 
 /** Bound the visible text sent for follow-ups and duplicate suppression.
- * Never forward images, tool arguments/results, thinking or system notes. */
+ * Never forward images, tool arguments/results, thinking, system notes or the replies to them, time stamps
+ * or picture summaries. Only context: anything odd in the history gives none rather than failing her turn. */
 export function recallContext(messages: Message[], end: number): RecallContext {
-  const history: RecallContext = [];
-  let remaining = 12000;
-  for (let i = end - 1; i >= 0 && remaining > 0 && history.length < 24; i--) {
-    const { role, content } = messages[i];
-    if (role !== "user" && role !== "assistant") continue;
-    const text = saidIn(content).trim();
-    if (!text || isNote(text)) continue;
-    const excerpt = text.slice(-remaining);
-    history.unshift({ role, content: excerpt });
-    remaining -= excerpt.length;
+  try {
+    const answersNote = new Set<number>();
+    for (let i = 0, note = false; i < end; i++) {
+      const { role, content } = messages[i];
+      const text = saidIn(content).trim();
+      if (role === "user" && text) note = isNote(text);
+      else if (role === "assistant" && note) answersNote.add(i);
+    }
+    const history: RecallContext = [];
+    let remaining = 12000;
+    for (let i = end - 1; i >= 0 && remaining > 0 && history.length < 24; i--) {
+      const { role, content } = messages[i];
+      if ((role !== "user" && role !== "assistant") || answersNote.has(i)) continue;
+      const said = saidIn(content).trim();
+      if (!said || isNote(said)) continue;
+      const text = (role === "user" ? said.replace(STAMP_PREFIX, "") : withoutPicSummaries(said)).trim();
+      if (!text) continue;
+      const excerpt = text.slice(-remaining);
+      history.unshift({ role, content: excerpt });
+      remaining -= excerpt.length;
+    }
+    return history;
+  } catch {
+    return [];
   }
-  return history;
 }
 
 /**
