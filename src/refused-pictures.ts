@@ -19,7 +19,7 @@ export const REFUSED_PICTURE = /\[Picture taken out unseen: [^\]]*\]/g;
 type Failure = { statusCode?: unknown; message?: unknown; responseBody?: unknown };
 
 /** The provider's own name for the error (permission_error, invalid_request_error), from an Anthropic or OpenAI body. */
-function errorType(body: unknown): string | null {
+export function errorType(body: unknown): string | null {
   if (typeof body !== "string") return null;
   try {
     const error = (JSON.parse(body) as { error?: { type?: unknown; code?: unknown } } | null)?.error;

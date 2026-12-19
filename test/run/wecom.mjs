@@ -342,6 +342,23 @@ export async function wecom() {
     assert.match(out.join("\n"), /云端回来了/);
   });
 
+  await step("a turn whose model call fails (Aelios' gateway 503, or broken off): WeCom gets the door's error line", async () => {
+    assert.equal((await web("/web/model", KEY, { text: "anthropic/claude-test" })).status, 200);
+    await fetch(`${MOCK}/__faults`, { method: "POST", body: JSON.stringify({ gateway: "json503" }) });
+    try {
+      const before = (await texts()).length;
+      await push({ MsgType: "text", Content: "模型挂了" });
+      assert.deepEqual(await waitFor(texts, before, 1), ["我这边出错了，没能回你：Aelios 网关回了 503 overloaded_error。再发一次试试？"]);
+      // Broken off after words: the door's own line, as on Telegram (words streamed cannot be taken back).
+      await fetch(`${MOCK}/__faults`, { method: "POST", body: JSON.stringify({ gateway: "midstream" }) });
+      await push({ MsgType: "text", Content: "说一半就断" });
+      assert.deepEqual(await waitFor(texts, before + 1, 1), ["我这边出错了，没能回你。再发一次试试？"]);
+    } finally {
+      await fetch(`${MOCK}/__faults`, { method: "POST", body: JSON.stringify({ gateway: null }) });
+      assert.equal((await web("/web/model", KEY, { text: "fake" })).status, 200);
+    }
+  });
+
   await step("Telegram still works next to it, and once she writes there, what goes out of turn goes there", async () => {
     const before = (await sent()).length;
     await post("TG 也在");

@@ -466,6 +466,12 @@ const server = http.createServer(async (req, res) => {
     return reply({ access_token: "tok-1", token_type: "Bearer", expires_in: 3600, refresh_token: "ref-1" });
   }
   const auth = req.headers.authorization;
+  // faults.memory "down": Aelios' memory endpoints cut off by Cloudflare (Error 1102) while its model endpoint answers.
+  if (faults.memory === "down" && (url.pathname.startsWith("/v1/memory") || url.pathname === "/mcp")) {
+    log.push({ kind: "aelios.down", path: url.pathname });
+    res.writeHead(503, { "content-type": "text/plain; charset=UTF-8" });
+    return res.end("error code: 1102");
+  }
   if (url.pathname === "/v1/memory/recall") {
     log.push({ kind: "aelios.recall", body: json, auth });
     if (faults.slowRecallMs) await new Promise((resolve) => setTimeout(resolve, faults.slowRecallMs));
@@ -602,6 +608,28 @@ const server = http.createServer(async (req, res) => {
     const off = json.model.includes("plain") || (json.model.includes("dropped") && purpose !== "auxiliary");
     const memory = off ? "off" : purpose === "auxiliary" ? "skipped" : "injected";
     const headers = { "x-aelios-memory": memory };
+    // faults.gateway: Aelios' model endpoint failing every call, as when Cloudflare cuts its Worker off (Error 1102).
+    if (faults.gateway === "html503") {
+      res.writeHead(503, { "content-type": "text/html; charset=UTF-8" });
+      return res.end(`<!DOCTYPE html><html><head><title>Worker exceeded resource limits | ${ORIGIN}/secret-path?key=PRIVATE_KEY</title></head><body><h1>Error 1102</h1><p>Worker exceeded resource limits</p><p>Ray ID: 8f00000000000000</p></body></html>`);
+    }
+    if (faults.gateway === "text503") {
+      res.writeHead(503, { "content-type": "text/plain; charset=UTF-8" });
+      return res.end("error code: 1102");
+    }
+    if (faults.gateway === "json503") return reply({ error: { type: "overloaded_error", message: `upstream unavailable PRIVATE_UPSTREAM_DETAIL ${ORIGIN}/v1?key=PRIVATE_KEY` } }, 503);
+    if (faults.gateway === "drop") return req.socket.destroy();
+    if (faults.gateway === "midstream") {
+      res.writeHead(200, { "content-type": "text/event-stream", ...headers });
+      if (gateway[2] === "messages") {
+        res.write(`event: message_start\ndata: ${JSON.stringify({ type: "message_start", message: { id: "msg_1", type: "message", role: "assistant", model: json.model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 20, output_tokens: 1 } } })}\n\n`);
+        res.write(`event: content_block_start\ndata: ${JSON.stringify({ type: "content_block_start", index: 0, content_block: { type: "text", text: "" } })}\n\n`);
+        res.write(`event: content_block_delta\ndata: ${JSON.stringify({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "说到一半" } })}\n\n`);
+      } else {
+        res.write(`data: ${JSON.stringify({ id: "c1", object: "chat.completion.chunk", created: 0, model: json.model, choices: [{ index: 0, delta: { role: "assistant", content: "说到一半" }, finish_reason: null }] })}\n\n`);
+      }
+      return setTimeout(() => req.socket.destroy(), 200);
+    }
     if (said().startsWith("(Not from them: time to write a handoff letter")) {
       if (faults.letterModel === "error") return reply({ error: { type: "api_error", message: "PRIVATE_UPSTREAM_DETAIL model unavailable" } }, 500);
       if (faults.letterModel === "empty") return messages("", headers);

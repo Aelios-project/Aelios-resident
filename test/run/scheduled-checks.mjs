@@ -47,6 +47,35 @@ export async function checkin() {
     const runs = (await log()).filter((e) => e.kind === "aelios.ingest" && e.body.source === "aelios-resident:checkin");
     assert.equal(runs.length, 1);
   });
+  await step("a check-in whose model call fails (Aelios' gateway 503) tells nobody", async () => {
+    const KEY = "test-web-key";
+    const faults = (body) => fetch(`${MOCK}/__faults`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    assert.equal((await web("/web/model", KEY, { text: "anthropic/claude-test" })).status, 200);
+    try {
+      await faults({ gateway: "html503" });
+      const before = (await sent()).length;
+      const checkins = async () => (await log()).filter((e) => e.kind === "aelios.messages" && JSON.stringify(e.body.messages.at(-1)).includes("a scheduled check-in"));
+      // The AI SDK tries the call three times; the turn has failed once all three are refused and it is over.
+      let start = Date.now();
+      while ((await checkins()).length < 3) {
+        assert.ok(Date.now() - start < 90000, `the next check-in went out to Aelios three times: ${(await checkins()).length}`);
+        await sleep(300);
+      }
+      start = Date.now();
+      while ((await (await web("/web/messages", KEY)).json()).turn !== null) {
+        assert.ok(Date.now() - start < 20000, "the check-in turn ended");
+        await sleep(200);
+      }
+      await faults({ gateway: null });
+      assert.equal((await checkins()).length, 3, "it failed: no fourth try got through");
+      assert.deepEqual((await sent()).slice(before), [], "nothing sent");
+      const { data } = await (await web("/web/messages", KEY)).json();
+      assert.ok(!data.some((line) => line.kind === "notice" && /没回出来/.test(line.text)), "no notice on the page");
+    } finally {
+      await faults({ gateway: null });
+      assert.equal((await web("/web/model", KEY, { text: "fake" })).status, 200);
+    }
+  });
 }
 
 export async function heartbeat() {

@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import type { ChatResponseResult, Think, ToolCallResultContext, TurnConfig, TurnContext } from "@cloudflare/think";
+import type { ChatResponseResult, StreamCallback, Think, ToolCallResultContext, TurnConfig, TurnContext } from "@cloudflare/think";
 import type { MessengerContext, toMessengerUserMessage } from "@cloudflare/think/messengers";
 import type { ToolSet, UIMessage } from "ai";
 import { aeliosConfig, ingest } from "../aelios";
@@ -13,10 +13,12 @@ import { withoutOpenedPictures } from "../picture-summary";
 import type { shrinkWith, takePictures } from "../pictures";
 import { ALARM_PREFIX, SKIP, isCheckin, isNote } from "../prompts";
 import { placedProactiveCall } from "../proactive-call";
+import { refusalOf } from "../refused-pictures";
 import { buildContext } from "../request-context";
 import { stickerMarks } from "../sticker-marks";
 import type { Sql } from "../sticker-store";
 import { chatIdOf, splitIntoBubbles } from "../telegram";
+import { doorFailureText, failureReason, webFailureNotice } from "../turn-failure";
 import { usageLabel } from "../usage";
 import { byWhatItIs, dialectOf, heard, hearing, needsText, replyOf, speaker, unmarked } from "../voice";
 import { searched, type Searched } from "../web/learn";
@@ -55,14 +57,14 @@ interface TurnLifecycleHost {
   cache(): Pick<CacheWindowService, "historyControl" | "windowHistory" | "boot" | "letterCache">;
   channels(): Pick<ChannelsService, "download">;
   letters(): LettersService;
-  models(): Pick<ModelService, "prepareIncoming" | "compressor" | "attachmentPictureReader" | "labelTurn" | "offlineBoxModel" | "clearTurn">;
+  models(): Pick<ModelService, "prepareIncoming" | "compressor" | "attachmentPictureReader" | "labelTurn" | "offlineBoxModel" | "clearTurn" | "throughAelios">;
   mediaLifecycle(): Pick<MediaLifecycleService, "markBeforeSwapped" | "swapPictures" | "noteOpenedPictures" | "learn">;
   voice(): Pick<VoiceService, "noteHeardVoice" | "startTurn" | "webSpeech" | "speakTo" | "setFinishingVoice" | "isFinishingVoice" | "clearTurnVoice" | "dropWebVoice" | "consumeTurnVoice" | "rememberMessengerReply" | "finishWebVoice">
     & Partial<Pick<VoiceService, "emitCallEvent">>;
   voiceDesign(): Pick<VoiceDesignService, "isRecoveredDesignTurn" | "markDesignTurn">;
   clearNewWindowConfirm?: () => void;
-  webHistory(): Pick<WebHistoryService, "afterToolCall" | "resetTurn" | "startDraft" | "clearDraft" | "webTurn" | "clearWebTurn" | "activeDraft">;
-  webChat(): Pick<WebChatService, "startTurn" | "finishTurn" | "currentTurn"> & Partial<Pick<WebChatService, "isStopped">>;
+  webHistory(): Pick<WebHistoryService, "afterToolCall" | "resetTurn" | "startDraft" | "clearDraft" | "webTurn" | "clearWebTurn" | "activeDraft" | "addNotice">;
+  webChat(): Pick<WebChatService, "startTurn" | "finishTurn" | "currentTurn"> & Partial<Pick<WebChatService, "isStopped" | "dropBrokenReply">>;
   stickers(): Pick<StickerService, "promptList" | "startTurn" | "discardRequest" | "finishProactive">;
   tasks(): Pick<TasksService, "startTurn" | "clearTurn">;
   proactiveCall(): Pick<ProactiveCallService, "startTurn" | "cancelRingingCalls" | "clearTurn" | "commit" | "isWebAway">;
@@ -70,6 +72,26 @@ interface TurnLifecycleHost {
   madeFiles(): Pick<MadeFiles, "withReply">;
   aeliosConfig?: typeof aeliosConfig;
   ingest?: typeof ingest;
+}
+
+/** How long, and how many, failed turns' reasons are kept for their door (noteFailure). */
+const FAILURE_KEPT_MS = 120_000;
+const FAILURES_MAX = 10;
+
+/** The door's error line as a reply streamed to its callback: text-start, text-delta, text-end, as Think sends text. */
+export function failureReply(text: string): string[] {
+  return [{ type: "text-start", id: "failure" }, { type: "text-delta", id: "failure", delta: text }, { type: "text-end", id: "failure" }]
+    .map((chunk) => JSON.stringify(chunk));
+}
+
+/** The words of one streamed chunk, as Think hands it to a door's callback. */
+function deltaOf(json: string): string {
+  try {
+    const chunk = JSON.parse(json) as { type?: unknown; delta?: unknown } | null;
+    return chunk?.type === "text-delta" && typeof chunk.delta === "string" ? chunk.delta : "";
+  } catch {
+    return "";
+  }
 }
 
 /** Prepares incoming turns and applies the effects of tools and completed replies. */
@@ -134,6 +156,81 @@ export class TurnLifecycleService {
       for (const id of this.#searches.keys()) if (this.#searches.size > 5) this.#searches.delete(id);
     }
     this.host.webHistory().afterToolCall(ctx);
+  }
+
+  // Why each failed turn got no answer (turn-failure.ts), by request id. Taken by the door she waits at
+  // (answerAtDoor, noticeIfFailed); dropped when the turn ends with nobody to take it (onChatResponse), and in any
+  // case after FAILURE_KEPT_MS or past FAILURES_MAX. `reason` null: a picture the provider refused, which she is
+  // told about on its own (refused-pictures.ts), so the door says nothing more.
+  readonly #failures = new Map<string, { reason: string | null; at: number }>();
+
+  /**
+   * Think's error hooks: what failed, kept for the turn's door. Think's chat() reports a call that failed before
+   * the stream (its "turn" stage) to onChatError without ctx.requestId, but from inside the admitted turn, which runs
+   * with that same request id (think.js _runInsideAdmittedTurnBody → admittedTurnContext), so activeTurn names it.
+   * With no id at all nothing is kept: a door then says its plain line rather than borrow another turn's reason.
+   */
+  noteFailure(error: unknown, requestId = this.host.activeTurn()?.requestId): void {
+    if (!requestId) return;
+    const now = Date.now();
+    for (const [id, failure] of this.#failures) if (now - failure.at > FAILURE_KEPT_MS) this.#failures.delete(id);
+    this.#failures.delete(requestId);
+    this.#failures.set(requestId, { reason: refusalOf(error) ? null : failureReason(error, this.host.models().throughAelios()), at: now });
+    // A Map keeps insertion order: past the cap, the oldest record (the first key) goes.
+    while (this.#failures.size > FAILURES_MAX) this.#failures.delete(this.#failures.keys().next().value!);
+  }
+
+  /** Why this failed turn got no answer, taken: null when she is told another way. */
+  private takeFailure(requestId?: string): { reason: string | null } | null {
+    const failure = requestId ? this.#failures.get(requestId) : undefined;
+    if (requestId) this.#failures.delete(requestId);
+    if (failure?.reason === null) return null;
+    return { reason: failure && Date.now() - failure.at <= FAILURE_KEPT_MS ? failure.reason : null };
+  }
+
+  /** A web turn that failed: a notice after her message on the page, which stays to be sent again. */
+  async noticeIfFailed<T extends { requestId?: string; status: string }>(turn: Promise<T>): Promise<T> {
+    const result = await turn;
+    const failure = result.status === "error" ? this.takeFailure(result.requestId) : null;
+    if (failure) this.host.webHistory().addNotice(webFailureNotice(failure.reason));
+    return result;
+  }
+
+  /**
+   * A Telegram or WeCom turn. Think reports a failed model call to the door's callback (onError) without throwing,
+   * and the door (deliverMessengerReply in think's chat-sdk) then posts nothing when no words came first: the reply
+   * becomes the door's error line, with the reason. After words, the door's own error line goes as before (they
+   * cannot be taken back from the stream). Think's chat() calls onStart before anything else, so the request id is
+   * known by the time any failure is.
+   */
+  async answerAtDoor(callback: StreamCallback, chat: (callback: StreamCallback) => Promise<void>): Promise<void> {
+    let requestId: string | undefined;
+    let said = false;
+    let failed: string | null = null;
+    try {
+      await chat({
+        onStart: (event) => { requestId = event.requestId; return callback.onStart(event); },
+        onEvent: (json) => {
+          if (!said && json.includes('"text-delta"')) said = Boolean(deltaOf(json).trim());
+          return callback.onEvent(json);
+        },
+        onDone: () => (failed === null ? callback.onDone() : undefined),
+        onError: (error) => { failed ??= error; },
+        onInterrupted: (info) => callback.onInterrupted?.(info)
+      });
+    } catch (error) {
+      // chat() threw instead (a turn that could not be admitted, a hook that threw). That stays as it was: the door
+      // catches it and posts its plain error line (or its interrupted line after words). Only the record goes.
+      if (requestId) this.#failures.delete(requestId);
+      throw error;
+    }
+    if (failed === null) return;
+    const failure = this.takeFailure(requestId);
+    if (failure) this.host.webHistory().addNotice(webFailureNotice(failure.reason));
+    if (said || !failure) return callback.onError(failed);
+    // The same three chunks a model's text comes in (the door joins text-delta's `delta`; the others mark bounds).
+    for (const chunk of failureReply(doorFailureText(failure.reason))) await callback.onEvent(chunk);
+    await callback.onDone();
   }
 
   hasTheirTurn(id: string): boolean { return this.#theirTurns.has(id); }
@@ -351,6 +448,10 @@ export class TurnLifecycleService {
         this.host.tasks().clearTurn(result.requestId);
         this.host.models().clearTurn(result.requestId);
         this.host.proactiveCall().clearTurn(result.requestId);
+        // A failed turn of hers is still to be told at its door, which takes the reason once Think hands the
+        // failure back (after this hook). Any other turn's reason has nobody to take it: a check-in, a heartbeat or
+        // an alarm that failed, or a turn retried and answered.
+        if (!(result.status === "error" && (web || door))) this.#failures.delete(result.requestId);
       }
       const before = userMessageBefore(this.host.messages(), result.message.id);
       const letters = this.host.letters();
@@ -366,8 +467,22 @@ export class TurnLifecycleService {
         this.host.webChanged();
         return;
       }
+      // A failed reply that is only words broken off is deleted (dropBrokenReply). What hangs on a reply goes with
+      // it, as when it is stopped: its stickers, the voice messages send_voice made in the turn and the reply's own
+      // voice (speech was already cancelled above, which releases the clips streamed so far, so none is left on the
+      // deleted id). There are no made files to hang on it: make_file is a tool, and a reply in which a tool ran is
+      // kept. Unlike a stopped turn, what follows still runs: her message is real, so the activity, heartbeat and
+      // idle-letter bookkeeping counts it, and the turn's state was cleared above; the non-completed return below
+      // skips everything that needs the reply.
+      const dropped = Boolean(await this.host.webChat().dropBrokenReply?.(result));
+      if (dropped) {
+        if (result.requestId) this.host.stickers().discardRequest(result.requestId);
+        this.host.voice().clearTurnVoice(true);
+        this.host.voice().dropWebVoice(result.message.id);
+        this.host.webChanged();
+      }
       // Files make_file made go with this reply even when it did not finish: a file made stays made.
-      if (result.requestId) this.host.madeFiles().withReply(result.requestId, result.message.id);
+      if (result.requestId && !dropped) this.host.madeFiles().withReply(result.requestId, result.message.id);
       const asked = before?.text ?? "";
       // Every message of hers starts with its time stamp, so a note prefix can only come from the system.
       const fromThem = Boolean(asked) && !isNote(asked) && !before?.id.startsWith(VOICE_DESIGN_PREFIX);

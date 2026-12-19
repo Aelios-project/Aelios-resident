@@ -16,6 +16,7 @@ import { withoutStickerMarks } from "../sticker-marks";
 import type { Sql } from "../sticker-store";
 import { sniff } from "../stickers";
 import { takeBack } from "../take-back";
+import { brokenOff } from "../turn-failure";
 import type { StepLike, UsageLabel } from "../usage";
 import { VOICE_MARK } from "../voice";
 import { CALL_BURST_MS, CALL_HOLD_MS, CALL_IMMEDIATE_BURST_MS, WebBurst } from "../web-burst";
@@ -248,6 +249,19 @@ export class WebChatService {
   finishTurn(result: ChatResponseResult): Promise<boolean> {
     if (this.#activeCallTurn?.requestId === result.requestId) this.#activeCallTurn = null;
     return this.#chatStop.finish(result, (id) => this.host.session().deleteMessages([id]));
+  }
+
+  /**
+   * A failed reply that is only words broken off leaves the conversation, as a stopped one does (finishTurn): her
+   * message stays, and sending again is answered as if the broken words had never been. A reply in which a tool ran
+   * stays, with what it made (made-files.ts). On Telegram or WeCom words already posted (a paragraph done before the
+   * break) stay in that chat though the conversation no longer has them; that is the price of not keeping half a
+   * reply the model would build on. What else the turn leaves is cleared by onChatResponse.
+   */
+  async dropBrokenReply(result: ChatResponseResult): Promise<boolean> {
+    if (!brokenOff(result)) return false;
+    await this.host.session().deleteMessages([result.message.id]);
+    return true;
   }
 
   private supersedeIfUnheard(callId?: string): void {

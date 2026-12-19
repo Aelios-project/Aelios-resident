@@ -197,8 +197,10 @@ export class Resident extends Think<Env> {
     context: MessengerContext,
     options?: ChatOptions
   ): Promise<void> {
-    const message = await this.#services.turnLifecycle().prepareMessengerMessage(userMessage, context);
-    return super.chatWithMessengerContext(message, callback, context, options);
+    const turns = this.#services.turnLifecycle();
+    const message = await turns.prepareMessengerMessage(userMessage, context);
+    // A failed model call is said at the door, with why (turn-failure.ts).
+    return turns.answerAtDoor(callback, (wrapped) => super.chatWithMessengerContext(message, wrapped, context, options));
   }
 
   override getTools(): ToolSet {
@@ -312,13 +314,15 @@ export class Resident extends Think<Env> {
    * this one would carry them and be refused the same way (refused-pictures.ts). Think shows a failure from the
    * model's stream here, with the provider's own error; it is still a failure, as Think handles it.
    */
-  override classifyChatError(error: unknown, _ctx?: ChatErrorContext): ChatErrorClassification | void {
+  override classifyChatError(error: unknown, ctx?: ChatErrorContext): ChatErrorClassification | void {
     this.#services.mediaLifecycle().noteRefusal(error);
+    this.#services.turnLifecycle().noteFailure(error, ctx?.requestId);
   }
 
   /** A failure thrown before the stream started comes here instead. */
   override onChatError(error: unknown, ctx?: ChatErrorContext): unknown {
     this.#services.mediaLifecycle().noteRefusal(error);
+    this.#services.turnLifecycle().noteFailure(error, ctx?.requestId);
     return super.onChatError(error, ctx);
   }
 

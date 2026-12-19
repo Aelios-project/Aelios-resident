@@ -106,6 +106,13 @@ export class ModelService {
     });
   }
 
+  /** Whether her turns' model goes through Aelios' gateway (chatModel), rather than to a box or the test's model. */
+  throughAelios(): boolean {
+    const id = this.host.currentModel();
+    const own = (id === "fake" && this.host.env.FAKE_MODEL === "true") || isClaudeCode(id) || isKiro(id) || isAgy(id) || isCodex(id);
+    return !own && Boolean(aeliosConfig(this.host.cfg()));
+  }
+
   /**
    * `claude-code/<model>`: the turn goes to the Claude box, signed in with her setup token. The conversation keeps
    * what the box wrote for it (res_claude_code), and with Aelios connected the resident recalls and records her

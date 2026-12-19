@@ -689,6 +689,9 @@ Look at the Telegram card under **Chat channels** on the settings page: it says 
 **It stops answering after a picture**
 The model's provider refused the picture (a content check, or a size or format it does not take), and every turn that still carries it would be refused the same way. The resident takes the pictures nobody has answered yet out of the chat, puts 「[图片被退回]」 in their place on the web page, and tells you on Telegram or WeCom with the provider's error, such as `403 permission_error`. Then just carry on. Deleting the picture on Telegram does not help: Telegram does not tell bots about deleted messages.
 
+**It says 「这一轮没回出来」 or 「我这边出错了，没能回你」 instead of answering**
+The model call for that turn failed. On the web door a notice follows your message, and on Telegram and WeCom the reply is an error line; both say which end did not answer (Aelios' gateway or the model) and the status, such as `Aelios 网关回了 503 overloaded_error` or `和 Aelios 网关的连接断了` (the connection to Aelios' gateway dropped). `Aelios 那个 Worker 超了 Cloudflare 的资源限额（Error 1102）` means Cloudflare cut the Aelios Worker off for its CPU or memory limits: send again later, or move Aelios to a paid plan. A reply that broke off halfway gets only the plain line on Telegram and WeCom. Your message stays and the half reply does not, so sending again carries on. Check-ins, heartbeats and alarms that fail tell nobody.
+
 **WeCom will not save the receiving URL** (「回调地址请求不通过」 or similar)
 Save the Token and EncodingAESKey on the resident's settings page first, then click Save in WeCom; the Corp ID must be filled in too. Check that the URL is exactly the one the settings page shows.
 

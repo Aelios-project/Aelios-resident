@@ -14,6 +14,7 @@ import { letterDeliveryStatus, letterWriteStatus } from "../letter-status";
 import type { McpServerView } from "../mcp-servers";
 import type { Download } from "../pictures";
 import { stamp } from "../prompts";
+import { doorFailureText } from "../turn-failure";
 import { PATH_CEILING } from "../path-cache";
 import { residentPage } from "../residents";
 import {
@@ -187,7 +188,7 @@ export class ChannelsService {
       delivery: {
         splitText: splitIntoBubbles,
         emptyResponseText: EMPTY_REPLY,
-        errorResponseText: "我这边出错了，没能回你。再发一次试试？",
+        errorResponseText: doorFailureText(null),
         interruptedResponseText: "刚才回到一半断了，再发一次好吗？"
       },
       toEvent: (input) =>
@@ -239,7 +240,7 @@ export class ChannelsService {
       delivery: {
         splitText: splitIntoBubbles,
         emptyResponseText: EMPTY_REPLY,
-        errorResponseText: "我这边出错了，没能回你。再发一次试试？",
+        errorResponseText: doorFailureText(null),
         interruptedResponseText: "刚才回到一半断了，再发一次好吗？"
       },
       toEvent: (input) => stampEvent(defaultChatSdkEvent({ ...definition, id: "wecom" } as NormalizedMessengerDefinition, input), this.host.timeZone())
