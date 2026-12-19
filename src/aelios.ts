@@ -172,10 +172,16 @@ export function memoryTools(config: AeliosConfig): ToolSet {
         content: z.string().optional().describe("write: the entry."),
         date: z.string().optional().describe("YYYY-MM-DD. write: the day it is about, if not today. list: only that day."),
         query: z.string().optional().describe("search: words that must all appear."),
+        from: z.string().optional().describe("list and search: earliest day, YYYY-MM-DD."),
+        to: z.string().optional().describe("list and search: latest day, YYYY-MM-DD."),
+        offset: z.number().optional().describe("list and search: paging.next_offset from the page before."),
         id: z.string().optional().describe("read and delete: the entry's id from list or search.")
       }),
-      async execute({ action, content, date, query, id }) {
-        const args = { action, ...(content ? { content } : {}), ...(date ? { date } : {}), ...(query ? { query } : {}), ...(id ? { id } : {}) };
+      async execute({ action, content, date, query, from, to, offset, id }) {
+        const args = {
+          action, ...(content ? { content } : {}), ...(date ? { date } : {}), ...(query ? { query } : {}),
+          ...(from ? { from } : {}), ...(to ? { to } : {}), ...(offset ? { offset } : {}), ...(id ? { id } : {})
+        };
         try {
           const text = await callMcpTool(`${config.url}/mcp`, config.key, "journal", { ...args, namespace: config.namespace });
           return text.length > JOURNAL_RESULT_MAX_CHARS ? `${text.slice(0, JOURNAL_RESULT_MAX_CHARS)}…` : text;

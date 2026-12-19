@@ -42,13 +42,13 @@ await step("the tool is there with a short description and the journal's actions
 await step("write, list, search, read and delete go to Aelios' journal tool in the resident's space", async () => {
   assert.match(await journal.execute({ action: "write", content: "今天过得很好。", date: "2026-12-18" }), /jnl_1/);
   await journal.execute({ action: "list", date: "2026-12-18" });
-  await journal.execute({ action: "search", query: "很好" });
+  await journal.execute({ action: "search", query: "很好", from: "2026-12-01", to: "2026-12-18", offset: 20 });
   await journal.execute({ action: "read", id: "jnl_1" });
   await journal.execute({ action: "delete", id: "jnl_1" });
   assert.deepEqual(calls.map((c) => [c.method, c.params.name, c.params.arguments]), [
     ["tools/call", "journal", { action: "write", content: "今天过得很好。", date: "2026-12-18", namespace: "home" }],
     ["tools/call", "journal", { action: "list", date: "2026-12-18", namespace: "home" }],
-    ["tools/call", "journal", { action: "search", query: "很好", namespace: "home" }],
+    ["tools/call", "journal", { action: "search", query: "很好", from: "2026-12-01", to: "2026-12-18", offset: 20, namespace: "home" }],
     ["tools/call", "journal", { action: "read", id: "jnl_1", namespace: "home" }],
     ["tools/call", "journal", { action: "delete", id: "jnl_1", namespace: "home" }]
   ]);
