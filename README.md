@@ -298,7 +298,8 @@ On its page (tap its avatar at the top left), tap **Usage** (「用量」).
 
 With Aelios connected, the chat goes through Aelios' own model endpoint (`https://<Aelios>/<identity>/v1`), the same way other chat apps connect to Aelios:
 
-- Aelios uses your message to recall related memories, attaches them after your message for the model to see, and then records the turn. Recalled memories are visible in that turn only.
+- Aelios uses your message to recall related memories, attaches them after your message for the model to see, and then records the turn. The gateway attaches memories for that turn only.
+- Subscription boxes ask Aelios for the same automatic selection and can keep the returned block in their current session. For follow-ups and duplicate suppression the resident includes up to 24 preceding user and assistant text messages (12,000 UTF-16 units in total). Tool calls, tool results, images and thinking blocks are excluded. Explicit memory searches are unchanged. Older Aelios versions return their usual search results until upgraded.
 - Claude goes through the Messages API with the cache marker on your message, so the earlier conversation is still read from the cache.
 - The model also gets 7 memory tools: search, remember a line, keep a precious moment, archive, learn a private word, read the diary, and the notebook. The notebook holds pages in Aelios that are read and written by name, good for things like study progress (what is done, what is weak, what is next). Pages are never recalled automatically, never changed by the nightly tidy-up and never expire; you can view, edit and clear them in the Aelios admin under More → Notebook. The notebook needs an Aelios version that has it.
 - Aelios' boot packet holds only the latest day's diary and goes into the system prompt. Precious quotes and private words are left out, because Aelios attaches the ones related to your message on every turn.

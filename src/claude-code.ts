@@ -19,8 +19,10 @@
 
 import { createAnthropic } from "@ai-sdk/anthropic";
 import type { LanguageModel } from "ai";
+import type { RecallContext } from "./aelios";
 import { addsNothing } from "./after-tools";
-import { isNote } from "./prompts";
+import { withoutPicSummaries } from "./pic-summaries";
+import { isNote, STAMP_PREFIX } from "./prompts";
 import { claudeEffort, thinksUnasked } from "./thinking";
 import type { Thinking } from "./via-aelios";
 
@@ -40,7 +42,7 @@ export type ClaudeCodeTurn = {
   /** What the box holds of the conversation; none for work outside it (one call, nothing kept). */
   segments?: { load(): Segment[]; save(segments: Segment[]): void };
   /** For her own turns (not the system's notes), what long-term memory brings up for what she said ("" for nothing). */
-  recall?(said: string): Promise<string>;
+  recall?(said: string, history: RecallContext): Promise<string>;
   /** For her own turns, after the reply: what she said and what was answered. */
   record?(said: string, reply: string): void;
 };
@@ -197,6 +199,37 @@ export function saidIn(content: unknown): string {
     .join("\n");
 }
 
+/** Bound the visible text sent for follow-ups and duplicate suppression.
+ * Never forward images, tool arguments/results, thinking, system notes or the replies to them, time stamps
+ * or picture summaries. Only context: anything odd in the history gives none rather than failing her turn. */
+export function recallContext(messages: Message[], end: number): RecallContext {
+  try {
+    const answersNote = new Set<number>();
+    for (let i = 0, note = false; i < end; i++) {
+      const { role, content } = messages[i];
+      const text = saidIn(content).trim();
+      if (role === "user" && text) note = isNote(text);
+      else if (role === "assistant" && note) answersNote.add(i);
+    }
+    const history: RecallContext = [];
+    let remaining = 12000;
+    for (let i = end - 1; i >= 0 && remaining > 0 && history.length < 24; i--) {
+      const { role, content } = messages[i];
+      if ((role !== "user" && role !== "assistant") || answersNote.has(i)) continue;
+      const said = saidIn(content).trim();
+      if (!said || isNote(said)) continue;
+      const text = (role === "user" ? said.replace(STAMP_PREFIX, "") : withoutPicSummaries(said)).trim();
+      if (!text) continue;
+      const excerpt = text.slice(-remaining);
+      history.unshift({ role, content: excerpt });
+      remaining -= excerpt.length;
+    }
+    return history;
+  } catch {
+    return [];
+  }
+}
+
 /**
  * The history the box gets, and what it holds of it after this turn's reply: each earlier message as the box's own
  * entries while they still match, as it is from the first one that does not.
@@ -292,7 +325,7 @@ export function boxFetch(turn: ClaudeCodeTurn, thinking?: Thinking): typeof fetc
     // Her own turns only: a check-in, a heartbeat or a letter answers one of the system's notes.
     const hers = Boolean(said) && !isNote(said.trimStart());
     // Recalled once, when her turn begins.
-    const memory = hers && !goesOn && turn.recall ? await turn.recall(said).catch(() => "") : "";
+    const memory = hers && !goesOn && turn.recall ? await turn.recall(said, recallContext(messages, cut)).catch(() => "") : "";
     // After her words, as the resident's rules describe it (prompts.ts).
     const prompt = memory ? [...content, { type: "text", text: memory }] : content;
     const { history, kept } = await historyFor(messages.slice(0, cut), turn.segments?.load() ?? []);
