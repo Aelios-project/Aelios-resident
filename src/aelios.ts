@@ -4,7 +4,7 @@
 //   POST /v1/memory/ingest   handoff letters and check-ins, which Aelios does not record as conversation
 //   GET  /v1/memory_boot     yesterday's diary, added to the system prompt (precious notes and the glossary are
 //                            left to Aelios' recall, which brings them in on the turns they matter to)
-//   POST /mcp                remember, keep a moment, forget, learn a word, read the diary, the notebook: Aelios'
+//   POST /mcp                remember, keep a moment, forget, learn a word, read the diary, the notebook, the journal: Aelios'
 //                            own MCP tools, wrapped here with short descriptions so they cost few tokens per turn
 // Unset AELIOS_URL or AELIOS_API_KEY and all of it quietly does nothing.
 
@@ -89,6 +89,8 @@ const MCP_RESULT_MAX_CHARS = 4000;
 // A notebook page is up to 20000 characters in Aelios. It comes back whole: a page cut short and then rewritten
 // with `write` would lose its end.
 const NOTEBOOK_RESULT_MAX_CHARS = 24000;
+// A journal entry is up to 8000 characters; read gives it whole, list and search give 20 short previews.
+const JOURNAL_RESULT_MAX_CHARS = 12000;
 
 /** The memory tools the model gets: recall over REST, the rest through Aelios' MCP. */
 export function memoryTools(config: AeliosConfig): ToolSet {
@@ -160,6 +162,30 @@ export function memoryTools(config: AeliosConfig): ToolSet {
           { action, ...(name ? { name } : {}), ...(content ? { content } : {}) },
           action === "read" ? NOTEBOOK_RESULT_MAX_CHARS : MCP_RESULT_MAX_CHARS
         )
+    }),
+    memory_journal: tool({
+      description:
+        "Your own journal in long-term memory: how today went, your reflections, your diary. It is never recalled by " +
+        "itself; write adds an entry (date to back-date it), list or search to look back, read opens one in full.",
+      inputSchema: z.object({
+        action: z.enum(["write", "list", "search", "read", "delete"]),
+        content: z.string().optional().describe("write: the entry."),
+        date: z.string().optional().describe("YYYY-MM-DD. write: the day it is about, if not today. list: only that day."),
+        query: z.string().optional().describe("search: words that must all appear."),
+        id: z.string().optional().describe("read and delete: the entry's id from list or search.")
+      }),
+      async execute({ action, content, date, query, id }) {
+        const args = { action, ...(content ? { content } : {}), ...(date ? { date } : {}), ...(query ? { query } : {}), ...(id ? { id } : {}) };
+        try {
+          const text = await callMcpTool(`${config.url}/mcp`, config.key, "journal", { ...args, namespace: config.namespace });
+          return text.length > JOURNAL_RESULT_MAX_CHARS ? `${text.slice(0, JOURNAL_RESULT_MAX_CHARS)}…` : text;
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          // An Aelios from before the journal answers "Unknown tool: journal": say so plainly, and the turn goes on.
+          if (/Unknown tool/i.test(message)) return "This Aelios has no journal yet (it needs an update); nothing was written or read.";
+          return `memory unavailable: ${message}`;
+        }
+      }
     })
   };
 }
