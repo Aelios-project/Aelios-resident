@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import type { ChatResponseResult, Think, ToolCallResultContext, TurnConfig, TurnContext } from "@cloudflare/think";
+import type { ChatResponseResult, StreamCallback, Think, ToolCallResultContext, TurnConfig, TurnContext } from "@cloudflare/think";
 import type { MessengerContext, toMessengerUserMessage } from "@cloudflare/think/messengers";
 import type { ToolSet, UIMessage } from "ai";
 import { aeliosConfig, ingest } from "../aelios";
@@ -13,10 +13,12 @@ import { withoutOpenedPictures } from "../picture-summary";
 import type { shrinkWith, takePictures } from "../pictures";
 import { ALARM_PREFIX, SKIP, isCheckin, isNote } from "../prompts";
 import { placedProactiveCall } from "../proactive-call";
+import { refusalOf } from "../refused-pictures";
 import { buildContext } from "../request-context";
 import { stickerMarks } from "../sticker-marks";
 import type { Sql } from "../sticker-store";
 import { chatIdOf, splitIntoBubbles } from "../telegram";
+import { doorFailureText, failureReason, webFailureNotice } from "../turn-failure";
 import { usageLabel } from "../usage";
 import { byWhatItIs, dialectOf, heard, hearing, needsText, replyOf, speaker, unmarked } from "../voice";
 import { searched, type Searched } from "../web/learn";
@@ -55,14 +57,14 @@ interface TurnLifecycleHost {
   cache(): Pick<CacheWindowService, "historyControl" | "windowHistory" | "boot" | "letterCache">;
   channels(): Pick<ChannelsService, "download">;
   letters(): LettersService;
-  models(): Pick<ModelService, "prepareIncoming" | "compressor" | "attachmentPictureReader" | "labelTurn" | "offlineBoxModel" | "clearTurn">;
+  models(): Pick<ModelService, "prepareIncoming" | "compressor" | "attachmentPictureReader" | "labelTurn" | "offlineBoxModel" | "clearTurn" | "throughAelios">;
   mediaLifecycle(): Pick<MediaLifecycleService, "markBeforeSwapped" | "swapPictures" | "noteOpenedPictures" | "learn">;
   voice(): Pick<VoiceService, "noteHeardVoice" | "startTurn" | "webSpeech" | "speakTo" | "setFinishingVoice" | "isFinishingVoice" | "clearTurnVoice" | "dropWebVoice" | "consumeTurnVoice" | "rememberMessengerReply" | "finishWebVoice">
     & Partial<Pick<VoiceService, "emitCallEvent">>;
   voiceDesign(): Pick<VoiceDesignService, "isRecoveredDesignTurn" | "markDesignTurn">;
   clearNewWindowConfirm?: () => void;
-  webHistory(): Pick<WebHistoryService, "afterToolCall" | "resetTurn" | "startDraft" | "clearDraft" | "webTurn" | "clearWebTurn" | "activeDraft">;
-  webChat(): Pick<WebChatService, "startTurn" | "finishTurn" | "currentTurn"> & Partial<Pick<WebChatService, "isStopped">>;
+  webHistory(): Pick<WebHistoryService, "afterToolCall" | "resetTurn" | "startDraft" | "clearDraft" | "webTurn" | "clearWebTurn" | "activeDraft" | "addNotice">;
+  webChat(): Pick<WebChatService, "startTurn" | "finishTurn" | "currentTurn"> & Partial<Pick<WebChatService, "isStopped" | "dropBrokenReply">>;
   stickers(): Pick<StickerService, "promptList" | "startTurn" | "discardRequest" | "finishProactive">;
   tasks(): Pick<TasksService, "startTurn" | "clearTurn">;
   proactiveCall(): Pick<ProactiveCallService, "startTurn" | "cancelRingingCalls" | "clearTurn" | "commit" | "isWebAway">;
@@ -70,6 +72,16 @@ interface TurnLifecycleHost {
   madeFiles(): Pick<MadeFiles, "withReply">;
   aeliosConfig?: typeof aeliosConfig;
   ingest?: typeof ingest;
+}
+
+/** The words of one streamed chunk, as Think hands it to a door's callback. */
+function deltaOf(json: string): string {
+  try {
+    const chunk = JSON.parse(json) as { type?: unknown; delta?: unknown } | null;
+    return chunk?.type === "text-delta" && typeof chunk.delta === "string" ? chunk.delta : "";
+  } catch {
+    return "";
+  }
 }
 
 /** Prepares incoming turns and applies the effects of tools and completed replies. */
@@ -134,6 +146,61 @@ export class TurnLifecycleService {
       for (const id of this.#searches.keys()) if (this.#searches.size > 5) this.#searches.delete(id);
     }
     this.host.webHistory().afterToolCall(ctx);
+  }
+
+  // Why each failed turn got no answer (turn-failure.ts), by request, until the door she waits at says so.
+  // null: a picture the provider refused, which she is told about on its own (refused-pictures.ts).
+  readonly #failures = new Map<string, string | null>();
+
+  /** Think's error hooks: what failed, kept for the turn's door. A turn that is retried and answered never asks. */
+  noteFailure(error: unknown, requestId = ""): void {
+    // Without an id (a call that failed before Think streamed it) it stands for the turn that asks next.
+    this.#failures.delete(requestId);
+    this.#failures.set(requestId, refusalOf(error) ? null : failureReason(error, this.host.models().throughAelios()));
+    for (const id of this.#failures.keys()) if (this.#failures.size > 10) this.#failures.delete(id);
+  }
+
+  /** Why a failed turn got no answer, taken: null when she is told another way. */
+  private takeFailure(requestId?: string): { reason: string | null } | null {
+    const id = requestId && this.#failures.has(requestId) ? requestId : "";
+    const reason = this.#failures.get(id);
+    this.#failures.delete(id);
+    return reason === null ? null : { reason: reason ?? null };
+  }
+
+  /** A web turn that failed: a notice after her message on the page, which stays to be sent again. */
+  async noticeIfFailed<T extends { requestId?: string; status: string }>(turn: Promise<T>): Promise<T> {
+    const result = await turn;
+    const failure = result.status === "error" ? this.takeFailure(result.requestId) : null;
+    if (failure) this.host.webHistory().addNotice(webFailureNotice(failure.reason));
+    return result;
+  }
+
+  /**
+   * A Telegram or WeCom turn. Think reports a failed model call to the door's callback without throwing, and the
+   * door then posts nothing when no words came first: the reply becomes the door's error line, with the reason.
+   * After words, the door's own error line goes as before (they cannot be taken back from the stream).
+   */
+  async answerAtDoor(callback: StreamCallback, chat: (callback: StreamCallback) => Promise<void>): Promise<void> {
+    let requestId: string | undefined;
+    let said = false;
+    let failed: string | null = null;
+    await chat({
+      onStart: (event) => { requestId = event.requestId; return callback.onStart(event); },
+      onEvent: (json) => {
+        if (!said && json.includes('"text-delta"')) said = Boolean(deltaOf(json).trim());
+        return callback.onEvent(json);
+      },
+      onDone: () => (failed === null ? callback.onDone() : undefined),
+      onError: (error) => { failed ??= error; },
+      onInterrupted: (info) => callback.onInterrupted?.(info)
+    });
+    if (failed === null) return;
+    const failure = this.takeFailure(requestId);
+    if (failure) this.host.webHistory().addNotice(webFailureNotice(failure.reason));
+    if (said || !failure) return callback.onError(failed);
+    await callback.onEvent(JSON.stringify({ type: "text-delta", id: "failure", delta: doorFailureText(failure.reason) }));
+    await callback.onDone();
   }
 
   hasTheirTurn(id: string): boolean { return this.#theirTurns.has(id); }
@@ -366,6 +433,7 @@ export class TurnLifecycleService {
         this.host.webChanged();
         return;
       }
+      if (await this.host.webChat().dropBrokenReply?.(result)) this.host.webChanged();
       // Files make_file made go with this reply even when it did not finish: a file made stays made.
       if (result.requestId) this.host.madeFiles().withReply(result.requestId, result.message.id);
       const asked = before?.text ?? "";

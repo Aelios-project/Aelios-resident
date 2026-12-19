@@ -280,6 +280,7 @@ fresh alarms "node test/run.mjs alarms" --var ALARM_MINUTE_SECONDS:0.05
 fresh tasks-quiet "node test/run.mjs tasks-quiet" --var CLOUD_TASK_QUIET_MINUTES:0.05
 fresh alarm-activity-worker "node test/alarm-activity-worker.mjs" --var ALARM_MINUTE_SECONDS:0.5
 fresh stall "node test/run.mjs stall" --var CHAT_STALL_SECONDS:2
+fresh model-failure "node test/run.mjs model-failure"
 fresh telegram "node test/run.mjs telegram" --var TG_BOT_TOKEN: --var TG_WEBHOOK_SECRET:
 fresh menu "node test/run.mjs menu" --var TG_BOT_TOKEN: --var TG_WEBHOOK_SECRET: --local-upstream resident.test --upstream-protocol https
 fresh mcp-cimd "node test/run.mjs mcp-cimd" --local-upstream resident.test --upstream-protocol https

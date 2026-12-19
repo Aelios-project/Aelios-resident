@@ -504,7 +504,7 @@ export class ResidentServices {
       session: () => this.host.session,
       messages: () => this.host.messages,
       clearNewWindowConfirm: () => this.newWindowConfirmations.cancel(),
-      saveMessages: (messages) => this.host.saveMessages(messages),
+      saveMessages: (messages) => this.turnLifecycle().noticeIfFailed(this.host.saveMessages(messages)),
       prepareIncoming: (message, signal) => this.models().prepareIncoming(message, signal),
       stickers: () => this.stickers(),
       voice: () => this.voice(),

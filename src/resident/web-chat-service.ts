@@ -30,6 +30,8 @@ const WEB_PICTURES_MAX = 4;
 const WEB_PICTURE_MAX_BYTES = 12 * 1024 * 1024;
 // How much of a quoted message goes along.
 const QUOTE_MAX = 120;
+// The parts of a reply that are only what the model said or thought on the way (dropBrokenReply).
+const BROKEN_WORDS = new Set(["text", "reasoning", "step-start"]);
 
 /** A message from the web page (webSay): words, and any of pictures, a voice message, a sticker, a reply to. */
 export type WebSay = {
@@ -248,6 +250,17 @@ export class WebChatService {
   finishTurn(result: ChatResponseResult): Promise<boolean> {
     if (this.#activeCallTurn?.requestId === result.requestId) this.#activeCallTurn = null;
     return this.#chatStop.finish(result, (id) => this.host.session().deleteMessages([id]));
+  }
+
+  /**
+   * A failed reply that is only words broken off leaves the conversation, as a stopped one does (finishTurn): her
+   * message stays, and sending again is answered as if the broken words had never been. A reply in which a tool ran
+   * stays, with what it made (made-files.ts).
+   */
+  async dropBrokenReply(result: ChatResponseResult): Promise<boolean> {
+    if (result.status !== "error" || !result.message.parts.every((part) => BROKEN_WORDS.has(part.type))) return false;
+    await this.host.session().deleteMessages([result.message.id]);
+    return true;
   }
 
   private supersedeIfUnheard(callId?: string): void {

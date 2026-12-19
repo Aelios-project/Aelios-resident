@@ -47,6 +47,23 @@ export async function checkin() {
     const runs = (await log()).filter((e) => e.kind === "aelios.ingest" && e.body.source === "aelios-resident:checkin");
     assert.equal(runs.length, 1);
   });
+  await step("a check-in whose model call fails (Aelios' gateway 503) tells nobody", async () => {
+    assert.equal((await web("/web/model", "test-web-key", { text: "anthropic/claude-test" })).status, 200);
+    await fetch(`${MOCK}/__faults`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ gateway: "html503" }) });
+    const before = (await sent()).length;
+    const checkins = async () => (await log()).filter((e) => e.kind === "aelios.messages" && JSON.stringify(e.body.messages.at(-1)).includes("a scheduled check-in"));
+    const start = Date.now();
+    while (!(await checkins()).length) {
+      assert.ok(Date.now() - start < 75000, "the next check-in went out to Aelios");
+      await sleep(500);
+    }
+    // The AI SDK tries three times, a few seconds apart, before the turn fails.
+    await sleep(12000);
+    await fetch(`${MOCK}/__faults`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ gateway: null }) });
+    assert.deepEqual((await sent()).slice(before), []);
+    const { data } = await (await web("/web/messages", "test-web-key")).json();
+    assert.ok(!data.some((line) => line.kind === "notice" && /没回出来/.test(line.text)), "no notice on the page");
+  });
 }
 
 export async function heartbeat() {
