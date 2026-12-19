@@ -199,7 +199,7 @@ export class MediaLifecycleService {
     const day = new Intl.DateTimeFormat("en-CA", { timeZone: this.host.timeZone(), year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
     this.host.waitUntil(
       learnFromSearch({ model, memory, asked, searches, reply, day, onStep: compressor?.onStep })
-        .then((saved) => console.log("learn: facts saved from web search", { saved }))
+        .then(({ saved, skipped }) => console.log("learn: facts saved from web search", { saved, skipped }))
         .catch((error) => console.error("learn: failed", { error: String(error) }))
     );
   }

@@ -5,7 +5,7 @@
 // news, prices, scores, schedules and anything about the two of them are left out, the last because Aelios
 // already records the conversation. Each fact is one sentence with the date and the source, saved with Aelios'
 // remember under a stable key (world:…), so searching the same thing again replaces it and keeps the old one as
-// history. WEB_LEARN=off turns it off. Nothing here holds up the reply: it runs after the turn has finished.
+// history (an older Aelios answers needs_decision for a key it already has: that fact is counted as skipped). WEB_LEARN=off turns it off. Nothing here holds up the reply: it runs after the turn has finished.
 
 import { generateText, type LanguageModel } from "ai";
 import type { StepLike } from "../usage";
@@ -89,7 +89,23 @@ export function asMemory(fact: Fact, day: string): string {
   return `（${day} 搜网）${fact.content}`;
 }
 
-/** Picks what lasts from a turn's searches and saves it in Aelios. Returns how many facts were saved. */
+/**
+ * Whether remember wrote the fact (created, replaced or reused it) or only answered needs_decision: an Aelios
+ * that does not yet refresh a world fact under the same key lists the existing one and writes nothing. Nobody
+ * decides here, so such a fact is skipped. An answer that is not the usual JSON counts as written, as before.
+ */
+export function rememberWrote(text: string): boolean {
+  try {
+    return (JSON.parse(text) as { data?: { action?: unknown } })?.data?.action !== "needs_decision";
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * Picks what lasts from a turn's searches and saves it in Aelios. Returns how many facts were saved (written or
+ * kept as they were) and how many were skipped because Aelios asked for a decision instead of writing them.
+ */
 export async function learnFromSearch({
   model,
   memory,
@@ -107,7 +123,7 @@ export async function learnFromSearch({
   day: string;
   /** Told the call's tokens (usage.ts). */
   onStep?: (step: StepLike) => void;
-}): Promise<number> {
+}): Promise<{ saved: number; skipped: number }> {
   const { text } = await generateText({
     model,
     system: SYSTEM,
@@ -118,10 +134,11 @@ export async function learnFromSearch({
     onStepEnd: onStep
   });
   let saved = 0;
+  let skipped = 0;
   for (const fact of parseFacts(text)) {
     try {
       // world_fact is world knowledge in Aelios; an Aelios that does not take that type yet keeps it as a fact.
-      await callMcpTool(`${memory.url}/mcp`, memory.key, "remember", {
+      const answer = await callMcpTool(`${memory.url}/mcp`, memory.key, "remember", {
         content: asMemory(fact, day),
         fact_key: `world:${fact.key}`,
         type: "world_fact",
@@ -129,10 +146,11 @@ export async function learnFromSearch({
         importance: 0.4,
         namespace: memory.namespace
       });
-      saved++;
+      if (rememberWrote(answer)) saved++;
+      else skipped++;
     } catch (error) {
       console.error("learn: could not save a fact", { key: fact.key, error: String(error) });
     }
   }
-  return saved;
+  return { saved, skipped };
 }
