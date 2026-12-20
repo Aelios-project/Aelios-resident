@@ -371,6 +371,9 @@ export async function main() {
     assert.equal(next.purpose, null);
     assert.match(JSON.stringify(next.body.messages.at(-1)), /再来一句/);
     assert.deepEqual(next.body.system, turn.body.system, "the new turn keeps the same system prefix");
+    const system = JSON.stringify(turn.body.system);
+    assert.match(system, /A message that begins with \\"\(Not from them\\" is a note from the system/, "the chat rules are there");
+    assert.doesNotMatch(system, /Think agent|Capabilities available in this turn|file tools/, "Think's block for a working agent is not");
     assert.deepEqual(next.body.tools, turn.body.tools, "the new turn keeps the same tools");
     assert.deepEqual(next.body.messages.slice(0, turn.body.messages.length), turn.body.messages, "the new turn keeps the earlier Claude messages");
   });
