@@ -11,7 +11,7 @@ import type { MediaStore } from "../media-store";
 import type { withMessengerFiles } from "../messenger-files";
 import { withoutOpenedPictures } from "../picture-summary";
 import type { shrinkWith, takePictures } from "../pictures";
-import { ALARM_PREFIX, SKIP, isCheckin, isNote } from "../prompts";
+import { ALARM_PREFIX, SKIP, isCheckin, isNote, withoutThinkBlock } from "../prompts";
 import { placedProactiveCall } from "../proactive-call";
 import { refusalOf } from "../refused-pictures";
 import { buildContext } from "../request-context";
@@ -374,7 +374,7 @@ export class TurnLifecycleService {
     return {
       ...(await this.host.models().offlineBoxModel(onCall)),
       ...buildContext({
-        stableInstructions: [ctx.system, stickers, boot && `[长期记忆开机包]\n${boot}`],
+        stableInstructions: [withoutThinkBlock(ctx.system), stickers, boot && `[长期记忆开机包]\n${boot}`],
         messages,
         cache: this.host.letters().writing() ? { letter: this.host.cache().letterCache() } : { chat: chatCache }
       }),

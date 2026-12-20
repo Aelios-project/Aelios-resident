@@ -21,6 +21,16 @@ export function chatRules(box: boolean): string {
 - A message that begins with "(Not from them" is a note from the system, not something they said.`;
 }
 
+// Think ends every system prompt with a block for a working agent: "You are running inside a Think agent", a line
+// about file tools, tool advice. The resident is a chat, and it never offers Think's file tools (activeTools in
+// turn-lifecycle-service.ts), so the block told the model about tools it did not have.
+const THINK_BLOCK = /\n\nYou are running inside a Think agent\.\n\nCapabilities available in this turn:(?:\n- [^\n]*)*\s*$/;
+
+/** The system prompt Think built, without the block it appends. A prompt that only mentions Think is left alone. */
+export function withoutThinkBlock(system: string): string {
+  return system.replace(THINK_BLOCK, "");
+}
+
 /** How every prompt that is not from them begins, so recall, Aelios and the web page can leave it out. */
 export const NOTE_PREFIX = "(Not from them";
 // What the same notes began with before the prompts were in English; older conversations still hold them.
