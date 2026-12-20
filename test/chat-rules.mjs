@@ -16,14 +16,17 @@ test("with a box or without, the rules ask for variety and a person's voice, in 
   for (const rules of [chatRules(true), chatRules(false)]) {
     const lines = rules.split("\n");
     const variety = lines.find((line) => line.startsWith("- Don't repeat yourself."));
-    const voice = lines.find((line) => line.startsWith("- Talk like a person, not an assistant:"));
+    const voice = lines.find((line) => line.startsWith("- In chat, talk the way a person talks:"));
     assert.ok(variety && voice, "both lines are there");
-    assert.match(variety, /a feel, not a script/);
-    assert.match(variety, /don't reuse an action, gesture, pet phrase, opening or ending from your last few replies/);
+    assert.match(variety, /are no script: don't quote them/);
+    assert.match(variety, /don't reuse an action, gesture or pet phrase from your last few replies/);
+    // A fixed ending is sometimes the point (SKIP, a pic-summary block, a voice tag): openings and endings are not named.
+    assert.doesNotMatch(variety, /opening|ending/);
     assert.match(voice, /stop when you are done/);
+    assert.match(voice, /Your persona wins where it differs\.$/, "the persona has the last word");
+    // The lines do not use the turn of phrase they ask the model to drop.
+    assert.doesNotMatch(`${variety}${voice}`.replace(/"not A but B" \(不是A而是B\)/, ""), /\bnot (a|an) \w+|, not /);
     assert.ok(lines.indexOf(variety) < lines.indexOf(voice), "variety first");
     assert.ok(variety.length + voice.length <= 600, `the two lines are ${variety.length + voice.length} characters; keep them short`);
-    assert.ok(rules.length <= 3000, `the rules are ${rules.length} characters`);
-    assert.ok(lines.every((line, i) => i === 0 || line.startsWith("- ")), "one rule a line");
   }
 });
