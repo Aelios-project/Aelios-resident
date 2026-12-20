@@ -39,6 +39,8 @@ test("Think's block comes off, whichever of its lines a turn has", () => {
   for (const lines of [LINES, [LINES.at(-1)], LINES.slice(1, 3).concat(LINES.at(-1)), [LINES[0], LINES.at(-1)]]) {
     assert.equal(withoutThinkBlock(withBlock(persona, lines)), persona);
   }
+  assert.equal(withoutThinkBlock(`${withBlock(persona, LINES)}\n \n`), persona, "with space after it");
+  assert.equal(withoutThinkBlock(withBlock("", LINES)), "", "with nothing before it");
   for (const rules of [chatRules(true), chatRules(false)]) {
     assert.equal(withoutThinkBlock(withBlock(`${persona}\n\n${rules}`, LINES)), `${persona}\n\n${rules}`, "the chat rules stay whole");
   }
