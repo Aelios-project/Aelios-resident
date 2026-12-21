@@ -5,15 +5,19 @@
 #   sudo ./install.sh --media      also voice messages and video stickers (installs ffmpeg)
 #   sudo ./install.sh --port 8790  another local port (default 8787)
 #   sudo ./install.sh --show-key   print the relay key at the end (it is in /etc/wecom-relay/env either way)
+#   sudo ./install.sh --resident-url https://resident.example.com
+#                                  also pass WeCom's callbacks on to the resident (--no-resident-url turns it off)
 #   sudo ./install.sh --uninstall  remove it all, key included
 #
-# Run it again any time to change these: the key stays the same unless you add --new-key.
+# Run it again any time to change these: the key and the others stay the same unless you give them again (--new-key).
 # It opens no port to the outside: the relay listens on 127.0.0.1 only. See README.md for the Cloudflare Tunnel.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
 media=""
 port=""
+resident_url=""
+resident_url_given=0
 show_key=0
 new_key=0
 uninstall=0
@@ -23,10 +27,14 @@ while [ $# -gt 0 ]; do
     --media) media=1 ;;
     --no-media) media=0 ;;
     --port) port="${2:-}"; shift ;;
+    --resident-url) resident_url="${2:-}"; resident_url_given=1
+      [ -n "$resident_url" ] || { echo "--resident-url needs an address, like https://resident.example.com" >&2; exit 1; }
+      shift ;;
+    --no-resident-url) resident_url=""; resident_url_given=1 ;;
     --show-key) show_key=1 ;;
     --new-key) new_key=1 ;;
     --uninstall) uninstall=1 ;;
-    -h|--help) sed -n '2,12p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,13p' "$0"; exit 0 ;;
     *) echo "unknown option: $1 (see --help)" >&2; exit 1 ;;
   esac
   shift
@@ -66,6 +74,12 @@ key="$(old WECOM_RELAY_KEY)"
 [ -n "$media" ] || media="$(old WECOM_RELAY_MEDIA)"
 [ -n "$media" ] || media=0
 case "$port" in ''|*[!0-9]*) echo "--port needs a number" >&2; exit 1 ;; esac
+[ "$resident_url_given" = 1 ] || resident_url="$(old WECOM_RELAY_RESIDENT_URL)"
+resident_url="${resident_url%/}"
+if [ -n "$resident_url" ] && ! printf '%s' "$resident_url" | grep -Eq '^https://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]{1,5})?$'; then
+  echo "--resident-url needs the resident's address only, like https://resident.example.com (https, no path or query)" >&2
+  exit 1
+fi
 
 if [ "$media" = 1 ]; then
   if command -v apt-get >/dev/null; then
@@ -95,6 +109,7 @@ install -d -m 700 /etc/wecom-relay
 WECOM_RELAY_KEY=$key
 WECOM_RELAY_PORT=$port
 WECOM_RELAY_MEDIA=$media
+WECOM_RELAY_RESIDENT_URL=$resident_url
 EOF
 )
 chmod 600 "$env_file"
@@ -155,6 +170,14 @@ echo "  2. the resident's settings page: relay address https://wecom-relay.<your
 echo "       sudo sed -n 's/^WECOM_RELAY_KEY=//p' $env_file"
 echo "  3. WeCom's trusted IP for the app: this machine's address on the way out:"
 echo "       curl -s https://ifconfig.me   (WeCom takes it only after the app's message URL is set)"
+echo
+if [ -n "$resident_url" ]; then
+  echo "WeCom callbacks: passed on to $resident_url (the resident sees this machine, not WeCom's servers)"
+  echo "  in WeCom's admin console, set the app's receive-messages URL to the relay's hostname, same path, and save it again:"
+  echo "       https://wecom-relay.<your domain>/messengers/wecom/webhook   (another resident: /r/<id>/messengers/wecom/webhook)"
+else
+  echo "WeCom callbacks: not passed on (they go straight to the resident; turn it on with --resident-url https://<resident>)"
+fi
 if [ "$show_key" = 1 ]; then
   echo
   echo "relay key: $key"

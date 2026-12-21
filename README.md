@@ -203,7 +203,7 @@ Open the Worker's address and enter `WEB_KEY`. It is the same conversation as Te
 
 Optional. WeCom (企业微信) is Tencent's work messenger; a free enterprise of your own is enough, and with its WeChat plugin (「微信插件」) the same chat also reaches you in ordinary WeChat. The resident talks through a self-built app (「自建应用」) in that enterprise.
 
-WeCom only accepts API calls from the app's trusted IPs (「企业可信 IP」), and a Worker has no fixed address. So the resident's replies go through a small relay on a Linux machine of yours that has one, such as a VPS. The relay opens no port: it listens on `127.0.0.1` and is reached through a Cloudflare Tunnel. What WeCom pushes to the resident goes straight to the Worker. The relay and how to install it are in [relay/wecom](relay/wecom/README.md) (in Chinese).
+WeCom only accepts API calls from the app's trusted IPs (「企业可信 IP」), and a Worker has no fixed address. So the resident's replies go through a small relay on a Linux machine of yours that has one, such as a VPS. The relay opens no port: it listens on `127.0.0.1` and is reached through a Cloudflare Tunnel. What WeCom pushes to the resident goes straight to the Worker, unless you have the relay pass it on as well (`--resident-url`, so the resident sees the relay machine as the caller instead of WeCom's servers). The relay and how to install it are in [relay/wecom](relay/wecom/README.md) (in Chinese).
 
 **Setting it up, in this order**:
 

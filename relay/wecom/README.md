@@ -1,15 +1,15 @@
 # 企业微信转发机（relay/wecom）
 
-**English summary**: WeCom only accepts API calls from an app's trusted IPs, and a Cloudflare Worker has no fixed address. This small relay runs on a Linux machine that has one and passes the resident's calls on to `qyapi.weixin.qq.com`. It listens on `127.0.0.1` only and is reached through a Cloudflare Tunnel, so no port is opened. Every request needs the relay key. Install with `sudo ./install.sh` (add `--media` for voice messages and Telegram's WebM/WebP stickers, which installs ffmpeg). Only needed if you use the resident's WeCom door; the web door and Telegram do not need it.
+**English summary**: WeCom only accepts API calls from an app's trusted IPs, and a Cloudflare Worker has no fixed address. This small relay runs on a Linux machine that has one and passes the resident's calls on to `qyapi.weixin.qq.com`. It listens on `127.0.0.1` only and is reached through a Cloudflare Tunnel, so no port is opened. Every request needs the relay key. Optionally (`--resident-url`) it also passes WeCom's callbacks on to the resident, so the resident sees this machine as the caller instead of WeCom's servers; that one path takes no key, and the resident still checks WeCom's signature. Install with `sudo ./install.sh` (add `--media` for voice messages and Telegram's WebM/WebP stickers, which installs ffmpeg). Only needed if you use the resident's WeCom door; the web door and Telegram do not need it.
 
 ---
 
 只有接企业微信才要它；只用网页门、Telegram 的不用装。
 
-企业微信只接受应用「企业可信 IP」发来的接口调用，而 Cloudflare Worker 没有固定 IP。所以住户回你的消息、发图、发语音，都先发到这台有固定 IP 的机器，再由它转给 `qyapi.weixin.qq.com`。企业微信推给住户的消息不经过这里，直接到住户。
+企业微信只接受应用「企业可信 IP」发来的接口调用，而 Cloudflare Worker 没有固定 IP。所以住户回你的消息、发图、发语音，都先发到这台有固定 IP 的机器，再由它转给 `qyapi.weixin.qq.com`。企业微信推给住户的消息默认不经过这里，直接到住户；想让它也经过这里，见下面「企业微信推来的消息也走转发机」。
 
 - **不开端口**：只听 `127.0.0.1`，外面经 Cloudflare Tunnel 进来。
-- **要钥匙**：每个请求都要带转发钥匙，没带或不对一律 403。
+- **要钥匙**：每个请求都要带转发钥匙，没带或不对一律 403（只有打开了「推来的消息也走转发机」时的那一个回调地址例外）。
 - **只转企业微信**：只转 `/cgi-bin/…` 到 `qyapi.weixin.qq.com`，别的地址一律 404，不能拿来当通用代理。
 - **不存企业微信的 key**：Secret、Token、EncodingAESKey 都在住户那边，这里只经手一次性的 access_token，日志里也不记。
 - **转码选装**：语音条和 Telegram 包里的 WebM、WebP 贴纸要 ffmpeg，装的时候加 `--media` 才有；不装也能聊文字、发图片。
@@ -34,6 +34,7 @@ sudo ./install.sh --media    # 再加语音条和贴纸转码（会装 ffmpeg �
 | `--port 8790` | 换本机端口，默认 `8787` |
 | `--show-key` | 最后把钥匙打印出来（不加也能用下面的命令看） |
 | `--new-key` | 换一把新钥匙 |
+| `--resident-url https://…` / `--no-resident-url` | 开 / 关「企业微信推来的消息也走转发机」，见下面 |
 | `--uninstall` | 全部删掉，钥匙也删；ffmpeg 留着 |
 
 `--media` 开了以后能做的：
@@ -91,6 +92,21 @@ curl -s https://ifconfig.me
 
 企业微信要先在同一个应用里设好「接收消息」的 URL，才让填可信 IP。没填或填错时，住户那边会报 60020，设置页「聊天渠道」里的企业微信卡会写出来。
 
+## 企业微信推来的消息也走转发机（选装）
+
+默认企业微信把消息直接推给住户，住户那边看到的来客是企业微信的服务器。打开这一项后，企业微信推给转发机，转发机再转给住户，住户看到的来客就是这台机器。
+
+```sh
+sudo ./install.sh --resident-url https://resident.example.com   # 住户的网址，只写到域名
+```
+
+- 然后去企业微信后台 → 这个应用 →「接收消息」→「设置 API 接收」，把 URL **只换域名**成转发机的，路径不变，再点保存（企业微信会重新验证一次）：
+  - `https://resident.example.com/messengers/wecom/webhook` → `https://wecom-relay.<你的域名>/messengers/wecom/webhook`
+  - 别的住户的 `/r/<代号>/messengers/wecom/webhook` 也一样只换域名。
+- 这个地址不要钥匙：企业微信没法带。签名照旧由住户验，转发机不碰 Token 和 EncodingAESKey。
+- 转发机只转这一个路径（和它的 `/r/<代号>/` 版本），只转到你填的那一个住户网址；只转参数和消息本身，来客的 IP、地区这些请求头一概不带过去。
+- 关掉：`sudo ./install.sh --no-resident-url`，再把企业微信后台的 URL 改回住户的网址、保存。之后再跑 `install.sh` 不加这两个选项，会保持原样。
+
 ## 查问题
 
 ```sh
@@ -117,6 +133,7 @@ WECOM_RELAY_KEY=<至少 32 位的随机串> WECOM_RELAY_MEDIA=1 python3 wecom-re
 | `WECOM_RELAY_PORT` | `8787` | 本机端口，只听 `127.0.0.1` |
 | `WECOM_RELAY_MEDIA` | `0` | `1` 开转码 |
 | `WECOM_RELAY_FFMPEG` | `ffmpeg` | ffmpeg 的路径 |
+| `WECOM_RELAY_RESIDENT_URL` | 空 | 住户的网址（`https://resident.example.com`，只写到域名）；填了就把企业微信推来的消息转给它，见上面 |
 
 ## 卸载
 
