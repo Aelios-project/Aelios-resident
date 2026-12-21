@@ -268,7 +268,11 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(404, {"error": "not found"})
 
     def forward(self):
-        data = self.body(MAX_FORWARD) if self.command == "POST" else b""
+        try:
+            data = self.body(MAX_FORWARD) if self.command == "POST" else b""
+        except ValueError:
+            self.close_connection = True
+            return self.reply(400, {"error": "bad body"})
         if data is None:
             self.close_connection = True
             return self.reply(413, {"error": "too large"})
@@ -347,7 +351,11 @@ class Handler(BaseHTTPRequestHandler):
         if not ABILITIES.get(to):
             self.close_connection = True
             return self.reply(501, {"error": "this relay does not convert to %s (install it with --media)" % to})
-        data = self.body(MAX_MEDIA)
+        try:
+            data = self.body(MAX_MEDIA)
+        except ValueError:
+            self.close_connection = True
+            return self.reply(400, {"error": "bad body"})
         if data is None:
             self.close_connection = True
             return self.reply(413, {"error": "too large"})

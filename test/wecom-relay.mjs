@@ -340,6 +340,19 @@ await check("forwarding on: chunked bodies are read with care (a chunk of -1 or 
   assert.equal(residentSeen.at(-1).body.toString(), "<xml/>");
 });
 
+await check("with the key: a malformed body gets 400, not a dropped connection", async () => {
+  const head = (extra) => `POST /cgi-bin/message/send?access_token=t HTTP/1.1\r\nHost: x\r\nx-relay-key: ${KEY}\r\n${extra}\r\n\r\n`;
+  for (const request of [
+    head("Transfer-Encoding: chunked") + "-1\r\n",
+    head("Transfer-Encoding: chunked") + "zz\r\n",
+    head("Content-Length: -5") + "hello"
+  ]) {
+    const { text, took } = await raw(inPort, [request], { ms: 3000 });
+    assert.match(text, /^HTTP\/1\.1 400 /, JSON.stringify(request.slice(-40)));
+    assert.ok(took < 2000, `took ${took} ms`);
+  }
+});
+
 await check("forwarding on: a body sent a byte at a time is cut off within the time WeCom gives", async () => {
   const before = residentSeen.length;
   const bytes = Array.from({ length: 100 }, () => "x");
