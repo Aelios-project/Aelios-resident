@@ -74,10 +74,23 @@ key="$(old WECOM_RELAY_KEY)"
 [ -n "$media" ] || media="$(old WECOM_RELAY_MEDIA)"
 [ -n "$media" ] || media=0
 case "$port" in ''|*[!0-9]*) echo "--port needs a number" >&2; exit 1 ;; esac
-[ "$resident_url_given" = 1 ] || resident_url="$(old WECOM_RELAY_RESIDENT_URL)"
+resident_url_from="--resident-url"
+if [ "$resident_url_given" != 1 ]; then
+  resident_url="$(old WECOM_RELAY_RESIDENT_URL)"
+  resident_url_from="WECOM_RELAY_RESIDENT_URL in $env_file"
+fi
 resident_url="${resident_url%/}"
-if [ -n "$resident_url" ] && ! printf '%s' "$resident_url" | grep -Eq '^https://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]{1,5})?$'; then
-  echo "--resident-url needs the resident's address only, like https://resident.example.com (https, no path or query)" >&2
+# Checked before anything is written: the whole value, https://host[:port] and nothing else (the relay checks it too).
+resident_url_ok() {
+  local value=$1 port
+  case "$value" in *[[:space:][:cntrl:]]*) return 1 ;; esac
+  [[ "$value" =~ ^https://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:([0-9]{1,5}))?$ ]] || return 1
+  port="${BASH_REMATCH[3]}"
+  [ -z "$port" ] || { [ "$((10#$port))" -ge 1 ] && [ "$((10#$port))" -le 65535 ]; }
+}
+if [ -n "$resident_url" ] && ! resident_url_ok "$resident_url"; then
+  echo "$resident_url_from must be the resident's address only, like https://resident.example.com (https, no path or query, port 1-65535)" >&2
+  [ "$resident_url_given" = 1 ] || echo "fix or remove that line, or run this again with --resident-url https://… or --no-resident-url" >&2
   exit 1
 fi
 

@@ -40,8 +40,9 @@ import ssl
 import subprocess
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlsplit
 
 KEY = os.environ.get("WECOM_RELAY_KEY", "").strip()
 PORT = int(os.environ.get("WECOM_RELAY_PORT", "8787"))
@@ -80,9 +81,17 @@ INBOUND_PATH = re.compile(r"(?:/r/[a-z][a-z0-9-]{0,23})?/messengers/wecom/webhoo
 INBOUND_MAX_BODY = 64 * 1024
 INBOUND_MAX_QUERY = 2048
 INBOUND_MAX_ANSWER = 256 * 1024
-# WeCom gives up on a callback after 5 seconds; the relay answers before that, whatever the resident does.
+# WeCom gives up on a callback after 5 seconds; the relay answers before that, whatever the caller or the resident
+# does: reading the body, waiting for a slot and the resident all come out of these 4.5 seconds, counted from when the
+# request came in. The body (a few KB) gets at most 3 of them.
 INBOUND_SECONDS = 4.5
+INBOUND_BODY_SECONDS = 3.0
+# At most 16 callbacks on their way to the resident at a time; a slot is free again only when its call has ended.
 INBOUND_SLOTS = threading.BoundedSemaphore(16)
+# What every genuine callback carries in its query (src/wecom.ts signedOf, and echostr for the address check).
+INBOUND_SIGNED = ("msg_signature", "timestamp", "nonce")
+QUERY_CHARS = re.compile(r"[\x21-\x7e]*")
+CHUNK_SIZE = re.compile(rb"[0-9a-fA-F]{1,8}")
 RESIDENT = None
 
 
@@ -100,6 +109,8 @@ def resident_origin(value):
         return None, "must start with https://"
     if not parts.hostname or "@" in parts.netloc:
         return None, "must be https://<host>, without a user name or password"
+    if port is not None and not 1 <= port <= 65535:
+        return None, "has a port outside 1-65535"
     if parts.path not in ("", "/") or parts.query or parts.fragment or value.endswith(("?", "#")):
         return None, "must be the resident's origin only, like https://resident.example.com (no path or query)"
     return (parts.scheme, parts.hostname, port, parts.netloc), None
@@ -178,26 +189,64 @@ class Handler(BaseHTTPRequestHandler):
         given = self.headers.get("X-Relay-Key", "")
         return bool(KEY) and hmac.compare_digest(given.encode(), KEY.encode())
 
-    def body(self, limit):
-        """The request body (by Content-Length or chunked), or None when it is larger than limit."""
+    def body(self, limit, deadline=None):
+        """The request body (by Content-Length or chunked), or None when it is larger than limit. ValueError when it
+        is malformed; with a deadline (time.monotonic()), socket.timeout when it has not all come by then."""
+        read, readline = self.rfile.read, self.rfile.readline
+        if deadline is not None:
+            read, readline = (lambda n: self.read_by(n, deadline)), (lambda n: self.readline_by(n, deadline))
         if "chunked" in self.headers.get("Transfer-Encoding", "").lower():
             parts, size = [], 0
             while True:
-                line = self.rfile.readline(1024)
-                length = int(line.split(b";", 1)[0].strip() or b"0", 16)
+                line = readline(1024)
+                size_text = line.split(b";", 1)[0].strip()
+                if not CHUNK_SIZE.fullmatch(size_text):
+                    raise ValueError("bad chunk size")
+                length = int(size_text, 16)
                 if length == 0:
-                    while self.rfile.readline(1024) not in (b"\r\n", b"\n", b""):
+                    while readline(1024) not in (b"\r\n", b"\n", b""):
                         pass
                     return b"".join(parts)
-                size += length
-                if size > limit:
+                if size + length > limit:
                     return None
-                parts.append(self.rfile.read(length))
-                self.rfile.readline(1024)
-        length = int(self.headers.get("Content-Length") or 0)
+                chunk = read(length)
+                if len(chunk) != length:
+                    raise ValueError("body cut short")
+                size += length
+                parts.append(chunk)
+                readline(1024)
+        text = (self.headers.get("Content-Length") or "0").strip()
+        if not text.isdigit():
+            raise ValueError("bad content-length")
+        length = int(text)
         if length > limit:
             return None
-        return self.rfile.read(length) if length else b""
+        return read(length) if length else b""
+
+    def read_by(self, n, deadline):
+        """Up to n bytes, each wait on the socket cut to what is left before the deadline."""
+        parts, got = [], 0
+        while got < n:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise socket.timeout("body too slow")
+            self.connection.settimeout(left)
+            part = self.rfile.read1(n - got)
+            if not part:
+                break
+            parts.append(part)
+            got += len(part)
+        return b"".join(parts)
+
+    def readline_by(self, limit, deadline):
+        """A line of at most limit bytes, by the deadline (byte by byte: these lines are a few bytes long)."""
+        line = b""
+        while len(line) < limit and not line.endswith(b"\n"):
+            part = self.read_by(1, deadline)
+            if not part:
+                break
+            line += part
+        return line
 
     def handle_any(self):
         if RESIDENT and INBOUND_PATH.fullmatch(self.path.split("?", 1)[0]):
@@ -249,6 +298,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def inbound(self):
         """A WeCom callback, passed on to the resident with nothing of the caller's but the query and the body."""
+        started = time.monotonic()
+        deadline = started + INBOUND_SECONDS
         if self.command not in ("GET", "POST"):
             self.close_connection = True
             return self.reply(405, {"error": "method not allowed"}, extra={"Allow": "GET, POST"})
@@ -256,27 +307,40 @@ class Handler(BaseHTTPRequestHandler):
         if len(query) > INBOUND_MAX_QUERY:
             self.close_connection = True
             return self.reply(414, {"error": "query too long"})
-        data = None
-        if self.command == "POST":
-            if "chunked" not in self.headers.get("Transfer-Encoding", "").lower():
-                length = self.headers.get("Content-Length") or "0"
-                if not length.isdigit():
-                    self.close_connection = True
-                    return self.reply(400, {"error": "bad content-length"})
+        if not QUERY_CHARS.fullmatch(query):
+            self.close_connection = True
+            return self.reply(400, {"error": "bad query"})
+        params = {}
+        for name, value in parse_qsl(query, keep_blank_values=True):
+            params.setdefault(name, value)
+        needed = INBOUND_SIGNED + (("echostr",) if self.command == "GET" else ())
+        if not all(params.get(name) for name in needed):
+            self.close_connection = True
+            return self.reply(400, {"error": "not a WeCom callback"})
+        data = b""
+        if self.command == "GET":
+            if self.headers.get("Transfer-Encoding") or (self.headers.get("Content-Length") or "0").strip() != "0":
+                self.close_connection = True
+                return self.reply(400, {"error": "a GET takes no body"})
+        else:
             try:
-                data = self.body(INBOUND_MAX_BODY)
-            except ValueError:
+                data = self.body(INBOUND_MAX_BODY, min(deadline, started + INBOUND_BODY_SECONDS))
+            except socket.timeout:
+                self.close_connection = True
+                return self.reply(408, {"error": "the body took too long"})
+            except (ValueError, OSError):
                 self.close_connection = True
                 return self.reply(400, {"error": "bad body"})
+            finally:
+                self.connection.settimeout(self.timeout)
             if data is None:
                 self.close_connection = True
                 return self.reply(413, {"error": "too large"})
-        if not INBOUND_SLOTS.acquire(timeout=1):
+        left = deadline - time.monotonic()
+        if left <= 0 or not INBOUND_SLOTS.acquire(timeout=min(1.0, left)):
             return self.reply(503, {"error": "busy"})
-        try:
-            status, body, media_type = forward_inbound(self.command, path + ("?" + query if query else ""), data, self.headers.get("Content-Type"))
-        finally:
-            INBOUND_SLOTS.release()
+        # The slot goes back when the call to the resident really ends (forward_inbound sees to it).
+        status, body, media_type = forward_inbound(self.command, path + ("?" + query if query else ""), data, deadline)
         self.reply(status, body, media_type)
 
     def media(self, to):
@@ -305,15 +369,22 @@ class Handler(BaseHTTPRequestHandler):
     do_HEAD = do_PUT
 
 
-def forward_inbound(method, target, data, content_type):
-    """(status, body, type) from the resident, or a 502 or 504 of the relay's own within INBOUND_SECONDS."""
+def forward_inbound(method, target, data, deadline):
+    """(status, body, type) from the resident, or a 502 or 504 of the relay's own by the deadline. Called holding an
+    INBOUND_SLOTS slot, which is given back when the call has ended, also when the answer has gone back without it."""
     scheme, host, port, netloc = RESIDENT
-    # Built from nothing: none of the caller's headers (its address, country, cookies) go on.
-    if scheme == "https":
-        connection = http.client.HTTPSConnection(host, port or 443, timeout=INBOUND_SECONDS, context=ssl.create_default_context())
-    else:
-        connection = http.client.HTTPConnection(host, port or 80, timeout=INBOUND_SECONDS)
+    left = max(0.1, deadline - time.monotonic())
     outcome = {}
+    connection = None
+    try:
+        # Built from nothing: none of the caller's headers (its address, country, cookies, type) go on.
+        if scheme == "https":
+            connection = http.client.HTTPSConnection(host, port or 443, timeout=left, context=ssl.create_default_context())
+        else:
+            connection = http.client.HTTPConnection(host, port or 80, timeout=left)
+    except Exception:
+        INBOUND_SLOTS.release()
+        return 502, {"error": "the resident could not be reached"}, "application/json"
 
     def run():
         try:
@@ -321,7 +392,7 @@ def forward_inbound(method, target, data, content_type):
             connection.putheader("Host", netloc)
             connection.putheader("User-Agent", "aelios-resident-wecom-relay")
             if method == "POST":
-                connection.putheader("Content-Type", content_type or "text/xml")
+                connection.putheader("Content-Type", "text/xml")
                 connection.putheader("Content-Length", str(len(data)))
             connection.endheaders(data if method == "POST" else None)
             answer = connection.getresponse()
@@ -331,22 +402,32 @@ def forward_inbound(method, target, data, content_type):
             outcome["error"] = (504, "the resident did not answer in time")
         except (OSError, http.client.HTTPException) as error:
             outcome["error"] = (502, "the resident could not be reached: %s" % error.__class__.__name__)
+        except Exception as error:
+            outcome["error"] = (502, "the call to the resident failed: %s" % error.__class__.__name__)
+        finally:
+            try:
+                connection.close()
+            except Exception:
+                pass
+            INBOUND_SLOTS.release()
 
     worker = threading.Thread(target=run, daemon=True)
-    worker.start()
-    worker.join(INBOUND_SECONDS)
+    try:
+        worker.start()
+    except Exception:
+        INBOUND_SLOTS.release()
+        return 502, {"error": "the relay is out of threads"}, "application/json"
+    worker.join(max(0.0, deadline - time.monotonic()))
     if worker.is_alive():
-        # Whatever it is waiting on gives up now; the thread ends by itself.
+        # Whatever it is waiting on gives up now; the thread ends by itself and gives the slot back then.
         try:
             if connection.sock:
                 connection.sock.shutdown(socket.SHUT_RDWR)
-        except OSError:
+        except Exception:
             pass
-        connection.close()
         return 504, {"error": "the resident did not answer in time"}, "application/json"
-    connection.close()
-    if "error" in outcome:
-        status, message = outcome["error"]
+    if "answer" not in outcome:
+        status, message = outcome.get("error", (502, "the call to the resident failed"))
         return status, {"error": message}, "application/json"
     status, body, media_type = outcome["answer"]
     if len(body) > INBOUND_MAX_ANSWER:

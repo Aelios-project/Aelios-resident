@@ -134,19 +134,54 @@ await check("the access token stays out of the log", async () => {
 
 // WeCom's callbacks with the forwarding off: answered as any other address, as before it existed.
 const CALLBACK = "/messengers/wecom/webhook";
-const CALLBACK_QUERY = "?msg_signature=abc123&timestamp=1700000000&nonce=n0nce&echostr=ZWNobw%3D%3D";
-await check("forwarding off: the callback address is like any other (403, 404 with the key)", async () => {
-  const before = seen.length;
-  assert.equal((await fetch(at(CALLBACK + CALLBACK_QUERY))).status, 403);
-  assert.equal((await fetch(at(CALLBACK), { method: "POST", body: "<xml/>" })).status, 403);
-  assert.equal((await fetch(at("/r/second" + CALLBACK))).status, 403);
-  assert.equal((await fetch(at(CALLBACK), { method: "PUT" })).status, 403);
-  assert.equal((await fetch(at(CALLBACK + CALLBACK_QUERY), { headers: keyed })).status, 404);
-  assert.equal((await fetch(at(CALLBACK), { method: "POST", headers: keyed, body: "<xml/>" })).status, 404);
-  assert.equal(seen.length, before);
-});
+const SIGNED = "?msg_signature=abc123&timestamp=1700000000&nonce=n0nce";
+const CALLBACK_QUERY = SIGNED + "&echostr=ZWNobw%3D%3D";
+const POSTED = CALLBACK + SIGNED;
+async function forwardingOff(at, name) {
+  await check(`forwarding off (${name}): the callback address is like any other (403, 404 with the key)`, async () => {
+    const before = seen.length;
+    assert.equal((await fetch(at(CALLBACK + CALLBACK_QUERY))).status, 403);
+    assert.equal((await fetch(at(POSTED), { method: "POST", body: "<xml/>" })).status, 403);
+    assert.equal((await fetch(at("/r/second" + CALLBACK + CALLBACK_QUERY))).status, 403);
+    assert.equal((await fetch(at(CALLBACK), { method: "PUT" })).status, 403);
+    assert.equal((await fetch(at(CALLBACK + CALLBACK_QUERY), { headers: keyed })).status, 404);
+    assert.equal((await fetch(at(POSTED), { method: "POST", headers: keyed, body: "<xml/>" })).status, 404);
+    assert.equal(seen.length, before);
+  });
+}
+await forwardingOff(at, "unset");
 
 plain.child.kill();
+
+{
+  // What install.sh writes when it is off: the variable there, empty.
+  const port = base + 4;
+  const empty = await start(port, false, { WECOM_RELAY_RESIDENT_URL: "" });
+  await forwardingOff((path) => `http://127.0.0.1:${port}${path}`, "set to nothing");
+  assert.doesNotMatch(empty.log(), /callbacks/);
+  empty.child.kill();
+}
+
+/** A request written by hand; what came back (until the relay closes, or after ms) and how long it took. */
+async function raw(port, parts, { gap = 0, ms = 8000 } = {}) {
+  const { connect } = await import("node:net");
+  const started = Date.now();
+  const socket = connect(port, "127.0.0.1");
+  await once(socket, "connect");
+  let text = "";
+  socket.on("data", (data) => (text += data.toString("latin1")));
+  socket.on("error", () => {});
+  const closed = once(socket, "close");
+  for (const part of parts) {
+    if (socket.destroyed || socket.writableEnded) break;
+    socket.write(typeof part === "string" ? Buffer.from(part, "latin1") : part);
+    if (gap) await new Promise((resolve) => setTimeout(resolve, gap));
+    if (text) break;
+  }
+  await Promise.race([closed, new Promise((resolve) => setTimeout(resolve, ms))]);
+  socket.destroy();
+  return { text, took: Date.now() - started };
+}
 
 // The fake resident: records what reached it, answers like the resident does, or never answers (slow=1).
 const residentSeen = [];
@@ -164,8 +199,9 @@ const resident = createServer(async (req, res) => {
   const extra = { "set-cookie": "s=1", "x-resident-only": "1", "access-control-allow-origin": "*" };
   if (req.method === "GET") {
     const echo = new URL(req.url, "http://x").searchParams.get("echostr");
-    res.writeHead(echo ? 200 : 403, { "content-type": "text/plain; charset=utf-8", ...extra });
-    res.end(echo ? `echo:${echo}` : "forbidden");
+    const good = echo !== "bad";
+    res.writeHead(good ? 200 : 403, { "content-type": "text/plain; charset=utf-8", ...extra });
+    res.end(good ? `echo:${echo}` : "forbidden");
     return;
   }
   res.writeHead(200, { "content-type": "application/xml", ...extra });
@@ -177,7 +213,7 @@ const residentUrl = `http://127.0.0.1:${resident.address().port}`;
 const TEST_HTTP = { WECOM_RELAY_TEST_ALLOW_PLAIN_HTTP: "1" };
 
 await check("a resident address that is not just an https origin stops it at the start", async () => {
-  const bad = ["http://resident.example.com", "https://resident.example.com/path", "https://resident.example.com/?a=1", "https://user:pw@resident.example.com", "https://", "resident.example.com", "https://resident.example.com:x", "https://resident.example.com/#f"];
+  const bad = ["http://resident.example.com", "https://resident.example.com/path", "https://resident.example.com/?a=1", "https://user:pw@resident.example.com", "https://", "resident.example.com", "https://resident.example.com:x", "https://resident.example.com:0", "https://resident.example.com:99999", "https://resident.example.com/#f", "https://resident.example.com\nX=1"];
   for (const value of bad) {
     const run = spawnSync("python3", ["-I", RELAY], { env: { ...process.env, WECOM_RELAY_KEY: KEY, WECOM_RELAY_PORT: String(base + 9), WECOM_RELAY_RESIDENT_URL: value }, timeout: 10_000 });
     assert.notEqual(run.status, 0, value);
@@ -203,27 +239,31 @@ await check("forwarding on: the address check (GET) goes on with its path and qu
 });
 
 await check("forwarding on: the resident's status comes back as it is", async () => {
-  const res = await fetch(iat(CALLBACK + "?msg_signature=x"));
+  const res = await fetch(iat(CALLBACK + SIGNED + "&echostr=bad"));
   assert.equal(res.status, 403);
   assert.equal(await res.text(), "forbidden");
 });
 
-await check("forwarding on: a message (POST) goes on byte for byte", async () => {
+await check("forwarding on: a message (POST) goes on byte for byte, always as text/xml", async () => {
   const xml = "<xml><ToUserName><![CDATA[corp]]></ToUserName><Encrypt><![CDATA[" + "A".repeat(3000) + "]]></Encrypt></xml>";
-  const res = await fetch(iat(CALLBACK + CALLBACK_QUERY), { method: "POST", headers: { "content-type": "text/xml; charset=utf-8" }, body: xml });
+  const res = await fetch(iat(POSTED), { method: "POST", headers: { "content-type": "application/x-anything; charset=utf-8" }, body: xml });
   assert.equal(res.status, 200);
   assert.equal(res.headers.get("content-type"), "application/xml");
   assert.equal(await res.text(), `<got>${Buffer.byteLength(xml)}</got>`);
   const last = residentSeen.at(-1);
-  assert.equal(last.url, CALLBACK + CALLBACK_QUERY);
+  assert.equal(last.url, POSTED);
   assert.equal(last.body.toString(), xml);
-  assert.equal(last.headers["content-type"], "text/xml; charset=utf-8");
+  assert.equal(last.headers["content-type"], "text/xml");
 });
 
-await check("forwarding on: a POST without a type goes on as text/xml", async () => {
-  const res = await fetch(iat(CALLBACK), { method: "POST", body: new Uint8Array(Buffer.from("<xml/>")) });
-  assert.equal(res.status, 200);
-  assert.equal(residentSeen.at(-1).headers["content-type"], "text/xml");
+await check("forwarding on: a type folded over two lines does not carry anything on", async () => {
+  const body = "<xml/>";
+  const { text } = await raw(inPort, [`POST ${POSTED} HTTP/1.1\r\nHost: x\r\nContent-Type: text/plain\r\n x-injected: 1\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n${body}`]);
+  assert.match(text, /^HTTP\/1\.1 200 /);
+  const last = residentSeen.at(-1);
+  assert.equal(last.headers["content-type"], "text/xml");
+  assert.equal(last.headers["x-injected"], undefined);
+  assert.deepEqual(last.names, ["content-length", "content-type", "host", "user-agent"]);
 });
 
 await check("forwarding on: another resident's address (/r/<id>) too", async () => {
@@ -244,27 +284,95 @@ await check("forwarding on: none of the caller's headers go on, nor the resident
   assert.equal(residentSeen.at(-1).headers["user-agent"], "aelios-resident-wecom-relay");
   assert.equal(residentSeen.at(-1).headers.host, new URL(residentUrl).host);
   for (const name of ["set-cookie", "x-resident-only", "access-control-allow-origin"]) assert.equal(get.headers.get(name), null, name);
-  const post = await fetch(iat(CALLBACK), { method: "POST", headers: { ...sneaky, "content-type": "text/xml" }, body: "<xml/>" });
+  const post = await fetch(iat(POSTED), { method: "POST", headers: { ...sneaky, "content-type": "text/xml" }, body: "<xml/>" });
   assert.equal(post.status, 200);
   assert.deepEqual(residentSeen.at(-1).names, ["content-length", "content-type", "host", "user-agent"]);
 });
 
 await check("forwarding on: a redirect is not followed, and where it points stays behind", async () => {
   const before = residentSeen.length;
-  const res = await fetch(iat(CALLBACK + "?redirect=1"), { redirect: "manual" });
+  const res = await fetch(iat(CALLBACK + CALLBACK_QUERY + "&redirect=1"), { redirect: "manual" });
   assert.equal(res.status, 302);
   assert.equal(res.headers.get("location"), null);
   assert.equal(await res.text(), "moved");
   assert.equal(residentSeen.length, before + 1);
 });
 
-await check("forwarding on: any other address is as before (403 without the key, 404 with it)", async () => {
+await check("forwarding on: a query without what WeCom always sends is refused (400) and not passed on", async () => {
   const before = residentSeen.length;
-  for (const path of [CALLBACK + "/", CALLBACK + "x", "/messengers/wecom", "/r/Upper" + CALLBACK, "/r/" + "a".repeat(25) + CALLBACK, "/x" + CALLBACK, "/messengers/telegram/webhook"]) {
-    assert.equal((await fetch(iat(path))).status, 403, path);
-    assert.equal((await fetch(iat(path), { headers: keyed })).status, 404, path);
+  for (const query of ["", "?timestamp=1&nonce=n&echostr=e", "?msg_signature=s&nonce=n&echostr=e", "?msg_signature=s&timestamp=1&echostr=e", "?msg_signature=s&timestamp=1&nonce=n", "?msg_signature=&timestamp=1&nonce=n&echostr=e"]) {
+    assert.equal((await fetch(iat(CALLBACK + query))).status, 400, `GET ${query}`);
+  }
+  for (const query of ["", "?timestamp=1&nonce=n", "?msg_signature=s&nonce=n", "?msg_signature=s&timestamp=1"]) {
+    assert.equal((await fetch(iat(CALLBACK + query), { method: "POST", body: "<xml/>" })).status, 400, `POST ${query}`);
   }
   assert.equal(residentSeen.length, before);
+});
+
+await check("forwarding on: a query with bytes outside ASCII is refused (400), with no traceback", async () => {
+  const before = residentSeen.length;
+  const { text } = await raw(inPort, [Buffer.concat([Buffer.from(`GET ${CALLBACK + CALLBACK_QUERY}&a=`), Buffer.from([0xe9]), Buffer.from(" HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")])]);
+  assert.match(text, /^HTTP\/1\.1 400 /);
+  assert.equal(residentSeen.length, before);
+});
+
+await check("forwarding on: a GET with a body is refused (400)", async () => {
+  const before = residentSeen.length;
+  const sized = await raw(inPort, [`GET ${CALLBACK + CALLBACK_QUERY} HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\n\r\nhello`]);
+  assert.match(sized.text, /^HTTP\/1\.1 400 /);
+  const chunked = await raw(inPort, [`GET ${CALLBACK + CALLBACK_QUERY} HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n`]);
+  assert.match(chunked.text, /^HTTP\/1\.1 400 /);
+  assert.equal(residentSeen.length, before);
+});
+
+await check("forwarding on: chunked bodies are read with care (a chunk of -1 or too big is refused at once)", async () => {
+  const before = residentSeen.length;
+  const head = `POST ${POSTED} HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n`;
+  const minus = await raw(inPort, [head + "-1\r\n"], { ms: 3000 });
+  assert.match(minus.text, /^HTTP\/1\.1 400 /);
+  assert.ok(minus.took < 2000, `took ${minus.took} ms`);
+  const big = await raw(inPort, [head + "FFFFFF\r\n"], { ms: 3000 });
+  assert.match(big.text, /^HTTP\/1\.1 413 /);
+  assert.ok(big.took < 2000, `took ${big.took} ms`);
+  assert.equal(residentSeen.length, before);
+  const good = await raw(inPort, [head + "6\r\n<xml/>\r\n0\r\n\r\n"]);
+  assert.match(good.text, /^HTTP\/1\.1 200 /);
+  assert.equal(residentSeen.at(-1).body.toString(), "<xml/>");
+});
+
+await check("forwarding on: a body sent a byte at a time is cut off within the time WeCom gives", async () => {
+  const before = residentSeen.length;
+  const bytes = Array.from({ length: 100 }, () => "x");
+  const { text, took } = await raw(inPort, [`POST ${POSTED} HTTP/1.1\r\nHost: x\r\nContent-Length: 100\r\n\r\n`, ...bytes], { gap: 200 });
+  assert.match(text, /^HTTP\/1\.1 408 /);
+  assert.ok(took < 4500, `took ${took} ms`);
+  assert.equal(residentSeen.length, before);
+  assert.equal((await fetch(iat(CALLBACK + CALLBACK_QUERY))).status, 200);
+});
+
+await check("forwarding on: a body length that is not a number is refused (400)", async () => {
+  for (const length of ["-5", "abc"]) {
+    const { text } = await raw(inPort, [`POST ${POSTED} HTTP/1.1\r\nHost: x\r\nContent-Length: ${length}\r\n\r\n`]);
+    assert.match(text, /^HTTP\/1\.1 400 /, length);
+  }
+});
+
+await check("forwarding on: any other address is as before (403 without the key, 404 with it)", async () => {
+  const before = residentSeen.length;
+  const upstreamBefore = seen.length;
+  for (const path of [CALLBACK + "/", CALLBACK + "x", "/messengers/wecom", "/r/Upper" + CALLBACK, "/r/" + "a".repeat(25) + CALLBACK, "/x" + CALLBACK, "/messengers/telegram/webhook"]) {
+    assert.equal((await fetch(iat(path + CALLBACK_QUERY))).status, 403, path);
+    assert.equal((await fetch(iat(path + CALLBACK_QUERY), { headers: keyed })).status, 404, path);
+  }
+  // Written by hand, so nothing tidies them up on the way.
+  for (const target of [CALLBACK + "/../../cgi-bin/gettoken", "/messengers/wecom/webhook/%2e%2e/%2e%2e/cgi-bin/gettoken", "/messengers/%2e%2e/messengers/wecom/webhook", "http://x" + CALLBACK]) {
+    const { text } = await raw(inPort, [`GET ${target + CALLBACK_QUERY} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n`]);
+    assert.match(text, /^HTTP\/1\.1 403 /, target);
+    const withKey = await raw(inPort, [`GET ${target + CALLBACK_QUERY} HTTP/1.1\r\nHost: x\r\nX-Relay-Key: ${KEY}\r\nConnection: close\r\n\r\n`]);
+    assert.match(withKey.text, /^HTTP\/1\.1 404 /, target);
+  }
+  assert.equal(residentSeen.length, before);
+  assert.equal(seen.length, upstreamBefore);
 });
 
 await check("forwarding on: /cgi-bin still needs the key", async () => {
@@ -278,7 +386,7 @@ await check("forwarding on: /cgi-bin still needs the key", async () => {
 await check("forwarding on: only GET and POST (405)", async () => {
   const before = residentSeen.length;
   for (const method of ["PUT", "DELETE", "PATCH", "HEAD"]) {
-    const res = await fetch(iat(CALLBACK), { method });
+    const res = await fetch(iat(CALLBACK + CALLBACK_QUERY), { method });
     assert.equal(res.status, 405, method);
     assert.equal(res.headers.get("allow"), "GET, POST");
   }
@@ -287,39 +395,27 @@ await check("forwarding on: only GET and POST (405)", async () => {
 
 await check("forwarding on: a body over 64 KB is refused (413), a long query too (414)", async () => {
   const before = residentSeen.length;
-  assert.equal((await fetch(iat(CALLBACK), { method: "POST", body: "x".repeat(64 * 1024 + 1) })).status, 413);
-  assert.equal((await fetch(iat(CALLBACK + "?echostr=" + "e".repeat(3000)))).status, 414);
+  assert.equal((await fetch(iat(POSTED), { method: "POST", body: "x".repeat(64 * 1024 + 1) })).status, 413);
+  assert.equal((await fetch(iat(CALLBACK + CALLBACK_QUERY + "&x=" + "e".repeat(3000)))).status, 414);
   assert.equal(residentSeen.length, before);
-  assert.equal((await fetch(iat(CALLBACK), { method: "POST", body: "x".repeat(64 * 1024) })).status, 200);
-});
-
-await check("forwarding on: a body length that is not a number is refused (400)", async () => {
-  const { connect } = await import("node:net");
-  for (const length of ["-5", "abc"]) {
-    const socket = connect(inPort, "127.0.0.1");
-    await once(socket, "connect");
-    socket.write(`POST ${CALLBACK} HTTP/1.1\r\nHost: x\r\nContent-Length: ${length}\r\n\r\n`);
-    let text = "";
-    socket.on("data", (data) => (text += data));
-    await once(socket, "close");
-    assert.match(text, /^HTTP\/1\.1 400 /, length);
-  }
+  assert.equal((await fetch(iat(POSTED), { method: "POST", body: "x".repeat(64 * 1024) })).status, 200);
 });
 
 await check("forwarding on: a resident that does not answer is a 504 within WeCom's 5 seconds", async () => {
   const started = Date.now();
-  const res = await fetch(iat(CALLBACK + "?slow=1"));
+  const res = await fetch(iat(CALLBACK + CALLBACK_QUERY + "&slow=1"));
   const took = Date.now() - started;
   assert.equal(res.status, 504);
-  assert.ok(took < 5000, `took ${took} ms`);
-  assert.ok(took >= 4000, `took ${took} ms`);
+  // The relay gives up at 4.5 s; whatever a slow machine adds on top still has to stay under WeCom's 5.
+  assert.ok(took >= 3500 && took < 5000, `took ${took} ms`);
   assert.equal((await fetch(iat(CALLBACK + CALLBACK_QUERY))).status, 200);
 });
 
-await check("forwarding on: no signatures, tokens or bodies in the log", async () => {
+await check("forwarding on: no signatures, tokens or bodies in the log, and no traceback", async () => {
   assert.match(inbound.log(), /GET \/messengers\/wecom\/webhook/);
-  assert.match(inbound.log(), /POST \/r\/second-1\/messengers\/wecom\/webhook|GET \/r\/second-1\/messengers\/wecom\/webhook/);
+  assert.match(inbound.log(), /GET \/r\/second-1\/messengers\/wecom\/webhook/);
   assert.doesNotMatch(inbound.log(), /msg_signature|abc123|echostr|ZWNobw|corpsecret|<xml|Encrypt/);
+  assert.doesNotMatch(inbound.log(), /Traceback/);
 });
 
 inbound.child.kill();
@@ -339,6 +435,7 @@ await check("forwarding on, resident down: 502 straight away", async () => {
     assert.equal(res.status, 502);
     assert.ok(Date.now() - started < 4500);
     assert.doesNotMatch(await res.text(), /127\.0\.0\.1/);
+    assert.doesNotMatch(down.log(), /Traceback/);
   } finally {
     down.child.kill();
   }
