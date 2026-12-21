@@ -175,15 +175,20 @@ class Handler(BaseHTTPRequestHandler):
     def reply(self, status, body=b"", media_type="application/json", extra=None):
         if isinstance(body, (dict, list)):
             body = json.dumps(body).encode()
-        self.send_response(status)
-        self.send_header("Content-Type", media_type)
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
-        for name, value in (extra or {}).items():
-            self.send_header(name, value)
-        self.end_headers()
-        if self.command != "HEAD":
-            self.wfile.write(body)
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", media_type)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            for name, value in (extra or {}).items():
+                self.send_header(name, value)
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            # The caller hung up before the answer (WeCom does when its address check takes too long): nothing to send.
+            self.close_connection = True
+            sys.stderr.write("the caller hung up before the answer\n")
 
     def allowed(self):
         given = self.headers.get("X-Relay-Key", "")
