@@ -424,6 +424,14 @@ await check("forwarding on: a resident that does not answer is a 504 within WeCo
   assert.equal((await fetch(iat(CALLBACK + CALLBACK_QUERY))).status, 200);
 });
 
+await check("forwarding on: a caller that hangs up before the answer leaves one line in the log, no traceback", async () => {
+  // WeCom does this when its address check takes too long. The relay still waits for the resident, then finds nobody.
+  await raw(inPort, [`GET ${CALLBACK + CALLBACK_QUERY}&slow=1 HTTP/1.1\r\nHost: x\r\n\r\n`], { ms: 300 });
+  await new Promise((resolve) => setTimeout(resolve, 4700));
+  assert.match(inbound.log(), /the caller hung up before the answer/);
+  assert.equal((await fetch(iat(CALLBACK + CALLBACK_QUERY))).status, 200);
+});
+
 await check("forwarding on: no signatures, tokens or bodies in the log, and no traceback", async () => {
   assert.match(inbound.log(), /GET \/messengers\/wecom\/webhook/);
   assert.match(inbound.log(), /GET \/r\/second-1\/messengers\/wecom\/webhook/);
