@@ -23,6 +23,7 @@ import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import type { LanguageModel } from "ai";
 import type { AeliosConfig } from "./aelios";
 import { withoutOldThinkingIn } from "./claude-run";
+import { withChatReasoning } from "./chat-reasoning";
 import { withContinuation } from "./gemini-continue";
 import { framingApplies, NO_GEMINI_GUARDS, withFraming, withOutputFloor, type GeminiGuards } from "./gemini-guards";
 import { isGeminiModel, isThoughtSignatureError, prepareGeminiSignatures, stripGeminiSignaturesOnError } from "./gemini-signatures";
@@ -347,5 +348,7 @@ export function aeliosModel(
   if (videoInput || /^chatgpt\//i.test(name)) {
     return createOpenAICompatible({ baseURL, apiKey: memory.key, name: "aelios", fetch, includeUsage: true }).chatModel(name);
   }
-  return createOpenAI({ baseURL, apiKey: memory.key, name: "aelios", fetch }).chat(name);
+  // Other providers' thinking comes in the same field; it is read beside the strict adapter, which keeps their
+  // requests and errors as they are.
+  return withChatReasoning(createOpenAI({ baseURL, apiKey: memory.key, name: "aelios", fetch }).chat(name));
 }
