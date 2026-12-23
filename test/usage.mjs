@@ -50,6 +50,22 @@ for (const [name, key] of [
   ["openrouter/openai/gpt-6.2-sol-pro-20261117", "gpt-6.2-sol"],
   ["openrouter/openai/gpt-6.2-astra-pro:batch", null],
   ["gpt-5.5-pro", "gpt-5.5-pro"],
+  ["chatgpt/gpt-6.3-astra", "gpt-6.3-astra"],
+  ["claude-opus-5-6", "opus-5-6"],
+  ["custom-kc/k3.2-flash", "kimi-k3.2-flash"],
+  ["moonshotai/kimi-k3", "kimi-k3"],
+  ["@cf/moonshotai/kimi-k2.7-code", "kimi-k2.7-code"],
+  ["custom-x/kimi/K3.1-Pro", "kimi-k3.1-pro"],
+  ["moonshotai/kimi-k3:batch", null],
+  ["kimi-k2-0905-preview", null],
+  ["google-ai-studio/gemini-4-neon", "gemini-4-neon"],
+  ["google/gemini-3.1-pro", "gemini-3.1-pro"],
+  ["gemini-3.1-pro-preview", "gemini-3.1-pro"],
+  ["gemini-3.1-pro-preview-customtools", "gemini-3.1-pro"],
+  ["google/gemini-3-flash-preview", "gemini-3-flash"],
+  ["gemini-2.5-flash-preview-tts", null],
+  ["google/gemini-2.5-pro", null],
+  ["custom-x/gemini-claude-opus-4-5-thinking", "opus-4-5"],
   ["gpt-5-chat-latest", null],
   ["gpt-5.3-codex", null],
   ["kiro/auto", null],
@@ -89,11 +105,17 @@ console.log("PASS each call is priced at Anthropic's list price, with each model
 assert.deepEqual(u.priceFor("openai/gpt-6.1-sol"), { input: 2, write5m: 2.5, write1h: 2.5, read: 0.1, output: 10 });
 assert.equal(u.priceFor("gpt-6.1-sol", 272_000).input, 2);
 assert.equal(u.priceFor("gpt-6.1-sol", 272_001).input, 4);
-assert.equal(u.priceFor("gpt-5.6-sol", 150_000).input, 4);
+// GPT-5.6 Sol's promotion ended with November.
+const [SOL_PROMOTION_OVER] = u.PRICE_DAYS;
+assert.equal(u.priceFor("gpt-5.6-sol", 150_000, SOL_PROMOTION_OVER - 1).input, 4);
+assert.deepEqual(u.priceFor("gpt-5.6-sol", 150_000, SOL_PROMOTION_OVER), { input: 5, write5m: 6.25, write1h: 6.25, read: 0.5, output: 30 });
+assert.equal(u.priceFor("gpt-5.6-sol", 300_000, SOL_PROMOTION_OVER - 1).output, 30);
+assert.deepEqual(u.priceFor("gpt-5.6-sol", 300_000, SOL_PROMOTION_OVER), { input: 10, write5m: 12.5, write1h: 12.5, read: 1, output: 45 });
 assert.equal(u.priceFor("gpt-5-mini", 900_000).input, 0.25);
 near(u.costOf("openai/gpt-6.1-sol", { input: 400, cacheRead: 600, cacheWrite: 0, cacheWrite1h: 0, output: 20 }), (400 * 2 + 600 * 0.1 + 20 * 10) / 1e6);
 for (const [name, standard, long] of [
   ["chatgpt/gpt-6.2-sol", { input: 2, write5m: 2.5, write1h: 2.5, read: 0.1, output: 10 }, { input: 4, write5m: 5, write1h: 5, read: 0.2, output: 15 }],
+  ["chatgpt/gpt-6.3-astra", { input: 8, write5m: 10, write1h: 10, read: 0.4, output: 40 }, { input: 16, write5m: 20, write1h: 20, read: 0.8, output: 60 }],
   ["openai/gpt-6.2-astra", { input: 8, write5m: 10, write1h: 10, read: 0.4, output: 40 }, { input: 16, write5m: 20, write1h: 20, read: 0.8, output: 60 }],
   ["openrouter/openai/gpt-6.2-astra-pro", { input: 8, write5m: 10, write1h: 10, read: 0.4, output: 40 }, { input: 16, write5m: 20, write1h: 20, read: 0.8, output: 60 }]
 ]) {
@@ -105,6 +127,21 @@ for (const [name, standard, long] of [
 }
 assert.equal(u.KIRO_USD_PER_CREDIT, 0.02);
 console.log("PASS GPT is priced at OpenAI's list price, long prompts past 272,000 tokens at the long rate, and Kiro at $20 for 1,000 credits");
+// Kimi and Gemini, and the changes Google announced: a call keeps the price of its day.
+const [, NEW_YEAR, GEMINI_WRITES] = u.PRICE_DAYS;
+assert.deepEqual([NEW_YEAR, GEMINI_WRITES].map((day) => new Date(day).toISOString()), ["2027-01-01T08:00:00.000Z", "2027-01-12T08:00:00.000Z"]);
+assert.deepEqual(u.priceFor("claude-opus-5-6"), u.priceFor("claude-opus-5-5"));
+assert.deepEqual(u.priceFor("claude-sonnet-5-6"), u.priceFor("claude-sonnet-5-5"));
+assert.deepEqual(u.priceFor("custom-kc/k3.2-flash"), { input: 0.3, write5m: 0.3, write1h: 0.6, read: 0.006, output: 1.2 });
+assert.deepEqual(u.priceFor("@cf/moonshotai/kimi-k2.6"), { input: 0.95, write5m: 0.95, write1h: 0.95, read: 0.16, output: 4 });
+assert.deepEqual(u.priceFor("google/gemini-3.1-pro", 200_000), { input: 2, write5m: 2, write1h: 2, read: 0.2, output: 12 });
+assert.deepEqual(u.priceFor("google/gemini-3.1-pro", 200_001), { input: 4, write5m: 4, write1h: 4, read: 0.4, output: 18 });
+assert.deepEqual(u.priceFor("google/gemini-3.8-flash", 0, NEW_YEAR - 1), { input: 0.75, write5m: 0.75, write1h: 0.75, read: 0.075, output: 3.75 });
+assert.deepEqual(u.priceFor("google/gemini-3.8-flash", 0, NEW_YEAR), { input: 1.5, write5m: 1.5, write1h: 1.5, read: 0.15, output: 7.5 });
+assert.equal(u.priceFor("gemini-4-neon", 0, GEMINI_WRITES - 1).write5m, 3);
+assert.deepEqual(u.priceFor("gemini-4-neon", 0, GEMINI_WRITES), { input: 3, write5m: 3.75, write1h: 3.75, read: 0.15, output: 15 });
+assert.deepEqual(u.priceFor("google-vertex-ai/google/gemini-4-argon", 0, GEMINI_WRITES), u.priceFor("gemini-4-carbon", 0, GEMINI_WRITES));
+console.log("PASS Kimi and Gemini are priced at their list prices, Gemini 3.1 Pro dearer past 200,000 tokens, and an announced change counts from its day");
 
 // ---- turn labels ----
 const now = "2026-10-27 12:00";
@@ -172,6 +209,11 @@ const pro = u.entryOf({ ...openai, model: { modelId: "openrouter/openai/gpt-6.2-
 } }, label, 1, "1h");
 assert.deepEqual([pro.input, pro.cacheRead, pro.cacheWrite, pro.cacheWrite1h, pro.output, pro.reasoning], [250, 600, 150, 0, 20, 12]);
 near(u.costOf(pro.model, pro), (250 * 8 + 600 * 0.4 + 150 * 10 + 20 * 40) / 1e6);
+// Nor must a Kimi one: its writes are five-minute ones unless asked otherwise.
+const kimi = u.entryOf({ ...openai, model: { modelId: "custom-kc/k3.2-flash" }, usage: {
+  ...openai.usage, inputTokenDetails: { noCacheTokens: 250, cacheReadTokens: 600, cacheWriteTokens: 150 }
+} }, label, 1, "1h");
+assert.deepEqual([kimi.input, kimi.cacheRead, kimi.cacheWrite, kimi.cacheWrite1h], [250, 600, 150, 0]);
 // Nothing reported, nothing recorded.
 assert.equal(u.entryOf({ usage: { inputTokens: undefined, inputTokenDetails: {}, outputTokens: undefined, outputTokenDetails: {} } }, label, 1, "1h"), null);
 assert.equal(u.entryOf({}, label, 1, "1h"), null);
@@ -233,7 +275,7 @@ assert.equal(store.totals(spans.week).unpriced, 1, "the model without a price is
 assert.equal(store.rows(null, 1).rows[0].credits, 0.5);
 near(store.rows(null, 1).rows[0].cost, 0.01);
 near(store.totals(spans.today).cost - before, 0.015);
-// Each model gets the long rate past its own line: Haiku 5.5 past 100,000, GPT past 272,000.
+// Each model gets the long rate past its own line: Haiku 5.5 past 100,000, Gemini 3.1 Pro past 200,000, GPT past 272,000.
 const banded = new DatabaseSync(":memory:");
 const bandedStore = new u.UsageStore((strings, ...values) => {
   const statement = banded.prepare(strings.join("?"));
@@ -245,7 +287,19 @@ const prompt = (model, input) => ({ ...entry, model, at: t0, input, cacheRead: 0
 bandedStore.add(prompt("gpt-6.1-sol", 150_000));
 bandedStore.add(prompt("gpt-6.1-sol", 300_000));
 bandedStore.add(prompt("claude-haiku-5-5", 150_000));
-near(bandedStore.totals(0).cost, (150_000 * 2 + 300_000 * 4 + 150_000 * 0.5) / 1e6);
+bandedStore.add(prompt("gemini-3.1-pro", 150_000));
+bandedStore.add(prompt("gemini-3.1-pro", 250_000));
+near(bandedStore.totals(0).cost, (150_000 * 2 + 300_000 * 4 + 150_000 * 0.5 + 150_000 * 2 + 250_000 * 4) / 1e6);
+// totals() groups in SQL what rows() prices one by one: around every price change and every long-prompt line, for the
+// models that change or have a long rate, both must come to the same money.
+for (const day of u.PRICE_DAYS) for (const at of [day - 1, day]) for (const line of [0, ...u.LONG_PROMPTS]) for (const more of [0, 1])
+  for (const model of ["gpt-5.6-sol", "gemini-3.8-flash", "gemini-4-neon", "gemini-3.1-pro", "claude-haiku-5-5", "custom-kc/k3.2-flash"])
+    bandedStore.add({ ...prompt(model, line + more), at, output: 1_000 });
+for (const at of [NEW_YEAR, GEMINI_WRITES]) bandedStore.add({ ...prompt("gemini-4-neon", 1_000), at, cacheWrite: 5_000 });
+const every = bandedStore.rows(null, 1_000).rows;
+assert.equal(every.length, bandedStore.totals(0).calls);
+assert.ok(Math.abs(every.reduce((sum, one) => sum + one.cost, 0) - bandedStore.totals(0).cost) < 1e-9);
+near(every[0].cost - every[1].cost, (5_000 * 0.75) / 1e6);
 const old = new DatabaseSync(":memory:");
 const oldSql = (strings, ...values) => {
   const statement = old.prepare(strings.join("?"));

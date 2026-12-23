@@ -64,7 +64,8 @@ try {
       assert.equal(steps[0].usage.inputTokenDetails.cacheReadTokens, 1024);
       assert.equal(steps[0].usage.raw.prompt_tokens_details.cache_write_tokens, 1536);
       const row = entryOf(steps[0], { kind: "chat", via: "web" }, 0, "1h");
-      assert.deepEqual([row.input, row.cacheRead, row.cacheWrite, row.cacheWrite1h, row.reasoning], [440, 1024, 1536, plan ? 0 : 1536, 30]);
+      // The resident's one-hour setting is Claude's: these writes are not counted as one-hour ones.
+      assert.deepEqual([row.input, row.cacheRead, row.cacheWrite, row.cacheWrite1h, row.reasoning], [440, 1024, 1536, 0, 30]);
       console.log(`PASS ${id} ${stream ? "stream" : "generate"}: summary, tool continuation, saved web activity, and token usage`);
     }
   }
