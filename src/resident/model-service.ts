@@ -25,6 +25,9 @@ import type { ConfigService } from "./config-service";
 import type { LastUsage } from "./types";
 import { QUOTE_MARK, STAMP_PREFIX, withoutFiles } from "./web-history-service";
 
+/** How long a picked model may take to say its one word: a slow relay or a box just waking up needs more than half a minute. */
+const TRIAL_TIMEOUT_MS = 90_000;
+
 type ModelHost = {
   env: Env;
   sql: Sql;
@@ -414,6 +417,7 @@ export class ModelService {
   }
 
   async tryModel(model: string): Promise<boolean> {
+    const patience = AbortSignal.timeout(TRIAL_TIMEOUT_MS);
     const result = await generateText({
       model: this.host.resolveModel(this.chatModel(model, { auxiliary: true })),
       // Shaped like a real turn (a system prompt and the cache marker), so a model that would fail in the chat fails here.
@@ -421,8 +425,10 @@ export class ModelService {
       prompt: "Reply with one word: ok",
       maxOutputTokens: 64,
       providerOptions: this.host.cacheOptions(),
-      abortSignal: AbortSignal.timeout(30_000),
+      abortSignal: patience,
       onStepEnd: (step) => this.recordUsage(step, { kind: "trial", via: "" })
+    }).catch((error) => {
+      throw patience.aborted ? new Error(`等了 ${TRIAL_TIMEOUT_MS / 1000} 秒还没回话，过一会儿再试`) : error;
     });
     return result.response.headers?.[MEMORY_HEADER] !== "off";
   }

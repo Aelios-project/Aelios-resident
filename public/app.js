@@ -386,7 +386,7 @@ function resident() {
       this.quote = null;
       this.panel = '';
       this.menu.open = false;
-      this.picker.open = false;
+      Object.assign(this.picker, { open: false, busy: '', error: '' });
       this.picUrls = {};
       this.stickerList = [];
       this.personaLoaded = false;

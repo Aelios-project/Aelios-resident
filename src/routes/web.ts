@@ -7,6 +7,7 @@ import { detectTurnComplete, SMART_TURN_MAX_BYTES } from "../voice";
 import { AUDIO_EXTENSIONS, AVATAR_UPLOAD_MAX, JSON_MAX_BYTES, NO_STORE, SAY_MAX_BYTES, privateFile, readBoundedBytes, residentOf, tooLargeByHeader, webCaller, type At } from "./http";
 import { handleGroup, handleResidents, handleUpdate } from "./web-admin";
 import { handleApplyAll } from "./apply-all";
+import { slowAnswer } from "./slow-answer";
 
 export async function handleWeb(request: Request, env: Env, url: URL, at: At): Promise<Response> {
   const who = await webCaller(env, request, at);
@@ -285,10 +286,8 @@ export async function handleWeb(request: Request, env: Env, url: URL, at: At): P
       return Response.json(await agent.webModel());
     case "GET /web/models":
       return Response.json(await agent.webModels());
-    case "POST /web/model": {
-      const saved = await agent.webSetModel(String(body.text ?? ""));
-      return Response.json(saved, { status: "error" in saved ? 400 : 200 });
-    }
+    case "POST /web/model":
+      return slowAnswer(agent.webSetModel(String(body.text ?? "")));
     case "GET /web/usage": {
       const before = Number(url.searchParams.get("before"));
       return Response.json(await agent.webUsage(Number.isSafeInteger(before) && before > 0 ? before : null));

@@ -39,7 +39,7 @@
       </div>
       <div class="sheet-foot">
         <p class="error" x-show="picker.error" x-text="picker.error"></p>
-        <span>换之前先让它说一句，不通就不换。<span x-show="aelios">「记不住」的不在 Aelios 主模型里。</span></span>
+        <span>换之前先让它说一句，不通就不换。慢的最多等 90 秒，可以先关掉。<span x-show="aelios">「记不住」的不在 Aelios 主模型里。</span></span>
       </div>
     </section>
   </div>

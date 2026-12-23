@@ -213,23 +213,29 @@ function residentModelsPage(FAVORITES) {
       this.loadAeliosModels();
     },
     closePicker() {
-      if (this.picker.busy) return;
       this.picker.open = false;
     },
     async chooseModel(id) {
       if (this.picker.busy) return;
       if (this.same(id, this.currentModel())) { this.picker.open = false; return; }
+      var on = this.resident;
       this.picker.busy = id;
       this.picker.error = '';
       try {
-        this.model = await this.api('/web/model', { method: 'POST', body: { text: id } });
+        var saved = await this.api('/web/model', { method: 'POST', body: { text: id } });
+        // A slow trial has its status sent before it ends.
+        if (saved.error) throw new Error(saved.error);
+        this.model = saved;
         this.picker.open = false;
         this.notify('换好了，下一句开始用 ' + this.shortName(this.currentModel()));
         this.refresh().catch(function () {});
       } catch (error) {
+        // The page is on another resident by now: its picker is not this trial's.
+        if (on !== this.resident) return;
         this.picker.error = error.message;
+        if (!this.picker.open) this.notify(error.message);
       } finally {
-        this.picker.busy = '';
+        if (on === this.resident && this.picker.busy === id) this.picker.busy = '';
       }
     },
     optionSub(item) {
