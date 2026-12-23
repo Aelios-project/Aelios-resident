@@ -145,6 +145,46 @@ await other.chooseModel('anthropic/claude-opus-5-5');
 assert.deepEqual(posted, [['/web/model', 'anthropic/claude-opus-5-5']], 'another spelling is another pick, saved exactly as picked');
 console.log('PASS choosing the model in use just closes the picker; another spelling is saved as picked');
 
+// A slow trial: the picker can be closed meanwhile, and either end is said on the page.
+for (const [answer, said, model] of [
+  [{ ...plain.model, model: 'custom-kc/slow' }, /^换好了/, 'custom-kc/slow'],
+  [{ error: '这个模型用不了：等了 90 秒还没回话，过一会儿再试' }, /等了 90 秒/, 'anthropic/claude-opus-5.5']
+]) {
+  const waiting = pickerPage({ model: { ...plain.model, model: 'anthropic/claude-opus-5.5' } });
+  const notices = [];
+  let finish;
+  waiting.api = () => new Promise((resolve) => { finish = resolve; });
+  waiting.refresh = async () => {};
+  waiting.notify = (text) => notices.push(text);
+  waiting.picker.open = true;
+  const picked = waiting.chooseModel('custom-kc/slow');
+  waiting.closePicker();
+  assert.equal(waiting.picker.open, false, 'the picker closes while the trial runs');
+  finish(answer);
+  await picked;
+  assert.equal(notices.length, 1);
+  assert.match(notices[0], said);
+  assert.equal(waiting.model.model, model, 'a failed trial changes nothing');
+  assert.equal(waiting.picker.busy, '');
+}
+// Gone to another resident meanwhile: its picker is free, and the old trial's end says nothing there.
+const moved = pickerPage({ authed: true, resident: 'default', check: async () => {}, clearVoicePlayback() {}, notify: () => assert.fail('nothing to say on the other resident') });
+const trials = [];
+moved.api = () => new Promise((resolve, reject) => { trials.push(reject); });
+const left = moved.chooseModel('custom-kc/slow');
+moved.closePicker();
+await moved.switchResident('b');
+assert.equal(moved.picker.busy, '', 'a switch frees the picker');
+moved.picker.open = true;
+const mine = moved.chooseModel('custom-kc/slow');
+trials[0](new TypeError('Load failed'));
+await left;
+assert.deepEqual([moved.picker.busy, moved.picker.error], ['custom-kc/slow', '']);
+trials[1](new Error('没额度'));
+await mine;
+assert.deepEqual([moved.picker.busy, moved.picker.error], ['', '没额度']);
+console.log('PASS a slow trial can be left alone: the picker closes and the page says how it ended');
+
 
 // The usage timeline: a row on the profile page opens it; three sums on top, then one row per call.
 assert.ok(html.includes('<button class="li" type="button" @click="openUsage()"><span class="name">用量</span><span class="val" x-text="usageToday()"></span>'));
