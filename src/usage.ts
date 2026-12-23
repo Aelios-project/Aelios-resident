@@ -4,10 +4,11 @@
 //
 // The tokens are what the model's provider reported for the call. A provider or relay that does not report cache
 // writes shows none; OpenAI-style cache writes are read from raw usage when the adapter has not normalized them.
-// What a call cost is worked out from list prices (prices.ts) when it is read, so a price added later also prices older rows.
+// What a call cost is worked out from list prices (prices.ts) when it is read, so a price added later also prices older rows;
+// an announced change (PRICE_DAYS) counts from its day.
 
 import type { LanguageModelUsage } from "ai";
-import { KIRO_USD_PER_CREDIT, LONG_PROMPTS, costAt, costOf, priceFor } from "./prices";
+import { KIRO_USD_PER_CREDIT, LONG_PROMPTS, PRICE_DAYS, costAt, costOf, priceFor } from "./prices";
 import { noteKind } from "./prompts";
 import type { Sql } from "./sticker-store";
 
@@ -105,7 +106,7 @@ export function entryOf(step: StepLike, label: UsageLabel, at: number, ttl: "5m"
   const creation = (usage.raw as { cache_creation?: { ephemeral_1h_input_tokens?: unknown } } | undefined)?.cache_creation;
   const told = creation && typeof creation.ephemeral_1h_input_tokens === "number";
   const model = String(step.model?.modelId || step.response?.modelId || "").slice(0, 200);
-  const claudeTtl = ttl === "1h" && !rawWrites && !/(?:^|\/)gpt-/i.test(model);
+  const claudeTtl = ttl === "1h" && !rawWrites && /claude/i.test(model);
   const cacheWrite1h = Math.min(cacheWrite, told ? count(creation.ephemeral_1h_input_tokens) : claudeTtl ? cacheWrite : 0);
   const tools = [...new Set((step.toolCalls ?? []).map((call) => String(call?.toolName ?? "").slice(0, 60)).filter(Boolean))].slice(0, 12);
   return {
@@ -166,6 +167,8 @@ type Sum = {
   model: string;
   /** How many of the long-prompt lines (LONG_PROMPTS) the prompt is past. */
   band: number;
+  /** How many of the price changes (PRICE_DAYS) had started. */
+  era: number;
   calls: number;
   input: number;
   cache_read: number;
@@ -193,7 +196,7 @@ function rowOf(row: Row): UsageRow {
     tools: row.tools ? row.tools.split(",") : [],
     credits: row.credits
   };
-  return { id: row.id, ...entry, cost: entry.credits ? entry.credits * KIRO_USD_PER_CREDIT : costOf(entry.model, entry) };
+  return { id: row.id, ...entry, cost: entry.credits ? entry.credits * KIRO_USD_PER_CREDIT : costOf(entry.model, entry, entry.at) };
 }
 
 export class UsageStore {
@@ -219,13 +222,15 @@ export class UsageStore {
     }
   }
 
-  /** Sums since a time. Priced per model, and for Haiku 5.5 per prompt length, as each call was billed. */
+  /** Sums since a time. Priced per model, prompt length and the prices of the day, as each call was billed. */
   totals(since: number): UsageTotals {
-    const [short, long] = LONG_PROMPTS;
-    const sums = this.sql<Sum>`SELECT model, (input + cache_read + cache_write > ${short}) + (input + cache_read + cache_write > ${long}) AS band, COUNT(*) AS calls,
+    const [short, middle, long] = LONG_PROMPTS;
+    const [first, second, third] = PRICE_DAYS;
+    const sums = this.sql<Sum>`SELECT model, (input + cache_read + cache_write > ${short}) + (input + cache_read + cache_write > ${middle}) +
+      (input + cache_read + cache_write > ${long}) AS band, (at >= ${first}) + (at >= ${second}) + (at >= ${third}) AS era, COUNT(*) AS calls,
       SUM(input) AS input, SUM(cache_read) AS cache_read, SUM(cache_write) AS cache_write, SUM(cache_write_1h) AS cache_write_1h,
       SUM(output) AS output, SUM(reasoning) AS reasoning, SUM(credits) AS credits, SUM(credits > 0) AS credited
-      FROM res_usage WHERE at >= ${since} GROUP BY model, band`;
+      FROM res_usage WHERE at >= ${since} GROUP BY model, band, era`;
     const totals: UsageTotals = { calls: 0, input: 0, cacheRead: 0, cacheWrite: 0, output: 0, reasoning: 0, credits: 0, cost: 0, unpriced: 0 };
     for (const sum of sums) {
       totals.calls += sum.calls;
@@ -236,7 +241,7 @@ export class UsageStore {
       totals.reasoning += sum.reasoning;
       totals.credits += sum.credits;
       totals.cost += sum.credits * KIRO_USD_PER_CREDIT;
-      const price = priceFor(sum.model, sum.band ? LONG_PROMPTS[sum.band - 1] + 1 : 0);
+      const price = priceFor(sum.model, sum.band ? LONG_PROMPTS[sum.band - 1] + 1 : 0, sum.era ? PRICE_DAYS[sum.era - 1] : 0);
       if (!price) {
         totals.unpriced += sum.calls - sum.credited;
         continue;
