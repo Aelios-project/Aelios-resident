@@ -57,7 +57,7 @@ interface TurnLifecycleHost {
   cache(): Pick<CacheWindowService, "historyControl" | "windowHistory" | "boot" | "letterCache">;
   channels(): Pick<ChannelsService, "download">;
   letters(): LettersService;
-  models(): Pick<ModelService, "prepareIncoming" | "compressor" | "attachmentPictureReader" | "labelTurn" | "offlineBoxModel" | "clearTurn" | "throughAelios">;
+  models(): Pick<ModelService, "prepareIncoming" | "compressor" | "attachmentPictureReader" | "labelTurn" | "turnModel" | "clearTurn" | "throughAelios">;
   mediaLifecycle(): Pick<MediaLifecycleService, "markBeforeSwapped" | "swapPictures" | "noteOpenedPictures" | "learn">;
   voice(): Pick<VoiceService, "noteHeardVoice" | "startTurn" | "webSpeech" | "speakTo" | "setFinishingVoice" | "isFinishingVoice" | "clearTurnVoice" | "dropWebVoice" | "consumeTurnVoice" | "rememberMessengerReply" | "finishWebVoice">
     & Partial<Pick<VoiceService, "emitCallEvent">>;
@@ -372,7 +372,7 @@ export class TurnLifecycleService {
     // Only our own tools: Think's workspace file tools would cost tokens every turn and do nothing here.
     const own = Object.keys(this.host.getTools());
     return {
-      ...(await this.host.models().offlineBoxModel(onCall)),
+      ...(await this.host.models().turnModel(onCall)),
       ...buildContext({
         stableInstructions: [withoutThinkBlock(ctx.system), stickers, boot && `[长期记忆开机包]\n${boot}`],
         messages,

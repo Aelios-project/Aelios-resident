@@ -88,7 +88,7 @@ const { historyCutoff, historyAnchor, historyForWindow, ResidentWindowHarness, t
           boot: () => this.boot(),
         }),
         getTools: () => this.getTools(),
-        models: () => ({ labelTurn() {}, offlineBoxModel: async () => ({}) }),
+        models: () => ({ labelTurn() {}, turnModel: async () => ({}) }),
         mediaLifecycle: () => ({ markBeforeSwapped: async (messages) => messages }),
         stickers: () => ({ startTurn() {}, promptList: () => this.stickerList() }),
         voiceDesign: () => ({ markDesignTurn() {}, async isRecoveredDesignTurn() { return false; } }),

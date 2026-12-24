@@ -79,6 +79,9 @@ function residentUsagePage() {
       var via = { web: '网页', telegram: 'Telegram', wecom: '企业微信' }[row.via];
       return kind + (via ? ' · ' + via : '') + (row.step ? ' · 工具后' : '');
     },
+    modelText(row) {
+      return (row.model || '（没报模型名）') + (row.run ? ' · ' + row.run.replace(' ', ' · ') : '');
+    },
     rowNums(row) {
       var n = function (v) { return v.toLocaleString('en-US'); };
       var showTtl = row.cacheWrite && /claude/i.test(row.model);
@@ -86,7 +89,7 @@ function residentUsagePage() {
       return 'new ' + n(row.input) + ' · read ' + n(row.cacheRead) + ' · ' + write + ' · out ' + n(row.output) + (row.reasoning ? ' (think ' + n(row.reasoning) + ')' : '');
     },
     usageNote() {
-      return '钱按 Anthropic、OpenAI、Kimi、Gemini 官方价估，Kiro 按 1000 credits = $20 算，订阅额度、中转和别家的实际花费会不一样；表里没有的模型只记 token。GPT Pro 的用量包含内部多次推理的合计。new 是没走缓存的输入，read、write 是从缓存读、往缓存写（Claude 会标出 1h 或 5m），out 是输出（think 是其中想的部分），in 是 new、read、write 加起来，hit 是 read 占 in 的比例。只留最近 ' + this.usage.keepDays + ' 天。';
+      return '钱按 Anthropic、OpenAI、Kimi、Gemini 官方价估，Kiro 按 1000 credits = $20 算，订阅额度、中转和别家的实际花费会不一样；表里没有的模型只记 token。GPT Pro 的用量包含内部多次推理的合计，标着 flex 的按半价算。new 是没走缓存的输入，read、write 是从缓存读、往缓存写（Claude 会标出 1h 或 5m），out 是输出（think 是其中想的部分），in 是 new、read、write 加起来，hit 是 read 占 in 的比例。只留最近 ' + this.usage.keepDays + ' 天。';
     },
   };
 }

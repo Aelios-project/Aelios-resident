@@ -85,7 +85,7 @@ test("the output cap goes to OpenAI's reasoning models as max_completion_tokens,
   try {
     const memory = { url: "https://a.example", key: "k", namespace: "default", identity: "" };
     const call = (id) => aeliosModel(memory, id, { auxiliary: true }).doGenerate({ prompt: [{ role: "user", content: [{ type: "text", text: "ok" }] }], maxOutputTokens: 64 });
-    await call("openai/gpt-5.5");
+    await call("openai/gpt-5.2");
     await call("openai/gpt-4.1");
     assert.equal(sent[0].max_completion_tokens, 64);
     assert.equal("max_tokens" in sent[0], false);
@@ -228,7 +228,7 @@ test("GPT and Gemini requests carry the selected effort, while default and backg
     return chatReply();
   };
   try {
-    for (const [id, top] of [["openai/gpt-5.4", "xhigh"], ["chatgpt/gpt-6.2-sol", "max"], ["google-ai-studio/gemini-4-hydrogen", "xhigh"]]) {
+    for (const [id, top] of [["openai/gpt-5.2", "xhigh"], ["chatgpt/gpt-6.2-sol", "max"], ["google-ai-studio/gemini-4-hydrogen", "xhigh"]]) {
       let effort = "max";
       const send = model => model.doGenerate({ prompt: reasoningPrompt });
       const model = aeliosModel(reasoningMemory, id, { thinking: { effort: () => effort } });
@@ -251,9 +251,9 @@ test("only a rejected effort added by the resident gets a bounded step down", as
     const cases = [
       { id: "chatgpt/gpt-6.2-sol", choice: "max", levels: ["max", "xhigh", "high", undefined], param: "reasoning.effort" },
       { id: "google/gemini-4-hydrogen", choice: "max", levels: ["xhigh", "high", undefined], param: "thinking_level" },
-      { id: "openai/gpt-5.4", choice: "none", levels: ["none", "low"], param: "reasoning_effort" },
-      { id: "openai/gpt-5.4", choice: "high", levels: ["high"], param: "temperature" },
-      { id: "openai/gpt-5.4", choice: "high", levels: ["medium"], param: "reasoning_effort", explicit: "medium" }
+      { id: "openai/gpt-5.2", choice: "none", levels: ["none", "low"], param: "reasoning_effort" },
+      { id: "openai/gpt-5.2", choice: "high", levels: ["high"], param: "temperature" },
+      { id: "openai/gpt-5.2", choice: "high", levels: ["medium"], param: "reasoning_effort", explicit: "medium" }
     ];
     for (const { id, choice, levels, param, explicit } of cases) {
       const sent = [];
@@ -382,7 +382,7 @@ test("Gemini requests carry the output floor the owner set; other models and uns
     const plain = aeliosModel(reasoningMemory, "google-ai-studio/gemini-4-neon");
     await plain.doGenerate({ prompt: reasoningPrompt });
     assert.equal(sent.at(-1).max_tokens, undefined);
-    const gpt = aeliosModel(reasoningMemory, "openai/gpt-5.4", { guards });
+    const gpt = aeliosModel(reasoningMemory, "openai/gpt-5.2", { guards });
     await gpt.doGenerate({ prompt: reasoningPrompt });
     assert.equal(sent.at(-1).max_tokens, undefined);
   } finally { globalThis.fetch = real; }

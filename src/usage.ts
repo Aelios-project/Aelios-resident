@@ -8,7 +8,8 @@
 // an announced change (PRICE_DAYS) counts from its day.
 
 import type { LanguageModelUsage } from "ai";
-import { KIRO_USD_PER_CREDIT, LONG_PROMPTS, PRICE_DAYS, costAt, costOf, priceFor } from "./prices";
+import { GPT_RUN_HEADER } from "./gpt-run";
+import { FLEX_RATE, KIRO_USD_PER_CREDIT, LONG_PROMPTS, PRICE_DAYS, costAt, priceFor } from "./prices";
 import { noteKind } from "./prompts";
 import type { Sql } from "./sticker-store";
 
@@ -60,7 +61,7 @@ export type StepLike = {
   stepNumber?: number;
   model?: { modelId?: string };
   usage?: LanguageModelUsage;
-  response?: { modelId?: string };
+  response?: { modelId?: string; headers?: Record<string, string> };
   toolCalls?: ReadonlyArray<{ toolName?: string }>;
 };
 
@@ -79,6 +80,8 @@ export type UsageEntry = UsageLabel & {
   output: number;
   reasoning: number;
   tools: string[];
+  /** How OpenAI ran it (gpt-run.ts): "pro", "flex" or "pro flex". Left out for an ordinary call. */
+  run?: string;
   /** What a provider that reports credits instead of tokens (Kiro) charged for the call. Rows from tokens leave it out. */
   credits?: number;
 };
@@ -120,7 +123,8 @@ export function entryOf(step: StepLike, label: UsageLabel, at: number, ttl: "5m"
     cacheWrite1h,
     output,
     reasoning: Math.min(output, count(usage.outputTokenDetails?.reasoningTokens)),
-    tools
+    tools,
+    ...(step.response?.headers?.[GPT_RUN_HEADER] ? { run: step.response.headers[GPT_RUN_HEADER].slice(0, 20) } : {})
   };
 }
 
@@ -161,6 +165,7 @@ type Row = {
   reasoning: number;
   tools: string;
   credits: number;
+  run: string;
 };
 
 type Sum = {
@@ -169,6 +174,7 @@ type Sum = {
   band: number;
   /** How many of the price changes (PRICE_DAYS) had started. */
   era: number;
+  run: string;
   calls: number;
   input: number;
   cache_read: number;
@@ -194,10 +200,16 @@ function rowOf(row: Row): UsageRow {
     output: row.output,
     reasoning: row.reasoning,
     tools: row.tools ? row.tools.split(",") : [],
-    credits: row.credits
+    credits: row.credits,
+    ...(row.run ? { run: row.run } : {})
   };
-  return { id: row.id, ...entry, cost: entry.credits ? entry.credits * KIRO_USD_PER_CREDIT : costOf(entry.model, entry, entry.at) };
+  const price = priceFor(entry.model, isPro(row.run) ? 0 : entry.input + entry.cacheRead + entry.cacheWrite, entry.at);
+  return { id: row.id, ...entry, cost: entry.credits ? entry.credits * KIRO_USD_PER_CREDIT : price && costAt(price, entry) * rateOf(row.run) };
 }
+
+/** Pro mode reports all its passes over the prompt as one input, so the sum says nothing of how long the prompt was. */
+const isPro = (run: string) => run.startsWith("pro");
+const rateOf = (run: string) => (run.endsWith("flex") ? FLEX_RATE : 1);
 
 export class UsageStore {
   #prunedAt = 0;
@@ -209,13 +221,14 @@ export class UsageStore {
       tools TEXT NOT NULL)`;
     sql`CREATE INDEX IF NOT EXISTS res_usage_at ON res_usage (at)`;
     if (!sql<{ n: number }>`SELECT COUNT(*) AS n FROM pragma_table_info('res_usage') WHERE name = 'credits'`[0].n) sql`ALTER TABLE res_usage ADD COLUMN credits REAL NOT NULL DEFAULT 0`;
+    if (!sql<{ n: number }>`SELECT COUNT(*) AS n FROM pragma_table_info('res_usage') WHERE name = 'run'`[0].n) sql`ALTER TABLE res_usage ADD COLUMN run TEXT NOT NULL DEFAULT ''`;
   }
 
   add(entry: UsageEntry): void {
     const e = entry;
-    this.sql`INSERT INTO res_usage (at, model, kind, via, step, input, cache_read, cache_write, cache_write_1h, output, reasoning, tools, credits)
+    this.sql`INSERT INTO res_usage (at, model, kind, via, step, input, cache_read, cache_write, cache_write_1h, output, reasoning, tools, credits, run)
       VALUES (${e.at}, ${e.model}, ${e.kind}, ${e.via}, ${e.step}, ${e.input}, ${e.cacheRead}, ${e.cacheWrite}, ${e.cacheWrite1h},
-      ${e.output}, ${e.reasoning}, ${e.tools.join(",")}, ${e.credits ?? 0})`;
+      ${e.output}, ${e.reasoning}, ${e.tools.join(",")}, ${e.credits ?? 0}, ${e.run ?? ""})`;
     if (e.at - this.#prunedAt >= PRUNE_EVERY_MS) {
       this.#prunedAt = e.at;
       this.sql`DELETE FROM res_usage WHERE at < ${e.at - USAGE_KEEP_DAYS * DAY_MS}`;
@@ -227,10 +240,10 @@ export class UsageStore {
     const [short, middle, long] = LONG_PROMPTS;
     const [first, second, third] = PRICE_DAYS;
     const sums = this.sql<Sum>`SELECT model, (input + cache_read + cache_write > ${short}) + (input + cache_read + cache_write > ${middle}) +
-      (input + cache_read + cache_write > ${long}) AS band, (at >= ${first}) + (at >= ${second}) + (at >= ${third}) AS era, COUNT(*) AS calls,
+      (input + cache_read + cache_write > ${long}) AS band, (at >= ${first}) + (at >= ${second}) + (at >= ${third}) AS era, run, COUNT(*) AS calls,
       SUM(input) AS input, SUM(cache_read) AS cache_read, SUM(cache_write) AS cache_write, SUM(cache_write_1h) AS cache_write_1h,
       SUM(output) AS output, SUM(reasoning) AS reasoning, SUM(credits) AS credits, SUM(credits > 0) AS credited
-      FROM res_usage WHERE at >= ${since} GROUP BY model, band, era`;
+      FROM res_usage WHERE at >= ${since} GROUP BY model, band, era, run`;
     const totals: UsageTotals = { calls: 0, input: 0, cacheRead: 0, cacheWrite: 0, output: 0, reasoning: 0, credits: 0, cost: 0, unpriced: 0 };
     for (const sum of sums) {
       totals.calls += sum.calls;
@@ -241,12 +254,12 @@ export class UsageStore {
       totals.reasoning += sum.reasoning;
       totals.credits += sum.credits;
       totals.cost += sum.credits * KIRO_USD_PER_CREDIT;
-      const price = priceFor(sum.model, sum.band ? LONG_PROMPTS[sum.band - 1] + 1 : 0, sum.era ? PRICE_DAYS[sum.era - 1] : 0);
+      const price = priceFor(sum.model, sum.band && !isPro(sum.run) ? LONG_PROMPTS[sum.band - 1] + 1 : 0, sum.era ? PRICE_DAYS[sum.era - 1] : 0);
       if (!price) {
         totals.unpriced += sum.calls - sum.credited;
         continue;
       }
-      totals.cost += costAt(price, { input: sum.input, cacheRead: sum.cache_read, cacheWrite: sum.cache_write, cacheWrite1h: sum.cache_write_1h, output: sum.output });
+      totals.cost += costAt(price, { input: sum.input, cacheRead: sum.cache_read, cacheWrite: sum.cache_write, cacheWrite1h: sum.cache_write_1h, output: sum.output }) * rateOf(sum.run);
     }
     return totals;
   }

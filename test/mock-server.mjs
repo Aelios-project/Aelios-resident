@@ -558,6 +558,32 @@ const server = http.createServer(async (req, res) => {
     const chunk = (delta, finish, extra = {}) => ({ id: "c1", object: "chat.completion.chunk", created: 0, model: json.model, choices: [{ index: 0, delta, finish_reason: finish }], ...extra });
     return sse([[null, chunk({ role: "assistant", content: text }, null)], [null, chunk({}, "stop", { usage })], [null, "[DONE]"]], headers);
   };
+  // OpenAI's Responses API, with a thinking summary and the sealed thinking a stateless request asks for.
+  const responses = (text, headers = {}) => {
+    const items = [
+      { id: "rs_1", type: "reasoning", summary: [{ type: "summary_text", text: "掂量了几遍。" }], encrypted_content: "SEALED-THINKING" },
+      { id: "msg_1", type: "message", role: "assistant", status: "completed", content: [{ type: "output_text", text, annotations: [] }] }
+    ];
+    const usage = { input_tokens: 300_000, input_tokens_details: { cached_tokens: 200_000, cache_write_tokens: 0 }, output_tokens: 1000, output_tokens_details: { reasoning_tokens: 600 }, total_tokens: 301_000 };
+    const response = { id: "resp_1", object: "response", created_at: 0, model: json.model, status: "completed", service_tier: json.service_tier ?? "default", output: items, usage, error: null, incomplete_details: null };
+    if (!json.stream) {
+      res.writeHead(200, { "content-type": "application/json", ...headers });
+      return res.end(JSON.stringify(response));
+    }
+    const events = [
+      { type: "response.created", response: { ...response, status: "in_progress", output: [], usage: null } },
+      { type: "keepalive", sequence_number: 1 },
+      { type: "response.output_item.added", output_index: 0, item: { ...items[0], summary: [], encrypted_content: "" } },
+      { type: "response.reasoning_summary_part.added", item_id: "rs_1", output_index: 0, summary_index: 0, part: { type: "summary_text", text: "" } },
+      { type: "response.reasoning_summary_text.delta", item_id: "rs_1", output_index: 0, summary_index: 0, delta: "掂量了几遍。" },
+      { type: "response.output_item.done", output_index: 0, item: items[0] },
+      { type: "response.output_item.added", output_index: 1, item: { ...items[1], content: [] } },
+      { type: "response.output_text.delta", item_id: "msg_1", output_index: 1, content_index: 0, delta: text },
+      { type: "response.output_item.done", output_index: 1, item: items[1] },
+      { type: "response.completed", response }
+    ];
+    return sse(events.map((event) => [event.type, event]), headers);
+  };
   const messages = (text, headers = {}) => {
     // With a cache marker, part of the prompt is read from the cache and part written, split by the marker's TTL.
     const ttl = JSON.stringify(json).match(/"cache_control":\{"type":"ephemeral"(?:,"ttl":"(5m|1h)")?\}/)?.[1] ?? (cached() === "有" ? "5m" : null);
@@ -582,7 +608,7 @@ const server = http.createServer(async (req, res) => {
       ["message_stop", { type: "message_stop" }]
     ], headers);
   };
-  const said = () => textOf(json.messages.filter((m) => m.role === "user").at(-1)?.content);
+  const said = () => textOf((json.messages ?? json.input).filter((m) => m.role === "user").at(-1)?.content);
   const thinkingCount = () => json.messages.flatMap((m) => (Array.isArray(m.content) ? m.content : [])).filter((b) => b.type === "thinking").length;
   const cached = () => (Boolean(json.cache_control) || JSON.stringify(json).includes('"cache_control"') ? "有" : "无");
 
@@ -597,10 +623,10 @@ const server = http.createServer(async (req, res) => {
       { id: "anthropic/claude-opus-5-5", object: "model", created: 0, owned_by: "anthropic", aelios: { main: true } }
     ] }, 200, { "x-aelios-models": "list" });
   }
-  const gateway = url.pathname.match(/^(?:\/([^/]+))?\/v1\/(messages|chat\/completions)$/);
+  const gateway = url.pathname.match(/^(?:\/([^/]+))?\/v1\/(messages|chat\/completions|responses)$/);
   if (gateway) {
     const purpose = req.headers["x-aelios-purpose"] ?? null;
-    log.push({ kind: `aelios.${gateway[2] === "messages" ? "messages" : "chat"}`, identity: gateway[1] ?? null, purpose,
+    log.push({ kind: `aelios.${gateway[2] === "chat/completions" ? "chat" : gateway[2]}`, identity: gateway[1] ?? null, purpose,
       apiKey: req.headers["x-api-key"], auth, sessionId: req.headers["x-aelios-session-id"] ?? null, body: json });
     // Like Aelios: a model needs its provider prefix; one outside the identity's main models gets no memory.
     // "dropped" stands for a model taken off the main list after it was picked: its trial call passed.
@@ -638,6 +664,7 @@ const server = http.createServer(async (req, res) => {
     if (gateway[2] === "messages") {
       return messages(`Aelios 收到 ${json.messages.length} 条，缓存标记${cached()}，旧思考块 ${thinkingCount()} 个`, headers);
     }
+    if (gateway[2] === "responses") return responses(`Aelios（${json.model}）想了几遍`, headers);
     return chat(`Aelios（${json.model}）收到：${said()}`, headers);
   }
   res.writeHead(404);
