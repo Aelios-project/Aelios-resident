@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
-import { page, copy } from './harness.mjs';
+import vm from 'node:vm';
+import { html, page, copy, context } from './harness.mjs';
 
 page.notify = () => {};
 page.config = { fields: [{}] };
-page.playground = { packages: [], max: 8 };
-assert.equal(page.sectionSummary('playground'), '还没装');
+// Play packages are MCP servers: they are on that page, and the playground is only what is kept in it.
+page.mcp = { servers: [{ name: 'demo' }] };
 page.playground = {
   packages: [
     { id: 'rainholm', name: '世界尽头线', enabled: false, state: 'off', tools: [], notes: 3, moments: 1 },
@@ -12,14 +13,18 @@ page.playground = {
   ],
   max: 8
 };
-assert.equal(page.sectionSummary('playground'), '2 个包 · 1 开着');
-assert.ok(!page.sectionNeeds('playground'));
+assert.equal(page.sectionSummary('mcp'), 'demo、共读室');
+assert.ok(!page.sectionNeeds('mcp'));
+assert.equal(page.sectionSummary('playground'), '还空着');
+page.works = [{}, {}];
+assert.equal(page.sectionSummary('playground'), '2 个玩法');
+page.works = [];
 assert.equal(page.playgroundText(page.playground.packages[0]), '关着 · 3 条记忆（1 个瞬间）');
 assert.equal(page.playgroundText(page.playground.packages[1]), '开着 · 2 个工具 · 0 条记忆');
 page.playground.packages[1].state = 'failed';
-assert.ok(page.sectionNeeds('playground'));
+assert.ok(page.sectionNeeds('mcp'));
 assert.match(page.playgroundText(page.playground.packages[1]), /连不上/);
-console.log('PASS the playground row summarizes packages, open state and a service that is down');
+console.log('PASS play packages show with the MCP servers, and the playground says how many works it has');
 
 // Install: a pasted manifest wins; a repository is the other way; bad JSON is refused before any call.
 const calls = [];
@@ -82,3 +87,115 @@ assert.match(page.playgroundResult, /留下 1 条纪念/);
 assert.match(page.playgroundResult, /notes 0、tools 0、packages 0/);
 assert.deepEqual(copy(page.playground.packages), []);
 console.log('PASS uninstall keeps only the ticked mementos and shows the empty read-back');
+
+// ---- the works ----
+const kept = [];
+page.notify = (text) => kept.push(text);
+page.identity = { name: '小满', avatar: null };
+page.worksLoaded = true;
+page.works = [{ id: 'w_000000000001', name: '五子棋', icon: '⚫', version: 2, origins: ['file:k1'], maker: 'resident', saved: 1, about: '' }];
+const whole = '<!doctype html>\n<html><head><title>小 &amp; 店</title></head><body>\n\n</body></html>';
+const line = {
+  id: 'm1', role: 'assistant', text: '写好啦\n\n```html\n' + whole + '\n```\n\n开一局？\n\n```js\nlet a = 1;\n```',
+  files: [{ key: 'k1', name: 'gomoku.html', size: 9 }, { key: 'k2', name: 'plan.md', size: 9 }],
+  activity: [
+    { type: 'tool', id: 't1', name: 'playground', state: 'output-available', input: '{"action":"edit"}', output: '{"id":"w_000000000001","name":"旧名字","version":2}' },
+    { type: 'tool', id: 't2', name: 'playground', state: 'output-available', input: '{"action":"list"}', output: '{"works":[]}' },
+    { type: 'tool', id: 't3', name: 'playground', state: 'output-available', input: '{}', output: '{"id":"w_00000000dead","name":"删掉了的","version":1}' }
+  ]
+};
+assert.deepEqual(copy(page.playCards(line)).map(({ name, sub, work }) => [name, sub, work ?? null]), [
+  ['五子棋', '改到第 2 版了', 'w_000000000001'], ['五子棋', '在游乐园里', 'w_000000000001'], ['小 & 店', '可以放进游乐园', null]
+]);
+assert.deepEqual(copy(page.bubblesOf(line)).map((bubble) => bubble.text), ['写好啦', '开一局？', '```js\nlet a = 1;\n```'], 'a whole page is a card, other code stays in the words');
+const writing = { id: 'm2', role: 'assistant', pending: true, text: '等我写\n```html\n<!doctype html>\n<html><body>' };
+assert.equal(page.playCards(writing)[0].writing, true);
+assert.deepEqual(copy(page.bubblesOf(writing)).map((bubble) => bubble.text), ['等我写']);
+assert.deepEqual(copy(page.playCards({ id: 'm3', role: 'user', text: line.text })), [], 'what the user pasted is left as it is');
+console.log('PASS a page the resident made, sent as a file or wrote into the chat is a card');
+
+// Kept: a page goes as it is, one of the same name is asked about, and then it opens.
+const adds = [];
+const opened = [];
+page.openGame = async (id) => { opened.push(id); };
+let same = { id: 'w_000000000001', name: '小 & 店' };
+page.api = async (path, options = {}) => {
+  adds.push([path, options.raw ? await options.raw.text() : copy(options.body ?? null)]);
+  if (same) { const answer = { same }; same = null; return answer; }
+  return { work: { id: 'w_000000000002', origins: [] }, works: page.works, plays: { used: 0, limit: 100 } };
+};
+const { Blob: had, URLSearchParams: hadToo } = context;
+context.Blob = Blob;
+context.URLSearchParams = URLSearchParams;
+await page.playCard(page.playCards(line)[2]);
+assert.equal(adds[0][0], '/web/works/add?origin=chat%3Am1%3A0');
+assert.equal(adds[0][1], whole);
+assert.equal(page.park.same.name, '小 & 店');
+assert.deepEqual(opened, []);
+page.api = async (path, options = {}) => { adds.push([path]); return { work: { id: 'w_000000000001', origins: [] }, works: page.works }; };
+await page.keepSame(true);
+assert.match(adds.at(-1)[0], /replace=w_000000000001/);
+assert.deepEqual(opened, ['w_000000000001']);
+await page.keepFile({ key: 'k9', path: 'a.html' });
+assert.equal(adds.at(-1)[0], '/web/works/add');
+console.log('PASS keeping a page sends it as it is and asks when the name is taken');
+
+// The window: which classes the shell gets, and what goes along with a message.
+page.authed = true;
+page.view = 'chat';
+page.game = { id: 'w_000000000001', mode: 'split', chat: false, tell: true, version: 1 };
+page.gameSide = false;
+const on = () => Object.entries(page.gameClass()).filter(([, value]) => value).map(([name]) => name);
+assert.deepEqual(on(), ['with-game', 'game-over']);
+page.gameSide = true;
+page.game.mode = 'fill';
+page.game.chat = true;
+assert.deepEqual(on(), ['with-game', 'game-fill', 'game-chat', 'game-side']);
+page.view = 'config';
+assert.deepEqual(on(), []);
+page.view = 'chat';
+page.tookWorks({ works: page.works });
+assert.equal(page.game.newer, true, 'the resident changed it: the window offers the new version');
+page.tookWorks({ works: [] });
+assert.equal(page.game, null, 'a removed work closes');
+console.log('PASS the window follows where the page is and what happens to its work');
+
+// Closed: the resident is asked for its note only when it may play, and is told when the chat is not to hear of it.
+const closes = [];
+kept.length = 0;
+page.api = async (path, options) => { closes.push([path, copy(options.body)]); return { writing: options.body.tell }; };
+for (const [play, tell] of [['ask', true], ['on', true], ['on', false]]) {
+  page.game = { id: 'w_000000000001', mode: 'split', play, tell };
+  await page.closeGame();
+  assert.equal(page.game, null);
+}
+assert.deepEqual(closes, [['/web/works/close', { id: 'w_000000000001', tell: true }], ['/web/works/close', { id: 'w_000000000001', tell: false }]]);
+assert.deepEqual(kept, ['收起来了，小满在记这一局']);
+const hadLines = page.lines;
+const at = new Date(2026, 11, 24, 20, 33).getTime();
+page.lines = [
+  { id: 'a', role: 'assistant', kind: 'chat', text: '来', at: at - 1, via: 'web' },
+  { id: 'played_1', role: 'assistant', kind: 'played', text: '我赢了', at, via: null, played: { name: '五子棋', icon: '⚫', from: at - 23 * 60_000, to: at } }
+];
+assert.deepEqual(copy(page.rows()).map((row) => row.type), ['day', 'line', 'played']);
+assert.equal(page.playedWhen(page.lines[1]), '一起玩的 · 20:10 – 20:33');
+assert.deepEqual([page.takeBackable(page.lines[0]), page.takeBackable(page.lines[1])], [false, true]);
+page.lines = hadLines;
+console.log('PASS a game put away leaves a card in the chat, which can be deleted while it is the last thing there');
+
+// The document: the policy and the host come before anything the page wrote, whatever it begins with.
+const make = vm.runInContext('playgroundDocument', context);
+const boot = { run: 'r1', saves: { k: '"</script><b>\u2028"' }, theme: { name: 'dark', colours: {} }, limits: {} };
+const made = make('\uFEFF<!-- hi -->\n<!DOCTYPE html>\n<html lang="zh"><head><title>x</title></head></html>', boot, ['cdn.example.com']);
+assert.ok(made.startsWith('<!DOCTYPE html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\';'));
+assert.ok(made.includes("connect-src data: blob: https://cdn.example.com wss://cdn.example.com;"));
+assert.equal(made.match(/<\/script>/g).length, 1, 'what is saved cannot end the script');
+const lines = Number(/"lines":(\d+)/.exec(made)[1]);
+assert.equal(made.split('\n')[lines + 2], '<html lang="zh"><head><title>x</title></head></html>', 'a line of an error is a line of the page');
+assert.ok(make('<canvas></canvas>', boot, []).startsWith('<meta charset'), 'a page without a doctype stays without one');
+assert.ok(html.includes('<meta http-equiv="Content-Security-Policy" content="frame-src blob:">'), 'a frame can never go to an address');
+console.log('PASS the frame gets its policy first, and nothing it saved can break out of the script');
+page.works = [];
+page.worksLoaded = false;
+// The scenarios after this one run without them.
+Object.assign(context, { Blob: had, URLSearchParams: hadToo });

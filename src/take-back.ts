@@ -8,6 +8,7 @@
 // (今天的对话). A reply asked for again goes to Aelios as a new exchange (via-aelios.ts), so it is recorded too.
 
 import { isCheckin, isNote, SKIP } from "./prompts";
+import { isWrapLine } from "./works";
 
 type Message = { id: string; role: string; parts: readonly { type: string; text?: string }[] };
 
@@ -36,6 +37,8 @@ export function takeBack(path: readonly Message[], id: string): { ids: string[];
   }
   let start = at;
   while (start > 0 && path[start - 1].role === "assistant" && !folded(path[start - 1])) start -= 1;
+  // The note a game left goes with the system's line in front of it.
+  if (path[start - 1]?.role === "user" && isWrapLine(said(path[start - 1]))) return { ids: path.slice(start - 1).map((message) => message.id), again: false };
   const before = path[start - 1];
   return {
     ids: path.slice(start).map((message) => message.id),

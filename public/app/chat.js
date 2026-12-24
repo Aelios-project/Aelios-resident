@@ -5,7 +5,7 @@ function residentChatPage(getEpoch, pollMs) {
   var TOOL_WORDS = {
     memory_recall: '翻了记忆', memory_remember: '记下了', memory_notebook: '翻了小本本', memory_forget: '忘掉了', memory_keep_moment: '存了一刻',
     web_search: '搜了网', web_fetch: '读了网页', make_sticker: '画了表情包', send_sticker: '发了表情包', send_voice: '发了语音', cloud_task: '交给线程',
-    call_web: '发起了来电', set_alarm: '定了闹钟', list_alarms: '看了闹钟', cancel_alarm: '取消了闹钟', mcp_connect: '接了工具', edit_persona: '改了人设'
+    call_web: '发起了来电', playground: '去了游乐园', set_alarm: '定了闹钟', list_alarms: '看了闹钟', cancel_alarm: '取消了闹钟', mcp_connect: '接了工具', edit_persona: '改了人设'
   };
   // The same rule as Telegram: a blank line starts a new bubble, except inside a fenced code block.
   function bubbleTexts(text) {
@@ -96,6 +96,7 @@ function residentChatPage(getEpoch, pollMs) {
         }
         if (line.kind === 'notice') { out.push({ key: line.id, type: 'notice', text: line.text }); return; }
         if (line.kind === 'window') { out.push({ key: line.id, type: 'window', text: line.text }); lastVia = null; return; }
+        if (line.kind === 'played') { out.push({ key: line.id, type: 'played', line: line }); lastVia = null; return; }
         if (line.kind === 'letter') { out.push({ key: line.id, type: 'letter', line: line }); lastVia = null; return; }
         // A message it wrote without being asked says so once, above it.
         if (line.role === 'assistant' && (line.via === 'checkin' || line.via === 'task') && lastVia !== line.via) {
@@ -123,7 +124,7 @@ function residentChatPage(getEpoch, pollMs) {
     },
     // Its latest reply, once it is done, can be taken back from its menu: deleted, or answered again.
     takeBackable(line) {
-      if (line.role !== 'assistant' || line.kind !== 'chat' || line.pending || this.takingBack || this.replying()) return false;
+      if (line.role !== 'assistant' || line.kind !== 'chat' && line.kind !== 'played' || line.pending || this.takingBack || this.replying()) return false;
       var last = this.lines.filter(function (l) { return l.kind !== 'notice'; }).pop();
       return Boolean(last && last.id === line.id);
     },
@@ -154,7 +155,7 @@ function residentChatPage(getEpoch, pollMs) {
       }
     },
     bubblesOf(line) {
-      var texts = line.role === 'assistant' ? bubbleTexts(line.text) : (String(line.text || '').trim() ? [line.text] : []);
+      var texts = line.role === 'assistant' ? bubbleTexts(this.wordsOf ? this.wordsOf(line) : line.text) : (String(line.text || '').trim() ? [line.text] : []);
       return texts.map(function (text, index) { return { text: text, first: index === 0, last: index === texts.length - 1 }; });
     },
     // What it was busy with in a reply: one dashed line, and what is behind it.
@@ -170,7 +171,7 @@ function residentChatPage(getEpoch, pollMs) {
       thoughts.forEach(function (item, index) { items.push({ key: 'r' + index, what: '想了一下', detail: item.text.replace(/\s+/g, ' ').slice(0, 80), state: '', body: [{ label: '', text: item.text }] }); });
       tools.forEach(function (item) {
         var input = parsed(item.input);
-        var detail = input && typeof input === 'object' ? String(input.query || input.url || input.note || input.title || input.sticker || input.name || input.text || '') : String(item.input || '');
+        var detail = input && typeof input === 'object' ? String(input.query || input.url || input.note || input.title || (item.name === 'playground' && input.action) || input.sticker || input.name || input.text || '') : String(item.input || '');
         var state = { 'output-available': '', 'output-error': '出错了', 'output-denied': '没执行', 'input-streaming': '准备中' }[item.state];
         var what = TOOL_WORDS[item.name] || (item.name.indexOf('mcp_') === 0 ? '用了工具 ' + item.name.slice(4) : item.name);
         items.push({ key: 't' + item.id, what: what, detail: detail.replace(/\s+/g, ' ').slice(0, 80), state: state === undefined ? '进行中' : state,
@@ -421,6 +422,8 @@ function residentChatPage(getEpoch, pollMs) {
       return this.send(payload, shown);
     },
     async send(payload, shown) {
+      // A game is open beside the chat: what went on in it goes along (works.ts).
+      if (this.game && this.gameShown() && this.game.tell) payload.game = this.game.id;
       var item = Object.assign({ tid: 'local_' + (++seq), at: Date.now(), state: 'sending', error: '', text: '', pics: [], files: [], quote: null, voice: null, sticker: null }, shown,
         { payload: payload, known: this.lines.map(function (line) { return line.id; }) });
       this.outbox.push(item);
@@ -466,7 +469,8 @@ function residentChatPage(getEpoch, pollMs) {
       if (!el) return;
       this.$nextTick(function () {
         el.style.height = 'auto';
-        el.style.height = Math.min(el.scrollHeight, window.innerHeight * 0.38) + 'px';
+        // Not on screen yet: it has no height to fit.
+        if (el.scrollHeight) el.style.height = Math.min(el.scrollHeight, window.innerHeight * 0.38) + 'px';
       });
     },
     // + opens what it can do, the smiley the stickers; the same button again closes it.

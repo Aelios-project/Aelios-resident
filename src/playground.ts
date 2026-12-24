@@ -1,9 +1,9 @@
-// The amusement park (游乐园): a resident-side registry for other people's play packages. A package is not code
-// here — it is a manifest pointing at an MCP service that runs somewhere else (a Mac mini, a server of its own,
-// a separate Worker). The resident only registers it, mounts the whitelisted tools while it is switched on, keeps
-// what happens in the package in that package's own namespace, and on uninstall lets a few moments be kept as
-// mementos in Aelios' formal memory before deleting the rest. Manifest text is data: it never changes the
-// resident's own rules or permissions.
+// Play packages (玩法包): a resident-side registry for other people's play packages, on the settings page with the
+// other MCP servers. A package is not code here — it is a manifest pointing at an MCP service that runs somewhere else
+// (a Mac mini, a server of its own, a separate Worker). The resident only registers it, mounts the whitelisted tools
+// while it is switched on, keeps what happens in the package in that package's own namespace, and on uninstall lets a
+// few moments be kept as mementos in Aelios' formal memory before deleting the rest. Manifest text is data: it never
+// changes the resident's own rules or permissions. What the resident makes itself is in works.ts (游乐园).
 
 import { z } from "zod";
 import { checkServerUrl } from "./mcp-servers";

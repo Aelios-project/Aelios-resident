@@ -22,6 +22,7 @@ import { VOICE_MARK } from "../voice";
 import { activityOf, taskIdsOf, WebDraft, type Activity } from "../web/history";
 import type { ReplyVoice, VoicePlayback } from "../web/reply-voice";
 import { isShareContext } from "../web/share-context";
+import { isGameNote, isWrapLine, type PlayedMeta } from "../works";
 import type { MachineService } from "./machine-service";
 import type { ProactiveCallService } from "./proactive-call-service";
 import type { StickerService, StickerDisplay } from "./stickers-service";
@@ -37,8 +38,9 @@ const SEARCH_SCAN = 10_000;
 export type WebLine = {
   id: string;
   role: "user" | "assistant";
-  /** notice: a line of the web page's own (the model was changed), not part of the conversation. */
-  kind: "chat" | "letter" | "notice" | "window";
+  /** notice: a line of the web page's own (the model was changed), not part of the conversation. played: the note a game left. */
+  kind: "chat" | "letter" | "notice" | "window" | "played";
+  played?: PlayedMeta;
   text: string;
   at: number | null;
   via: "telegram" | "wecom" | "web" | "checkin" | "task" | "group" | null;
@@ -129,7 +131,7 @@ function withNotices(lines: WebLine[], notices: WebNotice[]): WebLine[] {
 /** The user's own words for the web view, separate from attachments and material read from a share. */
 export function withoutFiles(message: { parts: readonly { type: string; text?: string }[] }): string {
   return textOf({ parts: message.parts.filter((part) =>
-    !pictureKey(part) && !isShareContext(part) && !(part.type === "text" && part.text?.startsWith(ATTACH_MARK))
+    !pictureKey(part) && !isShareContext(part) && !isGameNote(part) && !(part.type === "text" && part.text?.startsWith(ATTACH_MARK))
   ) }).trim();
 }
 
@@ -333,7 +335,7 @@ export class WebHistoryService {
           via = "task";
           continue;
         }
-        if (isCheckin(text) || isProactiveCallNote(text)) {
+        if (isCheckin(text) || isProactiveCallNote(text) || isWrapLine(text)) {
           via = "checkin";
           continue;
         }
@@ -381,6 +383,7 @@ export class WebHistoryService {
       const activity = activityOf(message.parts);
       const stickers = this.host.stickers().sentStickers(message.parts as never);
       const said = withoutStickerMarks(text);
+      const { played } = (message.metadata ?? {}) as { played?: PlayedMeta };
       if (!said && !activity.length && !stickers) {
         about = null;
         continue;
@@ -394,10 +397,11 @@ export class WebHistoryService {
       lines.push({
         id: message.id,
         role: "assistant",
-        kind: "chat",
+        kind: played ? "played" : "chat",
         text: said,
         at,
-        via,
+        via: played ? null : via,
+        ...(played ? { played } : {}),
         ...(activity.length ? { activity } : {}),
         ...(callTurnId ? { callTurnId } : {}),
         ...(stickers ? { stickers } : {})
@@ -602,7 +606,7 @@ export class WebHistoryService {
     }
     if (isNote(text) || isCheckin(text) || taskOfNote(text)) return null;
     const userParts = message.parts.flatMap((part) =>
-      part.type === "text" && !pictureKey(part) && !isShareContext(part) && !part.text?.startsWith(ATTACH_MARK) ? [part.text ?? ""] : []
+      part.type === "text" && !pictureKey(part) && !isShareContext(part) && !isGameNote(part) && !part.text?.startsWith(ATTACH_MARK) ? [part.text ?? ""] : []
     );
     const said = userParts
       .join("")

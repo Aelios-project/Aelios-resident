@@ -10,8 +10,9 @@
 //   no-model without Aelios or a box (start wrangler with --var AELIOS_URL:)
 //   mcp      other MCP servers: open, with a key, with a sign-in, and connected from the chat
 //   mcp-2    run after mcp and restart.sh: the connections come back
-//   playground  the amusement park: install a manifest, switch its whitelisted tools on and off, keep its
-//               progress and private namespace, and uninstall with a memento kept and the rest read back empty
+//   playground  play packages (MCP services with a manifest): install, switch the whitelisted tools on and off, keep
+//               the progress and private namespace, and uninstall with a memento kept and the rest read back empty
+//   works    the playground's works: kept, opened with their saves, played with, changed by the resident's own tool
 //   stickers sticker packs: imported from a zip and from Telegram, sent, drawn, shown on the web page
 //   voice    voice messages: heard, answered in a voice, send_voice, each provider's request, falling back to text
 //   tasks    后台帮忙: a job sent to GitHub Actions, its reports, the cards, the limits; threads here,
@@ -62,6 +63,7 @@ import { idle } from "./run/idle.mjs";
 import { migrate, noModel } from "./run/configuration.mjs";
 import { mcp, mcp2, mcpCimd } from "./run/mcp.mjs";
 import { playground } from "./run/playground.mjs";
+import { works } from "./run/works.mjs";
 import { stickers } from "./run/stickers.mjs";
 import { voice } from "./run/voice.mjs";
 import { voiceDesign, voiceDesignRecovery } from "./run/voice-design.mjs";
@@ -85,6 +87,7 @@ const stages = {
   mcp,
   "mcp-2": mcp2,
   playground,
+  works,
   stickers,
   voice,
   "voice-design": voiceDesign,

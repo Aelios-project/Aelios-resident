@@ -71,6 +71,12 @@ step("a reply to a thread's report, or right after a letter, can only be deleted
   assert.deepEqual(takeBack([letter("1"), its("a1")], "a1"), { ids: ["a1"], again: false });
 });
 
+step("the note a game left goes with the system's line in front of it, and nothing else does", () => {
+  const path = [her("u1"), its("a1"), her("g1", "(Not from them: you two played 「五子棋」 from your playground, 10-30 周五 20:10 to 10-30 周五 20:33, and have put it away. …)"), its("g2", "我赢了")];
+  assert.deepEqual(takeBack(path, "g2"), { ids: ["g1", "g2"], again: false });
+  assert.deepEqual(takeBack(path, "a1"), { error: "只能收回最后一条" });
+});
+
 if (failures) {
   console.log(`\n${failures} failed`);
   process.exit(1);

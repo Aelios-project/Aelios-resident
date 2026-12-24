@@ -48,6 +48,8 @@ export type WebSay = {
   sticker?: string;
   /** The id of the message she replies to. */
   quote?: string;
+  /** The playground work open beside the chat (works.ts): what went on in it goes along. */
+  game?: string;
 };
 
 type WebChatHost = {
@@ -73,6 +75,7 @@ type WebChatHost = {
   letterPending(): boolean;
   threadFile(root: string, path: string): Promise<Uint8Array | null>;
   annotationModel(): LanguageModel;
+  gameNote(work: string | undefined): string;
   recordUsage(step: StepLike, label: UsageLabel): void;
   cancelSpeech(id: string): void;
   cancelChat(id: string, reason: string): void;
@@ -207,11 +210,12 @@ export class WebChatService {
       this.#lastCallSayAt = Date.now();
     }
     this.host.clearNewWindowConfirm?.();
+    const played = input.call ? "" : this.host.gameNote(input.game);
     return this.#webBurst.add(
       {
         id: crypto.randomUUID(),
         role: "user",
-        parts: [{ type: "text", text: `[${stamp(new Date(), this.host.timeZone())}] ${lead}${said}` }, ...pictures],
+        parts: [{ type: "text", text: `[${stamp(new Date(), this.host.timeZone())}] ${lead}${said}` }, ...pictures, ...(played ? [{ type: "text" as const, text: played }] : [])],
         metadata
       },
       metadata.call ? (immediate ? CALL_IMMEDIATE_BURST_MS : CALL_BURST_MS) : undefined

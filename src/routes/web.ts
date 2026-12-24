@@ -8,6 +8,7 @@ import { AUDIO_EXTENSIONS, AVATAR_UPLOAD_MAX, JSON_MAX_BYTES, NO_STORE, SAY_MAX_
 import { handleGroup, handleResidents, handleUpdate } from "./web-admin";
 import { handleApplyAll } from "./apply-all";
 import { slowAnswer } from "./slow-answer";
+import { handleWorks } from "./works";
 
 export async function handleWeb(request: Request, env: Env, url: URL, at: At): Promise<Response> {
   const who = await webCaller(env, request, at);
@@ -44,6 +45,7 @@ export async function handleWeb(request: Request, env: Env, url: URL, at: At): P
     return result ? Response.json(result, { headers: NO_STORE }) : fallback();
   }
   const agent = await residentOf(env, at);
+  if (url.pathname === "/web/works" || url.pathname.startsWith("/web/works/")) return handleWorks(request, url, agent);
   // A sticker pack's zip comes as it is, its file name in ?name=.
   if (url.pathname === "/web/stickers/import" && request.method === "POST" && !/json/.test(request.headers.get("content-type") ?? "")) {
     if (tooLargeByHeader(request, MAX_ZIP_BYTES)) return Response.json({ error: `压缩包最多 ${MAX_ZIP_BYTES / 1024 / 1024} MB` }, { status: 413 });
@@ -87,6 +89,7 @@ export async function handleWeb(request: Request, env: Env, url: URL, at: At): P
           call?: boolean;
           sticker?: string;
           quote?: string;
+          game?: string;
           again?: boolean;
           requestId?: unknown;
           subscription?: unknown;
@@ -140,7 +143,8 @@ export async function handleWeb(request: Request, env: Env, url: URL, at: At): P
         ...(body.voice ? { voice: { data: String(body.voice.data ?? ""), transcript: body.voice.transcript, sttMode: body.voice.sttMode } } : {}),
         ...(body.voice && body.call === true ? { call: true, callTiming: body.callTiming } : {}),
         ...(body.sticker ? { sticker: String(body.sticker) } : {}),
-        ...(body.quote ? { quote: String(body.quote) } : {})
+        ...(body.quote ? { quote: String(body.quote) } : {}),
+        ...(body.game ? { game: String(body.game) } : {})
       });
       return Response.json(said, { status: "error" in said ? 400 : 200 });
     }

@@ -1,0 +1,549 @@
+import { type LanguageModel, type ModelMessage, type UIMessage, generateText } from "ai";
+import type { AeliosConfig } from "../aelios";
+import { hideUrls } from "../mcp-servers";
+import type { Memento, PlaygroundNotes } from "../playground-notes";
+import { stamp } from "../prompts";
+import type { StepLike, UsageLabel } from "../usage";
+import {
+  HOSTS_MAX, KEEP_VERSIONS, MAX_WORKS, PLAY_RULES, SAVE_KEYS_MAX, SAVE_TOTAL_BYTES, WORK_ID, bytesOf, eventIn, factsOf, gameNote, nameOf, newWorkId,
+  outsideHost, plain, playAnswer, playAsk, playInput, playedLine, savesIn, sourceProblem, wrapInput, wrapLine, type PlayedMeta, type WorkFacts, type WorkWindow
+} from "../works";
+import { promptCache } from "./cache-window-service";
+import { Sittings, TRIES, type Sitting } from "./sittings";
+import type { SqlTag } from "./types";
+
+export type WorksHost = {
+  sql: SqlTag;
+  cfg(): Env;
+  timeZone(): string;
+  notes(): PlaygroundNotes;
+  aelios(): AeliosConfig | null;
+  /** A file a reply handed over (made-files.ts), and one of a thread's. */
+  chatFile(key: string): Uint8Array | null;
+  threadFile(root: string, path: string): Promise<Uint8Array | null>;
+  persona(): string;
+  /** The chat as it is now. */
+  messages(): readonly UIMessage[];
+  /** Adds to the chat, between two turns. */
+  tell(messages: UIMessage[]): Promise<void>;
+  /** Calls wrapUp after so many seconds, also when this object has gone in between. */
+  wake(seconds: number): Promise<unknown>;
+  /** The chat's own model for a call beside the conversation: nothing is recalled, recorded or added to it. */
+  model(): LanguageModel;
+  recordUsage(step: StepLike, label: UsageLabel): void;
+  /** The running turn, so that several edits in one reply make one version. */
+  turn(): string | undefined;
+};
+
+type Maker = "resident" | "user";
+type WorkRow = {
+  id: string; name: string; named: number; version: number; hosts: string; play: number; hears: number; state: string; told_at: number;
+  saves_rev: number; created_at: number; updated_at: number; opened_at: number;
+};
+type VersionRow = { work: string; n: number; source: string; size: number; facts: string; maker: string; origin: string; turn: string; note: string; at: number };
+type VersionHead = Omit<VersionRow, "source" | "work"> & { saved: number };
+
+export type WorkView = {
+  id: string; name: string; about: string; icon: string; window: WorkWindow; version: number; size: number; maker: Maker; hosts: string[];
+  /** Whether it may ask the resident to play: on, off, or ask while the user has not said. */
+  play: "on" | "off" | "ask";
+  /** Whether the resident comes to it with their chat. */
+  hears: boolean;
+  /** The files and messages its versions came from, so the page can say "open" where it was kept from. */
+  origins: string[];
+  saved: number; createdAt: number; updatedAt: number; openedAt: number;
+};
+export type Draft = { source: string; name?: unknown; note?: unknown; maker: Maker; origin?: string };
+type Failure = { error: string };
+type PlayFailure = { code: "denied" | "limit" | "busy" | "timeout" | "cancelled" | "failed" | "format"; error: string };
+
+/** The origin of a page from somewhere else that was only changed here. */
+export const OUTSIDE = "outside";
+const PLAYS_DEFAULT = 100;
+const PLAYS_A_MINUTE = 20;
+const PLAY_TIMEOUT_MS = 60_000;
+/** Longer than any page's source kept twice over; the oldest versions go first. */
+const VERSIONS_BYTES = 6 * 1024 * 1024;
+const LOG_LINES = 12;
+const WRAP_LINES = 60;
+const NOTE_CHARS = 800;
+const DAY_MS = 86_400_000;
+/** With nothing new in it, an open work is mentioned again only after this long. */
+const TOLD_LASTS_MS = 6 * 3_600_000;
+
+const failed = (error: string): Failure => ({ error });
+const listOf = (json: string): string[] => { try { return JSON.parse(json) as string[]; } catch { return []; } };
+
+/** The playground's works: their sources, versions and saves, and the resident's part when one asks for it. */
+export class WorksService {
+  #ready = false;
+  /** One at a time for the whole resident: a page cannot have several answers paid for at once. */
+  #playing: { work: string; call: string; abort: AbortController } | null = null;
+  readonly #sittings: Sittings;
+
+  constructor(private readonly host: WorksHost) {
+    this.#sittings = new Sittings(host);
+  }
+
+  private get sql(): SqlTag {
+    if (!this.#ready) {
+      const { sql } = this.host;
+      sql`CREATE TABLE IF NOT EXISTS playground_works (id TEXT PRIMARY KEY, name TEXT NOT NULL, named INTEGER NOT NULL, version INTEGER NOT NULL,
+        hosts TEXT NOT NULL DEFAULT '[]', play INTEGER NOT NULL DEFAULT 0, hears INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL DEFAULT '', told_at INTEGER NOT NULL DEFAULT 0,
+        saves_rev INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, opened_at INTEGER NOT NULL DEFAULT 0)`;
+      sql`CREATE TABLE IF NOT EXISTS playground_versions (work TEXT NOT NULL, n INTEGER NOT NULL, source TEXT NOT NULL, size INTEGER NOT NULL,
+        facts TEXT NOT NULL, maker TEXT NOT NULL, origin TEXT NOT NULL, turn TEXT NOT NULL, note TEXT NOT NULL, at INTEGER NOT NULL,
+        PRIMARY KEY (work, n))`;
+      // Apart from the source: both in one row could be more than a row holds.
+      sql`CREATE TABLE IF NOT EXISTS playground_kept_saves (work TEXT NOT NULL, n INTEGER NOT NULL, saves TEXT NOT NULL, PRIMARY KEY (work, n))`;
+      sql`CREATE TABLE IF NOT EXISTS playground_saves (work TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (work, key))`;
+      sql`CREATE TABLE IF NOT EXISTS playground_plays (at INTEGER NOT NULL, work TEXT NOT NULL)`;
+      this.#ready = true;
+    }
+    return this.host.sql;
+  }
+
+  private row(id: unknown): WorkRow | null {
+    return typeof id === "string" && WORK_ID.test(id) ? (this.sql<WorkRow>`SELECT * FROM playground_works WHERE id = ${id}`[0] ?? null) : null;
+  }
+
+  private version(work: string, n: number): VersionRow | null {
+    return this.sql<VersionRow>`SELECT * FROM playground_versions WHERE work = ${work} AND n = ${n}`[0] ?? null;
+  }
+
+  private heads(work: string): VersionHead[] {
+    return this.sql<VersionHead>`SELECT n, size, facts, maker, origin, turn, note, at, EXISTS (SELECT 1 FROM playground_kept_saves k WHERE k.work = v.work AND k.n = v.n) AS saved
+      FROM playground_versions v WHERE work = ${work} ORDER BY n DESC`;
+  }
+
+  private saves(work: string): Record<string, string> {
+    return Object.fromEntries(this.sql<{ key: string; value: string }>`SELECT key, value FROM playground_saves WHERE work = ${work} ORDER BY key`.map((row) => [row.key, row.value]));
+  }
+
+  private view(row: WorkRow): WorkView {
+    const heads = this.heads(row.id);
+    const now = heads.find((head) => head.n === row.version) ?? heads[0];
+    const facts = JSON.parse(now.facts) as WorkFacts;
+    return {
+      id: row.id, name: row.name, about: facts.about, icon: facts.icon, window: facts.window, version: row.version, size: now.size, maker: now.maker as Maker,
+      hosts: listOf(row.hosts), play: row.play > 0 ? "on" : row.play < 0 ? "off" : "ask", hears: this.hears(row),
+      origins: [...new Set(heads.map((head) => head.origin).filter(Boolean))],
+      saved: this.sql<{ n: number }>`SELECT COUNT(*) AS n FROM playground_saves WHERE work = ${row.id}`[0].n,
+      createdAt: row.created_at, updatedAt: row.updated_at, openedAt: row.opened_at
+    };
+  }
+
+  list(): WorkView[] {
+    return this.sql<WorkRow>`SELECT * FROM playground_works ORDER BY MAX(opened_at, updated_at) DESC, rowid DESC`.map((row) => this.view(row));
+  }
+
+  one(id: unknown): WorkView | null {
+    const row = this.row(id);
+    return row && this.view(row);
+  }
+
+  source(id: unknown, version?: number): { name: string; version: number; source: string } | null {
+    const row = this.row(id);
+    const found = row && this.version(row.id, version ?? row.version);
+    return found ? { name: row!.name, version: found.n, source: found.source } : null;
+  }
+
+  versions(id: unknown): { n: number; size: number; maker: string; note: string; at: number; saved: boolean }[] {
+    const row = this.row(id);
+    return row ? this.heads(row.id).map((head) => ({ n: head.n, size: head.size, maker: head.maker, note: head.note, at: head.at, saved: Boolean(head.saved) })) : [];
+  }
+
+  /** The bytes of a file that is already here, as a page's source; whichever place it is in. */
+  async fileSource(from: { key?: unknown; thread?: unknown; path?: unknown }): Promise<{ source: string; name: string; origin: string } | Failure> {
+    const byKey = typeof from.key === "string" && /^[0-9a-f]{32}$/.test(from.key);
+    const bytes = byKey ? this.host.chatFile(from.key as string) : await this.host.threadFile(String(from.thread ?? ""), String(from.path ?? ""));
+    if (!bytes) return failed("找不到这个文件了");
+    try {
+      return {
+        source: new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(bytes),
+        name: byKey ? "" : String(from.path).split("/").pop()!,
+        origin: byKey ? `file:${from.key}` : `thread:${from.thread}:${from.path}`
+      };
+    } catch {
+      return failed("这个文件不是 UTF-8 文本");
+    }
+  }
+
+  /** A work that already has the name this page would get. */
+  sameName(draft: Draft): { id: string; name: string } | null {
+    const name = nameOf(draft.name, draft.source);
+    return this.sql<{ id: string; name: string }>`SELECT id, name FROM playground_works WHERE name = ${name} ORDER BY updated_at DESC`[0] ?? null;
+  }
+
+  create(draft: Draft): { work: WorkView } | Failure {
+    const problem = sourceProblem(draft.source);
+    if (problem) return failed(`这个页面${problem}`);
+    if (this.sql<{ n: number }>`SELECT COUNT(*) AS n FROM playground_works`[0].n >= MAX_WORKS) return failed(`游乐园最多放 ${MAX_WORKS} 个，先删掉几个不玩的`);
+    const id = newWorkId();
+    const now = Date.now();
+    const given = plain(draft.name, 40);
+    this.sql`INSERT INTO playground_works (id, name, named, version, created_at, updated_at)
+      VALUES (${id}, ${nameOf(given, draft.source)}, ${given && !/\.x?html?$/i.test(given) ? 1 : 0}, 1, ${now}, ${now})`;
+    this.addVersion(id, 1, draft, now);
+    return { work: this.one(id)! };
+  }
+
+  /**
+   * A new version of a work. Its saves stay as they are, and the version it takes the place of keeps a copy of them,
+   * so going back can bring both. What one reply changes in several edits is one version. The sites it was let through
+   * to and the chat it was given were for the page as it was: a changed one has to be given them again.
+   */
+  update(id: unknown, draft: Draft, again = false): { work: WorkView } | Failure {
+    const row = this.row(id);
+    if (!row) return failed("没有这个玩法");
+    const problem = sourceProblem(draft.source);
+    if (problem) return failed(`这个页面${problem}`);
+    const before = this.version(row.id, row.version)!;
+    if (before.source === draft.source && !again) return { work: this.view(row) };
+    const now = Date.now();
+    const turn = this.turnOf(draft);
+    if (!again && turn && before.turn === turn && row.opened_at < before.at) {
+      this.sql`UPDATE playground_versions SET source = ${draft.source}, size = ${bytesOf(draft.source)}, facts = ${JSON.stringify(factsOf(draft.source))},
+        note = ${plain(draft.note, 120) || before.note}, at = ${now} WHERE work = ${row.id} AND n = ${row.version}`;
+    } else {
+      this.sql`INSERT OR REPLACE INTO playground_kept_saves (work, n, saves) VALUES (${row.id}, ${row.version}, ${JSON.stringify(this.saves(row.id))})`;
+      this.addVersion(row.id, row.version + 1, draft, now);
+      this.prune(row.id);
+    }
+    const given = plain(draft.name, 40);
+    const name = given || (row.named ? row.name : nameOf("", draft.source, row.name));
+    this.sql`UPDATE playground_works SET version = (SELECT MAX(n) FROM playground_versions WHERE work = ${row.id}), name = ${name},
+      named = ${given ? 1 : row.named}, hosts = '[]', hears = MIN(hears, 0), updated_at = ${now} WHERE id = ${row.id}`;
+    return { work: this.one(row.id)! };
+  }
+
+  private turnOf(draft: Draft): string {
+    return draft.maker === "resident" ? (this.host.turn() ?? "") : "";
+  }
+
+  private addVersion(work: string, n: number, draft: Draft, at: number): void {
+    this.sql`INSERT INTO playground_versions (work, n, source, size, facts, maker, origin, turn, note, at) VALUES (${work}, ${n}, ${draft.source}, ${bytesOf(draft.source)},
+      ${JSON.stringify(factsOf(draft.source))}, ${draft.maker}, ${draft.origin ?? ""}, ${this.turnOf(draft)}, ${plain(draft.note, 120)}, ${at})`;
+  }
+
+  private prune(work: string): void {
+    let bytes = 0;
+    for (const [index, head] of this.heads(work).entries()) {
+      bytes += head.size;
+      if (index >= KEEP_VERSIONS || (index >= 3 && bytes > VERSIONS_BYTES)) {
+        this.sql`DELETE FROM playground_versions WHERE work = ${work} AND n = ${head.n}`;
+        this.sql`DELETE FROM playground_kept_saves WHERE work = ${work} AND n = ${head.n}`;
+      }
+    }
+  }
+
+  /** An earlier version again, as the newest one and as it was made: nothing is lost by going back. Its saves come along when asked. */
+  restore(id: unknown, n: number, withSaves: boolean): { work: WorkView } | Failure {
+    const row = this.row(id);
+    const old = row && this.version(row.id, n);
+    if (!row || !old) return failed("没有这个版本了");
+    if (n === row.version) return failed("现在就是这一版");
+    const [kept] = this.sql<{ saves: string }>`SELECT saves FROM playground_kept_saves WHERE work = ${row.id} AND n = ${n}`;
+    if (withSaves && !kept) return failed("那一版没有留下存档");
+    // With the saves going back too, the ones it has now are kept with the version it leaves, even when the page is the same.
+    const back = this.update(row.id, { source: old.source, note: `退回第 ${n} 版`, maker: old.maker as Maker, origin: old.origin }, withSaves);
+    if ("error" in back || !withSaves) return back;
+    this.replaceSaves(row.id, Object.entries(JSON.parse(kept.saves) as Record<string, string>));
+    return { work: this.one(row.id)! };
+  }
+
+  rename(id: unknown, name: unknown): { work: WorkView } | Failure {
+    const row = this.row(id);
+    const given = plain(name, 40);
+    if (!row) return failed("没有这个玩法");
+    if (!given) return failed("名字不能空着");
+    this.sql`UPDATE playground_works SET name = ${given}, named = 1 WHERE id = ${row.id}`;
+    return { work: this.one(row.id)! };
+  }
+
+  mementos(id: unknown): Memento[] {
+    const row = this.row(id);
+    return row ? this.host.notes().mementos(row.id) : [];
+  }
+
+  /** Gone with its versions and saves; the chosen moments go to Aelios first. */
+  async remove(id: unknown, keep: readonly string[]): Promise<{ removed: true; kept: number } | Failure> {
+    const row = this.row(id);
+    if (!row) return failed("没有这个玩法");
+    const aelios = this.host.aelios();
+    const chosen = this.host.notes().chosen(row.id, keep, aelios);
+    if ("error" in chosen) return chosen;
+    const saved = await this.host.notes().keep(row.id, chosen, aelios);
+    if ("error" in saved) return saved;
+    this.stop(row.id);
+    this.sql`DELETE FROM playground_versions WHERE work = ${row.id}`;
+    this.sql`DELETE FROM playground_kept_saves WHERE work = ${row.id}`;
+    this.sql`DELETE FROM playground_saves WHERE work = ${row.id}`;
+    this.sql`DELETE FROM playground_works WHERE id = ${row.id}`;
+    this.#sittings.remove(row.id);
+    this.host.notes().remove(row.id);
+    return { removed: true, kept: saved.kept };
+  }
+
+  /** Everything the page needs to run it. */
+  open(id: unknown): { work: WorkView; source: string; saves: Record<string, string>; rev: number } | Failure {
+    const row = this.row(id);
+    if (!row) return failed("没有这个玩法了");
+    this.sql`UPDATE playground_works SET opened_at = ${Date.now()} WHERE id = ${row.id}`;
+    return { work: this.one(row.id)!, source: this.version(row.id, row.version)!.source, saves: this.saves(row.id), rev: row.saves_rev };
+  }
+
+  private replaceSaves(work: string, pairs: readonly [string, string][]): void {
+    this.sql`DELETE FROM playground_saves WHERE work = ${work}`;
+    for (const [key, value] of pairs) this.sql`INSERT INTO playground_saves (work, key, value, at) VALUES (${work}, ${key}, ${value}, ${Date.now()})`;
+    this.sql`UPDATE playground_works SET saves_rev = saves_rev + 1 WHERE id = ${work}`;
+  }
+
+  /**
+   * What a running page saved. `rev` is the state of the saves it started from: another device that played on since
+   * is not written over, the page asks the user which to go on with (`all`: this one's, every key of it).
+   */
+  save(id: unknown, rev: unknown, changes: unknown, all: boolean): { rev: number } | (Failure & { code: "full" | "moved" | "bad" }) {
+    const row = this.row(id);
+    const given = savesIn(changes);
+    if (!row || !given) return { ...failed("这份存档存不了"), code: "bad" };
+    if (!all && rev !== row.saves_rev) return { ...failed("这一局在别的设备上有新的进度"), code: "moved" };
+    const next = new Map(all ? [] : Object.entries(this.saves(row.id)));
+    for (const key of given.drop) next.delete(key);
+    for (const [key, value] of given.set) next.set(key, value);
+    let bytes = 0;
+    for (const [key, value] of next) bytes += bytesOf(key) + bytesOf(value);
+    if (next.size > SAVE_KEYS_MAX || bytes > SAVE_TOTAL_BYTES) return { ...failed(`存档满了：最多 ${SAVE_TOTAL_BYTES / 1024} KB、${SAVE_KEYS_MAX} 个键`), code: "full" };
+    if (all) this.replaceSaves(row.id, [...next]);
+    else {
+      for (const key of given.drop) this.sql`DELETE FROM playground_saves WHERE work = ${row.id} AND key = ${key}`;
+      for (const [key, value] of given.set) this.sql`INSERT OR REPLACE INTO playground_saves (work, key, value, at) VALUES (${row.id}, ${key}, ${value}, ${Date.now()})`;
+      this.sql`UPDATE playground_works SET saves_rev = saves_rev + 1 WHERE id = ${row.id}`;
+    }
+    return { rev: this.row(row.id)!.saves_rev };
+  }
+
+  /** What the user lets it do: ask the resident to play, have it come with their chat, load from one outside site. */
+  allow(id: unknown, what: { play?: unknown; hears?: unknown; host?: unknown; on?: unknown }): { work: WorkView } | Failure {
+    const row = this.row(id);
+    if (!row) return failed("没有这个玩法");
+    if (what.host !== undefined) {
+      const site = outsideHost(what.host);
+      const hosts = listOf(row.hosts).filter((host) => host !== site);
+      if (what.on === true) {
+        if (!site) return failed("只能放行 https 的公开网站");
+        if (hosts.length >= HOSTS_MAX) return failed(`一个玩法最多放行 ${HOSTS_MAX} 个网站`);
+        hosts.push(site);
+      }
+      this.sql`UPDATE playground_works SET hosts = ${JSON.stringify(hosts)} WHERE id = ${row.id}`;
+    } else if (what.hears !== undefined) {
+      this.sql`UPDATE playground_works SET hears = ${what.hears === true ? 1 : -1} WHERE id = ${row.id}`;
+    } else {
+      this.sql`UPDATE playground_works SET play = ${what.play === true ? 1 : -1} WHERE id = ${row.id}`;
+      if (what.play !== true) this.stop(row.id);
+    }
+    return { work: this.one(row.id)! };
+  }
+
+  /** Something happened in it. Kept beside the work; no model is called. */
+  event(id: unknown, raw: unknown): { ok: true } | Failure {
+    const row = this.row(id);
+    const event = eventIn(raw);
+    if (!row || !event) return failed("event 要有 text 或 state");
+    if (event.text) this.host.notes().add(row.id, event.moment ? "moment" : "event", event.text);
+    if (event.state) this.sql`UPDATE playground_works SET state = ${event.state} WHERE id = ${row.id}`;
+    this.#sittings.stir(row.id);
+    return { ok: true };
+  }
+
+  private log(id: string, limit: number, after = 0): string[] {
+    return this.host.notes().recent(id, limit, after).reverse()
+      .map((note) => `- ${stamp(new Date(note.created_at), this.host.timeZone())} ${note.kind === "played" ? "you: " : ""}${plain(note.content, 200)}`);
+  }
+
+  /** How a work stands, for the resident to look at when it wants to. */
+  look(id: string): { state: string; lately: string[]; saved: string[]; openedAt: string } | null {
+    const row = this.row(id);
+    return row && {
+      state: row.state,
+      lately: this.log(row.id, 20),
+      saved: Object.keys(this.saves(row.id)).slice(0, 40),
+      openedAt: row.opened_at ? stamp(new Date(row.opened_at), this.host.timeZone()) : "never"
+    };
+  }
+
+  /**
+   * The block that goes with a message of theirs while a work is open; "" when nothing happened since the last one.
+   * With none open, one that was put away a moment ago and whose note is still being written.
+   */
+  noteFor(id: unknown): string {
+    const open = this.row(id);
+    const row = open ?? this.row(this.#sittings.waiting());
+    if (!row) return "";
+    const since = this.log(row.id, 8, row.told_at);
+    if (!since.length && (!open || row.told_at > Date.now() - TOLD_LASTS_MS)) return "";
+    this.told(row.id, Date.now());
+    return gameNote({ id: row.id, name: row.name, open: Boolean(open), since, state: row.state });
+  }
+
+  private told(id: string, at: number): void {
+    this.sql`UPDATE playground_works SET told_at = ${at} WHERE id = ${id}`;
+  }
+
+  // ---- the resident's part ----
+
+  playsADay(): number {
+    const set = Number(this.host.cfg().PLAYGROUND_PLAYS?.trim() || PLAYS_DEFAULT);
+    return Number.isSafeInteger(set) && set >= 0 ? set : PLAYS_DEFAULT;
+  }
+
+  /** Calls to the model in the last 24 hours: no time of day at which a page left open starts over. */
+  playsUsed(since = Date.now() - DAY_MS): number {
+    this.sql`DELETE FROM playground_plays WHERE at < ${Date.now() - 2 * DAY_MS}`;
+    return this.sql<{ n: number }>`SELECT COUNT(*) AS n FROM playground_plays WHERE at > ${since}`[0].n;
+  }
+
+  private overLimit(): PlayFailure | null {
+    const limit = this.playsADay();
+    if (this.playsUsed() >= limit) return { code: "limit", error: limit ? `一天最多陪玩 ${limit} 次，已经用完了` : "陪玩次数设成了 0" };
+    if (this.playsUsed(Date.now() - 60_000) >= PLAYS_A_MINUTE) return { code: "busy", error: "问得太快了，歇一会儿再来" };
+    return null;
+  }
+
+  stop(id: unknown, call?: unknown): void {
+    if (this.#playing?.work === id && (call === undefined || this.#playing?.call === call)) this.#playing?.abort.abort();
+  }
+
+  /**
+   * A page asks for the resident's part. The model gets the persona, the rules, the chat as it was when they sat down
+   * and what the page says of the game, never its source; none of it goes into the conversation until the sitting is
+   * over (wrapUp). An answer that cannot be read is asked for once more; every call counts.
+   */
+  async play(id: unknown, call: unknown, raw: unknown, tell = true): Promise<{ answer: Record<string, unknown> } | PlayFailure> {
+    const row = this.row(id);
+    if (!row || row.play <= 0) return { code: "denied", error: "还没同意让它陪玩" };
+    if (this.#playing) return { code: "busy", error: "上一步还没想好" };
+    const ask = playAsk(raw);
+    if ("error" in ask) return { code: "failed", error: ask.error };
+    const abort = new AbortController();
+    const mine = { work: row.id, call: String(call ?? ""), abort };
+    this.#playing = mine;
+    try {
+      if (ask.state) this.sql`UPDATE playground_works SET state = ${ask.state} WHERE id = ${row.id}`;
+      const sitting = await this.#sittings.at(row.id, row.opened_at, !tell);
+      const input = playInput(ask, row.name, this.log(row.id, LOG_LINES), this.hears(row) ? this.#sittings.since(sitting) : []);
+      const read = await this.ask(row, sitting, input, ask.keys, abort.signal);
+      if ("code" in read) return read;
+      const line = playedLine(read.answer);
+      if (line) this.host.notes().add(row.id, "played", line);
+      this.#sittings.stir(row.id);
+      return read;
+    } catch (error) {
+      if (abort.signal.aborted) return { code: "cancelled", error: "取消了" };
+      if (error instanceof Error && error.name === "TimeoutError") return { code: "timeout", error: "它想太久了" };
+      return { code: "failed", error: `没问到：${hideUrls(error instanceof Error ? error.message : String(error)).slice(0, 160)}` };
+    } finally {
+      if (this.#playing === mine) this.#playing = null;
+    }
+  }
+
+  /**
+   * Whether the resident comes to this one with their chat. What it says goes to the page, so to one from somewhere
+   * else only when the user said so, and never to one that was let through to a site.
+   */
+  private hears(row: WorkRow): boolean {
+    if (row.hears < 0 || listOf(row.hosts).length) return false;
+    return row.hears > 0 || this.fromHere(row.id);
+  }
+
+  /** Whether a work's page was written here, by the resident or a thread; one from somewhere else stays that when it is edited. */
+  fromHere(id: string): boolean {
+    const row = this.row(id);
+    const now = row && this.heads(id).find((head) => head.n === row.version);
+    return Boolean(now && now.origin !== OUTSIDE && (now.maker === "resident" || /^(?:file|thread|chat):/.test(now.origin)));
+  }
+
+  private async ask(row: WorkRow, sitting: Sitting, input: string, keys: readonly string[], signal: AbortSignal, limited = true): Promise<{ answer: Record<string, unknown> } | PlayFailure> {
+    const messages: ModelMessage[] = [{ role: "user", content: input }];
+    for (let tries = 0; ; tries++) {
+      const over = limited && this.overLimit();
+      if (over) return over;
+      this.sql`INSERT INTO playground_plays (at, work) VALUES (${Date.now()}, ${row.id})`;
+      const result = await generateText({
+        model: this.host.model(),
+        instructions: {
+          role: "system",
+          content: [this.host.persona(), PLAY_RULES, this.hears(row) && sitting.opening].filter(Boolean).join("\n\n"),
+          // The same through a whole sitting: read back from the cache at every move.
+          providerOptions: promptCache(this.host.cfg())
+        },
+        messages,
+        maxOutputTokens: 4096,
+        maxRetries: 0,
+        abortSignal: AbortSignal.any([signal, AbortSignal.timeout(PLAY_TIMEOUT_MS)]),
+        onStepEnd: (step) => this.host.recordUsage(step, { kind: "play", via: "web" })
+      });
+      const read = playAnswer(result.text, keys);
+      if ("answer" in read) return read;
+      if (tries) return { code: "format", error: "它答得不像样，再问一次试试" };
+      messages.push(
+        { role: "assistant", content: result.text.trim().slice(0, 2000) || "…" },
+        { role: "user", content: `The page could not read that: ${read.problem}. Answer again with only the JSON object.` }
+      );
+    }
+  }
+
+  // ---- back to the chat ----
+
+  /** The page was closed. `tell` false: what happens in this work is kept out of the chat. */
+  async putAway(id: unknown, tell: boolean): Promise<{ writing: boolean }> {
+    const row = this.row(id);
+    if (!row || !this.#sittings.putAway(row.id, !tell)) return { writing: false };
+    await this.host.wake(1);
+    return { writing: this.playedIn(this.lately(row.id)) };
+  }
+
+  /** What happened since they sat down, newest first. */
+  private lately(id: string, began = this.#sittings.began(id)) {
+    return this.host.notes().recent(id, WRAP_LINES, began);
+  }
+
+  private playedIn(notes: ReturnType<WorksService["lately"]>): boolean {
+    return notes.some((note) => note.kind === "played");
+  }
+
+  /** Writes the notes that are due: for works put away, or left for half an hour. */
+  async wrapUp(): Promise<void> {
+    for (const sitting of this.#sittings.due()) {
+      await this.wrap(sitting).catch((error) => console.error("playground: no note yet", { error: error instanceof Error ? error.name : typeof error }));
+    }
+    await this.#sittings.wakeNext();
+  }
+
+  /**
+   * A sitting becomes one short note in the chat, in the resident's own words, so that it goes on from there on every
+   * door. It costs one call, also past the day's limit: a sitting that ran into the limit has the most to tell.
+   */
+  private async wrap(due: Sitting): Promise<void> {
+    const at = Date.now();
+    const row = this.row(due.work);
+    if (!row || row.play <= 0 || due.quiet || due.tries >= TRIES || !this.playedIn(this.lately(due.work, due.began))) return this.#sittings.over(due, at);
+    const sitting = this.#sittings.trying(due);
+    const notes = this.lately(row.id, sitting.began);
+    const [from, to] = [notes.at(-1)!.created_at, notes[0].created_at];
+    const clock = (time: number) => stamp(new Date(time), this.host.timeZone());
+    const when = `${clock(from)} to ${clock(to)}`;
+    const read = await this.ask(row, sitting, wrapInput(row.name, when, this.log(row.id, WRAP_LINES, sitting.began), row.state), ["note"], new AbortController().signal, false);
+    const note = "answer" in read && typeof read.answer.note === "string" ? plain(read.answer.note, NOTE_CHARS) : "";
+    if (!note) return;
+    const { icon } = this.view(row);
+    // The same ids if this is done twice: added once.
+    const key = `${row.id}_${sitting.began}`;
+    await this.host.tell([
+      { id: `played_u_${key}`, role: "user", parts: [{ type: "text", text: wrapLine(row.name, when) }], metadata: { at } },
+      { id: `played_${key}`, role: "assistant", parts: [{ type: "text", text: note }], metadata: { at, played: { name: row.name, icon, from, to } satisfies PlayedMeta } }
+    ]);
+    this.told(row.id, at);
+    this.#sittings.over(sitting, at);
+  }
+}

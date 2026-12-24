@@ -12,6 +12,7 @@ import type { withMessengerFiles } from "../messenger-files";
 import { withoutOpenedPictures } from "../picture-summary";
 import type { shrinkWith, takePictures } from "../pictures";
 import { ALARM_PREFIX, SKIP, isCheckin, isNote, withoutThinkBlock } from "../prompts";
+import { GAME_NOTE } from "../works";
 import { placedProactiveCall } from "../proactive-call";
 import { refusalOf } from "../refused-pictures";
 import { buildContext } from "../request-context";
@@ -144,7 +145,8 @@ export class TurnLifecycleService {
   afterToolCall(ctx: ToolCallResultContext): void {
     // A thread's file may hold what the thread read on the web.
     const readFile = ctx.toolName === "find" && Boolean((ctx.input as { path?: unknown } | undefined)?.path);
-    const outside = ["web_search", "web_fetch"].includes(ctx.toolName) || ctx.toolName.startsWith("mcp_") || readFile;
+    const readWork = ctx.toolName === "playground" && ["read", "look"].includes(String((ctx.input as { action?: unknown } | undefined)?.action));
+    const outside = ["web_search", "web_fetch"].includes(ctx.toolName) || ctx.toolName.startsWith("mcp_") || readFile || readWork;
     if (ctx.requestId && outside) {
       this.markTurn(ctx.requestId, "outside");
     }
@@ -353,6 +355,8 @@ export class TurnLifecycleService {
       if (!voiceDesign && !proactive && !this.host.letters().writing() && asked && !isNote(asked)) {
         this.host.clearNewWindowConfirm?.();
         this.markTurn(ctx.requestId, "their");
+        // What a playground page said goes along with the message (works.ts): its words are not theirs.
+        if (askedForThisTurn.includes(GAME_NOTE)) this.markTurn(ctx.requestId, "outside");
         // When they last wrote, from the start of their turn: a heartbeat due while it runs sees it and passes.
         await this.host.storage.put("their_last_at", Date.now());
         await this.host.letters().stopHeartbeats();

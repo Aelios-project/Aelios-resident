@@ -87,6 +87,7 @@
     </template>
     <div class="card" x-ref="fileView" x-show="fileView.path">
       <div class="inline" style="margin-bottom: 8px"><strong style="min-width: 0; font-size: 14px; overflow-wrap: anywhere" x-text="fileView.path"></strong><span class="spacer"></span>
+        <button class="icon-btn sm" type="button" x-show="fileView.kind === 'html'" @click="keepFile(fileView)" title="放进游乐园" aria-label="放进游乐园"><i class="i i-plus" aria-hidden="true"></i></button>
         <button class="icon-btn sm" type="button" @click="saveFile(fileView)" title="下载" aria-label="下载"><i class="i i-download" aria-hidden="true"></i></button>
         <button class="icon-btn sm" type="button" @click="closeFile()" title="关掉" aria-label="关掉"><i class="i i-x" aria-hidden="true"></i></button>
       </div>

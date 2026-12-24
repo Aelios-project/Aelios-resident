@@ -128,6 +128,10 @@ function residentSettingsPage(getEpoch, invalidateDoor) {
       { key: 'WEB_PUSH', label: '推什么', def: 'on', labels: { on: '没发到别处的', always: '都推', off: '不推' },
         help: '「没发到别处的」：它主动找你、线程做完、闹钟响了，没发到 Telegram 或企业微信的推过来；你在网页上说了话又走开，它的回复也推过来。「都推」：发到 Telegram 或企业微信的主动消息也推。' }
     ] },
+    { id: 'playground', title: '游乐园', fields: [
+      { key: 'PLAYGROUND', label: '它能自己做玩法', def: 'on', labels: ON_OFF, help: '它写一个网页放进游乐园，你们边聊边玩；之后还能自己改。关掉只是它不再做和改，放进来的照样能玩。' },
+      { key: 'PLAYGROUND_PLAYS', label: '一天最多陪玩几次', def: '100', help: '玩法里轮到它时，用它现在的模型想一步算一次，按最近 24 小时数。填 0 就不陪玩。' }
+    ] },
     { id: 'identity', title: '名字', fields: [
       { key: 'RESIDENT_NAME', label: '名字', def: '住户' }
     ] }
@@ -135,7 +139,7 @@ function residentSettingsPage(getEpoch, invalidateDoor) {
   // The rows of the settings page, in order: the groups above, and the sections with their own cards.
   var CONFIG_MENU = ['aelios', 'im', 'push', 'voice', 'stickers', 'web', 'tasks', 'mcp', 'playground', 'heartbeat', 'thinking', 'custom'].map(function (id) {
     var group = CONFIG_GROUPS.find(function (g) { return g.id === id; });
-    return { id: id, title: group ? group.title : { stickers: '表情包', mcp: '别的工具（MCP）', playground: '游乐园' }[id] };
+    return { id: id, title: group ? group.title : { stickers: '表情包', mcp: '别的工具（MCP）' }[id] };
   });
   // The settings page's list, in groups.
   var SETTINGS_HOME = [
@@ -302,7 +306,7 @@ function residentSettingsPage(getEpoch, invalidateDoor) {
       var box = this.$refs && this.$refs.config;
       if (box) box.scrollTop = 0;
       if (id === 'push') this.loadPushState().catch(function () {});
-      if (id === 'playground') this.loadPlayground().catch(function () {});
+      if (id === 'mcp') this.loadPlayground().catch(function () {});
     },
     // Back one step: from a section to the list, from the list to the chat.
     configBack() {
@@ -516,7 +520,7 @@ function residentSettingsPage(getEpoch, invalidateDoor) {
       var voice = this.config.voice || {};
       if (id === 'tasks') return this.inEffect(this.metaOf('CLOUD_TASKS')) === 'on' && (!this.cloud.configured || Boolean(this.cloud.github && this.cloud.github.problem));
       if (id === 'im') return this.doorNeeds('telegram') || this.doorNeeds('wecom');
-      if (id === 'playground') return this.playground.packages.some(function (pkg) { return pkg.enabled && pkg.state !== 'ready'; });
+      if (id === 'mcp') return this.playground.packages.some(function (pkg) { return pkg.enabled && pkg.state !== 'ready'; });
       return id === 'voice' && Boolean(voice.gap) && voice.gap !== 'off';
     },
     // The one line on the right of each row of the list.
@@ -559,13 +563,9 @@ function residentSettingsPage(getEpoch, invalidateDoor) {
           return '搜网' + (this.inEffect(this.metaOf('WEB_SEARCH')) === 'off' ? '关' : '开') + ' · 读网页' + choice('WEB_FETCH')
             + (this.sites.length && (this.inEffect(this.metaOf('WEB_FETCH')) !== 'off' || this.threadApis()) ? ' · ' + this.sites.length + ' 个网站带钥匙' : '');
         case 'mcp':
-          return this.mcp.servers.length ? this.mcp.servers.map(function (server) { return server.name; }).join('、') : '没接';
-        case 'playground': {
-          var packs = this.playground.packages;
-          if (!packs.length) return '还没装';
-          var open = packs.filter(function (pkg) { return pkg.enabled; }).length;
-          return packs.length + ' 个包' + (open ? ' · ' + open + ' 开着' : ' · 都关着');
-        }
+          return this.mcp.servers.concat(this.playground.packages.filter(function (pkg) { return pkg.enabled; })).map(function (one) { return one.name; }).join('、') || '没接';
+        case 'playground':
+          return (this.works.length ? this.works.length + ' 个玩法' : '还空着') + (this.inEffect(this.metaOf('PLAYGROUND')) === 'off' ? ' · 它不做新的' : '');
         case 'tasks':
           if (this.inEffect(this.metaOf('CLOUD_TASKS')) !== 'on') return '关';
           var hands = { local: '自己的线程', linux: '自己的线程 + GitHub Actions' }[this.cloud.mode] || '开';
@@ -604,6 +604,7 @@ function residentSettingsPage(getEpoch, invalidateDoor) {
       this.view = 'config';
       this.loadMcp().catch(function () {});
       this.loadPlayground().catch(function () {});
+      this.loadWorks().catch(function () {});
       if (!this.miniApp && !section) this.loadUpdate(false);
       this.loadSites().catch(function () {});
       this.loadStickers().catch(function () {});

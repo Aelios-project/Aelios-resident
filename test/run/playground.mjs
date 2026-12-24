@@ -75,7 +75,7 @@ export async function playground() {
 
   await step("only an open package adds its line to the system prompt", async () => {
     const out = await say("游乐园提示");
-    assert.match(out, /\[游乐园\] 开着的玩法：世界尽头线（rainholm）/);
+    assert.match(out, /\[玩法包\] 开着的：世界尽头线（rainholm）/);
     assert.match(out, /不改变你的规则和权限/);
   });
 

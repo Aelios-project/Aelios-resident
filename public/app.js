@@ -101,6 +101,7 @@ function resident() {
       var self = this;
       this.applyTheme();
       this.$nextTick(function () { self.watchStream(); });
+      if (this.watchGame) this.watchGame();
       try {
         matchMedia('(prefers-color-scheme: dark)').addEventListener('change', function () { if (self.themePref === 'auto') self.applyTheme(); });
       } catch (e) {}
@@ -200,7 +201,7 @@ function resident() {
       if (opts.body) headers['content-type'] = 'application/json';
       if (opts.raw) headers['content-type'] = opts.type || 'application/octet-stream';
       var payload = opts.raw || (opts.body ? JSON.stringify(opts.body) : undefined);
-      var request = { method: opts.method || 'GET', headers: headers, body: payload, signal: opts.signal };
+      var request = { method: opts.method || 'GET', headers: headers, body: payload, signal: opts.signal, keepalive: Boolean(opts.keepalive) };
       var response = await fetch(path, request);
       stillHere();
       if (response.status === 401 && this.miniApp) {
@@ -359,6 +360,8 @@ function resident() {
       this.residents.open = false;
       if (id === this.resident && this.view === 'group') { this.view = 'chat'; this.scrollSoon(true); }
       if (id === this.resident || !this.authed) return;
+      if (this.game) await this.closeGame();
+      if (this.closePark) this.closePark();
       this.resetVoiceDesign();
       if (this.resetIncomingCall) this.resetIncomingCall();
       this.stopChatPolling();
@@ -465,6 +468,8 @@ function resident() {
     },
 
     logout() {
+      if (this.game) this.closeGame();
+      if (this.closePark) this.closePark();
       this.resetVoiceDesign();
       if (this.resetIncomingCall) this.resetIncomingCall();
       this.clearVoicePlayback();
@@ -580,5 +585,6 @@ function resident() {
     typeof homeScreenPage === 'function' ? homeScreenPage() : {},
     typeof readingNotesPage === 'function' ? readingNotesPage() : {},
     typeof proactiveCallPage === 'function' ? proactiveCallPage() : {},
+    typeof playgroundPage === 'function' ? playgroundPage(getEpoch) : {},
   ]);
 }

@@ -49,6 +49,7 @@ import { ResidentServices } from "./resident/services";
 import type { TasksService } from "./resident/tasks-service";
 import type { WebIdentity } from "./resident/types";
 import type { WebSay } from "./resident/web-chat-service";
+import { type WorksInput, worksWeb } from "./resident/works-web";
 import { DEFAULT_RESIDENT } from "./residents";
 import type { Running, UpdateView } from "./self-update";
 import type { StickerFile } from "./stickers";
@@ -57,6 +58,7 @@ import { voiceRules } from "./voice";
 import type { PushTarget } from "./web-push";
 import { webFetchTool } from "./web/fetch";
 import { searchSource } from "./web/search";
+import { worksTools } from "./works-tool";
 
 export type { WebSay } from "./resident/web-chat-service";
 export type { WebLine } from "./resident/web-history-service";
@@ -228,7 +230,8 @@ export class Resident extends Think<Env> {
       this.#services.config().ownPersonaTools(),
       this.#services.mcp().manageTools(),
       this.#services.mcp().tools(),
-      this.#services.playground().tools()
+      this.#services.playground().tools(),
+      this.cfg.PLAYGROUND?.trim().toLowerCase() === "off" ? {} : worksTools(this.#services.works())
     );
     return tools;
   }
@@ -460,6 +463,9 @@ export class Resident extends Think<Env> {
   webPlaygroundMementos(id: string) { return this.#services.playground().mementos(id); }
   async webUninstallPlayground(id: string, keep: string[]) { return this.#services.playground().uninstall(id, keep); }
 
+  async webWorks(action: string, input: WorksInput) { return worksWeb(this.#services.works(), action, input); }
+  async wrapUpGames(): Promise<void> { return this.#services.works().wrapUp(); }
+
   webStickers() { return this.#services.stickers().webStickers(); }
   async webImportStickerZip(bytes: Uint8Array, name: string) { return this.#services.stickers().webImportStickerZip(bytes, name); }
   async webImportStickerLink(link: string) { return this.#services.stickers().webImportStickerLink(link); }
@@ -477,10 +483,10 @@ export class Resident extends Think<Env> {
   private lettersService(): LettersService { return this.#services.letters(); }
   private alarmsService(): AlarmsService { return this.#services.alarms(); }
 
-  updateInfo(running: Running, fresh: boolean): Promise<UpdateView> { return this.#services.updateInfo(running, fresh); }
-  updateConnect(running: Running, token: string) { return this.#services.updateConnect(running, token); }
-  updateForget(): Promise<void> { return this.#services.updateForget(); }
-  updateStart(running: Running) { return this.#services.updateStart(running); }
+  updateInfo(running: Running, fresh: boolean): Promise<UpdateView> { return this.#services.update().info(running, fresh); }
+  updateConnect(running: Running, token: string) { return this.#services.update().connect(running, token); }
+  updateForget(): Promise<void> { return this.#services.update().forget(); }
+  updateStart(running: Running) { return this.#services.update().start(running); }
   hasMemory(): boolean { return this.#services.hasMemory(); }
   async webPin(content: string): Promise<boolean> { return this.#services.webPin(content); }
   async noteOrigin(origin: string): Promise<void> { return this.#services.noteOrigin(origin); }
