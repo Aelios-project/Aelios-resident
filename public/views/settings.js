@@ -152,6 +152,7 @@
               <span class="pill" x-show="tagText(meta)" :class="tagClass(meta)" x-text="tagText(meta)"></span>
             </div>
             <p class="help" x-show="helpOpen[meta.key]" x-text="helpFor(meta)"></p>
+            <p class="help" x-show="idleNote(meta)" x-text="idleNote(meta)"></p>
             <template x-if="field(meta.key) && field(meta.key).kind === 'choice'">
               <div class="choices">
                 <template x-for="choice in field(meta.key).choices" :key="choice">

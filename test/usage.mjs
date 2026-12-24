@@ -49,6 +49,9 @@ for (const [name, key] of [
   ["openrouter/openai/gpt-6.2-astra-pro", "gpt-6.2-astra"],
   ["openrouter/openai/gpt-6.2-sol-pro-20261117", "gpt-6.2-sol"],
   ["openrouter/openai/gpt-6.2-astra-pro:batch", null],
+  ["openrouter/openai/gpt-5.6-sol-pro", "gpt-5.6-sol"],
+  ["openrouter/openai/gpt-6-luna-pro", "gpt-6-luna"],
+  ["openrouter/openai/gpt-6.3-astra-pro", null],
   ["gpt-5.5-pro", "gpt-5.5-pro"],
   ["chatgpt/gpt-6.3-astra", "gpt-6.3-astra"],
   ["claude-opus-5-6", "opus-5-6"],
@@ -311,7 +314,9 @@ for (const [run, rate, long] of runs) {
   near(one.cost, cost);
   assert.ok(Math.abs(bandedStore.totals(0).cost - was - cost) < 1e-9, String(run));
 }
-assert.equal(u.entryOf({ usage: { inputTokens: 5, outputTokens: 1 }, response: { headers: { "x-resident-gpt-run": "pro flex" } } }, label, 0, "1h").run, "pro flex");
+const ranOn = (modelId, serviceTier) => u.entryOf({ model: { modelId }, usage: { inputTokens: 5, outputTokens: 1 }, response: { headers: { "x-resident-gpt-run": "pro flex" } }, ...(serviceTier ? { providerMetadata: { openai: { serviceTier } } } : {}) }, label, 0, "1h").run;
+assert.deepEqual([ranOn("openai/gpt-5.2"), ranOn("openai/gpt-5.6-sol", "default"), ranOn("openrouter/openai/gpt-5.6-sol", "flex"), ranOn("openrouter/openai/gpt-5.6-sol", "default"), ranOn("custom-x/gpt-5.6-sol")],
+  ["pro flex", "pro", "pro flex", "pro", "pro"]);
 const old = new DatabaseSync(":memory:");
 const oldSql = (strings, ...values) => {
   const statement = old.prepare(strings.join("?"));

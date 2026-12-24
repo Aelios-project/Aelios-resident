@@ -14,7 +14,7 @@ import { noModel } from "../no-model";
 import { capturePicture, pictureTools } from "../picture-summary";
 import type { Sql } from "../sticker-store";
 import { geminiGuardsOf } from "../gemini-guards";
-import { GPT_RUN_STALL_MS, gptRunFor, gptRunOf } from "../gpt-run";
+import { GPT_RUN_STALL_MS, gptRunFor, gptRunOf, isRelayed, relayKnown, type GptTakes } from "../gpt-run";
 import { effortOf, type Effort } from "../thinking";
 import { USAGE_KEEP_DAYS, UsageStore, creditsEntry, entryOf, usageSpans, type StepLike, type UsageLabel, type UsageRow, type UsageTotals } from "../usage";
 import { MEMORY_HEADER, aeliosModel, onMessages, type Thinking } from "../via-aelios";
@@ -109,7 +109,7 @@ export class ModelService {
       guards: () => geminiGuardsOf(this.host.cfg()),
       // Pro mode and flex are for the conversation. A model being tried has 90 seconds to answer, and on a call every
       // second before the first word is heard.
-      ...(asked && !outside && !call ? { gpt: gptRunOf(this.host.cfg()) } : {})
+      ...(asked && !outside && !call ? { gpt: gptRunOf(this.host.cfg()), relays: this.host.storage } : {})
     });
   }
 
@@ -332,9 +332,20 @@ export class ModelService {
       return { model: this.chatModel(this.host.defaultModel(), { call }) };
     }
     const run = gptRunFor(id, gptRunOf(this.host.cfg()));
-    const slow = run.pro || run.flex;
+    const slow = (run.pro || run.flex) && !(await this.relayRefused(id));
     if (call) return slow || this.thinkingEffort(true) !== this.thinkingEffort(false) ? { model: this.chatModel(id, { call }) } : {};
     return slow ? { chatStreamStallTimeoutMs: Math.max(GPT_RUN_STALL_MS, Number(this.host.cfg().CHAT_STALL_SECONDS) * 1000 || 0) } : {};
+  }
+
+  /** Whether a relay's GPT was asked for pro mode or flex and does not have the API for it. */
+  private async relayRefused(id: string): Promise<boolean> {
+    return isRelayed(id) && (await relayKnown(id, this.host.storage)) === false;
+  }
+
+  /** For the settings page. */
+  async gptTakes(): Promise<GptTakes> {
+    const model = this.host.currentModel();
+    return { model, ...gptRunFor(model, { pro: true, flex: true }), refused: await this.relayRefused(model) };
   }
 
   private thinkingEffort(call: boolean) {

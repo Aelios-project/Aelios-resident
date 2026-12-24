@@ -352,6 +352,16 @@ function residentModelsPage(FAVORITES) {
       if (!this.aelios) return { text: '没接记忆', cls: '' };
       return this.model.memoryOff ? { text: '记不住', cls: 'warn' } : { text: '记得你', cls: 'ok' };
     },
+    // A GPT setting that is on while the model in use cannot take it: said without having to open the help.
+    idleNote(meta) {
+      var gpt = this.config.gpt;
+      var needs = { GPT_PRO: 'pro', GPT_FLEX: 'flex' }[meta.key];
+      if (!gpt || !needs || this.inEffect(meta) !== 'on') return '';
+      if (needs === 'pro' && /gpt.*-pro(?![a-z])/i.test(gpt.model)) return '现在用的 ' + gpt.model + ' 本来就是 pro，不用开这个。';
+      if (!gpt[needs]) return '现在用的 ' + gpt.model + ' 没有这个，照平常发。';
+      if (gpt.refused) return '现在用的 ' + gpt.model + ' 这条中转没接住，先照平常发，过一阵会自己再试。';
+      return '';
+    },
     voicePill() {
       var voice = this.config.voice || {};
       if (voice.gap === 'off' || voice.gap === undefined) return '';

@@ -232,3 +232,22 @@ assert.match(html, /applyConfigToAll\(meta\)/);
   }
 }
 console.log('PASS apply to all residents: the confirmation lists who is overwritten, then one copy is posted');
+
+{
+  const settings = vm.runInContext('testPage()', context);
+  const [pro, flex, effort] = ['GPT_PRO', 'GPT_FLEX', 'THINKING_EFFORT'].map((key) => settings.CONFIG_GROUPS ? settings.metaOf(key) : page.metaOf(key));
+  const show = (gpt, on = 'on') => { settings.config = { fields: ['GPT_PRO', 'GPT_FLEX'].map((key) => ({ key, kind: 'choice', value: on, fromWorker: '', choices: ['off', 'on'] })), gpt }; };
+  show({ model: 'openrouter/openai/gpt-6.2-sol', pro: true, flex: false, refused: false });
+  assert.equal(settings.idleNote(pro), '');
+  assert.equal(settings.idleNote(flex), '现在用的 openrouter/openai/gpt-6.2-sol 没有这个，照平常发。');
+  assert.equal(settings.idleNote(effort), '');
+  show({ model: 'openrouter/openai/gpt-5.6-sol-pro', pro: false, flex: true, refused: false });
+  assert.match(settings.idleNote(pro), /本来就是 pro/);
+  show({ model: 'custom-x/gpt-5.6-sol', pro: true, flex: true, refused: true });
+  assert.match(settings.idleNote(pro), /custom-x\/gpt-5\.6-sol 这条中转没接住/);
+  show({ model: 'anthropic/claude-opus-5.6', pro: false, flex: false, refused: false }, 'off');
+  assert.equal(settings.idleNote(pro), '', 'nothing to say about a setting that is off');
+  settings.config = { fields: [] };
+  assert.equal(settings.idleNote(pro), '');
+}
+console.log('PASS a GPT setting that is on says when the model in use cannot take it');

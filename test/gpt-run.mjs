@@ -11,7 +11,7 @@ mkdirSync("node_modules/.cache", { recursive: true });
 const dir = mkdtempSync("node_modules/.cache/gpt-run-");
 const out = join(dir, "test.mjs");
 await build({ stdin: { contents: 'export { aeliosModel } from "./src/via-aelios.ts"; export * from "./src/gpt-run.ts"; export { entryOf } from "./src/usage.ts";', resolveDir: process.cwd(), loader: "ts" }, bundle: true, platform: "node", format: "esm", outfile: out, logLevel: "error" });
-const { aeliosModel, gptOnResponses, gptRunFor, gptRunOf, forgetHeld, entryOf } = await import(pathToFileURL(resolve(out)).href);
+const { aeliosModel, gptOnResponses, gptRunFor, gptRunOf, forgetHeld, relayKnown, entryOf } = await import(pathToFileURL(resolve(out)).href);
 rmSync(resolve(dir), { recursive: true, force: true });
 
 const memory = { url: "https://memory.example", key: "fixture", namespace: "default", identity: "test" };
@@ -28,7 +28,12 @@ for (const [id, pro, flex] of [
   ["openai/gpt-6.2-sol", true, false], ["openai/gpt-6.3-astra", false, false], ["openai/gpt-7-sol", false, false],
   ["openai/gpt-5.5", false, true], ["openai/gpt-5.5-pro", false, true], ["openai/gpt-5.4-mini", false, true],
   ["openai/gpt-5-chat-latest", false, false], ["openai/gpt-4.1", false, false],
-  ["chatgpt/gpt-5.6-sol", false, false], ["openrouter/openai/gpt-5.6-sol", false, false], ["custom-x/gpt-5.6-sol", false, false], ["anthropic/claude-opus-5.6", false, false]
+  ["chatgpt/gpt-5.6-sol", false, false], ["codex/gpt-5.6-sol", false, false], ["anthropic/claude-opus-5.6", false, false],
+  // By name, whoever passes it on.
+  ["openrouter/openai/gpt-5.6-sol", true, true], ["openrouter/openai/gpt-5.6-sol-pro", false, true], ["openrouter/openai/gpt-6.1-sol:nitro", true, true], ["openrouter/openai/gpt-6.3-astra", false, false],
+  ["custom-x/gpt-5.6-sol", true, true], ["custom-x/openai/gpt-6.2-sol", true, false], ["custom-x/[pool]gpt-5.6-sol", true, true], ["custom-x/gpt-5.6", true, true], ["custom-x/gpt5.6-sol", true, true], ["custom-x/gpt-5-6-sol", true, true], ["custom-x/gpt-5.6sol", true, true],
+  ["custom-x/gpt-5-2025-08-07", false, true], ["custom-x/gpt-6-1m", true, true], ["custom-x/gpt-6-2-sol", true, false], ["custom-x/gpt-5-chat", false, false], ["custom-x/gpt-4o-2024-08-06", false, false],
+  ["openrouter/openai/gpt-oss-120b", false, false], ["custom-x/gpt-4.1", false, false], ["custom-x/gpt-5.6.1", false, false], ["custom-x/notgpt-5.6", false, false], ["custom-gpt-5.6/deepseek-v4", false, false]
 ]) assert.deepEqual(gptRunFor(id, both), { pro, flex }, id);
 assert.deepEqual(gptRunFor(SOL, { pro: false, flex: false }), { pro: false, flex: false }, "only what was asked for");
 for (const [id, on] of [[SOL, true], ["openai/gpt-6.3-astra", true], ["openai/gpt-7-sol", true], ["openai/gpt-5.5", true], ["openai/gpt-5.4-mini", true], ["openai/gpt-5.2", false], ["openai/gpt-4.1", false],
@@ -198,4 +203,96 @@ try {
   ({ sent } = await sending(() => refusal(400, { param: "input[1].content", message: "Invalid image." }), async () => assert.rejects(say({ gpt: both }), /Invalid image/)));
   assert.equal(sent.length, 1);
   console.log("PASS what a model turns down is left out, and other errors stay as they are");
+  // ---- through a relay ----
+  const OR = "openrouter/openai/gpt-5.6-sol";
+  const notesOf = () => { const kept = new Map(); return { kept, get: async (key) => structuredClone(kept.get(key)), put: async (key, value) => { kept.set(key, structuredClone(value)); } }; };
+  const isQuestion = (body) => body.max_output_tokens === 16;
+  const nod = () => new Response('event: response.incomplete\ndata: {"type":"response.incomplete","response":{"status":"incomplete"}}\n\n', { headers: { "content-type": "text/event-stream" } });
+  const relay = (options, id = OR, more = {}) => async () => generateText({ model: aeliosModel(memory, id, { thinking: { effort: "high" }, ...options }), prompt: "你好", maxRetries: 0, ...more });
+  const rowOf = (result) => entryOf(result.steps.at(-1), { kind: "chat", via: "web" }, 0, "1h");
+
+  // Neither setting: as it always went, and nothing is asked.
+  let notes = notesOf();
+  ({ sent } = await sending(chatAnswer, relay({ relays: notes })));
+  assert.deepEqual(sent.map(({ url, body }) => [url, body.reasoning_effort, body.service_tier]), [[CHAT, "high", undefined]]);
+  assert.equal(notes.kept.size, 0);
+
+  // Asked once, with nothing of hers in it; then the turn, all its steps, and the turns after it.
+  forgetHeld();
+  const steps = { tools, stopWhen: stepCountIs(2) };
+  ({ sent, result } = await sending((body, before) => isQuestion(body) ? nod() : responsesAnswer(body.stream, before === 1 ? [thought, call] : [thought, words]), relay({ gpt: both, relays: notes }, OR, steps)));
+  assert.deepEqual(sent.map(({ url, headers }) => [url, headers.get("x-aelios-purpose")]), [[RESPONSES, "auxiliary"], [RESPONSES, null], [RESPONSES, null]]);
+  assert.ok(!JSON.stringify(sent[0].body).includes("你好"));
+  assert.equal(sent[0].headers.get("authorization"), "Bearer fixture");
+  for (const { body } of sent.slice(1)) assert.deepEqual([body.model, body.reasoning, body.service_tier, body.store], [OR, { mode: "pro", summary: "auto", effort: "high" }, "flex", false]);
+  assert.deepEqual([rowOf(result).model, rowOf(result).run], [OR, "pro flex"]);
+  ({ sent } = await sending((body) => responsesAnswer(body.stream, [words]), relay({ gpt: both, relays: notes })));
+  assert.equal(sent.length, 1, "it is not asked again");
+  ({ sent, result } = await sending((body) => responsesAnswer(body.stream, [words], null), relay({ gpt: both, relays: notes })));
+  assert.equal(rowOf(result).run, "pro", "a relay that does not say the tier charged the standard price");
+
+  // A relay without that API: her message goes out once, the old way, on every step.
+  for (const [what, answer, minutes] of [
+    ["404", () => refusal(404, { message: "Invalid URL (POST /v1/responses)" }), 60],
+    ["a web page", () => new Response("<!doctype html>", { headers: { "content-type": "text/html" } }), 60],
+    ["out of money", () => new Response('event: response.failed\ndata: {"type":"response.failed","response":{"status":"failed"}}\n\n', { headers: { "content-type": "text/event-stream" } }), 1],
+    ["down", () => new Response("bad gateway", { status: 502 }), 1],
+    ["no answer", () => { throw new TypeError("fetch failed"); }, 1]
+  ]) {
+    notes = notesOf();
+    const chatCall = () => Response.json({ id: "c", object: "chat.completion", created: 0, model: "x", choices: [{ index: 0, message: { role: "assistant", content: null, tool_calls: [{ id: "call_1", type: "function", function: { name: "ping", arguments: '{"value":1}' } }] }, finish_reason: "tool_calls" }], usage: { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 } });
+    ({ sent, result } = await sending((body, before) => {
+      if (isQuestion(body)) return answer();
+      // Its note runs out in the middle of the turn.
+      for (const note of notes.kept.values()) note.until = 0;
+      return before === 1 ? chatCall() : chatAnswer();
+    }, relay({ gpt: both, relays: notes }, "custom-x/gpt-5.6-sol", steps)));
+    assert.deepEqual(sent.map(({ url }) => url), [RESPONSES, CHAT, CHAT], what);
+    assert.deepEqual([sent[1].body.service_tier, sent[1].body.reasoning_effort, rowOf(result).run], [undefined, "high", undefined], what);
+    notes = notesOf();
+    await sending((body) => isQuestion(body) ? answer() : chatAnswer(), relay({ gpt: both, relays: notes }, "custom-x/gpt-5.6-sol"));
+    const [note] = notes.kept.values();
+    assert.deepEqual([note.ok, Math.round((note.until - Date.now()) / 60_000)], [false, minutes], what);
+    assert.equal(await relayKnown("custom-x/gpt-5.6-sol", notes), false);
+  }
+
+  // It has the API and turns an extra down in its own words: the same message again without them.
+  const yes = async (id) => { const kept = notesOf(); await kept.put(`gpt_relay:${id}`, { ok: true, until: Date.now() + 60_000 }); return kept; };
+  forgetHeld();
+  ({ sent } = await sending((body) => body.reasoning?.mode ? refusal(400, { message: "unknown field" }) : responsesAnswer(body.stream, [words]), relay({ gpt: both, relays: await yes(OR) })));
+  assert.deepEqual(sent.map(({ url, body }) => [url, body.reasoning, body.service_tier]), [[RESPONSES, { mode: "pro", summary: "auto", effort: "high" }, "flex"], [RESPONSES, { effort: "high" }, undefined]]);
+  ({ sent } = await sending((body) => responsesAnswer(body.stream, [words]), relay({ gpt: both, relays: await yes(OR) })));
+  assert.deepEqual([sent.length, sent[0].body.reasoning, sent[0].body.service_tier], [1, { effort: "high" }, undefined], "a relay that does not know service_tier is not sent it");
+  // No room on flex, whatever it calls that.
+  for (const status of [429, 503]) {
+    forgetHeld();
+    ({ sent, result } = await sending((body) => body.service_tier === "flex" ? refusal(status, { message: "Provider returned error" }) : responsesAnswer(body.stream, [words], "default"), relay({ gpt: both, relays: await yes(OR) })));
+    assert.deepEqual([sent.map(({ body }) => body.service_tier), rowOf(result).run], [["flex", undefined], "pro"]);
+  }
+  // It took the question and not the conversation: she gets her reply the old way, and so do the next messages.
+  for (const [stream, chatToo] of [[false, true], [true, true], [false, false]]) {
+    forgetHeld();
+    notes = await yes(OR);
+    const minds = () => refusal(400, { message: "input[3] is invalid" });
+    const streamedChat = () => new Response(`data: ${JSON.stringify({ id: "c", object: "chat.completion.chunk", created: 0, model: "x", choices: [{ index: 0, delta: { role: "assistant", content: "OK" }, finish_reason: "stop" }] })}\n\ndata: [DONE]\n\n`, { headers: { "content-type": "text/event-stream" } });
+    const turn = async () => {
+      const ask = { model: aeliosModel(memory, OR, { gpt: both, relays: notes }), prompt: "你好", maxRetries: 0 };
+      return stream ? streamText(ask).text : (await generateText(ask)).text;
+    };
+    ({ sent, result } = await sending((body) => body.input || !chatToo ? minds() : stream ? streamedChat() : chatAnswer(), chatToo ? turn : async () => assert.rejects(turn(), /input\[3\]/)));
+    assert.deepEqual(sent.map(({ url }) => url), [RESPONSES, RESPONSES, CHAT]);
+    if (chatToo) assert.equal(result, "OK");
+    assert.equal(await relayKnown(OR, notes), !chatToo, "a request that is wrong everywhere says nothing about the relay");
+  }
+  // A message done again goes the way it went, though it is time to ask.
+  for (const ok of [true, false]) {
+    notes = notesOf();
+    await notes.put(`gpt_relay:${OR}`, { ok, until: 0 });
+    ({ sent } = await sending((body) => body.input ? responsesAnswer(body.stream, [words]) : chatAnswer(), relay({ gpt: both, relays: notes, redo: () => "again-2" })));
+    assert.deepEqual(sent.map(({ url }) => url), [ok ? RESPONSES : CHAT]);
+  }
+  forgetHeld();
+  ({ sent } = await sending((body) => responsesAnswer(body.stream, [words]), relay({ gpt: both, relays: await yes(OR) })));
+  assert.deepEqual(sent[0].body.reasoning, { mode: "pro", summary: "auto", effort: "high" }, "and what it did not mind is still asked for");
+  console.log("PASS a relay's GPT takes both settings when it has the Responses API, and goes the old way when it does not");
 } finally { globalThis.fetch = realFetch; }

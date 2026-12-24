@@ -2,6 +2,7 @@ import type { ToolSet } from "ai";
 import { aeliosConfig, type AeliosConfig } from "../aelios";
 import { boxPlugs } from "../box-use";
 import { cleaned, describe, fieldOf, withSaved, type ConfigField } from "../config";
+import type { GptTakes } from "../gpt-run";
 import { isAgy, isCodex } from "../kiro-box";
 import { hideUrls } from "../mcp-servers";
 import type { MediaFile, MediaStore } from "../media-store";
@@ -73,6 +74,7 @@ type ConfigHost = {
   groupIcon(key: string): boolean;
   lastUsage(): Promise<LastUsage | null>;
   memoryOff(): Promise<boolean>;
+  gptTakes(): Promise<GptTakes>;
   tryModel(id: string): Promise<boolean>;
   telegramState(): Promise<TelegramState>;
   wecomState(): Promise<WecomState>;
@@ -436,12 +438,14 @@ export class ConfigService {
   async webConfig(): Promise<{
     fields: ConfigField[];
     voice: { hears: "scribe" | "whisper" | null; gap: string | null; keyFrom: string | null; callBargeIn: boolean; realtimeStt: boolean; smartTurn: boolean };
+    gpt: GptTakes;
     telegram: TelegramState;
     wecom: WecomState;
   }> {
     // What the voice settings still need, which the page cannot tell by itself (whether there is an AI binding), and
-    // the AI Gateway whose stored key voice relies on; how Telegram and WeCom stand.
-    const [telegram, wecom] = await Promise.all([this.host.telegramState(), this.host.wecomState()]);
+    // the AI Gateway whose stored key voice relies on; what the model in use takes of the GPT settings; how Telegram
+    // and WeCom stand.
+    const [telegram, wecom, gpt] = await Promise.all([this.host.telegramState(), this.host.wecomState(), this.host.gptTakes()]);
     const { env, saved } = this.resolvedConfig();
     const cfg = withSaved(env, saved);
     const hears = hearsBy(cfg);
@@ -449,6 +453,7 @@ export class ConfigService {
       fields: describe(env, saved),
       voice: { hears, gap: speakingGap(cfg), keyFrom: keyFromGateway(cfg),
         callBargeIn: cfg.CALL_BARGE_IN?.trim().toLowerCase() === "on", realtimeStt: hears === "scribe", smartTurn: Boolean(cfg.AI) },
+      gpt,
       telegram,
       wecom
     };

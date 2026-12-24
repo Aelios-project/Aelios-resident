@@ -664,6 +664,8 @@ const server = http.createServer(async (req, res) => {
     if (gateway[2] === "messages") {
       return messages(`Aelios 收到 ${json.messages.length} 条，缓存标记${cached()}，旧思考块 ${thinkingCount()} 个`, headers);
     }
+    // A relay with chat completions only.
+    if (gateway[2] === "responses" && json.model.startsWith("custom-old/")) return reply({ error: { message: "Invalid URL (POST /v1/responses)" } }, 404);
     if (gateway[2] === "responses") return responses(`Aelios（${json.model}）想了几遍`, headers);
     return chat(`Aelios（${json.model}）收到：${said()}`, headers);
   }

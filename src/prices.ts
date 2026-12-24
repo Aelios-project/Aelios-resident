@@ -166,8 +166,8 @@ export const FLEX_RATE = 0.5;
 export function priceKey(model: string): string | null {
   // A GPT is named exactly, past any prefix and without its date: gpt-5-chat is not gpt-5.
   const own = model.toLowerCase().split("/").pop()!.replace(/[@[].*$/, "").replace(/-\d{4}-?\d{2}-?\d{2}$/, "");
-  // OpenRouter's GPT-6.2 Pro aliases use the base model's rates, including the long-prompt tier.
-  if (own === "gpt-6.2-astra-pro" || own === "gpt-6.2-sol-pro") return own.slice(0, -4);
+  // OpenRouter lists pro mode as a model of its own, at the base model's rates, including the long-prompt tier.
+  if (/^gpt-(?:5\.6|6(?:\.[12])?)-[a-z]+-pro$/.test(own) && own.slice(0, -4) in PRICES) return own.slice(0, -4);
   if (own.startsWith("gpt-")) return own in PRICES ? own : null;
   const other = /^k\d/.test(own) ? `kimi-${own}` : own.replace(/^(gemini-.+?)(?:-preview)?(?:-customtools)?$/, "$1");
   if (/^(?:kimi|gemini)-/.test(other) && other in PRICES) return other;
