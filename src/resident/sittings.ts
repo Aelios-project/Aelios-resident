@@ -14,7 +14,7 @@ export type Sitting = {
   work: string;
   /** What happened in the work after this belongs to it. 0: nobody sits at it now. */
   began: number;
-  /** The chat when they sat down, and the last message in it. */
+  /** The chat when they sat down, and the last messages in it: more than one, as the latest reply can be taken back. */
   opening: string; seen: string;
   /** When the note is written unless something happens before: at once after it is put away, else after the quiet time. */
   due: number;
@@ -34,6 +34,12 @@ const OPENING_LINES = 40;
 const OPENING_CHARS = 6000;
 const LINE_CHARS = 300;
 const SINCE_LINES = 8;
+const SEEN = 4;
+
+const seenAt = (messages: readonly UIMessage[], seen: string) => {
+  const ids = seen.split(" ");
+  return messages.findLastIndex((message) => ids.includes(message.id));
+};
 
 export class Sittings {
   #ready = false;
@@ -61,25 +67,36 @@ export class Sittings {
   async at(work: string, openedAt: number, quiet: boolean): Promise<Sitting> {
     const now = Date.now();
     const before = this.row(work);
+    // Before the row is there or moved on: without a wake-up planned, a page left open would never get its note.
+    if (!before?.began || before.due < now) await this.host.wake(QUIET_MS / 1000);
     if (before?.began) {
       this.sql`UPDATE playground_sittings SET due = ${now + QUIET_MS}, away = 0, tries = 0, quiet = ${quiet ? 1 : 0} WHERE work = ${work}`;
-    } else {
-      const messages = this.host.messages();
-      const opening = playOpening(chatSoFar(messages, OPENING_LINES));
-      // What the page told since it was opened is part of it, but nothing an earlier note has already told.
-      const began = Math.max(openedAt - 1, before?.ended ?? 0, now - 12 * 3_600_000);
-      this.sql`INSERT OR REPLACE INTO playground_sittings (work, began, opening, seen, due, away, quiet, tries, ended)
-        VALUES (${work}, ${began}, ${opening}, ${messages.at(-1)?.id ?? ""}, ${now + QUIET_MS}, 0, ${quiet ? 1 : 0}, 0, ${before?.ended ?? 0})`;
-      await this.host.wake(QUIET_MS / 1000);
+      return this.current(this.row(work)!);
     }
-    return this.row(work)!;
+    // What the page told since it was opened is part of it, but nothing an earlier note has already told.
+    const began = Math.max(openedAt - 1, before?.ended ?? 0, now - 12 * 3_600_000);
+    this.sql`INSERT OR REPLACE INTO playground_sittings (work, began, opening, seen, due, away, quiet, tries, ended)
+      VALUES (${work}, ${began}, '', '', ${now + QUIET_MS}, 0, ${quiet ? 1 : 0}, 0, ${before?.ended ?? 0})`;
+    return this.current(this.row(work)!);
+  }
+
+  /**
+   * The sitting with the chat it goes with. That stays as it was when they sat down, so it is read from the cache,
+   * until the chat itself has moved on from it: folded into a handoff letter, or a new window opened.
+   */
+  private current(sitting: Sitting): Sitting {
+    const messages = this.host.messages();
+    if (seenAt(messages, sitting.seen) >= 0) return sitting;
+    const opening = playOpening(chatSoFar(messages, OPENING_LINES));
+    const seen = messages.slice(-SEEN).map((message) => message.id).join(" ");
+    this.sql`UPDATE playground_sittings SET opening = ${opening}, seen = ${seen} WHERE work = ${sitting.work}`;
+    return { ...sitting, opening, seen };
   }
 
   /** What they said in the chat since they sat down. */
   since(sitting: Sitting): string[] {
     const messages = this.host.messages();
-    const at = messages.findLastIndex((message) => message.id === sitting.seen);
-    return chatSoFar(messages.slice(at + 1), SINCE_LINES).lines;
+    return chatSoFar(messages.slice(seenAt(messages, sitting.seen) + 1), SINCE_LINES).lines;
   }
 
   /** Something happened in the work: it is not left yet. */
@@ -106,7 +123,7 @@ export class Sittings {
   /** Before a note is asked for: if that comes to nothing, or this object goes, it is tried again later. */
   trying(sitting: Sitting): Sitting {
     this.sql`UPDATE playground_sittings SET due = ${Date.now() + AGAIN_MS}, tries = tries + 1 WHERE work = ${sitting.work}`;
-    return this.row(sitting.work)!;
+    return this.current(this.row(sitting.work)!);
   }
 
   /** The note is written, or there is none to write. They may have sat down again meanwhile: that goes on from here. */

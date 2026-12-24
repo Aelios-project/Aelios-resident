@@ -8,6 +8,7 @@ import {
   HOSTS_MAX, KEEP_VERSIONS, MAX_WORKS, PLAY_RULES, SAVE_KEYS_MAX, SAVE_TOTAL_BYTES, WORK_ID, bytesOf, eventIn, factsOf, gameNote, nameOf, newWorkId,
   outsideHost, plain, playAnswer, playAsk, playInput, playedLine, savesIn, sourceProblem, wrapInput, wrapLine, type PlayedMeta, type WorkFacts, type WorkWindow
 } from "../works";
+import { promptCache } from "./cache-window-service";
 import { Sittings, TRIES, type Sitting } from "./sittings";
 import type { SqlTag } from "./types";
 
@@ -473,8 +474,8 @@ export class WorksService {
         instructions: {
           role: "system",
           content: [this.host.persona(), PLAY_RULES, this.hears(row) && sitting.opening].filter(Boolean).join("\n\n"),
-          // The same through a whole sitting: read back from the cache at every move, which come minutes apart at most.
-          providerOptions: { anthropic: { cacheControl: { type: "ephemeral", ttl: "5m" } } }
+          // The same through a whole sitting: read back from the cache at every move.
+          providerOptions: promptCache(this.host.cfg())
         },
         messages,
         maxOutputTokens: 4096,

@@ -165,7 +165,7 @@ await test("the resident plays only when allowed, one at a time, with its person
   assert.equal(both[1].code, "busy");
   const sent = JSON.stringify(calls[0].prompt);
   assert.ok(sent.includes("PERSONA") && sent.includes("你让让我嘛") && sent.includes("第 1 局开始") && !sent.includes("SECRET SOURCE"));
-  assert.deepEqual(calls[0].prompt[0].providerOptions.anthropic.cacheControl, { type: "ephemeral", ttl: "5m" });
+  assert.deepEqual(calls[0].prompt[0].providerOptions.anthropic.cacheControl, { type: "ephemeral", ttl: "1h" });
   assert.equal(calls[0].tools, undefined);
   assert.deepEqual(usage, [{ kind: "play", via: "web" }]);
   assert.match(notes.recent(id, 1)[0].content, /\{"move":"I8"\} 「想偷偷连五个？」/);
@@ -312,6 +312,15 @@ await test("the resident sits down with the letter and the chat as it was; what 
   await works.play(id, "2", { instruction: "x" });
   assert.equal(system(), first, "the same through the sitting, so it is read from the cache");
   assert.match(calls.at(-1).prompt[1].content[0].text, /In the chat since you two sat down:\nThey: 你快点嘛/);
+  // The latest reply taken back: what was there before is not taken for new.
+  chat.splice(3, 2);
+  await works.play(id, "3", { instruction: "x" });
+  assert.equal(system(), first);
+  assert.doesNotMatch(calls.at(-1).prompt[1].content[0].text, /In the chat since/);
+  // A new window, or a letter that took all of it in: the chat it goes with is the one there is now.
+  chat.splice(0, chat.length, say("user", "新窗口里说的"));
+  await works.play(id, "4", { instruction: "x" });
+  assert.ok(system().endsWith("They: 新窗口里说的") && !system().includes("输了请吃面"));
 });
 
 await test("put away, the sitting becomes one note in the chat; nothing is written of one it had no part in, or that is kept out", async () => {
