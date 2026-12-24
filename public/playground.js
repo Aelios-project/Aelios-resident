@@ -59,7 +59,8 @@ function playgroundPage(getEpoch) {
       if (data.plays) this.plays = data.plays;
       if (data.work) this.works = this.works.map(function (work) { return work.id === data.work.id ? data.work : work; });
       var game = this.game;
-      var now = game && this.works.find(function (work) { return work.id === game.id; });
+      // The list may not have been read yet: the answer about this very work counts by itself.
+      var now = game && (data.work && data.work.id === game.id ? data.work : this.works.find(function (work) { return work.id === game.id; }));
       if (!game) return;
       if (!now) { if (this.worksLoaded) this.closeGame(); return; }
       game.newer = now.version !== game.version;

@@ -22,7 +22,7 @@ localStorage.setItem('n', String(Number(localStorage.getItem('n') || 0) + 1));
 window.first = { n: localStorage.n, mode: document.compatMode };
 setInterval(() => { if (localStorage.getItem('loop')) location.reload(); }, 50);
 </script></body></html>`;
-const work = { id: "w_000000000001", name: "探针", about: "", icon: "", window: {}, version: 1, size: 1, maker: "user", hosts: [], play: "on", origins: [], saved: 0, createdAt: 1, updatedAt: 1, openedAt: 0 };
+const work = { id: "w_000000000001", name: "探针", about: "", icon: "", window: {}, version: 1, size: 1, maker: "user", hosts: [], play: "ask", origins: [], saved: 0, createdAt: 1, updatedAt: 1, openedAt: 0 };
 let saves = {};
 let rev = 0;
 const plays = [];
@@ -44,6 +44,7 @@ const answers = {
     return { rev: ++rev };
   },
   "POST /web/works/play": (body) => (plays.push(body.request), { answer: { move: "I8", say: "轮到我了" } }),
+  "POST /web/works/allow": (body) => ({ work: Object.assign(work, { play: body.play ? "on" : "off" }) }),
   "POST /web/works/event": () => ({ ok: true })
 };
 const server = createServer(async (request, response) => {
@@ -117,6 +118,17 @@ await test("what it asks the window for is checked, and a page that is not in th
   assert.equal(await inside("resident.profile().then((p) => p.name)"), "小满");
   assert.equal(await inside("resident.play({ get instruction() { return () => {}; } }).catch((e) => e.code)"), "failed");
   assert.equal(await inside("resident.storage.set('big', 'x'.repeat(600 * 1024)).catch((e) => e.code)"), "full");
+});
+
+await test("before it plays the user is asked, once", async () => {
+  const ask = "resident.play({ instruction: 'x', reply: { move: 'I8' } }).then((a) => a.move, (e) => e.code)";
+  await inside(`void (window.moved = ${ask})`);
+  await until("the question", async () => (await page.eval(`${app}.game.ask`)) === "play");
+  assert.equal(plays.length, 0);
+  await page.eval(`void ${app}.answerGame(true)`);
+  assert.equal(await inside("window.moved"), "I8");
+  assert.equal(await inside(ask), "I8");
+  assert.equal(plays.length, 2);
 });
 
 await test("its saves are kept, and a page that loads itself again goes on from them", async () => {
