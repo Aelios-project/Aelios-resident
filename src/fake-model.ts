@@ -81,6 +81,22 @@ function groupTurn(me: string, round: number, heard: string[], pictures: number)
   return { text: `${me}${round > 1 ? `第 ${round} 轮` : ""}听到了：${heard.join(" / ")}${pictures ? `（看到 ${pictures} 张图）` : ""}` };
 }
 
+/**
+ * What a playground page asks for. `state.as`: words answers without JSON (once: only the first time), slow takes 4
+ * seconds, look tells what it was shown besides the request; otherwise it takes the first of `choices`, or `reply`.
+ */
+function playedBy(prompt: Prompt, said: string): { text: string; delayMs?: number } {
+  const again = prompt.some((message) => message.role === "assistant");
+  const first = textOf(prompt.find((message) => message.role === "user")?.content);
+  const ask = JSON.parse(first.slice(first.indexOf(" asks:\n") + 7)) as { state?: { as?: string }; choices?: unknown[]; reply?: Record<string, unknown>; feedback?: string };
+  const as = ask.state?.as;
+  if (as === "words" || (as === "once" && !again)) return { text: "我想想……下这里吧" };
+  const [key] = Object.keys(ask.reply ?? {});
+  const move = key ? { [key]: ask.choices?.[0] ?? ask.reply![key] } : {};
+  const say = as === "look" ? first.slice(0, first.indexOf("\u300c")) + first.split("\n").filter((line) => /^(- |They: |You: )/.test(line)).join("|") : ask.feedback ? "换一个" : said.startsWith("The page could not") ? "这回说清楚" : "轮到我了";
+  return { text: `好的：\n\`\`\`json\n${JSON.stringify({ ...move, say })}\n\`\`\``, ...(as === "slow" ? { delayMs: 4000 } : {}) };
+}
+
 /** What the fake model says, or a tool it calls. */
 function decide(options: LanguageModelV4CallOptions, mockOrigin: string): { text: string; delayMs?: number } | { tool: string; input: unknown; text?: string; delayMs?: number } {
   const prompt = options.prompt;
@@ -338,7 +354,7 @@ function decide(options: LanguageModelV4CallOptions, mockOrigin: string): { text
     return { text: tools.join("|") || "没有" };
   }
   if (said.includes("游乐园提示")) {
-    const line = system.split("\n").find((line) => line.includes("[游乐园]")) ?? "";
+    const line = system.split("\n").find((line) => line.includes("[玩法包]")) ?? "";
     return { text: line || "没有" };
   }
   if (said.includes("用游乐园")) {
@@ -349,6 +365,10 @@ function decide(options: LanguageModelV4CallOptions, mockOrigin: string): { text
     const load = (options.tools ?? []).find((t) => t.type === "function" && /^park_.*_load_progress$/.test(t.name));
     return load ? { tool: load.name, input: {} } : { text: "没有读进度工具" };
   }
+  // Its own works (works-tool.ts).
+  const work = said.match(/^玩法 (\{[\s\S]*\})/);
+  if (work) return { tool: "playground", input: JSON.parse(work[1]) };
+  if (said.includes("玩法工具")) return { text: (options.tools ?? []).some((t) => t.name === "playground") ? "有" : "没有" };
   if (said.includes("记游乐园")) return { tool: "park_remember", input: { content: "在世界尽头线第 1 站签下名字" } };
   if (said.includes("读游乐园")) return { tool: "park_recall", input: {} };
   // Which tools it was given: name, description length and parameters, for the tests to read.
@@ -502,6 +522,11 @@ export function fakeModel(mockOrigin = "http://127.0.0.1:9999"): LanguageModelV4
       // touches the chat's cache state).
       const system = options.prompt.filter((m) => m.role === "system").map((m) => textOf(m.content)).join("\n");
       const prompt = textOf(options.prompt.map((m) => textOf(m.content)).join("\n"));
+      if (system.includes("playing something from your playground")) {
+        const choice = playedBy(options.prompt, lastOf(options.prompt, "user"));
+        if (choice.delayMs) await delay(choice.delayMs, undefined, { signal: options.abortSignal });
+        return { content: [{ type: "text", text: choice.text }], finishReason: { unified: "stop", raw: "stop" }, usage: usage(100, 20), warnings: [] };
+      }
       if (system.includes("one of the resident's threads") || system.includes("You are the resident's background hands")) {
         // A step that takes longer than the resident waits for it.
         if (prompt.includes("模型超时")) throw new DOMException("The operation was aborted due to timeout", "TimeoutError");

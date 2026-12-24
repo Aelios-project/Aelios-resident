@@ -9,7 +9,7 @@
     "deploy": "wrangler deploy",
     "deploy:claude": "wrangler deploy",
     "typecheck": "tsc --noEmit",
-    "arch:check": "node scripts/arch-check.mjs",
+    "arch:check": "node scripts/arch-check.mjs && node scripts/works-guide.mjs --check",
     "test": "node test/run.mjs"
   },
   "dependencies": {

@@ -62,6 +62,7 @@ import { idle } from "./run/idle.mjs";
 import { migrate, noModel } from "./run/configuration.mjs";
 import { mcp, mcp2, mcpCimd } from "./run/mcp.mjs";
 import { playground } from "./run/playground.mjs";
+import { works } from "./run/works.mjs";
 import { stickers } from "./run/stickers.mjs";
 import { voice } from "./run/voice.mjs";
 import { voiceDesign, voiceDesignRecovery } from "./run/voice-design.mjs";
@@ -85,6 +86,7 @@ const stages = {
   mcp,
   "mcp-2": mcp2,
   playground,
+  works,
   stickers,
   voice,
   "voice-design": voiceDesign,

@@ -10,8 +10,9 @@ import { keptPrefix } from "../kept-voices";
 import { MediaStore } from "../media-store";
 import { withMessengerFiles } from "../messenger-files";
 import { shrinkWith, takePictures } from "../pictures";
+import { PlaygroundNotes } from "../playground-notes";
+import { DEFAULT_PERSONA } from "../prompts";
 import { DEFAULT_RESIDENT, residentPrefix } from "../residents";
-import { type Running, type Source, type UpdateView, updateConnect, updateForget, updateStart, updateView } from "../self-update";
 import { TaskWorker } from "../task-worker";
 import { VOICE_MARK } from "../voice";
 import { TRANSLATE_EFFORT } from "../voice-translate";
@@ -33,10 +34,12 @@ import { ResidentRegistryService } from "./registry-service";
 import { StickerService } from "./stickers-service";
 import { TasksService } from "./tasks-service";
 import { TurnLifecycleService } from "./turn-lifecycle-service";
+import { UpdateService } from "./update-service";
 import { VoiceDesignService } from "./voice-design-service";
 import { VoiceService } from "./voice-service";
 import { WebChatService } from "./web-chat-service";
 import { QUOTE_MARK, STAMP_PREFIX, textOf, withoutFiles, WebHistoryService } from "./web-history-service";
+import { WorksService, chatLines } from "./works-service";
 
 // The page makes the avatar a 512-pixel square before it comes.
 const AVATAR_MAX_BYTES = 512 * 1024;
@@ -80,6 +83,9 @@ export class ResidentServices {
   #stickerService?: StickerService;
   #mcpService?: McpService;
   #playgroundService?: PlaygroundService;
+  #playgroundNotes?: PlaygroundNotes;
+  #worksService?: WorksService;
+  #updateService?: UpdateService;
   #letters?: LettersService;
   #webHistoryService?: WebHistoryService;
   #webChatService?: WebChatService;
@@ -106,7 +112,6 @@ export class ResidentServices {
   }
 
   private windowStart(): number { return this.contextWindows.latest()?.afterSeq ?? 0; }
-
   get cfg(): Env { return this.config().cfg; }
   savedModel(): string { return this.config().savedModel(); }
   get defaultModel(): string { return this.config().defaultModel; }
@@ -444,8 +449,30 @@ export class ResidentServices {
       mcp: this.host.mcp,
       addMcpServer: this.host.addMcpServer,
       removeMcpServer: (id) => this.host.removeMcpServer(id),
+      notes: () => this.playgroundNotes(),
       aelios: () => aeliosConfig(this.host.env),
       now: () => Date.now()
+    });
+  }
+
+  private playgroundNotes(): PlaygroundNotes { return this.#playgroundNotes ??= new PlaygroundNotes(this.host.sql, () => Date.now()); }
+
+  works(): WorksService {
+    return this.#worksService ??= new WorksService({
+      sql: this.host.sql,
+      cfg: () => this.cfg,
+      timeZone: () => this.host.tz,
+      notes: () => this.playgroundNotes(),
+      aelios: () => aeliosConfig(this.cfg),
+      chatFile: (key) => this.webChat().webFile(key),
+      threadFile: (id, path) => this.tasks().webThreadFile(id, path),
+      identity: () => this.config().webIdentity(),
+      persona: () => this.config().personas(1)[0]?.text || DEFAULT_PERSONA,
+      chatLines: () => chatLines(this.host.messages),
+      model: () => this.host.resolveModel(this.models().chatModel(this.savedModel() || this.defaultModel, { auxiliary: true, thinking: false })),
+      cacheControl: () => promptCache(this.cfg).anthropic.cacheControl,
+      recordUsage: (step, label) => this.models().recordUsage(step, label),
+      turn: () => this.host.activeTurn?.requestId
     });
   }
 
@@ -517,6 +544,7 @@ export class ResidentServices {
       threadFile: (id, path) => this.tasks().webThreadFile(id, path),
       annotationModel: () => this.host.resolveModel(this.models().chatModel(this.savedModel() || this.defaultModel, { auxiliary: true, thinking: false })),
       recordUsage: (step, label) => this.models().recordUsage(step, label),
+      gameNote: (work) => this.works().noteFor(work),
       cancelSpeech: (id) => this.webHistory().cancelSpeech(id),
       cancelChat: (id, reason) => this.host.cancelChat(id, reason),
       webChanged: () => this.webHistory().webChanged()
@@ -612,37 +640,10 @@ export class ResidentServices {
     });
   }
 
-  // ---- updating itself from the signed releases (self-update.ts); only the first resident keeps this ----
-
-  /** Where releases come from: git.dan9.si, or RESIDENT_UPSTREAM_URL for a copy published elsewhere (still signed by RELEASE_KEYS). */
-  private releaseSource(): Source {
-    return { upstream: this.host.env.RESIDENT_UPSTREAM_URL?.trim() || undefined, token: this.host.env.RESIDENT_UPDATE_CLOUDFLARE_TOKEN?.trim() || undefined };
-  }
-
-  /** The update card on the settings page: this version, the newest release, and how the last update went. */
-  updateInfo(running: Running, fresh: boolean): Promise<UpdateView> {
-    return updateView(this.host.ctx.storage, running, fresh, this.releaseSource());
-  }
-
-  /** Keep the Cloudflare token the update uses, once it is shown to find this very Worker. */
-  updateConnect(running: Running, token: string) {
-    return updateConnect(this.host.ctx.storage, running, token);
-  }
-
-  /** Drop the kept token and what the last update did. */
-  updateForget(): Promise<void> {
-    return updateForget(this.host.ctx.storage);
-  }
-
-  /** Start installing the newest release; the page follows it with updateInfo. */
-  updateStart(running: Running) {
-    return updateStart(this.host.ctx.storage, running, (work) => this.host.ctx.waitUntil(work), this.releaseSource());
-  }
+  update(): UpdateService { return this.#updateService ??= new UpdateService(this.host); }
 
   /** Whether long-term memory is set up, for the web page. */
-  hasMemory(): boolean {
-    return Boolean(aeliosConfig(this.cfg));
-  }
+  hasMemory(): boolean { return Boolean(aeliosConfig(this.cfg)); }
 
   /** The heart on the web page: keep a line in Aelios' precious memories. */
   async webPin(content: string): Promise<boolean> {
@@ -696,5 +697,4 @@ export class ResidentServices {
       residentStub: (id) => getAgentByName(this.host.env.RESIDENT, id)
     });
   }
-
 }

@@ -1,0 +1,628 @@
+// The playground (游乐园) on the page: the works the resident and the user keep there (src/resident/works-service.ts),
+// and the window one runs in beside the chat. The frame is made once per run and never moved in the document, which
+// would load it again: split, filling the page and put away are only styles on the shell (playground.css). What a page
+// asks comes through one port and is checked here; only this page holds the key and talks to /web/works.
+/* eslint-disable no-var */
+function playgroundPage(getEpoch) {
+  var SPLIT = 'resident.game.split';
+  var ACTIVITY = 'playground';
+  // A page's own calls to the model without a touch from the user in between, before it has to ask to go on.
+  var UNATTENDED = 3;
+  var LIMITS = { value: 256 * 1024, total: 512 * 1024, keys: 200 };
+  // The running page: its frame, port and what it saved. Kept out of the page's state, nothing on screen reads it.
+  var run = null;
+  var runs = 0;
+  var measured = null;
+  var seen = '';
+  var sayTimer = 0;
+
+  var freshSheet = function () { return { open: false, busy: '', error: '', more: '', versions: [], notes: null, keep: {}, same: null }; };
+  function split() { try { return JSON.parse(localStorage.getItem(SPLIT) || '{}') || {}; } catch (e) { return {}; } }
+  function isPage(name) { return /\.x?html?$/i.test(name || ''); }
+  // A fenced code block that holds a whole page, as a model without tools hands one over.
+  var FENCE = /(^|\n)[ \t]*(`{3,}|~{3,})[ \t]*(?:html?|xhtml)?[ \t]*\n([\s\S]*?)(?:\n[ \t]*\2[ \t]*(?=\n|$)|$)/gi;
+  function pagesIn(text) {
+    var found = [];
+    var rest = String(text || '').replace(FENCE, function (all, before, fence, code) {
+      if (!/<!doctype\s+html|<html[\s>]/i.test(code.slice(0, 400))) return all;
+      found.push({ source: code, whole: /<\/html>\s*$/i.test(code) || new RegExp('\\n[ \\t]*' + fence.charAt(0) + '{' + fence.length + ',}[ \\t]*$').test(all) });
+      return before;
+    });
+    return { pages: found, rest: rest };
+  }
+  function titleIn(source) {
+    var title = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(source.slice(0, 20000));
+    return title ? title[1].replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/\s+/g, ' ').trim().slice(0, 40) : '';
+  }
+
+  return {
+    works: [],
+    worksLoaded: false,
+    plays: { used: 0, limit: 0 },
+    park: freshSheet(),
+    game: null,
+
+    // ---- the works ----
+    async loadWorks() {
+      var data = await this.api('/web/works');
+      this.tookWorks(data);
+    },
+    tookWorks(data) {
+      if (data.works) { this.works = data.works; this.worksLoaded = true; }
+      if (data.plays) this.plays = data.plays;
+      if (data.work) this.works = this.works.map(function (work) { return work.id === data.work.id ? data.work : work; });
+      var game = this.game;
+      var now = game && this.works.find(function (work) { return work.id === game.id; });
+      if (!game) return;
+      if (!now) { if (this.worksLoaded) this.closeGame(); return; }
+      game.newer = now.version !== game.version;
+      Object.assign(game, { name: now.name, icon: now.icon, hosts: now.hosts, play: now.play });
+    },
+    // The chat's lines changed: when the resident did something in its playground, the list is read again.
+    watchWorks(lines) {
+      var now = '';
+      var cards = false;
+      for (var line of lines.slice(-30)) {
+        for (var item of line.activity || []) if (item.type === 'tool' && item.name === ACTIVITY && item.state === 'output-available') now += item.id + ' ';
+        if (!cards && line.role === 'assistant') cards = (line.files || []).some(function (file) { return isPage(file.name); }) || /<!doctype\s+html|<html[\s>]/i.test(line.text || '');
+      }
+      if (now === seen && (this.worksLoaded || !cards)) return;
+      seen = now;
+      if (now || cards) this.loadWorks().catch(function () {});
+    },
+    openPark() {
+      this.panel = '';
+      this.park = freshSheet();
+      this.park.open = true;
+      this.loadWorks().catch((error) => { this.park.error = error.message; });
+    },
+    workSub(work) {
+      return [work.about, (work.maker === 'resident' ? this.identity.name + '做的' : '你放的') + ' · 第 ' + work.version + ' 版' + (work.saved ? ' · 有存档' : '')].filter(Boolean).join(' · ');
+    },
+    workIcon(work) { return work.icon || this.initialOf(work.name); },
+    async parkCall(busy, call) {
+      if (this.park.busy) return null;
+      this.park.busy = busy;
+      this.park.error = '';
+      try {
+        var data = await call();
+        this.tookWorks(data);
+        return data;
+      } catch (error) {
+        if (!error.moved) { this.park.error = error.message; if (!this.park.open) this.notify(error.message); }
+        return null;
+      } finally {
+        this.park.busy = '';
+      }
+    },
+    // Keeps a page: `send` puts it to /web/works/add with what the user decided about one of the same name.
+    async keepPage(send) {
+      var data = await this.parkCall('add', function () { return send({}); });
+      if (!data) return;
+      if (data.same) {
+        this.park.same = { name: data.same.name, replace: data.same.id, send: send };
+        this.park.open = true;
+        return this.loadWorks().catch(function () {});
+      }
+      this.keptPage(data);
+    },
+    async keepSame(replace) {
+      var same = this.park.same;
+      var data = await this.parkCall('add', function () { return same.send(replace ? { replace: same.replace } : { fresh: true }); });
+      if (!data) return;
+      this.park.same = null;
+      this.keptPage(data);
+    },
+    keptPage(data) {
+      this.notify('放进游乐园了');
+      this.park.open = false;
+      this.openGame(data.work.id);
+    },
+    addPageFile(event) {
+      var input = event.target;
+      var file = input.files && input.files[0];
+      input.value = '';
+      if (!file) return;
+      if (file.size > 1024 * 1024) { this.park.error = '一个玩法最多 1 MB'; return; }
+      return this.keepPage((how) => this.sendPage(file, { name: file.name }, how));
+    },
+    sendPage(raw, about, how) {
+      var query = new URLSearchParams(Object.assign({}, about, how.replace ? { replace: how.replace } : {}, how.fresh ? { fresh: '1' } : {}));
+      return this.api('/web/works/add?' + query, { method: 'POST', raw: raw, type: 'text/html' });
+    },
+    // The file on the page (a reply's, or a thread's).
+    keepFile(file) {
+      var from = file.key ? { key: file.key, name: file.path } : { thread: this.thread.id, path: file.path };
+      return this.keepPage((how) => this.api('/web/works/add', { method: 'POST', body: Object.assign({}, from, how) }));
+    },
+    keptFrom(origin) { return this.works.find(function (work) { return work.origins.indexOf(origin) >= 0; }); },
+
+    // ---- pages in the chat ----
+    /** A reply's words without the whole pages in it: those are cards. */
+    wordsOf(line) { return line.role === 'assistant' && /```|~~~/.test(line.text || '') ? pagesIn(line.text).rest : line.text; },
+    /** What a reply has for the playground: a work it made or changed, a page as a file, a page written into the chat. */
+    playCards(line) {
+      var self = this;
+      if (line.role !== 'assistant') return [];
+      var cards = [];
+      (line.activity || []).forEach(function (item) {
+        if (item.type !== 'tool' || item.name !== ACTIVITY || item.state !== 'output-available') return;
+        var made = null;
+        try { made = JSON.parse(item.output); } catch (e) {}
+        if (!made || !made.id || !made.version || cards.some(function (card) { return card.work === made.id; })) return;
+        var work = self.works.find(function (one) { return one.id === made.id; });
+        if (self.worksLoaded && !work) return;
+        cards.push({ key: 'w' + made.id, name: work ? work.name : made.name, icon: work ? self.workIcon(work) : '✦', sub: made.version > 1 ? '改到第 ' + made.version + ' 版了' : '新玩法', work: made.id });
+      });
+      (line.files || []).filter(function (file) { return isPage(file.name); }).forEach(function (file) {
+        var work = self.keptFrom('file:' + file.key);
+        cards.push({ key: 'f' + file.key, name: work ? work.name : file.name, icon: work ? self.workIcon(work) : '✦', sub: work ? '在游乐园里' : '可以放进游乐园', work: work && work.id, file: { key: file.key, path: file.name } });
+      });
+      if (/```|~~~/.test(line.text || '')) pagesIn(line.text).pages.forEach(function (page, index) {
+        var origin = 'chat:' + line.id + ':' + index;
+        var work = self.keptFrom(origin);
+        var writing = Boolean(line.pending) && !page.whole;
+        cards.push({ key: 'c' + index, name: work ? work.name : titleIn(page.source) || '一个页面', icon: work ? self.workIcon(work) : '✦', sub: writing ? '在写… ' + self.sizeText(page.source.length) : work ? '在游乐园里' : '可以放进游乐园',
+          work: work && work.id, writing: writing, page: page.source, origin: origin });
+      });
+      return cards;
+    },
+    playCard(card) {
+      if (card.work) return this.openGame(card.work);
+      if (card.file) return this.keepFile(card.file);
+      return this.keepPage((how) => this.sendPage(new Blob([card.page], { type: 'text/html' }), { origin: card.origin }, how));
+    },
+
+    // ---- looking after them ----
+    async moreOf(work) {
+      if (this.park.more === work.id) { this.park.more = ''; return; }
+      Object.assign(this.park, { more: work.id, versions: [], notes: null, keep: {}, error: '' });
+      try {
+        var data = await this.api('/web/works/versions?id=' + work.id);
+        if (this.park.more === work.id) this.park.versions = data.versions;
+      } catch (error) { this.park.error = error.message; }
+    },
+    renameWork(work, name) {
+      if (!name.trim() || name.trim() === work.name) return;
+      return this.parkCall('rename', () => this.api('/web/works/rename', { method: 'POST', body: { id: work.id, name: name } }));
+    },
+    async backTo(work, version) {
+      var saves = version.saved && confirm('存档也一起回到那时候吗？\n「确定」连存档一起，「取消」只换页面，存档留着现在的。');
+      var data = await this.parkCall('back', () => this.api('/web/works/restore', { method: 'POST', body: { id: work.id, version: version.n, saves: Boolean(saves) } }));
+      if (!data) return;
+      this.notify('回到第 ' + version.n + ' 版了');
+      this.park.more = '';
+      if (this.game && this.game.id === work.id) this.runGame(work.id);
+    },
+    allowWork(id, what) { return this.parkCall('allow', () => this.api('/web/works/allow', { method: 'POST', body: Object.assign({ id: id }, what) })); },
+    async exportWork(work) {
+      try {
+        var bytes = await this.api('/web/works/source?id=' + work.id, { bytes: true });
+        var url = URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' }));
+        var link = Object.assign(document.createElement('a'), { href: url, download: work.name.replace(/[\\/:*?"<>|]/g, ' ') + '.html' });
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(function () { URL.revokeObjectURL(url); }, 10000);
+      } catch (error) { this.notify(error.message); }
+    },
+    async askRemove(work) {
+      this.park.keep = {};
+      try { this.park.notes = (await this.api('/web/works/notes?id=' + work.id)).notes; } catch (error) { this.park.error = error.message; }
+    },
+    async removeWork(work) {
+      var keep = Object.keys(this.park.keep).filter((id) => this.park.keep[id]);
+      var data = await this.parkCall('remove', () => this.api('/web/works/remove', { method: 'POST', body: { id: work.id, keep: keep } }));
+      if (!data) return;
+      this.park.more = '';
+      this.park.notes = null;
+      this.notify('删掉了' + (data.kept ? '，' + data.kept + ' 件事留进了长期记忆' : ''));
+    },
+
+    // ---- the window ----
+    async openGame(id) {
+      this.park.open = false;
+      if (this.view !== 'chat') { this.closeFile(); this.view = 'chat'; }
+      if (this.game && this.game.id === id) { this.gameMode(this.game.mode === 'mini' ? this.game.back : this.game.mode); return; }
+      this.closeGame();
+      this.game = { id: id, name: '', icon: '', version: 0, hosts: [], play: 'ask', mode: 'split', back: 'split', chat: false, loading: true, error: '', newer: false, moved: false, blocked: [], broke: null,
+        thinking: false, ask: '', say: '', news: false, menu: false, zoom: 'auto', tell: true };
+      await this.runGame(id);
+    },
+    /** Starts the work, or starts it over: a new document in a new frame, from the saves as they are now. */
+    async runGame(id) {
+      var game = this.game;
+      var epoch = getEpoch();
+      await this.flushSaves();
+      this.stopRun();
+      var mine = run = { id: id, name: 'r' + (++runs), port: null, saves: {}, rev: 0, set: {}, drop: {}, waiting: [], timer: 0, busy: null, moved: false, plays: new Map(), alone: 0, touched: true, frame: null };
+      measured = null;
+      Object.assign(game, { loading: true, error: '', newer: false, moved: false, blocked: [], broke: null, thinking: false, ask: '', say: '', menu: false });
+      try {
+        var data = await this.api('/web/works/open?id=' + id);
+        if (run !== mine || epoch !== getEpoch() || this.game !== game && this.game?.id !== id) return;
+        this.plays = data.plays;
+        var fresh = !game.version;
+        Object.assign(this.game, { name: data.work.name, icon: data.work.icon, version: data.work.version, hosts: data.work.hosts, play: data.work.play, window: data.work.window });
+        Object.assign(mine, { saves: data.saves, rev: data.rev });
+        if (fresh && data.work.window.open === 'fill') this.game.mode = 'fill';
+        this.$nextTick(() => {
+          if (run !== mine) return;
+          this.sizeGame();
+          this.startFrame(data.source);
+        });
+      } catch (error) {
+        if (run === mine && this.game) Object.assign(this.game, { loading: false, error: error.message });
+      }
+    },
+    startFrame(source) {
+      var stage = this.$refs.gameStage;
+      var mine = run;
+      var frame = document.createElement('iframe');
+      // Scripts, and forms for their submit event (the policy sends none anywhere). Not its own origin, windows, dialogs, downloads or the top page.
+      frame.setAttribute('sandbox', 'allow-scripts allow-forms allow-pointer-lock');
+      frame.setAttribute('allow', 'gamepad');
+      frame.referrerPolicy = 'no-referrer';
+      frame.title = this.game.name;
+      frame.srcdoc = playgroundDocument(source, { run: mine.name, saves: mine.saves, theme: this.gameTheme(), limits: LIMITS }, this.game.hosts);
+      mine.frame = frame;
+      var loads = 0;
+      frame.addEventListener('load', () => {
+        if (run !== mine || !this.game) return;
+        this.game.loading = false;
+        this.fitGame();
+        this.pauseGame();
+        // Loaded again: a page that restarted itself says hello and is started over; one that went elsewhere was stopped by the browser.
+        if (loads++) setTimeout(() => { if (run === mine && this.game) this.game.error = '它想跳到别的网页，拦住了'; }, 600);
+      });
+      stage.replaceChildren(frame);
+      this.fitGame();
+    },
+    stopRun() {
+      if (!run) return;
+      if (run.port) run.port.close();
+      if (run.frame) run.frame.remove();
+      if (run.plays.size) this.api('/web/works/stop', { method: 'POST', body: { id: run.id } }).catch(function () {});
+      run = null;
+      clearTimeout(sayTimer);
+    },
+    /** Resolves once its last saves are away; the window is gone at once. */
+    closeGame() {
+      var saved = this.flushSaves();
+      this.stopRun();
+      this.game = null;
+      return saved;
+    },
+    /** The page goes to another resident, or out: nothing of this one's playground stays. */
+    closePark() {
+      Object.assign(this, { works: [], worksLoaded: false, plays: { used: 0, limit: 0 }, park: freshSheet() });
+      seen = '';
+    },
+    // The first word from a frame: its port. A second one from the same run is a page that loaded itself again
+    // (location.reload()): it holds the saves it began with, so it is started over from the ones now.
+    heardFrame(event) {
+      var data = event.data;
+      if (!run || !run.frame || event.source !== run.frame.contentWindow || event.origin !== 'null') return;
+      if (!data || data.resident !== 1 || data.run !== run.name || !event.ports[0]) return;
+      if (run.port) return void this.runGame(run.id);
+      run.port = event.ports[0];
+      var mine = run;
+      run.port.onmessage = (message) => { if (run === mine && this.game) this.askedByGame(message.data || {}); };
+      this.pauseGame();
+    },
+    async askedByGame(message) {
+      var mine = run;
+      var game = this.game;
+      var data = message.data;
+      if (message.kind === 'size') return this.measuredGame(data);
+      if (message.kind === 'blocked') { if (game.blocked.length < 8 && /^[a-z0-9.-]{4,100}$/i.test(String(data && data.host)) && game.blocked.indexOf(data.host) < 0) game.blocked.push(data.host); return; }
+      if (message.kind === 'error') { if (!game.broke) game.broke = { message: String(data && data.message || '').slice(0, 300), line: Number(data && data.line) || 0 }; return; }
+      if (message.kind === 'cancel') { var going = mine.plays.get(message.call); if (going) going(); return; }
+      if (typeof message.id !== 'number') return;
+      var answer;
+      try {
+        var act = { save: this.gameSave, profile: this.gameProfile, event: this.gameEvent, play: this.gamePlay }[message.kind];
+        answer = act ? await act.call(this, data, message.id) : { code: 'failed', error: '没有这个功能' };
+      } catch (error) {
+        answer = { code: error.code || 'failed', error: error.message };
+      }
+      if (run === mine) mine.port.postMessage(Object.assign({ id: message.id }, answer));
+    },
+
+    // ---- its saves: together, a moment after the last one, one request at a time ----
+    gameSave(change) {
+      var mine = run;
+      var entries = change && typeof change === 'object' ? { set: Object.entries(change.set || {}), drop: Array.isArray(change.drop) ? change.drop : [] } : null;
+      if (!entries || entries.set.some(function (pair) { return typeof pair[1] !== 'string'; })) return { code: 'failed', error: '这份存档存不了' };
+      entries.set.forEach(function (pair) { mine.saves[pair[0]] = mine.set[pair[0]] = pair[1]; delete mine.drop[pair[0]]; });
+      entries.drop.forEach(function (key) { delete mine.saves[key]; delete mine.set[key]; mine.drop[key] = true; });
+      return new Promise((resolve) => {
+        mine.waiting.push(resolve);
+        clearTimeout(mine.timer);
+        mine.timer = setTimeout(() => this.flushSaves(), 300);
+      });
+    },
+    async flushSaves(leaving, mine = run) {
+      if (!mine) return;
+      clearTimeout(mine.timer);
+      if (mine.busy) { await mine.busy; return this.flushSaves(leaving, mine); }
+      var set = mine.set;
+      var drop = Object.keys(mine.drop);
+      var waiting = mine.waiting;
+      if (!drop.length && !Object.keys(set).length || mine.moved) return;
+      Object.assign(mine, { set: {}, drop: {}, waiting: [] });
+      var body = { id: mine.id, rev: mine.rev, set: set, drop: drop };
+      mine.busy = this.api('/web/works/save', { method: 'POST', body: body, keepalive: Boolean(leaving) && JSON.stringify(body).length < 60000 }).then((data) => {
+        if (data.code === 'moved') { mine.moved = true; if (this.game && run === mine) this.game.moved = true; }
+        if (data.rev) mine.rev = data.rev;
+        var answer = data.code ? { code: data.code === 'full' ? 'full' : 'failed', error: data.error } : { value: true };
+        waiting.forEach(function (done) { done(answer); });
+      }).catch((error) => {
+        // Not sent: what was not saved again since goes back into the next one.
+        mine.set = Object.assign({}, set, mine.set);
+        drop.forEach(function (key) { if (!(key in mine.set)) mine.drop[key] = true; });
+        waiting.forEach(function (done) { done({ code: 'failed', error: error.message }); });
+        if (run !== mine || error.moved) return;
+        this.notify('存档没存上，一会儿再试');
+        mine.timer = setTimeout(() => this.flushSaves(), 8000);
+      }).finally(function () { mine.busy = null; });
+      await mine.busy;
+    },
+    /** Another device went on with this game: play on from there, or with what is here. */
+    async settleMoved(here) {
+      var mine = run;
+      if (!here) { Object.assign(mine, { set: {}, drop: {} }); return this.runGame(mine.id); }
+      try {
+        var data = await this.api('/web/works/save', { method: 'POST', body: { id: mine.id, all: true, set: mine.saves } });
+        if (data.code) throw new Error(data.error);
+        Object.assign(mine, { rev: data.rev, set: {}, drop: {}, moved: false });
+        this.game.moved = false;
+      } catch (error) { this.notify(error.message); }
+    },
+
+    // ---- what it can ask ----
+    async gameProfile() {
+      var avatar = '';
+      // Its picture as data: the page has no network to load one with.
+      if (this.identity.avatar) try {
+        var picture = await createImageBitmap(await (await fetch(this.identity.avatar)).blob());
+        var canvas = Object.assign(document.createElement('canvas'), { width: 128, height: 128 });
+        canvas.getContext('2d').drawImage(picture, 0, 0, 128, 128);
+        avatar = canvas.toDataURL('image/webp', 0.85);
+      } catch (e) {}
+      return { value: { name: this.identity.name, avatar: avatar, theme: this.theme, canPlay: this.game.play !== 'off' && this.plays.limit !== 0 } };
+    },
+    async gameEvent(event) {
+      var data = await this.api('/web/works/event', { method: 'POST', body: { id: run.id, event: event } });
+      if (this.game.mode === 'mini') this.game.news = true;
+      return { value: data.ok === true };
+    },
+    /**
+     * It asks the resident to play. The user agrees once per work; a page that goes on asking with nobody touching
+     * anything has to be waved on. The browser says whether there was a touch, in this page or in the frame: the page
+     * inside cannot make one up.
+     */
+    async gamePlay(request, call) {
+      var mine = run;
+      var game = this.game;
+      if (mine.plays.size) return { code: 'busy', error: '上一步还没想好' };
+      var cancelled = false;
+      var settle = null;
+      mine.plays.set(call, () => {
+        cancelled = true;
+        if (settle) settle(false);
+        this.api('/web/works/stop', { method: 'POST', body: { id: mine.id, call: String(call) } }).catch(function () {});
+      });
+      var asked = (what) => new Promise(function (resolve) { settle = resolve; game.ask = what; mine.answer = resolve; }).finally(function () { settle = null; game.ask = ''; });
+      try {
+        if (game.play !== 'on') {
+          if (game.play === 'off') return { code: 'denied', error: '没让它陪玩' };
+          var yes = await asked('play');
+          if (run !== mine || cancelled) return { code: 'cancelled', error: '取消了' };
+          await this.allowWork(mine.id, { play: yes });
+          if (!yes) return { code: 'denied', error: '没让它陪玩' };
+        }
+        mine.alone = mine.touched || !navigator.userActivation || navigator.userActivation.isActive ? 0 : mine.alone + 1;
+        mine.touched = false;
+        if (mine.alone > UNATTENDED) {
+          if (!(await asked('go on'))) return { code: cancelled ? 'cancelled' : 'limit', error: '先停在这儿' };
+          mine.alone = 0;
+        }
+        game.thinking = true;
+        game.say = '';
+        var data = await this.api('/web/works/play', { method: 'POST', body: { id: mine.id, call: String(call), request: request } });
+        if (cancelled) return { code: 'cancelled', error: '取消了' };
+        if (data.code || data.error) return { code: data.code || 'failed', error: data.error };
+        this.plays.used += 1;
+        if (run === mine) this.gameSaid(String(data.answer.say || ''), request && request.quiet === true);
+        return { value: data.answer };
+      } finally {
+        mine.plays.delete(call);
+        if (run === mine) game.thinking = false;
+      }
+    },
+    answerGame(yes) { if (run && run.answer) run.answer(yes); },
+    gameSaid(text, quiet) {
+      var game = this.game;
+      if (game.mode === 'mini') game.news = true;
+      if (!text || quiet) return;
+      game.say = text;
+      clearTimeout(sayTimer);
+      sayTimer = setTimeout(function () { game.say = ''; }, Math.min(14000, 4000 + text.length * 140));
+    },
+    async letThrough(host, on) {
+      var data = await this.allowWork(run.id, { host: host, on: on });
+      if (data) this.runGame(run.id);
+    },
+    fixGame() {
+      var broke = this.game.broke;
+      this.game.broke = null;
+      this.prefill('「' + this.game.name + '」出错了：' + broke.message + (broke.line ? '（第 ' + broke.line + ' 行）' : '') + '。帮我修一下');
+      if (this.game.mode === 'fill') this.game.chat = true;
+    },
+    changeGame() {
+      this.game.menu = false;
+      this.prefill('帮我把「' + this.game.name + '」改一下：');
+      if (this.game.mode === 'fill') this.game.chat = true;
+    },
+    makeGame() {
+      this.park.open = false;
+      this.prefill('我们来玩点什么吧。给我做一个');
+    },
+
+    // ---- where it is and how big ----
+    gameShown() { return Boolean(this.game) && this.authed && this.view === 'chat' && this.game.mode !== 'mini'; },
+    gameClass() {
+      if (!this.gameShown()) return {};
+      return { 'with-game': true, 'game-fill': this.game.mode === 'fill', 'game-chat': this.game.mode === 'fill' && this.game.chat, 'game-side': this.gameSide, 'game-over': !this.gameSide };
+    },
+    gameSide: false,
+    gameMode(mode) {
+      var game = this.game;
+      game.menu = false;
+      if (mode === 'mini' && game.mode !== 'mini') game.back = game.mode;
+      if (mode !== 'mini') game.news = false;
+      game.mode = mode;
+      game.chat = false;
+      this.$nextTick(() => { this.sizeGame(); this.pauseGame(); });
+    },
+    /** Beside the chat on a screen that is wide for its height (a computer, an open foldable, a phone on its side), else above it. */
+    sizeGame(share) {
+      var shell = this.$root;
+      if (!shell || !shell.style) return;
+      if (!this.gameShown()) { this.fitGame(); return; }
+      var rail = shell.classList.contains('has-rail') && !shell.classList.contains('rail-folded') && this.wideScreen() ? 268 : 0;
+      var width = document.documentElement.clientWidth - rail;
+      var height = shell.clientHeight || window.innerHeight;
+      this.gameSide = width >= 600 && width >= height * 0.8;
+      var side = this.gameSide;
+      var ratio = this.game.window && this.game.window.ratio || 0;
+      var kept = split()[side ? 'side' : 'over'];
+      // What the work says it looks best at, until the user has moved the line.
+      var best = side ? Math.min(0.66, Math.max(0.45, ratio ? (height - 44) * ratio / width : 0.56)) : Math.min(0.62, Math.max(0.4, ratio ? (width / ratio + 44) / height : 0.52));
+      var part = share || kept || best;
+      var room = side ? width : height;
+      var least = side ? [260, 300] : [130, 170];
+      var size = Math.round(Math.max(Math.min(least[0], room * 0.5), Math.min(room - Math.min(least[1], room * 0.5), room * part)));
+      shell.style.setProperty('--game-size', size + 'px');
+      this.$nextTick(() => this.fitGame());
+    },
+    /**
+     * The frame is as big as the page needs and drawn as big as there is room for: below what the page asked for, or
+     * what it turned out to be wide, all of it is drawn smaller. While the line is dragged or the keyboard is up it
+     * keeps its size and only the drawing changes, so the page is not laid out again at every step.
+     */
+    fitGame() {
+      var stage = this.$refs.gameStage;
+      if (!run || !run.frame || !stage || !this.game) return;
+      var width = stage.clientWidth;
+      var height = stage.clientHeight;
+      if (!width || !height) return;
+      var style = run.frame.style;
+      if (run.held) {
+        var small = Math.min(width / run.held[0], height / run.held[1]);
+        style.transform = 'translate(' + Math.max(0, (width - run.held[0] * small) / 2) + 'px, 0) scale(' + small + ')';
+        return;
+      }
+      var hints = this.game.window || {};
+      var zoom = this.game.zoom;
+      var needs = zoom === 'plain' ? [0, 0] : zoom === 'whole' && measured ? [measured.width, measured.height] : [Math.max(hints.minWidth || 0, measured && measured.over || 0), hints.minHeight || 0];
+      var scale = Math.max(0.2, Math.min(1, needs[0] ? width / needs[0] : 1, needs[1] ? height / needs[1] : 1));
+      style.width = Math.round(width / scale) + 'px';
+      style.height = Math.round(height / scale) + 'px';
+      style.transform = scale === 1 ? 'none' : 'scale(' + scale + ')';
+    },
+    // How big the page turned out. One wider than its window is given the width it takes, once for each run.
+    measuredGame(size) {
+      var number = function (value) { return typeof value === 'number' && value > 0 && value < 20000 ? Math.round(value) : 0; };
+      var now = { width: number(size && size.width), height: number(size && size.height), over: measured ? measured.over : 0 };
+      if (!now.width || !now.height) return;
+      if (!now.over && now.width > number(size.inWidth) + 4) now.over = Math.min(now.width, 2400);
+      var changed = !measured || measured.over !== now.over || this.game.zoom === 'whole' && now.height > measured.height;
+      measured = now;
+      if (changed) this.fitGame();
+    },
+    zoomGame(zoom) { this.game.zoom = zoom; this.game.menu = false; if (measured && zoom === 'auto') measured.over = 0; this.fitGame(); },
+    holdGame(on) {
+      if (!run || !run.frame) return;
+      if (on === Boolean(run.held)) return;
+      run.held = on ? [run.frame.offsetWidth, run.frame.offsetHeight] : null;
+      this.fitGame();
+    },
+    dragGame(event) {
+      var handle = event.currentTarget;
+      var shell = this.$root;
+      var side = this.gameSide;
+      var box = shell.getBoundingClientRect();
+      var share = 0;
+      handle.setPointerCapture(event.pointerId);
+      shell.classList.add('game-dragging');
+      this.holdGame(true);
+      var move = (moved) => {
+        share = side ? (box.right - moved.clientX) / box.width : (moved.clientY - box.top) / box.height;
+        this.sizeGame(Math.min(0.95, Math.max(0.05, share)));
+      };
+      var end = () => {
+        handle.removeEventListener('pointermove', move);
+        shell.classList.remove('game-dragging');
+        this.holdGame(false);
+        // Dragged to an end: that is what it asks for.
+        if (share > 0.9) return this.gameMode('fill');
+        if (share && share < 0.12) return this.gameMode('mini');
+        if (share) try { localStorage.setItem(SPLIT, JSON.stringify(Object.assign(split(), { [side ? 'side' : 'over']: Math.round(share * 1000) / 1000 }))); } catch (e) {}
+        this.sizeGame();
+      };
+      handle.addEventListener('pointermove', move);
+      handle.addEventListener('lostpointercapture', end, { once: true });
+    },
+    nudgeGame(event) {
+      var step = { ArrowUp: -0.05, ArrowDown: 0.05, ArrowLeft: 0.05, ArrowRight: -0.05 }[event.key];
+      if (!step || this.gameSide !== /Left|Right/.test(event.key)) return;
+      event.preventDefault();
+      var box = this.$root.getBoundingClientRect();
+      var now = parseFloat(this.$root.style.getPropertyValue('--game-size')) / (this.gameSide ? box.width : box.height);
+      var share = Math.min(0.85, Math.max(0.15, now + step));
+      try { localStorage.setItem(SPLIT, JSON.stringify(Object.assign(split(), { [this.gameSide ? 'side' : 'over']: share }))); } catch (e) {}
+      this.sizeGame();
+    },
+    pauseGame() {
+      if (run && run.port) run.port.postMessage({ kind: 'pause', data: document.hidden || !this.gameShown() });
+    },
+    gameTheme() {
+      var read = typeof getComputedStyle === 'function' ? getComputedStyle(document.documentElement) : null;
+      var colour = function (name) { return read ? read.getPropertyValue(name).trim() : ''; };
+      return { name: this.theme, colours: { bg: colour('--bg'), panel: colour('--sheet-bg'), line: colour('--line-dash'), text: colour('--text-1'), dim: colour('--text-3'), accent: colour('--accent'), 'on-accent': colour('--on-accent') } };
+    },
+    themeGame() { if (run && run.port) run.port.postMessage({ kind: 'theme', data: this.gameTheme() }); },
+    // Once, when the page starts.
+    watchGame() {
+      setInterval(function () { if (run && navigator.userActivation && navigator.userActivation.isActive) run.touched = true; }, 1000);
+      window.addEventListener('message', (event) => this.heardFrame(event));
+      window.addEventListener('resize', () => { if (this.game) this.sizeGame(); });
+      document.addEventListener('visibilitychange', () => { this.pauseGame(); if (document.hidden) this.flushSaves(true); });
+      window.addEventListener('pagehide', () => { this.flushSaves(true); });
+      // While typing under a game the keyboard takes half the screen: the game is drawn smaller, not laid out again.
+      var typing = (event) => event.target && event.target.tagName === 'TEXTAREA' && this.gameShown() && !this.gameSide;
+      document.addEventListener('focusin', (event) => { if (typing(event)) this.holdGame(true); });
+      document.addEventListener('focusout', () => { setTimeout(() => { if (!/^(TEXTAREA|INPUT)$/.test(document.activeElement && document.activeElement.tagName)) this.holdGame(false); }, 250); });
+      var view = window.visualViewport;
+      // Safari lays its keyboard over the page instead of making the page shorter: do it here while a game is open.
+      if (view) view.addEventListener('resize', () => {
+        var under = this.gameShown() && window.innerHeight - view.height > 120;
+        var style = document.documentElement.style;
+        if (under) style.setProperty('--app-height', view.height + 'px'); else if (this.keyboardOver) style.removeProperty('--app-height');
+        this.keyboardOver = under;
+        if (under) window.scrollTo(0, 0);
+        this.$nextTick(() => this.sizeGame());
+      });
+    },
+    keyboardOver: false,
+    /** Filling the page: the chat comes up over the game, or goes again. */
+    talkInGame() {
+      this.game.chat = !this.game.chat;
+      if (!this.game.chat) return;
+      this.unseen = 0;
+      this.scrollSoon(true);
+    }
+  };
+}

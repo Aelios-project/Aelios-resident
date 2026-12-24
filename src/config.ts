@@ -44,6 +44,7 @@ const letterThreshold = (value: string) =>
 const times = (value: string) =>
   /^(on|off)$/i.test(value) || (/^\d+$/.test(value) && Number(value) <= MAX_HEARTBEATS) ? null : `填 0 到 ${MAX_HEARTBEATS} 次，0 是不问`;
 const minutes = (value: string) => (value.toLowerCase() === "off" || (Number.isFinite(Number(value)) && Number(value) >= 0) ? null : "填分钟数，或者 off");
+const plays = (value: string) => (/^\d{1,4}$/.test(value) ? null : "填 0 到 9999 的整数，0 是不陪玩");
 const outputFloor = (value: string) =>
   value.toLowerCase() === "off" || (Number.isSafeInteger(Number(value)) && Number(value) >= 256 && Number(value) <= 65536)
     ? null
@@ -100,6 +101,8 @@ export const FIELDS: readonly Field[] = [
   { key: "WEB_FETCH", kind: "choice", choices: ["on", "off"], applyAll: true },
   { key: "XHS_READ", kind: "choice", choices: ["on", "off"], applyAll: true },
   { key: "READING_NOTES", kind: "choice", choices: ["on", "off"], applyAll: true },
+  { key: "PLAYGROUND", kind: "choice", choices: ["on", "off"] },
+  { key: "PLAYGROUND_PLAYS", kind: "text", check: plays },
   // ChatGPT's image_generation tool on her turns on the plan (chatgpt/…), via-aelios.ts; off by default.
   { key: "IMAGE_GENERATION", kind: "choice", choices: ["off", "on"] },
   { key: "WEB_FETCH_MODEL", kind: "text", applyAll: true },

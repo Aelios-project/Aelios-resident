@@ -1,0 +1,787 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>五子棋</title>
+<meta name="description" content="十五路棋盘，黑先，连成五子就赢">
+<meta name="resident-window" content="ratio=7/8; min=320x300; open=split; icon=⚫">
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent }
+  [hidden] { display: none !important }
+  html, body { height: 100%; margin: 0 }
+  :root { --d-bg: #0b0f1e; --d-text: #eceaf6; --d-panel: #171c31; --d-line: #2c3350;
+    --d-accent: #e8c27a; --d-on: #1b1630; --d-dim: #a5a3bd }
+  @media (prefers-color-scheme: light) { :root { --d-bg: #f5f2ec; --d-text: #2b2722; --d-panel: #fffdf9;
+    --d-line: #ddd5c8; --d-accent: #8a5a2b; --d-on: #fffaf2; --d-dim: #756c61 } }
+  /* Aliases live on body, so they resolve whether the host sets its variables on html or on body. */
+  body {
+    --bg: var(--resident-bg, var(--d-bg)); --text: var(--resident-text, var(--d-text));
+    --panel: var(--resident-panel, var(--d-panel)); --line: var(--resident-line, var(--d-line));
+    --accent: var(--resident-accent, var(--d-accent)); --on: var(--resident-on-accent, var(--d-on));
+    --dim: var(--resident-dim, var(--d-dim));
+    --wood: color-mix(in oklab, color-mix(in oklab, var(--panel) 42%, #c28f45), var(--accent) 4%);
+    --ink: color-mix(in oklab, var(--wood), #1a0d04 62%);
+    background: var(--bg); color: var(--text);
+    font: 15px/1.35 system-ui, "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif;
+  }
+  button { min-height: 44px; min-width: 44px; padding: 0 12px; border: 1px solid var(--line); border-radius: 12px;
+    background: var(--panel); color: var(--text); font: inherit; font-size: 14px; white-space: nowrap;
+    cursor: pointer; touch-action: manipulation; transition: background .15s, opacity .15s }
+  button.go, button.armed { background: var(--accent); border-color: transparent; color: var(--on); font-weight: 600 }
+  button:disabled { opacity: .4; cursor: default } @media (hover: hover) { button:not(:disabled):hover { filter: brightness(1.08) } }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
+  .sr { position: absolute; top: 0; left: 0; width: 1px; height: 1px; margin: 0;
+    overflow: hidden; clip-path: inset(50%) }
+  #app { min-height: 100%; display: grid; gap: var(--pad); padding: var(--pad); place-content: center }
+  #app.stack { grid-template-columns: var(--col) }
+  #app.side { grid-template: "board seats" auto "board bar" auto "board log" minmax(0, 1fr) / var(--b) var(--col) }
+  .side #board { grid-area: board } .side #seats { grid-area: seats }
+  .side #bar { grid-area: bar } .side #log { grid-area: log }
+  #app:not(.seats) #seats, #app:not(.log) #log { display: none }
+  #board { justify-self: center; width: var(--b); height: var(--b); overflow: hidden; touch-action: none;
+    user-select: none; -webkit-user-select: none; border-radius: calc(var(--b) * .012 + 5px);
+    background: linear-gradient(155deg, color-mix(in oklab, var(--wood), #fff 9%), var(--wood) 46%,
+      color-mix(in oklab, var(--wood), #000 9%));
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / .22), inset 0 0 0 1px rgb(0 0 0 / .14),
+      0 1px 2px rgb(0 0 0 / .22), 0 6px 18px rgb(0 0 0 / .16) }
+  #board.mine { cursor: pointer }
+  #board svg { display: block; width: 100%; height: 100% }
+  .grain { fill: none; stroke: #4a2a0c; opacity: .075 }
+  .grid, .edge, .cross { fill: none; stroke: var(--ink); vector-effect: non-scaling-stroke; opacity: .8 }
+  .edge { stroke-width: 1.7; opacity: 1 }
+  .cross { stroke: color-mix(in oklab, var(--accent) 45%, var(--text)); stroke-width: 1.6 }
+  .co { fill: color-mix(in oklab, var(--text) 80%, var(--wood)); font-size: var(--lab); text-anchor: middle;
+    dominant-baseline: central; font-variant-numeric: tabular-nums }
+  .co.on { fill: var(--text); font-weight: 700 }
+  .drop { animation: drop .2s ease-out; transform-box: fill-box; transform-origin: center }
+  @keyframes drop { from { transform: scale(1.22); opacity: .2 } }
+  /* The accent can be any hue or depth: pull it away from the stone it sits on. */
+  .on1 { --mark: color-mix(in oklab, var(--accent) 55%, #fff) }
+  .on2 { --mark: color-mix(in oklab, var(--accent) 58%, #2a0d00) } .last { fill: var(--mark) }
+  .halo { fill: none; stroke: var(--text); stroke-width: .05; opacity: 0;
+    transform-box: fill-box; transform-origin: center }
+  .thinking .halo { animation: halo 2.6s ease-out infinite }
+  @keyframes halo { 0% { transform: scale(.9); opacity: .6 } 80%, 100% { transform: scale(1.8); opacity: 0 } }
+  .five { fill: none; stroke: var(--mark); stroke-width: .11 }
+  .quiet { opacity: .5 } .ghost { opacity: .62 } .hover { opacity: .38 }
+  .star { fill: var(--ink) } .cursor { fill: none; stroke: var(--text); stroke-width: .08 }
+  .stone { flex: none; width: 1.25em; height: 1.25em; border-radius: 50%;
+    box-shadow: 0 1px 2px rgb(0 0 0 / .4), 0 0 0 1px color-mix(in oklab, var(--dim) 45%, transparent) }
+  .stone.c1 { background: radial-gradient(circle at 34% 28%, #77757c, #34333a 34%, #121115 82%) }
+  .stone.c2 { background: radial-gradient(circle at 34% 28%, #fff, #f0ece5 52%, #bdb6ab) }
+  #seats { display: flex; gap: 8px }
+  .seat { flex: 1; min-width: 0; min-height: 48px; display: flex; align-items: center; gap: 8px; padding: 6px 12px;
+    border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--dim) }
+  .seat.now { border-color: var(--accent); color: var(--text) }
+  .seat img { flex: none; width: 26px; height: 26px; border-radius: 50%; object-fit: cover }
+  .seat span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+  .seat b { font-size: 13px; font-weight: 400; font-variant-numeric: tabular-nums }
+  #bar, #status, #acts, #asks, #tools { display: flex; align-items: center; gap: 6px; min-width: 0 }
+  #bar { min-height: 44px }
+  #status { flex: 1; gap: 9px; padding-left: 2px }
+  #status > div { min-width: 0 } #status .stone { font-size: 16px }
+  /* One line and two lines together come to 44px, the height of the bar. */
+  #head { font-weight: 600; font-size: 14px; line-height: 18px; overflow: hidden; text-overflow: ellipsis;
+    display: block; white-space: nowrap }
+  #sub { color: var(--dim); font-size: 11.5px; line-height: 13px; max-height: 26px; overflow: hidden; display: block }
+  #status.busy .stone { animation: breathe 1.8s ease-in-out infinite }
+  @keyframes breathe { 50% { transform: scale(.78); opacity: .6 } }
+  .dots i { animation: dot 1.5s infinite; font-style: normal; opacity: .2 }
+  .dots i:nth-child(2) { animation-delay: .25s } .dots i:nth-child(3) { animation-delay: .5s }
+  @keyframes dot { 30% { opacity: 1 } 60% { opacity: .2 } }
+  #tools button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 0 10px }
+  #tools svg { flex: none; width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.7;
+    stroke-linecap: round; stroke-linejoin: round }
+  .slim #tools span, .stack.slim.asking #undo, .stack.slim.asking #again { display: none }
+  .side #bar { display: grid; grid-template-columns: 1fr auto; gap: 8px }
+  .side #acts { display: contents } .side #tools { grid-column: 1 / -1 }
+  .side #status { min-height: 52px } .side #head { font-size: 15px } .side #sub { font-size: 12px }
+  .side #tools button, .side.slim #asks button { flex: 1; padding: 0 6px }
+  .side.slim #seats { flex-direction: column }
+  .side.slim #status, .side.slim #asks { grid-column: 1 / -1; min-height: 44px }
+  #log { contain: size; margin: 0; padding: 10px 2px; overflow: auto; list-style: none; align-content: start;
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(62px, 1fr)); gap: 3px 6px; font-size: 13px;
+    border-top: 1px solid var(--line); scrollbar-width: thin; scrollbar-color: var(--line) transparent;
+    font-variant-numeric: tabular-nums }
+  .stack #log { height: var(--loglen) } #log .none { grid-column: 1 / -1; color: var(--dim) }
+  #log i { display: inline-block; min-width: 2.1em; color: var(--dim); font-style: normal }
+  dialog { width: min(360px, 100vw - 20px); max-height: calc(100vh - 16px); margin: auto; padding: 14px; overflow: auto;
+    border: 1px solid var(--line); border-radius: 16px; background: var(--panel); color: var(--text);
+    box-shadow: 0 12px 40px rgb(0 0 0 / .3) }
+  dialog::backdrop { background: rgb(0 0 0 / .38) } .row > .fill { flex: 1; min-width: 0 }
+  .row { display: flex; align-items: center; gap: 8px; margin-bottom: 10px } .row:last-child { margin: 0 }
+  .row > .tag { flex: none; width: 2.6em; color: var(--dim); font-size: 13px }
+  .row.even button { flex: 1; padding: 0 2px }
+  .seg { display: flex; border: 1px solid var(--line); border-radius: 12px; overflow: hidden }
+  .seg button { flex: 1; min-width: 0; padding: 0 6px; border: 0; border-radius: 0;
+    overflow: hidden; text-overflow: ellipsis }
+  .seg button[aria-pressed=true] { background: var(--accent); color: var(--on); font-weight: 600 }
+  .seg button:focus-visible { outline-offset: -4px; outline-color: currentColor }
+  #tally { font-size: 13px; line-height: 1.6; white-space: pre-line }
+  @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important } }
+</style>
+</head>
+<body>
+<main id="app" class="stack">
+  <div id="seats"></div>
+  <div id="board" tabindex="0" role="application" aria-roledescription="棋盘" aria-describedby="help"
+    aria-label="十五路五子棋棋盘"><svg id="face" aria-hidden="true"></svg></div>
+  <div id="bar">
+    <div id="status"><i id="chip" class="stone"></i>
+      <div><span id="head"></span><span id="sub"></span></div></div>
+    <div id="acts">
+      <div id="asks"><button id="yes" class="go" type="button"></button>
+        <button id="alt" type="button">替它走</button></div>
+      <div id="tools">
+        <button id="undo" type="button" aria-label="悔棋" title="悔棋"><svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M9 4 4 9l5 5M4 9h10a5.5 5.5 0 0 1 0 11h-1"/></svg><span>悔棋</span></button>
+        <button id="again" type="button" aria-label="重开" title="重开"><svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M19.5 12a7.5 7.5 0 1 1-2.3-5.4M19.5 3.5v4.2h-4.2"/></svg><span>重开</span></button>
+        <button id="more" type="button" aria-label="更多" title="更多"><svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M5 7.5h14M5 12h14M5 16.5h14"/></svg><span>更多</span></button>
+      </div>
+    </div>
+  </div>
+  <ol id="log" aria-label="棋谱" tabindex="-1"></ol>
+</main>
+<dialog id="menu" aria-label="更多">
+  <div class="row"><span class="tag">对手</span><div class="seg fill" role="group" aria-label="对手">
+    <button type="button" data-mode="resident">住户</button><button type="button" data-mode="local">本地</button>
+    <button type="button" data-mode="pair">两人轮流</button></div></div>
+  <div class="row"><span class="tag">先手</span><span class="fill" id="first"></span>
+    <button id="swap" type="button">换手重开</button></div>
+  <div class="row"><span class="tag">战绩</span><div class="fill" id="tally"></div></div>
+  <div class="row even"><button id="undo2" type="button">悔棋</button><button id="again2" type="button">重开</button>
+    <button id="stand" type="button">替它走</button><button id="close" class="go" type="button">接着下</button></div>
+</dialog>
+<p id="help" class="sr">方向键移动，回车落子，Esc 取消选中的点。</p>
+<p id="live" class="sr" role="status"></p>
+<script>
+(() => {
+  'use strict';
+  const R = window.resident;
+  const N = 15, SIZE = N * N, COLS = 'ABCDEFGHIJKLMNO', KEY = 'gomoku';
+  const MARGIN = 1.18, SPAN = N - 1 + 2 * MARGIN;    // board units: one unit is one cell
+  const MAX_ASKS = 2;                                // every ask costs the user money
+  const DIRS = [[1, 0], [0, 1], [1, 1], [1, -1]], MODES = ['resident', 'local', 'pair'];
+  const FAILS = { timeout: '想太久了', format: '没说清楚', busy: '它还在忙', cancelled: '它停下了', failed: '没问成' };
+  const $ = (id) => document.getElementById(id);
+  const colour = (c) => (c === 1 ? '黑' : '白');
+  const xOf = (p) => p % N, yOf = (p) => Math.floor(p / N);
+  const label = (p) => COLS[xOf(p)] + (N - yOf(p));  // row 1 is the bottom row
+
+  // ---- rules ----
+  const cells = new Uint8Array(SIZE);                // 0 empty, 1 black, 2 white
+  const cellAt = (x, y) => (x < 0 || y < 0 || x >= N || y >= N ? 3 : cells[y * N + x]);
+
+  // The result after a stone on p: null while the game goes on, else { who, line }.
+  function judge(p) {
+    const c = cells[p], line = new Set();
+    for (const [dx, dy] of DIRS) {
+      const run = [p];
+      for (const s of [1, -1]) {
+        let x = xOf(p) + s * dx, y = yOf(p) + s * dy;
+        for (; cellAt(x, y) === c; x += s * dx, y += s * dy) run.push(y * N + x);
+      }
+      if (run.length >= 5) run.forEach((q) => line.add(q));
+    }
+    if (line.size) return { who: c, line: [...line] };
+    return cells.includes(0) ? null : { who: 0, line: [] };
+  }
+
+  // ---- reading the board ----
+  // Kinds of shape. 3, 2, 1 are a blocked three, a live two and a blocked two: each kind is one stone short of the
+  // kind two above it.
+  const FIVE = 7, LIVE4 = 6, FOUR = 5, LIVE3 = 4;
+  const WORTH = [0, 12, 100, 120, 1000, 900, 0, 0];
+  const seen = new Map();
+
+  // `row` is nine cells centred on our own stone: 0 empty, 1 ours, 2 blocked. A shape is named by what one more
+  // stone makes of it, so split threes and fours come out right without a pattern table.
+  function shape(row) {
+    const key = row.join('');
+    if (seen.has(key)) return seen.get(key);
+    let run = 1, fives = 0, best = 0;
+    for (let i = 5; row[i] === 1; i++) run++;
+    for (let i = 3; row[i] === 1; i--) run++;
+    let kind = FIVE;
+    if (run < 5) {
+      for (let i = 0; i < 9; i++) {
+        if (row[i] !== 0) continue;
+        row[i] = 1;
+        const next = shape(row);
+        row[i] = 0;
+        if (next === FIVE) fives++; else best = Math.max(best, next);
+      }
+      kind = fives > 1 ? LIVE4 : fives ? FOUR : Math.max(0, best - 2);
+    }
+    seen.set(key, kind);
+    return kind;
+  }
+
+  // What colour c would get by playing the empty point p.
+  function gain(p, c) {
+    let live3 = 0, four = 0, value = 0, win = false, big = false;
+    for (const [dx, dy] of DIRS) {
+      const row = [];
+      for (let i = -4; i <= 4; i++) {
+        const v = i ? cellAt(xOf(p) + i * dx, yOf(p) + i * dy) : c;
+        row.push(v === c ? 1 : v ? 2 : 0);
+      }
+      const kind = shape(row);
+      if (kind === FIVE) win = true; else if (kind === LIVE4) big = true;
+      if (kind === FOUR) four++; else if (kind === LIVE3) live3++;
+      value += WORTH[kind];
+    }
+    if (four > 1 || (four && live3)) big = true;
+    if (win) value = 1e6; else if (big) value += 1e5; else if (live3 > 1) value += 15000;
+    return { win, big, four: four > 0, live3: live3 > 0, twin: live3 > 1, value };
+  }
+
+  // Empty points worth a look for colour c, best first.
+  function rank(c) {
+    const list = [], empty = !cells.some(Boolean);
+    for (let p = 0; p < SIZE; p++) {
+      if (cells[p]) continue;
+      const x = xOf(p), y = yOf(p), off = Math.max(Math.abs(x - 7), Math.abs(y - 7));
+      let near = empty && off < 2;
+      for (let dy = -2; dy <= 2 && !near; dy++) {
+        for (let dx = -2; dx <= 2 && !near; dx++) near = cellAt(x + dx, y + dy) % 3 > 0;
+      }
+      if (!near) continue;
+      const mine = gain(p, c), his = gain(p, 3 - c);
+      list.push({ p, mine, his, total: mine.value * 1.2 + his.value + (7 - off) * 3 });
+    }
+    return list.sort((a, b) => b.total - a.total);
+  }
+
+  // Looks for a win made of fours only, each of which has to be answered on the spot. First move of it, or -1.
+  let budget = 0;
+  function chase(c, list) {
+    const now = list.find((o) => o.mine.win), must = list.find((o) => o.his.win);
+    if (now) return now.p;
+    for (const { p, mine } of list) {
+      if (!(mine.four || mine.big) || (must && must.p !== p) || --budget < 0) continue;
+      cells[p] = c;
+      const after = rank(c), wins = after.filter((o) => o.mine.win).map((o) => o.p);
+      let won = wins.length > 0 && !after.some((o) => o.his.win);
+      if (won && wins.length === 1) {
+        cells[wins[0]] = 3 - c;
+        won = chase(c, rank(c)) >= 0;
+        cells[wins[0]] = 0;
+      }
+      cells[p] = 0;
+      if (won) return p;
+    }
+    return -1;
+  }
+  const forced = (c, list) => { budget = 120; return chase(c, list); };
+
+  // The local opponent: a forced win if there is one, else one of the points that serve both sides best.
+  function bestMove(c) {
+    const list = rank(c), start = forced(c, list);
+    const close = list.filter((o) => o.total >= list[0].total * 0.97);
+    return start >= 0 ? start : close[Math.floor(Math.random() * close.length)].p;
+  }
+
+  // ---- saved state ----
+  const fresh = () => ({
+    v: 1, mode: R ? 'resident' : 'local', human: 1, round: 1, moves: [], subs: [], undos: 0,
+    // Won, lost, drawn; for `pair`: black won, white won, drawn.
+    record: { resident: [0, 0, 0], local: [0, 0, 0], pair: [0, 0, 0] }
+  });
+  let S = fresh(), over = null, unread = null;
+
+  const count = (n) => Number.isInteger(n) && n >= 0;
+  // Replays the moves onto the board. False when they could not have come from a real game.
+  function replay(moves) {
+    cells.fill(0);
+    over = null;
+    return moves.every((p, i) => {
+      if (!count(p) || p >= SIZE || cells[p] || over) return false;
+      cells[p] = 1 + (i % 2);
+      over = judge(p);
+      return true;
+    });
+  }
+
+  function load() {
+    let raw = null;
+    try {
+      raw = localStorage.getItem(KEY);
+      const s = JSON.parse(raw);
+      const ok = s && s.v === 1 && MODES.includes(s.mode) && (s.human === 1 || s.human === 2) && count(s.round)
+        && count(s.undos) && Array.isArray(s.subs) && s.subs.every(count) && Array.isArray(s.moves)
+        && MODES.every((m) => s.record[m].length === 3 && s.record[m].every(count)) && replay(s.moves);
+      if (ok) { S = s; return; }
+    } catch { /* unreadable: same as none */ }
+    unread = raw;
+    replay([]);
+  }
+
+  function save() {
+    try {
+      // Our first write replaces a save we could not read; keep that one beside it.
+      if (unread) localStorage.setItem(`${KEY}.unread`, unread);
+      unread = null;
+      localStorage.setItem(KEY, JSON.stringify(S));
+    } catch { /* no storage or full: the game goes on in memory */ }
+  }
+
+  // ---- telling the resident ----
+  let name = '住户', avatar = '';
+  let down = '';                                     // why the resident is out this session: denied or limit
+  const foe = () => (S.mode === 'resident' && (!R || down) ? 'local' : S.mode);
+  const toMove = () => 1 + (S.moves.length % 2);
+  const inPair = () => foe() === 'pair';
+  const myTurn = () => !over && (inPair() || toMove() === S.human);
+  const role = (c) => (inPair() ? `${colour(c)}棋` : c === S.human ? '用户' : foe() === 'local' ? '本地程序' : name);
+  const recent = (n) => S.moves.map((p, i) => `${i + 1} ${colour(1 + (i % 2))} ${label(p)}`).slice(-n);
+
+  const diagram = () => [`   ${[...COLS].join(' ')}`, ...Array.from({ length: N }, (_, y) =>
+    `${String(N - y).padStart(2)} ${[...cells.slice(y * N, y * N + N)].map((v) => '·●○'[v]).join(' ')}`)].join('\n');
+
+  function tell(text, moment) {
+    if (!R) return;
+    const [a, b, c] = S.record[foe()];
+    const state = {
+      游戏: '五子棋（15 路，黑先，连五胜）', 第几局: S.round,
+      黑棋: role(1), 白棋: role(2), 手数: S.moves.length,
+      现在: over ? (over.who ? `${colour(over.who)}棋赢了` : '平局') : `轮到${colour(toMove())}棋（${role(toMove())}）`,
+      最近几手: recent(6), 棋盘: diagram(),
+      战绩: inPair() ? `黑胜 ${a}，白胜 ${b}，平 ${c}` : `用户 ${a} 胜 ${b} 负 ${c} 平（对手：${role(3 - S.human)}）`
+    };
+    try {
+      Promise.resolve(R.event(moment ? { text, state, moment } : { text, state })).catch(() => {});
+    } catch { /* the game does not depend on it */ }
+  }
+
+  function request(feedback) {
+    const c = toMove(), me = colour(c), him = colour(3 - c), list = rank(c), start = forced(c, list);
+    if (start >= 0) list.sort((a, b) => (b.p === start) - (a.p === start));
+    const pick = (test) => list.filter(test).slice(0, 10).map((o) => label(o.p));
+    const win = pick((o) => o.mine.win), stop = pick((o) => o.his.win);
+    const big = pick((o) => o.mine.big), foeBig = pick((o) => o.his.big);
+    const hints = {
+      你下这里就连成五子: win,
+      对方下这里就连成五子: stop,
+      你下这里成活四或双重威胁: big,
+      对方下这里成活四或双重威胁: foeBig,
+      你下这里成双活三: pick((o) => o.mine.twin),
+      你下这里成冲四: pick((o) => o.mine.four && !o.mine.big),
+      你下这里成活三: pick((o) => o.mine.live3 && !o.mine.big),
+      对方下这里成活三: pick((o) => o.his.live3 && !o.his.big)
+    };
+    for (const k of Object.keys(hints)) if (!hints[k].length) delete hints[k];
+    const verdict = win.length ? `你这一手下 ${win[0]} 就赢`
+      : start >= 0 ? `从 ${label(start)} 开始连续冲四，对方只能一路挡，你能赢`
+      : stop.length > 1 ? `对方有 ${stop.length} 个成五的点，只能挡一个`
+      : stop.length ? `对方下一手在 ${stop[0]} 就赢，必须挡在 ${stop[0]}`
+      : big.length ? `你有制胜的好点：${big.join('、')}`
+      : foeBig.length ? `对方快成势了，该挡在 ${foeBig.join('、')} 之一，或用冲四抢先`
+      : '眼下没有必须挡的，可以自己展开';
+    const choices = list.slice(0, 12).map((o) => label(o.p));
+    const stones = (v) => S.moves.filter((p) => cells[p] === v).map(label).join(' ') || '还没有';
+    const state = {
+      规则: '15×15 五子棋，黑先，轮流各下一子。横、竖、斜先连成五子或更多就赢，没有禁手，下满是平局。',
+      坐标: '列 A 到 O 从左到右，行 1 到 15 从下到上，先列后行：A1 在左下角，H8 是正中。',
+      你执: `${me}棋`, 对方执: `${him}棋`, 轮到: `你，第 ${S.moves.length + 1} 手`,
+      黑子: stones(1), 白子: stones(2),
+      最近几手: recent(8),
+      棋盘: `● 黑，○ 白，· 空\n${diagram()}`,
+      形势: verdict,
+      算好的点: hints
+    };
+    if (S.subs.length) state.备注 = `第 ${S.subs.join('、')} 手是程序替你下的`;
+    if (S.undos) state.悔棋 = `对方这一局悔过 ${S.undos} 次棋`;
+    const ask = {
+      instruction: `你在和用户下五子棋，你执${me}棋，现在轮到你。选一个空点落子，把坐标写进 move。`
+        + 'choices 是程序挑的好点，排在前面的更好；想下棋盘上别的空点也可以。',
+      state, reply: { move: choices[0] }, choices
+    };
+    if (feedback) ask.feedback = feedback;
+    return ask;
+  }
+
+  function parse(answer) {
+    const text = String(answer?.move ?? '').normalize('NFKC').toUpperCase();
+    const m = /^\W*([A-O])\W?(1[0-5]|0?[1-9])\W*$/.exec(text);
+    return m ? (N - Number(m[2])) * N + COLS.indexOf(m[1]) : -1;
+  }
+
+  // ---- turns ----
+  let ticket = 0;                                    // bumped by every cancel: an answer with an old one is dropped
+  let ctl = null, busy = '', since = 0, fail = '', note = '', pending = -1, hover = -1, cursor = -1, armed = '';
+  const wait = (ms) => new Promise((done) => setTimeout(done, ms));
+
+  function cancel() {
+    ticket++;
+    ctl?.abort();
+    ctl = null;
+    busy = fail = armed = '';
+    pending = hover = -1;
+  }
+
+  function next() {
+    if (!over && !myTurn()) {
+      if (foe() === 'resident') { askResident(); return; }
+      const mine = ++ticket;
+      busy = 'local';
+      setTimeout(() => { if (mine === ticket) commit(bestMove(toMove()), true); }, 420);
+    }
+    render();
+  }
+
+  async function askResident() {
+    const mine = ++ticket;
+    [busy, fail, since] = ['resident', '', Date.now()];
+    render();
+    let feedback, waits = 0;
+    for (let asks = 0; asks < MAX_ASKS;) {
+      let answer, code = '';
+      try {
+        ctl = new AbortController();
+        answer = await R.play(request(feedback), { signal: ctl.signal });
+        asks++;
+      } catch (error) { code = error?.code || 'failed'; }
+      if (mine !== ticket) return;
+      ctl = null;                                    // settled: nothing left to abort
+      // An aborted play may still hold the only slot for a moment.
+      if (code === 'busy' && waits < 6) {
+        await wait(1000 * 2 ** waits++);
+        if (mine !== ticket) return;
+        continue;
+      }
+      if (code) { lost(code); return; }
+      const p = parse(answer);
+      if (p >= 0 && !cells[p]) { commit(p); return; }
+      const said = String(answer?.move ?? '空的').slice(0, 24);
+      feedback = p >= 0 ? `${said} 不能下：那里已经有子了，换一个空点`
+        : `${said} 不是棋盘上的点：move 要写成一个坐标，列 A 到 O，行 1 到 15，比如 ${label(rank(toMove())[0].p)}`;
+    }
+    note = '它没说清，这手由程序代走';
+    commit(bestMove(toMove()), true);
+  }
+
+  function lost(code) {
+    cancel();
+    if (code === 'denied' || code === 'limit') {
+      down = code;
+      note = code === 'denied' ? '没让它陪玩，本地对手接着下' : '问它的次数到限了，本地对手接着下';
+      next();
+      return;
+    }
+    // Includes a `cancelled` we did not ask for: the turn is still open, so offer a way on.
+    fail = FAILS[code] ? code : 'failed';
+    $('live').textContent = `${FAILS[fail]}，可以再问一次，或让程序替它走`;
+    render();
+  }
+
+  function standIn() {
+    if (over || myTurn()) return;
+    cancel();
+    note = '这一手由程序代走';
+    commit(bestMove(toMove()), true);
+  }
+
+  function commit(p, sub = false) {
+    const c = toMove(), n = S.moves.length + 1;
+    cells[p] = c;
+    S.moves.push(p);
+    if (sub) S.subs.push(n);
+    if (inPair() || c === S.human) note = '';
+    cancel();
+    over = judge(p);
+    if (over) S.record[foe()][over.who ? Number(over.who !== (inPair() ? 1 : S.human)) : 2]++;
+    save();
+    if (over) {
+      const won = over.who === S.human && !inPair();
+      tell(over.who ? `五子棋第 ${S.round} 局结束：${colour(c)}棋（${role(c)}）第 ${n} 手下在 ${label(p)} 连成五子，赢了`
+        : `五子棋第 ${S.round} 局结束：棋盘下满，平局`, won);
+    } else if (n === 1) {
+      tell(`五子棋第 ${S.round} 局开始：黑棋是${role(1)}，白棋是${role(2)}`);
+    } else if (c === (inPair() ? 2 : 3 - S.human)) {
+      tell(`五子棋第 ${S.round} 局下到第 ${n} 手，${colour(c)}棋刚下 ${label(p)}`);
+    }
+    const last = `${inPair() ? colour(c) + '棋' : who(c)}下在 ${label(p)}`;
+    $('live').textContent = over ? `${last}。${caption()[0]}` : `${last}，轮到${who(toMove())}`;
+    next();
+  }
+
+  // How many stones one undo takes back: down to the user's own last move, or a single stone when two people play.
+  function undoable() {
+    if (over || !S.moves.length) return 0;
+    return inPair() || !myTurn() ? 1 : S.moves.length > 1 ? 2 : 0;
+  }
+
+  // Every jump to another position goes through here, so nothing asked about the old one can land on it.
+  function jump(change) {
+    cancel();
+    change();
+    note = '';
+    replay(S.moves);
+    save();
+    next();
+  }
+
+  const undo = () => undoable() && jump(() => {
+    S.moves.splice(-undoable());
+    S.subs = S.subs.filter((i) => i <= S.moves.length);
+    if (!inPair()) S.undos++;
+    $('live').textContent = `悔棋，回到第 ${S.moves.length} 手`;
+  });
+
+  const restart = (swap) => jump(() => {
+    if (S.moves.length) S.round++;
+    if (swap) S.human = 3 - S.human;
+    Object.assign(S, { moves: [], subs: [], undos: 0 });
+    cursor = -1;
+  });
+
+  const setMode = (mode) => jump(() => { S.mode = mode; down = ''; });
+
+  // Throwing away a live game takes a second press.
+  let disarm = 0;
+  function sure(what, action) {
+    if (over || !S.moves.length || armed === what) { action(); return true; }
+    armed = what;
+    clearTimeout(disarm);
+    disarm = setTimeout(() => { armed = ''; render(); }, 2800);
+    render();
+    return false;
+  }
+
+  // ---- drawing ----
+  const who = (c) => (inPair() ? `${colour(c)}棋` : c === S.human ? '你' : foe() === 'local' ? '本地对手' : name);
+  const put = (p) => `translate(${xOf(p)} ${yOf(p)})`;
+  const stone = (p, c, cls = '') => `<g transform="${put(p)}"><use href="#s${c}" class="${cls}"/></g>`;
+
+  function drawBoard() {
+    let grid = '', grain = '', coords = '', stars = '';
+    for (let i = 0; i < N; i++) {
+      grid += `M0 ${i}H${N - 1}M${i} 0V${N - 1}`;
+      coords += `<text class="co" data-x="${i}" x="${i}" y="${N - 1 + 0.79}">${COLS[i]}</text>`
+        + `<text class="co" data-y="${i}" x="-0.79" y="${i}">${N - i}</text>`;
+    }
+    for (const p of [48, 56, 112, 168, 176]) stars += `<circle class="star" cx="${xOf(p)}" cy="${yOf(p)}" r=".11"/>`;
+    for (let i = 0; i < 34; i++) {
+      const y = i * 0.5 - 1.2, bend = Math.sin(i * 1.7) * 0.22 + Math.sin(i * 0.35) * 0.5;
+      const d = `M-2 ${y}C3 ${y + bend} 8 ${y - bend} 17 ${y + bend * 0.7}`;
+      grain += `<path d="${d}" stroke-width="${0.03 + i * 7 % 5 * 0.035}"/>`;
+    }
+    const face = $('face');
+    face.setAttribute('viewBox', `${-MARGIN} ${-MARGIN} ${SPAN} ${SPAN}`);
+    face.innerHTML = `<defs>
+      <radialGradient id="g1" cx=".34" cy=".28" r=".78"><stop offset="0" stop-color="#7b7982"/>
+        <stop offset=".3" stop-color="#3b3a41"/><stop offset="1" stop-color="#0a0a0c"/></radialGradient>
+      <radialGradient id="g2" cx=".36" cy=".3" r=".78"><stop offset="0" stop-color="#fff"/>
+        <stop offset=".5" stop-color="#f5f2ec"/><stop offset="1" stop-color="#b3ab9e"/></radialGradient>
+      <radialGradient id="g3"><stop offset=".62" stop-opacity=".5"/><stop offset="1" stop-opacity="0"/></radialGradient>
+      <g id="s1"><circle cx=".05" cy=".1" r=".53" fill="url(#g3)"/><circle r=".455" fill="url(#g1)"/></g>
+      <g id="s2"><circle cx=".05" cy=".1" r=".53" fill="url(#g3)"/><circle r=".455" fill="url(#g2)"/></g></defs>
+      <g class="grain">${grain}</g><path class="grid" d="${grid}"/>
+      <path class="edge" d="M0 0H${N - 1}V${N - 1}H0Z"/>${stars}${coords}
+      <g id="aim"></g><g id="stones"></g><g id="marks"></g><g id="ghost"></g>`;
+  }
+
+  function drawStones(animate) {
+    const last = S.moves.at(-1), five = new Set(over?.line);
+    $('stones').innerHTML = S.moves.map((p, i) => stone(p, 1 + (i % 2),
+      five.size && !five.has(p) ? 'quiet' : animate && p === last ? 'drop' : '')).join('');
+    $('marks').innerHTML = five.size
+      ? [...five].map((p) => `<circle class="five on${cells[p]}" transform="${put(p)}" r=".3"/>`).join('')
+      : last === undefined ? '' : `<g transform="${put(last)}" class="on${cells[last]}">
+        <circle class="halo" r=".5"/><circle class="last" r=".14"/></g>`;
+  }
+
+  function drawAim() {
+    const x = xOf(pending), y = yOf(pending), aimed = pending >= 0;
+    $('aim').innerHTML = aimed ? `<path class="cross" d="M0 ${y}H${N - 1}M${x} 0V${N - 1}"/>` : '';
+    for (const t of document.querySelectorAll('.co')) {
+      t.classList.toggle('on', aimed && (t.dataset.x === String(x) || t.dataset.y === String(y)));
+    }
+    const ghost = aimed ? stone(pending, toMove(), 'ghost') : hover >= 0 ? stone(hover, toMove(), 'hover') : '';
+    $('ghost').innerHTML = ghost + (cursor < 0 ? ''
+      : `<rect class="cursor" transform="${put(cursor)}" x="-.5" y="-.5" width="1" height="1" rx=".16"/>`);
+  }
+
+  function caption() {
+    const n = S.moves.length, last = n ? label(S.moves[n - 1]) : '';
+    if (armed) return ['再点一次', armed === 'swap' ? '换手并重开一局' : '不要这一局，重开'];
+    if (over) {
+      const [a, b, c] = S.record[foe()], sum = inPair() ? `黑胜 ${a} · 白胜 ${b} · 平 ${c}` : `${a} 胜 ${b} 负 ${c} 平`;
+      return [over.who ? `${who(over.who)}赢了` : '平局', sum];
+    }
+    if (pending >= 0) return [label(pending), '再点一次'];
+    if (busy) return [`${who(toMove())}在想`, note || `第 ${n + 1} 手`];
+    if (fail) return [FAILS[fail], '还是轮到它'];
+    const other = inPair() ? `${colour(3 - toMove())}棋` : foe() === 'local' ? '对手' : '它';
+    return [`轮到${who(toMove())}`, note || (n ? `${other}下在 ${last}` : inPair() ? '黑棋先走' : '你执黑，先走')];
+  }
+
+  let drawn = null, shown = 0;
+  function render() {
+    const app = $('app'), [head, sub] = caption(), n = S.moves.length, key = `${S.round}/${S.moves}`;
+    if (key !== drawn) drawStones(drawn !== null && n > shown);
+    [drawn, shown] = [key, n];
+    drawAim();
+    $('board').classList.toggle('mine', myTurn());
+    $('board').classList.toggle('thinking', busy === 'resident');
+    app.classList.toggle('asking', Boolean(fail || over));
+    $('status').classList.toggle('busy', Boolean(busy));
+    $('chip').className = `stone c${over ? over.who || 1 : toMove()}`;
+    $('head').textContent = head;
+    if (busy && !armed) $('head').insertAdjacentHTML('beforeend', '<span class="dots"><i>·</i><i>·</i><i>·</i></span>');
+    $('sub').textContent = sub;
+    tick();
+
+    $('yes').hidden = !(fail || over || pending >= 0);
+    $('yes').textContent = fail ? '再问一次' : over ? '再来一局' : '落子';
+    $('alt').hidden = !fail;
+    for (const id of ['undo', 'undo2']) $(id).disabled = !undoable();
+    for (const id of ['again', 'again2']) $(id).disabled = !n;
+    for (const id of ['again', 'again2', 'swap']) $(id).classList.toggle('armed', armed === id.replace('2', ''));
+    $('again2').textContent = armed === 'again' ? '再点确认' : '重开';
+    $('swap').textContent = armed === 'swap' ? '再点确认' : '换手重开';
+    $('swap').disabled = inPair();
+    $('stand').disabled = over || myTurn() || busy === 'local';
+    $('first').textContent = inPair() ? '黑棋先走' : `这局${who(1)}执黑先走`;
+    for (const b of document.querySelectorAll('[data-mode]')) {
+      b.setAttribute('aria-pressed', String(b.dataset.mode === foe()));
+      if (b.dataset.mode === 'resident') { b.textContent = name; b.disabled = !R; }
+    }
+    const line = (whom, [a, b, c]) => `${whom}：${a} 胜 ${b} 负 ${c} 平\n`, { resident, local, pair } = S.record;
+    $('tally').textContent = `${R ? line(`跟${name}`, resident) : ''}${line('跟本地', local)}`
+      + `两人：黑胜 ${pair[0]}，白胜 ${pair[1]}，平 ${pair[2]}`;
+    drawSeats();
+    drawLog();
+  }
+
+  function drawSeats() {
+    const sides = inPair() ? [1, 2] : [S.human, 3 - S.human];
+    $('seats').innerHTML = sides.map((c, i) => `<div class="seat${!over && toMove() === c ? ' now' : ''}">
+      <i class="stone c${c}"></i><span></span><b>${S.record[foe()][i]} 胜</b></div>`).join('');
+    document.querySelectorAll('.seat span').forEach((el, i) => {
+      el.textContent = who(sides[i]);
+      if (avatar && foe() === 'resident' && i) el.before(Object.assign(new Image(), { src: avatar, alt: '' }));
+    });
+  }
+
+  function drawLog() {
+    const log = $('log');
+    log.innerHTML = S.moves.map((p, i) => `<li><i>${i + 1}</i>${label(p)}</li>`).join('')
+      || '<li class="none">棋谱会记在这里</li>';
+    log.scrollTop = log.scrollHeight;
+  }
+
+  // Only the seconds, so the live region and the board stay untouched.
+  function tick() {
+    const s = Math.floor((Date.now() - since) / 1000);
+    if (busy === 'resident' && !armed && s >= 4) $('sub').textContent = `想了 ${s} 秒`;
+  }
+  setInterval(tick, 1000);
+
+  // Bar under the board or panel beside it, whichever leaves the bigger board; spare room gets the seats and the log.
+  function layout() {
+    const w = innerWidth, h = innerHeight, app = $('app');
+    const tight = Math.min(w, h), pad = tight >= 560 ? 16 : tight >= 400 ? 10 : 6;
+    const under = Math.min(w - 2 * pad, h - 44 - 3 * pad), beside = Math.min(h - 2 * pad, w - 156 - 3 * pad);
+    const side = beside > under, b = Math.max(200, Math.floor(side ? beside : under));
+    const col = side ? Math.min(320, w - b - 3 * pad) : Math.min(w - 2 * pad, Math.max(b, 460));
+    const slim = col < (side ? 290 : 430);
+    const spare = side ? b - (slim ? 264 : 154) - 2 * pad : h - b - 44 - 3 * pad;
+    const room = side ? spare : spare - 48 - 2 * pad;
+    const flags = { side, stack: !side, slim, seats: side || spare >= 48 + pad, log: room >= 76 };
+    for (const [k, v] of Object.entries(flags)) app.classList.toggle(k, v);
+    const cell = b / SPAN, lab = Math.min(15, Math.max(10, cell * 0.36)) / cell;
+    const sizes = { b, col, pad, lab, loglen: Math.min(room, 136) };
+    for (const [k, v] of Object.entries(sizes)) app.style.setProperty(`--${k}`, `${v}px`);
+  }
+
+  // ---- input ----
+  const play = (p) => { if (myTurn() && !cells[p]) commit(p); };
+  const clamp = (v) => Math.min(N - 1, Math.max(0, Math.round(v)));
+
+  function pointAt(e) {
+    const box = $('face').getBoundingClientRect();
+    const u = (e.clientX - box.left) / box.width * SPAN - MARGIN, x = clamp(u);
+    const v = (e.clientY - box.top) / box.height * SPAN - MARGIN, y = clamp(v);
+    return Math.hypot(u - x, v - y) > 1 ? -1 : y * N + x;
+  }
+
+  const board = $('board');
+  let press = null;                                  // { p, again }: again when a touch began on the ghost itself
+  board.addEventListener('pointerdown', (e) => {
+    if (e.button || !e.isPrimary) return;
+    const p = pointAt(e);
+    cursor = -1;
+    press = { p, again: p === pending };
+    if (e.pointerType !== 'mouse' && myTurn()) {
+      board.setPointerCapture(e.pointerId);
+      pending = p >= 0 && !cells[p] ? p : -1;
+    }
+    render();
+  });
+  board.addEventListener('pointermove', (e) => {
+    const p = pointAt(e), free = myTurn() && p >= 0 && !cells[p];
+    if (e.pointerType === 'mouse') {
+      const spot = free ? p : -1;
+      if (spot !== hover) { hover = spot; drawAim(); }
+    } else if (press && free && p !== pending) { press.again = false; pending = p; render(); }
+  });
+  board.addEventListener('pointerup', (e) => {
+    const p = pointAt(e), from = press;
+    press = null;
+    if (!from || p < 0) return;
+    if (e.pointerType === 'mouse' ? from.p === p : from.again && p === pending) play(p);
+  });
+  board.addEventListener('pointercancel', () => { press = null; });
+  board.addEventListener('pointerleave', () => { hover = -1; drawAim(); });
+  board.addEventListener('blur', () => { cursor = -1; drawAim(); });
+  board.addEventListener('keydown', (e) => {
+    const step = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
+    if (step) {
+      if (cursor < 0) cursor = pending >= 0 ? pending : S.moves.at(-1) ?? 112;
+      cursor = clamp(yOf(cursor) + step[1]) * N + clamp(xOf(cursor) + step[0]);
+      $('live').textContent = `${label(cursor)}，${cells[cursor] ? `${colour(cells[cursor])}子` : '空'}`;
+      drawAim();
+    } else if (e.key === 'Enter' || e.key === ' ') {
+      const p = cursor >= 0 ? cursor : pending;
+      if (p >= 0 && !e.repeat) play(p);
+    } else if (e.key === 'Escape') { pending = cursor = -1; render(); } else return;
+    e.preventDefault();
+  });
+
+  const menu = $('menu');
+  const on = (id, action) => $(id).addEventListener('click', action);
+  on('yes', () => { if (fail) askResident(); else if (over) restart(); else if (pending >= 0) play(pending); });
+  on('alt', standIn);
+  on('undo', undo);
+  on('again', () => sure('again', () => restart()));
+  on('more', () => { armed = ''; render(); menu.showModal(); });
+  on('close', () => menu.close());
+  on('undo2', () => { menu.close(); undo(); });
+  on('again2', () => { if (sure('again', () => restart())) menu.close(); });
+  on('swap', () => { if (sure('swap', () => restart(true))) menu.close(); });
+  on('stand', () => { menu.close(); standIn(); });
+  menu.addEventListener('click', (e) => {
+    const mode = e.target.closest('[data-mode]')?.dataset.mode;
+    if (mode && mode !== foe()) setMode(mode);
+    if (e.target === menu) menu.close();
+  });
+  addEventListener('resize', layout);
+
+  drawBoard();
+  load();
+  layout();
+  next();
+  R?.profile?.().then((me) => {
+    name = String(me?.name || name).slice(0, 12);
+    if (/^data:image\//.test(me?.avatar)) avatar = me.avatar;
+    render();
+  }).catch(() => {});
+})();
+</script>
+</body>
+</html>

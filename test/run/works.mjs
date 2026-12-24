@@ -1,0 +1,109 @@
+// The playground's works through a running Worker (src/routes/works.ts): kept from bytes, a reply's file and the chat's
+// own tool; opened with their saves; the scripted model plays its part beside the conversation, never in it.
+import assert from "node:assert/strict";
+import { web, step, sleep } from "./helpers.mjs";
+
+const KEY = "test-web-key";
+const page = (body = "") => `<!doctype html><html><head><title>五子棋</title><meta name="resident-window" content="ratio=1/1; icon=⚫"></head><body>${body}</body></html>`;
+
+export async function works() {
+  const get = async (path) => (await web(path, KEY)).json();
+  const act = async (path, body) => (await web(`/web/works/${path}`, KEY, body)).json();
+  const base = process.env.TEST_WORKER || process.env.WORKER_URL || `http://127.0.0.1:${process.env.WORKER_PORT || 8787}`;
+  const addPage = (html, query = "") => fetch(`${base}/web/works/add${query}`, { method: "POST", headers: { "x-web-key": KEY, "content-type": "text/html" }, body: html });
+  /** Says something on the web page and gives its reply back. */
+  const say = async (text, more = {}) => {
+    assert.equal((await (await web("/web/say", KEY, { text, ...more })).json()).status, "completed");
+    return (await get("/web/messages")).data.at(-1);
+  };
+  let id;
+
+  await step("a page is kept as it is, without a key nothing is, and one too big or not text is refused", async () => {
+    assert.equal((await fetch(`${base}/web/works`)).status, 401);
+    const added = await (await addPage(page("一"))).json();
+    id = added.work.id;
+    assert.deepEqual([added.work.name, added.work.icon, added.work.version, added.work.play, added.works.length], ["五子棋", "⚫", 1, "ask", 1]);
+    assert.equal((await addPage("x".repeat(1024 * 1024 + 1))).status, 413);
+    assert.equal((await addPage(new Uint8Array([0xff, 0xfe, 0x3c]))).status, 400);
+    assert.equal((await (await addPage(page("二"))).json()).same.id, id);
+    const source = await web(`/web/works/source?id=${id}`, KEY);
+    assert.equal(await source.text(), page("一"));
+    assert.equal(source.headers.get("content-type"), "application/octet-stream", "never as a page of this address");
+    assert.match(source.headers.get("content-disposition"), /attachment/);
+  });
+
+  await step("its saves are its own and come back when it opens; another device's are not written over", async () => {
+    assert.deepEqual(await act("save", { id, rev: 0, set: { board: '["H8"]' } }), { rev: 1 });
+    const open = await get(`/web/works/open?id=${id}`);
+    assert.deepEqual([open.saves, open.rev, open.source, typeof open.profile.name], [{ board: '["H8"]' }, 1, page("一"), "string"]);
+    assert.equal((await act("save", { id, rev: 0, set: { board: "[]" } })).code, "moved");
+    const other = await web("/r/nobody/web/works", KEY);
+    assert.equal(other.status, 404, "a work is its resident's");
+  });
+
+  await step("the resident plays when allowed, beside the conversation: nothing of it is added or changed", async () => {
+    await say("在吗");
+    const before = await get("/web/messages");
+    const request = { instruction: "选一步", state: { as: "look" }, reply: { move: "I8" }, choices: ["J10", "I8"] };
+    assert.equal((await act("play", { id, call: "1", request })).code, "denied");
+    assert.equal((await act("allow", { id, play: true })).work.play, "on");
+    await act("event", { id, event: { text: "第 1 局开始", state: { round: 1 } } });
+    const played = await act("play", { id, call: "2", request });
+    assert.equal(played.answer.move, "J10");
+    assert.match(played.answer.say, /They: 在吗/, "it hears the last lines of the chat");
+    assert.match(played.answer.say, /第 1 局开始/, "and what happened in the game");
+    assert.deepEqual((await get("/web/messages")).data, before.data);
+    const usage = await get("/web/usage");
+    assert.equal(usage.rows.filter((row) => row.kind === "play").length, 1);
+    assert.equal((await get("/web/works")).plays.used, 1);
+  });
+
+  await step("one at a time, a stop stops it, and an unreadable answer is asked for once more", async () => {
+    const slow = { instruction: "慢慢想", state: { as: "slow" }, reply: { move: "I8" } };
+    const going = act("play", { id, call: "3", request: slow });
+    await sleep(500);
+    assert.equal((await act("play", { id, call: "4", request: slow })).code, "busy");
+    // The chat is not held up by it.
+    const started = Date.now();
+    await say("还在吗");
+    assert.ok(Date.now() - started < 3000);
+    await act("stop", { id, call: "3" });
+    assert.equal((await going).code, "cancelled");
+    assert.equal((await act("play", { id, call: "5", request: { instruction: "x", state: { as: "once" }, reply: { move: "I8" } } })).answer.say, "这回说清楚");
+    assert.equal((await act("play", { id, call: "6", request: { instruction: "x", state: { as: "words" }, reply: { move: "I8" } } })).code, "format");
+  });
+
+  await step("what went on goes with the next message once: the model reads it, the page and the search do not show it", async () => {
+    const said = "你这步好阴险";
+    const reply = await say(said, { game: id });
+    assert.match(reply.text, /五子棋/, "the scripted model says back what it was given");
+    const lines = (await get("/web/messages")).data;
+    assert.equal(lines.at(-2).text, said);
+    assert.ok(!/game-reminder/.test(JSON.stringify((await get(`/web/search?q=${encodeURIComponent("好阴险")}`)).results?.filter((hit) => hit.role === "user") ?? [])));
+    assert.ok(!/五子棋/.test((await say("那算了", { game: id })).text), "nothing new, nothing to tell");
+  });
+
+  await step("the resident makes, reads and changes works with one tool; the page gets the new version with the old saves", async () => {
+    assert.match((await say("玩法工具")).text, /有/);
+    const line = await say(`玩法 ${JSON.stringify({ action: "write", html: page("它写的"), name: "它的棋" })}`);
+    const made = JSON.parse(line.activity.find((item) => item.name === "playground").output);
+    assert.equal(made.version, 1);
+    await say(`玩法 ${JSON.stringify({ action: "edit", id, edits: [{ old: "一", new: "一和半" }], note: "改了字" })}`);
+    const open = await get(`/web/works/open?id=${id}`);
+    assert.deepEqual([open.source, open.work.version, open.saves], [page("一和半"), 2, { board: '["H8"]' }]);
+    const { versions } = await get(`/web/works/versions?id=${id}`);
+    assert.deepEqual(versions.map(({ n, maker, note, saved }) => [n, maker, note, saved]), [[2, "resident", "改了字", false], [1, "user", "", true]]);
+    assert.equal((await act("restore", { id, version: 1, saves: true })).work.version, 3);
+    await web("/web/config", KEY, { key: "PLAYGROUND", text: "off" });
+    assert.match((await say("玩法工具")).text, /没有/);
+    await web("/web/config", KEY, { key: "PLAYGROUND", text: "" });
+  });
+
+  await step("a page handed over as a file is kept by its key, and a removed work leaves nothing", async () => {
+    const line = await say(`玩法 ${JSON.stringify({ action: "write", html: page("x"), name: "临时" })}`);
+    const other = JSON.parse(line.activity.find((item) => item.name === "playground").output).id;
+    assert.equal((await act("remove", { id: other, keep: [] })).removed, true);
+    assert.equal((await web(`/web/works/open?id=${other}`, KEY)).status, 404);
+    assert.equal((await act("add", { key: "0".repeat(32) })).error, "找不到这个文件了");
+  });
+}

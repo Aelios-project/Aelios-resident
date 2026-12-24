@@ -22,9 +22,10 @@ export const USAGE_PAGE = 100;
 /**
  * What a call was for: a turn of theirs, the handoff letter, a check-in, a heartbeat, an alarm, a cloud task's
  * report, another system note; or work outside the conversation: shrinking a web page, saving what a search found,
- * reading an attached file for its summary, the trial call when a model is picked; a turn in the group chat.
+ * reading an attached file for its summary, the trial call when a model is picked; a turn in the group chat; its part
+ * in a playground work.
  */
-export type UsageKind = "chat" | "letter" | "checkin" | "heartbeat" | "alarm" | "task" | "worker" | "note" | "compress" | "learn" | "file" | "annotation" | "translation" | "trial" | "group";
+export type UsageKind = "chat" | "letter" | "checkin" | "heartbeat" | "alarm" | "task" | "worker" | "note" | "compress" | "learn" | "file" | "annotation" | "translation" | "trial" | "group" | "play";
 /** Where the turn came from; "" for a turn the resident started itself and for work outside the conversation. */
 export type UsageVia = "web" | "telegram" | "wecom" | "";
 export type UsageLabel = { kind: UsageKind; via: UsageVia };

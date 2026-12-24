@@ -22,6 +22,7 @@ import { VOICE_MARK } from "../voice";
 import { activityOf, taskIdsOf, WebDraft, type Activity } from "../web/history";
 import type { ReplyVoice, VoicePlayback } from "../web/reply-voice";
 import { isShareContext } from "../web/share-context";
+import { isGameNote } from "../works";
 import type { MachineService } from "./machine-service";
 import type { ProactiveCallService } from "./proactive-call-service";
 import type { StickerService, StickerDisplay } from "./stickers-service";
@@ -129,7 +130,7 @@ function withNotices(lines: WebLine[], notices: WebNotice[]): WebLine[] {
 /** The user's own words for the web view, separate from attachments and material read from a share. */
 export function withoutFiles(message: { parts: readonly { type: string; text?: string }[] }): string {
   return textOf({ parts: message.parts.filter((part) =>
-    !pictureKey(part) && !isShareContext(part) && !(part.type === "text" && part.text?.startsWith(ATTACH_MARK))
+    !pictureKey(part) && !isShareContext(part) && !isGameNote(part) && !(part.type === "text" && part.text?.startsWith(ATTACH_MARK))
   ) }).trim();
 }
 
@@ -602,7 +603,7 @@ export class WebHistoryService {
     }
     if (isNote(text) || isCheckin(text) || taskOfNote(text)) return null;
     const userParts = message.parts.flatMap((part) =>
-      part.type === "text" && !pictureKey(part) && !isShareContext(part) && !part.text?.startsWith(ATTACH_MARK) ? [part.text ?? ""] : []
+      part.type === "text" && !pictureKey(part) && !isShareContext(part) && !isGameNote(part) && !part.text?.startsWith(ATTACH_MARK) ? [part.text ?? ""] : []
     );
     const said = userParts
       .join("")

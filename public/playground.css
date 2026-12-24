@@ -1,0 +1,95 @@
+/* The playground (playground.js). A work's window is laid over the shell and the chat makes room for it with padding,
+   so every change between split, filling and put away is a style and its frame stays the same one. */
+.game { position: absolute; z-index: 4; left: 0; right: 0; top: 0; height: var(--game-size, 50%); display: flex; flex-direction: column; background: var(--bg); padding-top: max(env(safe-area-inset-top), var(--tg-top, 0px)); }
+.game.side { left: auto; bottom: 0; height: auto; width: var(--game-size, 50%); border-left: 1px solid var(--line); }
+.game.fill { left: 0; bottom: 0; width: auto; height: auto; border-left: 0; }
+/* Out of sight but not gone: it keeps its size, and the browser stops drawing it. */
+.game.away { transform: translateX(-300vw); visibility: hidden; }
+.shell.with-game.game-over { padding-top: var(--game-size, 50%); }
+.shell.with-game.game-over > .top { display: none !important; }
+.shell.with-game.game-side { max-width: none; padding-right: var(--game-size, 50%); }
+.shell.with-game.game-fill { max-width: none; padding: 0; }
+.shell.game-fill > .top, .shell.game-fill > .chat, .shell.game-fill > .compose { visibility: hidden; }
+
+.game-bar { flex: none; display: flex; align-items: center; gap: 2px; height: 44px; padding: 0 6px 0 12px; }
+.game-icon { flex: none; width: 26px; height: 26px; display: grid; place-items: center; border-radius: 8px; background: var(--accent-soft); color: var(--accent-text); font-size: 15px; line-height: 1; font-family: var(--serif); }
+.game-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; font-weight: 600; }
+.game-bar .game-name { margin-left: 8px; }
+.game-wait { flex: none; margin-left: 8px; font-size: 12px; color: var(--violet-text); animation: busy 1.6s ease-in-out infinite; }
+.game-stage { position: relative; flex: 1; min-height: 0; margin: 0 8px; border: 1px solid var(--line); border-radius: 16px; overflow: hidden; background: var(--bg); }
+.game-frame { position: absolute; inset: 0; overflow: hidden; }
+.game-frame iframe { display: block; border: 0; width: 100%; height: 100%; transform-origin: 0 0; background: transparent; }
+.game.fill .game-stage { margin: 0; border-width: 1px 0 0; border-radius: 0; }
+.game.fill { padding-bottom: 0; }
+.game-load { position: absolute; inset: 0; margin: 0; display: grid; place-content: center; justify-items: center; gap: 12px; padding: 16px; text-align: center; font-size: 14px; color: var(--text-3); background: var(--bg); }
+
+/* The line between the two: a wide place to hold, a small mark to see. */
+.game-line { flex: none; height: 18px; display: grid; place-items: center; cursor: row-resize; touch-action: none; }
+.game-line::before { content: ""; width: 40px; height: 4px; border-radius: 4px; background: var(--line-dash); }
+.game-line:hover::before, .game-dragging .game-line::before { background: var(--accent); }
+.game.side .game-line { position: absolute; left: -9px; top: 0; bottom: 0; width: 18px; height: auto; cursor: col-resize; }
+.game.side .game-line::before { width: 4px; height: 40px; }
+.game.side .game-stage { margin: 0 8px 8px 10px; }
+.game.fill .game-line { display: none; }
+.game-dragging { user-select: none; -webkit-user-select: none; }
+.game-dragging .game-frame iframe { pointer-events: none; }
+
+/* What the resident says while it plays, over the page. */
+.game-say { position: absolute; z-index: 2; left: 10px; top: 10px; max-width: min(420px, calc(100% - 20px)); display: flex; align-items: flex-start; gap: 8px; padding: 6px 14px 6px 6px; text-align: left;
+  border: 1px solid var(--line); border-radius: 18px; background: var(--sheet-bg); box-shadow: 0 8px 24px rgba(2, 5, 18, .28); font-size: 14px; line-height: 1.55; overflow-wrap: anywhere; }
+.game-say .avatar { margin-top: 1px; }
+.game-notes { position: absolute; z-index: 3; left: 8px; right: 8px; bottom: 8px; display: grid; gap: 8px; justify-items: center; pointer-events: none; max-height: calc(100% - 16px); overflow: auto; }
+.game-note { pointer-events: auto; width: min(420px, 100%); padding: 10px 12px; border: 1px solid var(--line); border-radius: 16px; background: var(--sheet-bg); box-shadow: 0 8px 24px rgba(2, 5, 18, .28); font-size: 13px; line-height: 1.6; color: var(--text-2); overflow-wrap: anywhere; }
+.game-note p { margin: 0; }
+.game-note p > b:first-child { display: block; font-size: 14px; color: var(--text-1); }
+.game-note p > b:not(:first-child) { color: var(--text-1); }
+.game-note .acts { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.game-note .check { font-size: 13px; padding: 4px 0; align-items: flex-start; }
+.park-list > .game-note, .park-more .game-note { width: 100%; box-shadow: none; background: var(--panel); }
+
+.game-menu { position: absolute; z-index: 4; top: 6px; right: 6px; width: min(264px, calc(100% - 12px)); max-height: calc(100% - 12px); overflow: auto; padding: 6px; border: 1px solid var(--line); border-radius: 16px; background: var(--sheet-bg); box-shadow: 0 12px 30px rgba(2, 5, 18, .45); }
+.game-menu > button { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; min-height: 40px; padding: 6px 10px; border: 0; border-radius: 10px; background: none; text-align: left; font-size: 14px; }
+.game-menu > button:hover { background: var(--line-soft); }
+.game-menu .i { width: 18px; height: 18px; color: var(--accent-text); flex: none; }
+.game-menu .seg { margin-bottom: 4px; }
+.game-menu .seg button { flex: 1; }
+
+/* Filling the page: the chat comes up over the game, which stays as it is behind it. */
+.game-talk[aria-expanded="true"] { background: var(--accent-soft); color: var(--accent-text); }
+.shell.with-game.game-fill.game-chat { padding-top: 44vh; }
+.shell.game-chat > .chat, .shell.game-chat > .compose { visibility: visible; z-index: 6; background: var(--sheet-bg); }
+.shell.game-chat > .chat { border-top: 1px solid var(--line); border-radius: 20px 20px 0 0; }
+.shell.with-game.game-fill.game-chat.game-side { padding: 0 0 0 max(0px, calc(100% - 400px)); }
+.shell.game-chat.game-side > .chat { margin-top: 44px; border-top: 1px solid var(--line); border-left: 1px solid var(--line); border-radius: 0; }
+.shell.game-chat.game-side > .compose { border-left: 1px solid var(--line); }
+
+/* Put away. */
+.game-pill { position: absolute; z-index: 5; top: calc(max(12px, env(safe-area-inset-top), var(--tg-top, 0px)) + 58px); right: 14px; display: flex; align-items: center; gap: 8px; max-width: min(260px, 70%); height: 36px; padding: 0 14px 0 10px;
+  border: 1px solid var(--line); border-radius: 999px; background: var(--sheet-bg); box-shadow: 0 6px 18px rgba(2, 5, 18, .3); font-size: 14px; }
+.game-pill .unread { margin-left: 0; top: 0; flex: none; }
+
+/* A page in the chat that can go into the playground, or is there. */
+.play-card { cursor: default; }
+.play-card .txt { flex: 1; }
+.play-card .game-icon { width: 34px; height: 34px; border-radius: 10px; font-size: 18px; }
+
+/* What is in the playground. */
+.park-list { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 8px; padding: 4px 16px 12px; }
+.park-list .empty { display: grid; justify-items: center; gap: 12px; padding: 24px 8px; }
+.park-list .empty p { margin: 0; max-width: 30em; }
+.park-item { border: 1px solid var(--line); border-radius: 16px; background: var(--panel); }
+.park-row { display: flex; align-items: center; padding-right: 6px; }
+.park-open { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; padding: 10px 4px 10px 12px; border: 0; background: none; text-align: left; }
+.park-open .game-icon { width: 40px; height: 40px; border-radius: 12px; font-size: 21px; }
+.park-open .txt { min-width: 0; display: flex; flex-direction: column; line-height: 1.45; }
+.park-open .txt b { font-size: 15px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.park-open .txt span { font-size: 12px; color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.park-more { display: grid; gap: 8px; padding: 0 12px 12px; }
+.park-more .inline input { flex: 1; min-width: 0; }
+.park-more .version .when { font-size: 12px; }
+.sheet.park { max-height: min(720px, calc(100dvh - 60px)); }
+.sheet.park .sheet-foot { display: flex; align-items: center; }
+
+.i-full { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M14 5h5v5M10 19H5v-5M19 5l-6 6M5 19l6-6'/%3E%3C/svg%3E"); }
+.i-halves { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='4' y='4' width='16' height='16' rx='3'/%3E%3Cpath d='M4 12h16'/%3E%3C/svg%3E"); }
+.i-dots { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Ccircle cx='5' cy='12' r='1.8'/%3E%3Ccircle cx='12' cy='12' r='1.8'/%3E%3Ccircle cx='19' cy='12' r='1.8'/%3E%3C/svg%3E"); }

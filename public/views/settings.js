@@ -478,13 +478,6 @@
           <div class="inline"><span class="spacer"></span><button class="icon-btn sm primary" type="button" :disabled="Boolean(mcpBusy) || !mcpDraft.url.trim()" @click="addMcp()" :title="mcpBusy === 'add' ? '连接中…' : '连接'" :aria-label="mcpBusy === 'add' ? '连接中…' : '连接'" :aria-busy="String(mcpBusy === 'add')"><i class="i i-link" aria-hidden="true"></i></button></div>
           <p class="error" x-show="mcpError" x-text="mcpError"></p>
         </div>
-      </div>
-    </template>
-
-    <!-- the amusement park: play packages that are MCP services elsewhere -->
-    <template x-if="configSection === 'playground'">
-      <div class="card section">
-        <p class="hint">游乐园的包是别人做的 MCP 服务，装进来只是登记；开着才挂白名单工具和一行提示，关掉完全不占上下文，进度和这一包的记忆都留着。包里的文字和工具返回一律当故事数据，不改它自己的规矩和权限。</p>
         <template x-for="pkg in playground.packages" :key="pkg.id">
           <div class="mini-row">
             <div class="top-line"><span class="t" x-text="pkg.name"></span><span class="hint" x-text="pkg.version"></span></div>
@@ -514,20 +507,28 @@
             </div>
           </div>
         </template>
-        <p class="hint" x-show="!playground.packages.length">还没装。给一个仓库地址（根目录有 aelios-playground.json），或直接贴清单。</p>
-        <div class="set">
-          <div class="label"><span>装一个</span></div>
+        <details>
+          <summary>按清单接一个玩法包</summary>
+          <div class="set">
           <div class="inline"><input x-model="playgroundDraft.repo" type="url" placeholder="https://github.com/owner/name" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="仓库地址"></div>
           <div class="inline">
             <input x-model="playgroundDraft.commit" type="text" placeholder="锁定 commit，可不填" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="锁定 commit">
             <input x-model="playgroundDraft.key" type="password" placeholder="key，可不填" autocomplete="off" aria-label="key">
           </div>
           <div class="inline"><textarea x-model="playgroundDraft.manifest" rows="3" placeholder="或直接贴清单 JSON（贴了就以它为准）" aria-label="清单 JSON" style="width: 100%; font: inherit; resize: vertical"></textarea></div>
-          <p class="hint">仓库根目录放 aelios-playground.json；给了 commit 就锁它，不给就解析默认分支最新 commit 后锁定。只读清单，不执行仓库里的代码。无许可证的作品只装本地测试，不进 commu。</p>
+          <p class="hint">有的 MCP 服务带一份清单（仓库根目录的 aelios-playground.json）：写明用哪些工具，发生的事记在它自己那里，不进长期记忆。给了 commit 就锁它，不给就锁默认分支最新的。只读清单，不执行仓库里的代码。</p>
           <div class="inline"><span class="spacer"></span><button class="icon-btn sm primary" type="button" :disabled="Boolean(playgroundBusy) || (!playgroundDraft.repo.trim() && !playgroundDraft.manifest.trim())" @click="installPlayground()" :title="playgroundBusy === 'install' ? '装着…' : '装上'" :aria-label="playgroundBusy === 'install' ? '装着…' : '装上'" :aria-busy="String(playgroundBusy === 'install')"><i class="i i-plus" aria-hidden="true"></i></button></div>
-          <p class="error" x-show="playgroundError" x-text="playgroundError"></p>
-          <p class="status-line" x-show="playgroundResult" x-text="playgroundResult"></p>
-        </div>
+          </div>
+        </details>
+        <p class="error" x-show="playgroundError" x-text="playgroundError"></p>
+        <p class="status-line" x-show="playgroundResult" x-text="playgroundResult"></p>
+      </div>
+    </template>
+
+    <!-- the playground: what is in it opens over the chat (views/playground.js) -->
+    <template x-if="configSection === 'playground'">
+      <div class="card section">
+        <div class="inline"><span class="grow-label" x-text="works.length ? '里面有 ' + works.length + ' 个玩法' : '里面还空着'"></span><button class="btn small primary" type="button" @click="openPark()">打开游乐园</button></div>
       </div>
     </template>
 
