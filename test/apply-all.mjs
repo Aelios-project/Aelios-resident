@@ -54,6 +54,7 @@ function fixture(t, env = {}) {
       tryModel: async () => true,
       telegramState: async () => ({}),
       wecomState: async () => ({}),
+      gptTakes: async () => ({ model: '', pro: false, flex: false, refused: false }),
       telegramToken: () => "",
       telegramTokenChanged: async () => {},
       reconcileSchedules: async () => {},
