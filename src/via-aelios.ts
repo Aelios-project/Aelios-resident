@@ -5,6 +5,7 @@
 //                 Aelios puts the cache marker on her message and its recall after it, so the earlier turns are
 //                 still read from the cache.
 //   openai/gpt-…  from GPT-5.4 on the Responses API, which it needs for tools with thinking (gpt-run.ts).
+//   a relay's GPT the same with GPT_PRO or GPT_FLEX on, when the relay has that API; otherwise chat completions.
 //   anything else chat completions.
 // The model goes under the name Aelios lists it by, or the one typed in, as it is: the resident is one more client of
 // Aelios, and how a provider spells a version (claude-opus-5.5 or 5-5) is Aelios' business. Only the resident's own
@@ -29,7 +30,7 @@ import { withContinuation } from "./gemini-continue";
 import { framingApplies, NO_GEMINI_GUARDS, withFraming, withOutputFloor, type GeminiGuards } from "./gemini-guards";
 import { isGeminiModel, isThoughtSignatureError, prepareGeminiSignatures, stripGeminiSignaturesOnError } from "./gemini-signatures";
 import { bytesOf } from "./base64";
-import { gptOnResponses, gptRunFor, onResponses, PLAIN_RUN, withGptRun, type GptRun } from "./gpt-run";
+import { gptOnResponses, gptRunFor, isRelayed, onResponses, PLAIN_RUN, relayOnResponses, relayQuestion, withGptRun, type GptRun, type RelayNotes } from "./gpt-run";
 import { isNote } from "./prompts";
 import { fallbackReasoningEffort, isReasoningEffortError, withReasoningEffort, withThinking, type Effort } from "./thinking";
 
@@ -332,7 +333,7 @@ function videoAsImageUrl(inner: typeof globalThis.fetch): typeof globalThis.fetc
 export function aeliosModel(
   memory: AeliosConfig,
   id: string,
-  { auxiliary = false, report, thinking, redo, session, videoInput = false, guards, images, gpt = PLAIN_RUN }: { auxiliary?: boolean; report?: MemoryReport; thinking?: Thinking; redo?: Redo; session?: () => string | null; videoInput?: boolean; guards?: () => GeminiGuards; images?: ImageGeneration; gpt?: GptRun } = {}
+  { auxiliary = false, report, thinking, redo, session, videoInput = false, guards, images, gpt = PLAIN_RUN, relays }: { auxiliary?: boolean; report?: MemoryReport; thinking?: Thinking; redo?: Redo; session?: () => string | null; videoInput?: boolean; guards?: () => GeminiGuards; images?: ImageGeneration; gpt?: GptRun; relays?: RelayNotes } = {}
 ): LanguageModel {
   const name = aeliosName(id);
   const baseURL = aeliosBase(memory);
@@ -347,13 +348,15 @@ export function aeliosModel(
     return guards?.().continueOnCut ? withContinuation(model) : model;
   }
   const run = gptRunFor(name, gpt);
-  if (gptOnResponses(name)) {
+  const responses = () => {
     const fetch = withGptRun(sender(false, auxiliary, report, undefined, redo), name, (body) => ({ ...run, pro: run.pro && !isAuxiliary(body) }), () => thinking && effortNow(thinking));
     return wrapLanguageModel({ model: createOpenAI({ baseURL, apiKey: memory.key, name: "aelios", fetch }).responses(name), middleware: onResponses });
-  }
+  };
+  if (gptOnResponses(name)) return responses();
   const plan = /^chatgpt\//i.test(name);
   const sent = sender(false, auxiliary, report, thinking, redo, takesCompletionTokens(name), plan ? session : undefined, undefined, undefined, plan ? images : undefined);
-  const fetch = run.flex ? withGptRun(sent, name, () => run) : sent;
+  const relayed = isRelayed(name) && (run.pro || run.flex);
+  const fetch = run.flex && !relayed ? withGptRun(sent, name, () => run) : sent;
   // Aelios translates plan reasoning summaries to reasoning_content, a Chat extension
   // the strict OpenAI adapter discards even while retaining reasoning token usage.
   // The compatible adapter also emits video_url parts for video input.
@@ -362,5 +365,9 @@ export function aeliosModel(
   }
   // Other providers' thinking comes in the same field; it is read beside the strict adapter, which keeps their
   // requests and errors as they are.
-  return withChatReasoning(createOpenAI({ baseURL, apiKey: memory.key, name: "aelios", fetch }).chat(name));
+  const chat = withChatReasoning(createOpenAI({ baseURL, apiKey: memory.key, name: "aelios", fetch }).chat(name));
+  if (!relayed || !relays) return chat;
+  const ask = (signal: AbortSignal) => sender(false, true)(`${baseURL}/responses`, { method: "POST", signal, body: relayQuestion(name),
+    headers: { "content-type": "application/json", authorization: `Bearer ${memory.key}` } });
+  return relayOnResponses(name, chat, responses(), ask, relays, () => Boolean(redo?.()));
 }

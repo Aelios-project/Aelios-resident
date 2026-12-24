@@ -91,12 +91,14 @@ const count = (value: unknown): number => (typeof value === "number" && Number.i
 
 /**
  * How the call was run: as asked (GPT_RUN_HEADER), but on flex only if OpenAI says so. Paid from Cloudflare's credits
- * (Unified Billing) a flex request is run at the standard tier and price, without an error (seen 2026-12-24).
+ * (Unified Billing) a flex request is run at the standard tier and price, without an error (seen 2026-12-24). A relay
+ * that does not say which tier it was is taken to have charged the standard price.
  */
 function runOf(step: StepLike): string {
   const asked = step.response?.headers?.[GPT_RUN_HEADER]?.slice(0, 20) ?? "";
   const tier = step.providerMetadata?.openai?.serviceTier;
-  return typeof tier === "string" && tier !== "flex" ? asked.replace(/ ?flex$/, "") : asked;
+  const silent = /^openai\//i.test(String(step.model?.modelId || step.response?.modelId || "")) ? "flex" : "";
+  return (typeof tier === "string" ? tier : silent) !== "flex" ? asked.replace(/ ?flex$/, "") : asked;
 }
 
 /**

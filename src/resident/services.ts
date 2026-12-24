@@ -187,7 +187,7 @@ export class ResidentServices {
       avatarMaxBytes: AVATAR_MAX_BYTES,
       groupIcon: (key) => this.groups().isIcon(key),
       lastUsage: () => this.models().lastUsage(),
-      memoryOff: () => this.models().memoryOff(),
+      memoryOff: () => this.models().memoryOff(), gptTakes: () => this.models().gptTakes(),
       tryModel: (model) => this.models().tryModel(model),
       telegramState: () => this.channels().telegramState(),
       wecomState: () => this.channels().wecomState(),
