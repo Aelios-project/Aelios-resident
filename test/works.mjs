@@ -210,12 +210,12 @@ await test("the day's calls and the minute's are limited, retries among them", a
   assert.equal((await works.play(id, "1", request)).code, "format");
   assert.equal((await works.play(id, "2", request)).code, "limit");
   assert.equal(works.playsUsed(), 3);
-  const fast = service({ answers: Array(20).fill("{}"), cfg: {} });
+  const fast = service({ answers: Array(30).fill("{}"), cfg: {} });
   const other = fast.works.create({ source: page(), maker: "resident" }).work.id;
   fast.works.allow(other, { play: true });
   const codes = [];
-  for (let i = 0; i < 14; i++) codes.push((await fast.works.play(other, String(i), { instruction: "x" })).code);
-  assert.deepEqual(codes.slice(11), [undefined, "busy", "busy"]);
+  for (let i = 0; i < 22; i++) codes.push((await fast.works.play(other, String(i), { instruction: "x" })).code);
+  assert.deepEqual(codes.slice(19), [undefined, "busy", "busy"]);
   assert.equal(service({ cfg: { PLAYGROUND_PLAYS: "0" } }).works.playsADay(), 0);
 });
 

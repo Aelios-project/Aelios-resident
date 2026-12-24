@@ -35,7 +35,7 @@ export async function works() {
   await step("its saves are its own and come back when it opens; another device's are not written over", async () => {
     assert.deepEqual(await act("save", { id, rev: 0, set: { board: '["H8"]' } }), { rev: 1 });
     const open = await get(`/web/works/open?id=${id}`);
-    assert.deepEqual([open.saves, open.rev, open.source, typeof open.profile.name], [{ board: '["H8"]' }, 1, page("一"), "string"]);
+    assert.deepEqual([open.saves, open.rev, open.source], [{ board: '["H8"]' }, 1, page("一")]);
     assert.equal((await act("save", { id, rev: 0, set: { board: "[]" } })).code, "moved");
     const other = await web("/r/nobody/web/works", KEY);
     assert.equal(other.status, 404, "a work is its resident's");
@@ -50,8 +50,8 @@ export async function works() {
     await act("event", { id, event: { text: "第 1 局开始", state: { round: 1 } } });
     const played = await act("play", { id, call: "2", request });
     assert.equal(played.answer.move, "J10");
-    assert.match(played.answer.say, /They: 在吗/, "it hears the last lines of the chat");
-    assert.match(played.answer.say, /第 1 局开始/, "and what happened in the game");
+    assert.match(played.answer.say, /第 1 局开始/, "it hears what happened in the game");
+    assert.doesNotMatch(played.answer.say, /在吗/, "a page from somewhere else gives it nothing of the chat to pass on");
     assert.deepEqual((await get("/web/messages")).data, before.data);
     const usage = await get("/web/usage");
     assert.equal(usage.rows.filter((row) => row.kind === "play").length, 1);
@@ -88,6 +88,9 @@ export async function works() {
     const line = await say(`玩法 ${JSON.stringify({ action: "write", html: page("它写的"), name: "它的棋" })}`);
     const made = JSON.parse(line.activity.find((item) => item.name === "playground").output);
     assert.equal(made.version, 1);
+    await act("allow", { id: made.id, play: true });
+    const heard = await act("play", { id: made.id, call: "7", request: { instruction: "x", state: { as: "look" }, reply: { move: "I8" } } });
+    assert.match(heard.answer.say, /They: 玩法/, "in one of its own it hears the last lines of the chat");
     await say(`玩法 ${JSON.stringify({ action: "edit", id, edits: [{ old: "一", new: "一和半" }], note: "改了字" })}`);
     const open = await get(`/web/works/open?id=${id}`);
     assert.deepEqual([open.source, open.work.version, open.saves], [page("一和半"), 2, { board: '["H8"]' }]);

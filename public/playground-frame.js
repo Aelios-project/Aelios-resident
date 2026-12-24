@@ -243,7 +243,8 @@ function playgroundHost(boot) {
   });
   var errors = 0;
   function broke(message, line) { if (errors++ < 3) tell('error', { message: String(message).slice(0, 300), line: line > boot.lines ? line - boot.lines : 0 }); }
-  window.addEventListener('error', function (event) { if (event.message) broke(event.message, event.lineno); });
+  // A resize observer that has more to say next frame is reported as an error, and is none.
+  window.addEventListener('error', function (event) { if (event.message && !/^ResizeObserver loop/.test(event.message)) broke(event.message, event.lineno); });
   window.addEventListener('unhandledrejection', function (event) {
     var reason = event.reason;
     if (reason && reason.code) return;

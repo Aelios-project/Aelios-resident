@@ -92,7 +92,7 @@ function playedBy(prompt: Prompt, said: string): { text: string; delayMs?: numbe
   const as = ask.state?.as;
   if (as === "words" || (as === "once" && !again)) return { text: "我想想……下这里吧" };
   const [key] = Object.keys(ask.reply ?? {});
-  const move = key ? { [key]: ask.choices?.[0] ?? ask.reply![key] } : {};
+  const move = key ? { ...ask.reply, [key]: ask.choices?.[0] ?? ask.reply![key] } : {};
   const say = as === "look" ? first.slice(0, first.indexOf("\u300c")) + first.split("\n").filter((line) => /^(- |They: |You: )/.test(line)).join("|") : ask.feedback ? "换一个" : said.startsWith("The page could not") ? "这回说清楚" : "轮到我了";
   return { text: `好的：\n\`\`\`json\n${JSON.stringify({ ...move, say })}\n\`\`\``, ...(as === "slow" ? { delayMs: 4000 } : {}) };
 }

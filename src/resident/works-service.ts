@@ -55,7 +55,7 @@ type Failure = { error: string };
 type PlayFailure = { code: "denied" | "limit" | "busy" | "timeout" | "cancelled" | "failed" | "format"; error: string };
 
 const PLAYS_DEFAULT = 100;
-const PLAYS_A_MINUTE = 12;
+const PLAYS_A_MINUTE = 20;
 const PLAY_TIMEOUT_MS = 60_000;
 /** Longer than any page's source kept twice over; the oldest versions go first. */
 const VERSIONS_BYTES = 6 * 1024 * 1024;
