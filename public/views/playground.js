@@ -49,6 +49,10 @@
               <div class="acts"><button class="btn small" type="button" @click="game.blocked = game.blocked.filter((one) => one !== host)">不用</button><button class="btn small" type="button" @click="letThrough(host, true)">放行</button></div>
             </div>
           </template>
+          <div class="game-note" x-show="game.link">
+            <p>它给了一个链接：<span x-text="game.link"></span></p>
+            <div class="acts"><button class="btn small" type="button" @click="game.link = ''">不看</button><a class="btn small" :href="game.link || '#'" target="_blank" rel="noopener noreferrer" @click="game.link = ''">打开</a></div>
+          </div>
           <div class="game-note" x-show="game.broke">
             <p><span x-text="'出错了：' + (game.broke ? game.broke.message : '')"></span></p>
             <div class="acts"><button class="btn small" type="button" @click="game.broke = null">不管它</button><button class="btn small primary" type="button" @click="fixGame()" x-text="'让' + identity.name + '修'"></button></div>

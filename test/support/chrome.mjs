@@ -1,0 +1,99 @@
+// A headless Chrome driven over its own protocol, for the few things only a browser can show (a sandbox, a policy).
+// CHROME names the browser; without one the usual places are looked in, and null is given when there is none.
+import { spawn } from "node:child_process";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const PLACES = ["/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"];
+
+export async function openChrome() {
+  const path = process.env.CHROME || PLACES.find((place) => existsSync(place));
+  if (!path) return null;
+  const profile = mkdtempSync(join(tmpdir(), "resident-chrome-"));
+  const child = spawn(path, ["--headless", "--no-sandbox", "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
+  const address = await new Promise((resolve, reject) => {
+    let said = "";
+    child.stderr.on("data", (data) => { const found = /ws:\/\/\S+/.exec(said += data); if (found) resolve(found[0]); });
+    child.on("exit", () => reject(new Error(`Chrome did not start: ${said.slice(0, 300)}`)));
+  });
+  const socket = new WebSocket(address);
+  await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject; });
+  const waiting = new Map();
+  // Where scripts run, in every frame, whether or not the browser gave it a process of its own.
+  let contexts = [];
+  let calls = 0;
+  const send = (method, params = {}, sessionId) => new Promise((resolve, reject) => {
+    waiting.set(++calls, { resolve, reject });
+    socket.send(JSON.stringify({ id: calls, method, params, ...(sessionId ? { sessionId } : {}) }));
+  });
+  const attach = (session) => Promise.all([
+    send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }, session),
+    send("Runtime.enable", {}, session)
+  ]);
+  socket.onmessage = ({ data }) => {
+    const message = JSON.parse(data);
+    if (message.id) {
+      const { resolve, reject } = waiting.get(message.id);
+      waiting.delete(message.id);
+      return message.error ? reject(new Error(message.error.message)) : resolve(message.result);
+    }
+    const { method, params, sessionId: session } = message;
+    if (method === "Target.attachedToTarget" && params.targetInfo.type === "iframe") attach(params.sessionId).catch(() => {});
+    if (method === "Runtime.executionContextCreated" && params.context.auxData?.isDefault) contexts.push({ session, id: params.context.id, frame: params.context.auxData.frameId });
+    if (method === "Runtime.executionContextDestroyed") contexts = contexts.filter((one) => one.session !== session || one.id !== params.executionContextId);
+    if (method === "Runtime.executionContextsCleared") contexts = contexts.filter((one) => one.session !== session);
+    if (method === "Target.detachedFromTarget") contexts = contexts.filter((one) => one.session !== params.sessionId);
+  };
+  const evaluate = async (session, expression, more = { returnByValue: true }) => {
+    const { result, exceptionDetails } = await send("Runtime.evaluate", { expression, awaitPromise: true, ...more }, session);
+    if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
+    return more.returnByValue ? result.value : result;
+  };
+  return {
+    async page(url, { width = 1200, height = 800, script = "" } = {}) {
+      const { targetId } = await send("Target.createTarget", { url: "about:blank" });
+      const { sessionId } = await send("Target.attachToTarget", { targetId, flatten: true });
+      await attach(sessionId);
+      await send("Page.enable", {}, sessionId);
+      if (script) await send("Page.addScriptToEvaluateOnNewDocument", { source: script }, sessionId);
+      const size = (w, h) => send("Emulation.setDeviceMetricsOverride", { width: w, height: h, deviceScaleFactor: 1, mobile: false }, sessionId);
+      await size(width, height);
+      await send("Page.bringToFront", {}, sessionId);
+      await send("Page.navigate", { url }, sessionId);
+      return {
+        size,
+        eval: (expression) => evaluate(sessionId, expression),
+        /** In the frame an element of the page shows. */
+        async frame(selector, expression) {
+          const { objectId } = await evaluate(sessionId, `document.querySelector(${JSON.stringify(selector)})`, {});
+          const { node } = await send("DOM.describeNode", { objectId }, sessionId);
+          const at = contexts.findLast((one) => one.frame === node.frameId);
+          if (!at) throw new Error(`nothing runs in ${selector}`);
+          return evaluate(at.session, expression, { returnByValue: true, contextId: at.id });
+        },
+        /** A real press of the mouse: what the browser counts as a touch of the user's. */
+        async click(x, y) {
+          for (const type of ["mousePressed", "mouseReleased"]) await send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 }, sessionId);
+        }
+      };
+    },
+    close() {
+      socket.close();
+      child.removeAllListeners("exit");
+      child.on("exit", () => rmSync(profile, { recursive: true, force: true, maxRetries: 3 }));
+      child.kill();
+    }
+  };
+}
+
+/** Waits until a check gives something, or says what it was waiting for. */
+export async function until(what, check, ms = 8000) {
+  const end = Date.now() + ms;
+  for (;;) {
+    const found = await check().catch(() => null);
+    if (found) return found;
+    if (Date.now() > end) throw new Error(`waited for ${what}`);
+    await new Promise((resolve) => setTimeout(resolve, 60));
+  }
+}

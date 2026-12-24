@@ -8,6 +8,7 @@ function playgroundPage(getEpoch) {
   var ACTIVITY = 'playground';
   // A page's own calls to the model without a touch from the user in between, before it has to ask to go on.
   var UNATTENDED = 3;
+  var EVENTS_A_MINUTE = 30;
   var LIMITS = { value: 256 * 1024, total: 512 * 1024, keys: 200 };
   // The running page: its frame, port and what it saved. Kept out of the page's state, nothing on screen reads it.
   var run = null;
@@ -225,7 +226,7 @@ function playgroundPage(getEpoch) {
       if (this.view !== 'chat') { this.closeFile(); this.view = 'chat'; }
       if (this.game && this.game.id === id) { this.gameMode(this.game.mode === 'mini' ? this.game.back : this.game.mode); return; }
       this.closeGame();
-      this.game = { id: id, name: '', icon: '', version: 0, hosts: [], play: 'ask', mode: 'split', back: 'split', chat: false, loading: true, error: '', newer: false, moved: false, blocked: [], broke: null,
+      this.game = { id: id, name: '', icon: '', version: 0, hosts: [], play: 'ask', mode: 'split', back: 'split', chat: false, loading: true, error: '', newer: false, moved: false, blocked: [], broke: null, link: '',
         thinking: false, ask: '', say: '', news: false, menu: false, zoom: 'auto', tell: true };
       await this.runGame(id);
     },
@@ -235,9 +236,9 @@ function playgroundPage(getEpoch) {
       var epoch = getEpoch();
       await this.flushSaves();
       this.stopRun();
-      var mine = run = { id: id, name: 'r' + (++runs), port: null, saves: {}, rev: 0, set: {}, drop: {}, waiting: [], timer: 0, busy: null, moved: false, plays: new Map(), alone: 0, touched: true, frame: null };
+      var mine = run = { id: id, name: 'r' + (++runs), port: null, saves: {}, rev: 0, set: {}, drop: {}, waiting: [], timer: 0, busy: null, moved: false, plays: new Map(), last: null, events: [], alone: 0, touched: true, frame: null };
       measured = null;
-      Object.assign(game, { loading: true, error: '', newer: false, moved: false, blocked: [], broke: null, thinking: false, ask: '', say: '', menu: false });
+      Object.assign(game, { loading: true, error: '', newer: false, moved: false, blocked: [], broke: null, link: '', thinking: false, ask: '', say: '', menu: false });
       try {
         var data = await this.api('/web/works/open?id=' + id);
         if (run !== mine || epoch !== getEpoch() || this.game !== game && this.game?.id !== id) return;
@@ -277,10 +278,13 @@ function playgroundPage(getEpoch) {
       });
       stage.replaceChildren(frame);
       this.fitGame();
+      mine.room = new ResizeObserver(() => this.fitGame());
+      mine.room.observe(stage);
     },
     stopRun() {
       if (!run) return;
       if (run.port) run.port.close();
+      if (run.room) run.room.disconnect();
       if (run.frame) run.frame.remove();
       if (run.plays.size) this.api('/web/works/stop', { method: 'POST', body: { id: run.id } }).catch(function () {});
       run = null;
@@ -316,6 +320,7 @@ function playgroundPage(getEpoch) {
       var data = message.data;
       if (message.kind === 'size') return this.measuredGame(data);
       if (message.kind === 'blocked') { if (game.blocked.length < 8 && /^[a-z0-9.-]{4,100}$/i.test(String(data && data.host)) && game.blocked.indexOf(data.host) < 0) game.blocked.push(data.host); return; }
+      if (message.kind === 'link') { game.link = /^https:\/\/[^\s]{1,600}$/.test(String(data && data.url)) ? data.url : ''; return; }
       if (message.kind === 'error') { if (!game.broke) game.broke = { message: String(data && data.message || '').slice(0, 300), line: Number(data && data.line) || 0 }; return; }
       if (message.kind === 'cancel') { var going = mine.plays.get(message.call); if (going) going(); return; }
       if (typeof message.id !== 'number') return;
@@ -393,6 +398,10 @@ function playgroundPage(getEpoch) {
       return { value: { name: this.identity.name, avatar: avatar, theme: this.theme, canPlay: this.game.play !== 'off' && this.plays.limit !== 0 } };
     },
     async gameEvent(event) {
+      // A page that tells every frame is not told to anybody.
+      var now = Date.now();
+      run.events = run.events.filter(function (at) { return at > now - 60000; });
+      if (run.events.push(now) > EVENTS_A_MINUTE) return { value: false };
       var data = await this.api('/web/works/event', { method: 'POST', body: { id: run.id, event: event } });
       if (this.game.mode === 'mini') this.game.news = true;
       return { value: data.ok === true };
@@ -406,10 +415,14 @@ function playgroundPage(getEpoch) {
       var mine = run;
       var game = this.game;
       if (mine.plays.size) return { code: 'busy', error: '上一步还没想好' };
+      clearTimeout(sayTimer);
       var cancelled = false;
       var settle = null;
       mine.plays.set(call, () => {
         cancelled = true;
+        // The page can ask again at once; that waits below until this one has stopped.
+        mine.plays.delete(call);
+        if (run === mine) game.thinking = false;
         if (settle) settle(false);
         this.api('/web/works/stop', { method: 'POST', body: { id: mine.id, call: String(call) } }).catch(function () {});
       });
@@ -425,20 +438,24 @@ function playgroundPage(getEpoch) {
         mine.alone = mine.touched || !navigator.userActivation || navigator.userActivation.isActive ? 0 : mine.alone + 1;
         mine.touched = false;
         if (mine.alone > UNATTENDED) {
-          if (!(await asked('go on'))) return { code: cancelled ? 'cancelled' : 'limit', error: '先停在这儿' };
+          if (!(await asked('go on'))) return { code: cancelled ? 'cancelled' : 'denied', error: '先停在这儿' };
           mine.alone = 0;
         }
         game.thinking = true;
         game.say = '';
-        var data = await this.api('/web/works/play', { method: 'POST', body: { id: mine.id, call: String(call), request: request } });
+        if (mine.last) await mine.last.catch(function () {});
         if (cancelled) return { code: 'cancelled', error: '取消了' };
+        mine.last = this.api('/web/works/play', { method: 'POST', body: { id: mine.id, call: String(call), request: request } });
+        var data = await mine.last;
+        if (cancelled) return { code: 'cancelled', error: '取消了' };
+        // Stopped, and not by the page: the user took back that it may ask.
+        if (data.code === 'cancelled') return { code: 'denied', error: '不让它陪玩了' };
         if (data.code || data.error) return { code: data.code || 'failed', error: data.error };
         this.plays.used += 1;
         if (run === mine) this.gameSaid(String(data.answer.say || ''), request && request.quiet === true);
         return { value: data.answer };
       } finally {
-        mine.plays.delete(call);
-        if (run === mine) game.thinking = false;
+        if (mine.plays.delete(call) && run === mine) game.thinking = false;
       }
     },
     answerGame(yes) { if (run && run.answer) run.answer(yes); },
@@ -446,9 +463,12 @@ function playgroundPage(getEpoch) {
       var game = this.game;
       if (game.mode === 'mini') game.news = true;
       if (!text || quiet) return;
-      game.say = text;
+      // A moment later: an answer the page cannot use is asked for again at once, and its words are not said.
       clearTimeout(sayTimer);
-      sayTimer = setTimeout(function () { game.say = ''; }, Math.min(14000, 4000 + text.length * 140));
+      sayTimer = setTimeout(function () {
+        game.say = text;
+        sayTimer = setTimeout(function () { game.say = ''; }, Math.min(14000, 4000 + text.length * 140));
+      }, 250);
     },
     async letThrough(host, on) {
       var data = await this.allowWork(run.id, { host: host, on: on });
@@ -505,7 +525,8 @@ function playgroundPage(getEpoch) {
       var least = side ? [260, 300] : [130, 170];
       var size = Math.round(Math.max(Math.min(least[0], room * 0.5), Math.min(room - Math.min(least[1], room * 0.5), room * part)));
       shell.style.setProperty('--game-size', size + 'px');
-      this.$nextTick(() => this.fitGame());
+      // Once the styles of this change are on the page; the observer in startFrame sees every later one.
+      requestAnimationFrame(() => this.fitGame());
     },
     /**
      * The frame is as big as the page needs and drawn as big as there is room for: below what the page asked for, or

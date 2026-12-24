@@ -29,7 +29,8 @@
     background: var(--panel); color: var(--text); font: inherit; font-size: 14px; white-space: nowrap;
     cursor: pointer; touch-action: manipulation; transition: background .15s, opacity .15s }
   button.go, button.armed { background: var(--accent); border-color: transparent; color: var(--on); font-weight: 600 }
-  button:disabled { opacity: .4; cursor: default } @media (hover: hover) { button:not(:disabled):hover { filter: brightness(1.08) } }
+  button:disabled { opacity: .4; cursor: default }
+  @media (hover: hover) { button:not(:disabled):hover { filter: brightness(1.08) } }
   :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
   .sr { position: absolute; top: 0; left: 0; width: 1px; height: 1px; margin: 0;
     overflow: hidden; clip-path: inset(50%) }
@@ -73,13 +74,11 @@
   #seats { display: flex; gap: 8px }
   .seat { flex: 1; min-width: 0; min-height: 48px; display: flex; align-items: center; gap: 8px; padding: 6px 12px;
     border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--dim) }
-  .seat.now { border-color: var(--accent); color: var(--text) }
   .seat img { flex: none; width: 26px; height: 26px; border-radius: 50%; object-fit: cover }
   .seat span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
-  .seat b { font-size: 13px; font-weight: 400; font-variant-numeric: tabular-nums }
+  .seat b { font-size: 13px; font-weight: 400 } .seat.now { border-color: var(--accent); color: var(--text) }
   #bar, #status, #acts, #asks, #tools { display: flex; align-items: center; gap: 6px; min-width: 0 }
-  #bar { min-height: 44px }
-  #status { flex: 1; gap: 9px; padding-left: 2px }
+  #bar { min-height: 44px } #status { flex: 1; gap: 9px; padding-left: 2px }
   #status > div { min-width: 0 } #status .stone { font-size: 16px }
   /* One line and two lines together come to 44px, the height of the bar. */
   #head { font-weight: 600; font-size: 14px; line-height: 18px; overflow: hidden; text-overflow: ellipsis;
@@ -105,14 +104,13 @@
     border-top: 1px solid var(--line); scrollbar-width: thin; scrollbar-color: var(--line) transparent;
     font-variant-numeric: tabular-nums }
   .stack #log { height: var(--loglen) } #log .none { grid-column: 1 / -1; color: var(--dim) }
-  #log i { display: inline-block; min-width: 2.1em; color: var(--dim); font-style: normal }
+  #log i { display: inline-block; min-width: 2.5em; color: var(--dim); font-style: normal }
   dialog { width: min(360px, 100vw - 20px); max-height: calc(100vh - 16px); margin: auto; padding: 14px; overflow: auto;
     border: 1px solid var(--line); border-radius: 16px; background: var(--panel); color: var(--text);
     box-shadow: 0 12px 40px rgb(0 0 0 / .3) }
   dialog::backdrop { background: rgb(0 0 0 / .38) } .row > .fill { flex: 1; min-width: 0 }
   .row { display: flex; align-items: center; gap: 8px; margin-bottom: 10px } .row:last-child { margin: 0 }
-  .row > .tag { flex: none; width: 2.6em; color: var(--dim); font-size: 13px }
-  .row.even button { flex: 1; padding: 0 2px }
+  .row > .tag { flex: none; width: 2.6em; color: var(--dim); font-size: 13px } .even button { flex: 1; padding: 0 }
   .seg { display: flex; border: 1px solid var(--line); border-radius: 12px; overflow: hidden }
   .seg button { flex: 1; min-width: 0; padding: 0 6px; border: 0; border-radius: 0;
     overflow: hidden; text-overflow: ellipsis }
@@ -395,13 +393,11 @@
     };
     if (S.subs.length) state.备注 = `第 ${S.subs.join('、')} 手是程序替你下的`;
     if (S.undos) state.悔棋 = `对方这一局悔过 ${S.undos} 次棋`;
-    const ask = {
+    return {
       instruction: `你在和用户下五子棋，你执${me}棋，现在轮到你。选一个空点落子，把坐标写进 move。`
         + 'choices 是程序挑的好点，排在前面的更好；想下棋盘上别的空点也可以。',
-      state, reply: { move: choices[0] }, choices
+      state, reply: { move: choices[0] }, choices, ...(feedback && { feedback })
     };
-    if (feedback) ask.feedback = feedback;
-    return ask;
   }
 
   function parse(answer) {
@@ -413,7 +409,6 @@
   // ---- turns ----
   let ticket = 0;                                    // bumped by every cancel: an answer with an old one is dropped
   let ctl = null, busy = '', since = 0, fail = '', note = '', pending = -1, hover = -1, cursor = -1, armed = '';
-  const wait = (ms) => new Promise((done) => setTimeout(done, ms));
 
   function cancel() {
     ticket++;
@@ -449,7 +444,7 @@
       ctl = null;                                    // settled: nothing left to abort
       // An aborted play may still hold the only slot for a moment.
       if (code === 'busy' && waits < 6) {
-        await wait(1000 * 2 ** waits++);
+        await new Promise((done) => setTimeout(done, 1000 * 2 ** waits++));
         if (mine !== ticket) return;
         continue;
       }
@@ -467,8 +462,7 @@
   function lost(code) {
     cancel();
     if (code === 'denied' || code === 'limit') {
-      down = code;
-      note = code === 'denied' ? '没让它陪玩，本地对手接着下' : '问它的次数到限了，本地对手接着下';
+      [down, note] = [code, `${code === 'denied' ? '没让它陪玩' : '问它的次数到限了'}，本地对手接着下`];
       next();
       return;
     }
@@ -733,8 +727,7 @@
   board.addEventListener('pointerup', (e) => {
     const p = pointAt(e), from = press;
     press = null;
-    if (!from || p < 0) return;
-    if (e.pointerType === 'mouse' ? from.p === p : from.again && p === pending) play(p);
+    if (from && p >= 0 && (e.pointerType === 'mouse' ? from.p === p : from.again && p === pending)) play(p);
   });
   board.addEventListener('pointercancel', () => { press = null; });
   board.addEventListener('pointerleave', () => { hover = -1; drawAim(); });
@@ -756,8 +749,7 @@
   const menu = $('menu');
   const on = (id, action) => $(id).addEventListener('click', action);
   on('yes', () => { if (fail) askResident(); else if (over) restart(); else if (pending >= 0) play(pending); });
-  on('alt', standIn);
-  on('undo', undo);
+  on('alt', standIn); on('undo', undo);
   on('again', () => sure('again', () => restart()));
   on('more', () => { armed = ''; render(); menu.showModal(); });
   on('close', () => menu.close());

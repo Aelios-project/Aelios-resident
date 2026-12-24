@@ -28,7 +28,6 @@
   button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
   b { font-weight: 650 } p { margin: 0 } h2 { margin: 0 0 6px; font: 600 14px/1.4 var(--kai); color: var(--dim); letter-spacing: .08em }
   .dim { color: var(--dim) } .you-t { color: var(--you-t) } .foe-t { color: var(--foe-t) }
-
   #app { height: 100%; display: flex; flex-direction: column }
   #mid { flex: 1 1 0; min-height: 0; overflow: hidden auto; padding: 8px; overscroll-behavior: contain }
   #main, #book { display: grid; gap: 10px; grid-template-columns: minmax(0, 1fr); align-content: start } #book { margin-top: 10px }
@@ -51,7 +50,6 @@
     vertical-align: middle; animation: blink 1.2s infinite }
   .dots i:nth-child(2) { animation-delay: .2s } .dots i:nth-child(3) { animation-delay: .4s }
   @keyframes blink { 0%, 70%, 100% { opacity: .25 } 35% { opacity: 1 } }
-
   #news { font-size: 12.5px; padding: 7px 10px } #news b { font-family: var(--kai); font-size: 14px } #street { display: grid; gap: 8px }
   .row { display: grid; grid-template-columns: 14px repeat(3, minmax(0, 1fr)); gap: 8px }
   .lane { writing-mode: vertical-rl; text-align: center; font: 12px/14px var(--kai); color: var(--dim); letter-spacing: .3em }
@@ -60,7 +58,7 @@
   .lot.o0 { --own: var(--you) } .lot.o1 { --own: var(--foe) } .lot.sel { outline: 2px solid var(--accent); outline-offset: 1px }
   .lot.join::after { content: ""; position: absolute; left: 100%; top: 38%; width: 11px; height: 12px;
     background: linear-gradient(var(--own) 0 3px, var(--panel) 3px 9px, var(--own) 9px) }
-  .lot svg.art { display: block; width: 100%; height: clamp(50px, 13.5vh, 118px); border-radius: 7px 7px 0 0;
+  .lot svg.art { display: block; width: 100%; height: clamp(50px, min(12.3vh, 21vw), 118px); border-radius: 7px 7px 0 0;
     background: color-mix(in srgb, var(--h) 15%, var(--panel)) }
   .lot.fresh { animation: settle .45s ease-out }
   @keyframes settle { 0% { transform: translateY(-5px) } 60% { transform: translateY(1px) } }
@@ -81,7 +79,6 @@
   .art .l, .art .f { fill: none } .art .f { opacity: .3 } .art .leaf { fill: color-mix(in srgb, #6d8f5a 80%, var(--bg)) }
   .art .red { fill: #cf5b3d; stroke-width: .8 } .art .gold { fill: #dca54c; stroke-width: .8 }
   .art .soil { stroke: none; fill: color-mix(in srgb, var(--text) 13%, var(--panel)) }
-
   #detail p + p { margin-top: 5px } .sum { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 13px }
   .folk { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; gap: 0 8px; align-items: center; padding: 5px 0; width: 100%;
     font-size: 13px; text-align: left; border: 0; border-top: 1px solid var(--line); background: none }
@@ -90,7 +87,6 @@
   td, th { padding: 3px 2px; text-align: right; font-weight: 400; border-top: 1px solid var(--line) } th { border: 0; color: var(--dim) }
   :is(td, th):nth-child(-n + 2) { text-align: left }
   .flow { margin: 8px 0 0; padding: 0; list-style: none; font-size: 12.5px; overflow-wrap: anywhere } .flow li { padding: 2px 0 }
-
   #desk { flex: none; max-height: 64%; overflow: hidden auto; padding: 6px 8px 8px; font-size: 13px; background: var(--panel);
     border-top: 1px solid var(--line) }
   .status { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 5px; font-size: 12.5px }
@@ -99,8 +95,7 @@
   .left i.on { background: var(--accent) } .acts { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 5px }
   .b { min-height: 46px; padding: 3px 2px; border-radius: 8px; border: 1px solid var(--line); line-height: 1.25; background: var(--soft) }
   .b small { font-size: 11px }
-  .b.go { background: var(--accent); border-color: var(--accent); color: var(--on); font-weight: 600 } .b.go small { color: inherit;
-    opacity: .85 }
+  .b.go { background: var(--accent); border-color: var(--accent); color: var(--on); font-weight: 600 } .b.go small { color: inherit }
   [aria-disabled=true] { opacity: .45 } .b:active { transform: translateY(1px) }
   .pair { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px } .pair .b { flex: 1 1 92px; padding: 3px 8px }
   #desk .pair { position: sticky; bottom: -8px; margin: 0 -8px -8px; padding: 8px; background: var(--panel) }
@@ -111,11 +106,11 @@
   .dial { display: grid; grid-template-columns: 44px 44px minmax(0, 1fr) 44px 44px; gap: 5px; margin-top: 6px; align-items: center;
     text-align: center }
   .rules { margin: 0; padding-left: 1.3em } .rules li { margin: 2px 0 }
-
-  @media (min-width: 760px) and (min-height: 540px) {
-    #app { display: grid;
-      grid-template: "top top" auto "main say" auto "main desk" auto "main book" minmax(0, 1fr) / minmax(0, 1fr) clamp(320px, 36vw,
-      400px) }
+  @media (max-width: 349px) { .row { gap: 5px } .lot .foot { gap: 2px; padding: 0; font-size: 11px } .foot .ico { width: 12px } }
+  @media (max-height: 479px) { .busy #say { display: none } }
+  @media (min-width: 760px) and (min-height: 480px) {
+    #app { display: grid; grid-template-columns: minmax(0, 1fr) clamp(320px, 36vw, 400px);
+      grid-template-areas: "top top" "main say" "main desk" "main book"; grid-template-rows: auto auto auto minmax(0, 1fr) }
     #mid { display: contents }
     #top { grid-area: top; padding: 6px 16px } .now { font-size: 19px } .seat .cash { font-size: 18px }
     #say { grid-area: say; min-height: 50px; display: flex; align-items: center } #say p { -webkit-line-clamp: 3 }
@@ -186,11 +181,9 @@ const SHOPS = [
       + 'w M3 68V60q57-24 114 0v8H88q-28-26-56 0z|l M3 60v-8M20 53v-8M100 53v-8M117 60v-8|'
       + 'l M3 53q12-6 24-8M93 45q12 2 24 8M42 67q5-3 9 0t9 0 9 0 9 0' },
 ];
-const ICON = [
-  'M2 7h12q0 6-6 6T2 7zM5 4q1-1 0-2M8 4q1-1 0-2M11 4q1-1 0-2',
+const ICON = ['M2 7h12q0 6-6 6T2 7zM5 4q1-1 0-2M8 4q1-1 0-2M11 4q1-1 0-2',
   'M4 13 13 3M4 3l9 10M3.5 13.5a1.6 1.6 0 1 0 .1 0M12.6 13.5a1.6 1.6 0 1 0 .1 0',
-  'M13 2 7 9M7 9q-4 0-4 5 5 0 5-4zM10 14h4',
-];
+  'M13 2 7 9M7 9q-4 0-4 5 5 0 5-4zM10 14h4'];
 const FOLK = [['何婶馄饨', 0], ['阿瓦糖水', 0], ['甘家烧饼', 0], ['苗记米酒', 0], ['老栗炒货', 0], ['鱼丸小邱', 0],
   ['纪裁缝', 1], ['修钟阿泊', 1], ['篾匠老古', 1], ['锁匠小五', 1], ['绣娘青禾', 1], ['补锅老冯', 1],
   ['旧书阿简', 2], ['刻章莫生', 2], ['裱画老宣', 2], ['抄谱小弦', 2], ['写信先生', 2], ['画扇阿雁', 2]];
@@ -222,11 +215,12 @@ function roll(seed, ...salt) {
 }
 const clone = v => JSON.parse(JSON.stringify(v));
 const kind = (g, i) => g.shops[i].t ? g.shops[i].t.trade : -1;
-const joins = (g, i) => [i - 1, i + 1].filter(j => Math.floor(j / 3) === Math.floor(i / 3) && g.shops[i].o >= 0 && g.shops[j].o === g.shops[i].o).length;
+const row = i => Math.floor(i / 3);
+const joins = (g, i) => [i - 1, i + 1].filter(j => row(j) === row(i) && g.shops[i].o >= 0 && g.shops[j].o === g.shops[i].o).length;
 const worth = (g, i) => SHOPS[i].price + ADDED[g.shops[i].lv];
 const lots = (g, who) => g.shops.flatMap((s, i) => s.o === who ? [i] : []);
 const total = (g, who) => lots(g, who).reduce((n, i) => n + worth(g, i), g.cash[who]);
-const note = (g, who, t) => { g.log.push({ m: g.month, who, t }); if (g.log.length > 80) g.log.shift(); };
+const note = (g, who, t) => { g.log.push({ m: g.month, who, t }); };
 function parts(g, i, t = g.shops[i].t) {
   const s = g.shops[i], list = [['底租', SHOPS[i].base], ['装修', s.lv * LIFT], ['连片', joins(g, i) * JOIN]];
   if (t) list.push([t.name, t.pay], ['招牌对路', s.sign === t.trade ? FIT : 0]);
@@ -234,7 +228,6 @@ function parts(g, i, t = g.shops[i].t) {
 }
 const rentWith = (g, i, t) => parts(g, i, t).reduce((n, x) => n + x[1], 0);
 const rent = (g, i) => g.shops[i].t ? rentWith(g, i) : 0;
-
 function newGame(id) {
   return openMonth({ v: VERSION, id, seed: Math.floor(Math.random() * 4294967296), month: 1, cash: [START, START], say: '', log: [], book: [],
     shops: SHOPS.map(s => ({ o: -1, lv: 0, sign: s.sign, t: null })),
@@ -271,7 +264,7 @@ function act(g, who, x) {
   g.left = x.a === 'rest' ? 0 : g.left - 1;
   if (x.a === 'buy') { s.o = who; pay(h.price, `盘下${h.name}，花了 ${h.price}`); }
   if (x.a === 'fix') { const n = FIX[s.lv]; s.lv += 1; pay(n, `把${h.name}装修到 ${s.lv} 层，花了 ${n}`); }
-  if (x.a === 'sign') { s.sign = x.k; pay(SIGN, `${h.name}换上${TRADE[x.k]}招牌，花了 ${SIGN}`); }
+  if (x.a === 'sign') { s.sign = x.k; pay(SIGN, `给${h.name}换上${TRADE[x.k]}招牌，花了 ${SIGN}`); }
   if (x.a === 'stall') pay(-STALL, `摆了一天摊，挣 ${STALL}`);
   if (x.a === 'let') {
     const { tag, need, ...t } = g.wait.find(w => w.tag === x.k);
@@ -288,10 +281,10 @@ function cashRange(g, d) {
   return [d.give < 0 ? 0 : -Math.min(g.cash[1 - d.from], cap), d.get < 0 ? 0 : Math.min(g.cash[d.from], cap)];
 }
 function badDeal(g, d) {
+  if (![d.give, d.get, d.cash].every(Number.isInteger)) return '铺子号或钱数没写清楚';
   if (d.give < 0 && d.get < 0) return '一间铺子都没写';
   if (d.give >= 0 && g.shops[d.give]?.o !== d.from) return '拿出来的铺子不在自己名下';
   if (d.get >= 0 && g.shops[d.get]?.o !== 1 - d.from) return '想要的铺子不在对方名下';
-  if (!Number.isInteger(d.cash)) return '铺子号或钱数没写清楚';
   const [lo, hi] = cashRange(g, d);
   return d.cash < lo || d.cash > hi ? `${Math.abs(d.cash)} 这个数不成立：付的人现钱不够，或超过估价三倍` : '';
 }
@@ -383,7 +376,7 @@ const foeName = g => g.foe === 'resident' ? profile.name : LOCAL;
 const clip = s => typeof s === 'string' ? s.trim().slice(0, 160) : '';
 const omen = g => g.rumor.map(i => `${EVENTS[i].name}（${EVENTS[i].hint}）`);
 function sight(g) {
-  const line = (s, i) => [`${i + 1} ${SHOPS[i].name}`, LANE[Math.floor(i / 3)],
+  const line = (s, i) => [`${i + 1} ${SHOPS[i].name}`, LANE[row(i)],
     s.o < 0 ? `没主，售价 ${SHOPS[i].price}` : `${s.o ? '你的' : '对方的'}，估价 ${worth(g, i)}`,
     `底租 ${SHOPS[i].base}`, `装修 ${s.lv} 层`, `${TRADE[s.sign]}招牌`,
     s.t ? `租客${s.t.name}（${TRADE[s.t.trade]}）还租 ${s.t.left} 个月，月租 ${rent(g, i)}` : '没租客'].join('｜');
@@ -393,18 +386,14 @@ function sight(g) {
     本月风声: omen(g), 最近: g.log.slice(-7).map(x => `${x.who < 0 ? '' : ['对方', '你'][x.who]}${x.t}`) };
 }
 function turnRequest(g) {
-  const say = {
-    buy: ({ i }) => [`盘 ${i + 1}`, `花 ${SHOPS[i].price}`], fix: ({ i }) => [`装修 ${i + 1}`, `花 ${FIX[g.shops[i].lv]}`],
-    let: ({ i, k }) => [`招租 ${i + 1} ${TAG[k]}`, `月租 ${rentWith(g, i, g.wait.find(w => w.tag === k))}`],
-    sign: ({ i, k }) => [`招牌 ${i + 1} ${TRADE[k]}`, `花 ${SIGN}`], stall: () => ['摆摊', `挣 ${STALL}`],
-  };
-  const menu = Object.fromEntries(allActs(g, 1).map(x => say[x.a](x)));
+  const menu = Object.fromEntries(allActs(g, 1).map(({ a, i, k }) => a === 'buy' ? [`盘 ${i + 1}`, `花 ${SHOPS[i].price}`]
+    : a === 'fix' ? [`装修 ${i + 1}`, `花 ${FIX[g.shops[i].lv]}`] : a === 'sign' ? [`招牌 ${i + 1} ${TRADE[k]}`, `花 ${SIGN}`]
+    : a === 'let' ? [`招租 ${i + 1} ${TAG[k]}`, `月租 ${rentWith(g, i, g.wait.find(w => w.tag === k))}`] : ['摆摊', `挣 ${STALL}`]));
   return { instruction: `你和对方在玩桌游《榆钱巷》，轮到你走，最多 ${g.left} 步。从「可选动作」里挑，照原样按先后写进 actions。`
       + '想跟对方谈买卖就写 offer，不谈就写“不报价”。按你自己的性子来，说一句话。',
     state: { ...sight(g), 可选动作: menu, 动作说明: '两步加起来不能超过现钱。第一步盘下的铺子，第二步就能招租或装修，写法一样。',
       候租的人: g.wait.map(t => `${TAG[t.tag]} ${t.name}｜${TRADE[t.trade]}｜出 ${t.pay}｜租 ${t.left} 个月｜要装修 ${t.need} 层以上`),
-      offer写法: ['买 5 出 140（用钱买对方的 5 号）', '卖 2 要 160（把你的 2 号卖给对方）',
-        '换 2 5 我补 20（你的 2 号换对方的 5 号）', '换 2 5 对方补 20'] },
+      offer写法: ['买 5 出 140', '卖 2 要 160', '换 2 5 我补 20', '换 2 5 对方补 20', '2 是你的铺子号，5 是对方的'] },
     reply: { actions: [Object.keys(menu)[0], '摆摊'], offer: '不报价' } };
 }
 function dealRequest(g) {
@@ -448,8 +437,7 @@ function readTurn(g, a, last) {
     act(c, 1, x); acts.push(x);
   }
   const no = !bad && offer && badDeal(c, offer);
-  if (no) bad = `offer「${tidy(a.offer).slice(0, 30)}」不行：${no}`;
-  if (bad) offer = null;
+  if (no) bad = `offer「${tidy(a.offer).slice(0, 30)}」不行：${no}`; if (bad) offer = null;
   return bad && !(last && acts.length) ? { bad } : { acts, offer };
 }
 function readAnswer(g, a) {
@@ -461,11 +449,9 @@ function readAnswer(g, a) {
   const bad = badDeal(g, { ...d, cash });
   return bad ? { bad } : cash === d.cash ? { kind: 'yes' } : { kind: 'bid', cash };
 }
-
 const ui = { sel: 3, fresh: -1, sheet: null, draft: null, bid: null, fault: null, off: '', note: '', hint: '' };
 const past = { v: VERSION, games: [] };
-let game = null, profile = { name: '住户', avatar: '', canPlay: true };
-let pending = null;                     // the one play in flight
+let game = null, pending = null, profile = { name: '住户', avatar: '', canPlay: true };   // pending: the one play in flight
 const later = (ms, run) => { const id = game.id; setTimeout(() => { if (game.id === id) run(); }, ms); };
 function begin() {
   const id = game.id, job = { ctl: new AbortController(), since: Date.now(), live: () => game.id === id && pending === job };
@@ -498,11 +484,9 @@ async function think() {
 }
 // `busy` means an earlier play is still unwinding, so wait for it; the panel keeps a way out the whole time.
 async function call(request, job) {
-  for (let n = 0; ; n++) {
-    try { return await R.play(request, { signal: job.ctl.signal }); } catch (e) {
-      if (e?.code === 'busy' && n < 20) await new Promise(done => setTimeout(done, 2500));
-      if (e?.code !== 'busy' || n >= 20 || !job.live()) throw e;
-    }
+  for (let n = 0; ; n++) try { return await R.play(request, { signal: job.ctl.signal }); } catch (e) {
+    if (e?.code === 'busy' && n < 20) await new Promise(done => setTimeout(done, 2500));
+    if (e?.code !== 'busy' || n >= 20 || !job.live()) throw e;
   }
 }
 function stand() {
@@ -511,31 +495,28 @@ function stand() {
   take(res, real ? '' : quip(g, g.phase === 'foe' ? res.acts[0].a : res.kind));
 }
 function take(res, say) {
-  const g = game;
+  const g = game, n = g.log.length;
   ui.fault = null; ui.note = ''; g.say = say;
-  if (g.phase === 'foe') { g.plan = res; commit(); runPlan(); } else { answer(g, 1, res); go(); }
+  if (g.phase === 'foe') { g.plan = res; commit(); runPlan(); } else { answer(g, 1, res); go(foeName(g) + g.log[n].t); }
 }
 // The plan is saved before it is played out, so a reload in the middle neither pays for nor rerolls it.
 function runPlan() {
   const g = game;
   later(g.plan.acts.length ? 800 : 500, () => {
     const x = g.plan.acts.shift(), d = g.plan.offer;
-    if (x) { act(g, 1, x); if (x.i >= 0) ui.sel = ui.fresh = x.i; commit(); return runPlan(); }
+    if (x) { act(g, 1, x); ui.fresh = x.i; commit(); return runPlan(); }
     g.plan = null;
-    if (d && !badDeal(g, d)) {
-      g.deal = { ...d, turn: 0, round: 1, back: 1 }; g.phase = 'answer';
-      note(g, 1, `递来报价：${items(d, 1)}，换${items(d, 0)}`);
-    } else turnOver(g, 1);
+    if (!d || badDeal(g, d)) turnOver(g, 1); else {
+      Object.assign(g, { deal: { ...d, turn: 0, round: 1, back: 1 }, phase: 'answer' }); note(g, 1, `递来报价：${items(d, 1)}，换${items(d, 0)}`);
+    }
     go();
   });
 }
 function tell(g, text, moment) {
-  if (!R) return;
   const side = who => `现钱 ${g.cash[who]}，身家 ${total(g, who)}，铺子：${lots(g, who).map(i => SHOPS[i].name).join('、') || '无'}`;
-  const state = { 游戏: '榆钱巷（两人经营老巷铺面，十二个月比身家）', 用户: side(0), [foeName(g)]: side(1),
-    进度: g.phase === 'over' ? '已终局' : `${MONTH[g.month - 1]}，共十二个月`,
-    说明: g.foe === 'resident' ? '住户亲自在下' : `住户没坐桌，${LOCAL}代打` };
-  Promise.resolve(R.event({ text, state, moment })).catch(() => {});
+  const state = { 游戏: '榆钱巷（两人经营老巷铺面，十二个月比身家）', 进度: g.phase === 'over' ? '已终局' : `${MONTH[g.month - 1]}，共十二个月`,
+    用户: side(0), [foeName(g)]: side(1), 说明: g.foe === 'resident' ? '住户亲自在下' : `住户没坐桌，${LOCAL}代打` };
+  if (R) Promise.resolve(R.event({ text, state, moment })).catch(() => {});
 }
 
 // ---------- Saves ----------
@@ -547,7 +528,7 @@ async function put(key, value) {
   flushing = true;
   for (const [k, v] of dirty) {         // a Map keeps yielding keys that are set again meanwhile
     dirty.delete(k);
-    try { if (R) await R.storage.set(k, v); else localStorage.setItem(k, JSON.stringify(v)); } catch (e) {
+    try { await (R ? R.storage.set(k, v) : localStorage.setItem(k, JSON.stringify(v))); } catch (e) {
       ui.note = e?.code === 'full' ? '存档地方满了，这局关掉就没了。' : '这一步没存上，下一步会再试。'; render();
     }
   }
@@ -561,16 +542,14 @@ async function fetchSave(key) {
 function sane(g) {
   const int = (n, a, b) => Number.isInteger(n) && n >= a && n <= b, d = g?.deal, c = g?.plan && clone(g);
   const guest = t => typeof t.name === 'string' && int(t.trade, 0, 2) && int(t.pay, 0, 99) && int(t.left, 1, 9);
+  const shop = s => int(s.o, -1, 1) && int(s.lv, 0, 3) && int(s.sign, 0, 2) && (s.t === null || guest(s.t));
   try {
     return g.v === VERSION && int(g.id, 1, 1e9) && int(g.seed, 0, 4294967295) && int(g.month, 1, MONTHS) && int(g.left, 0, STEPS)
       && int(g.first, 0, 1) && ['you', 'foe', 'haggle', 'answer', 'over'].includes(g.phase) && ['resident', 'local'].includes(g.foe)
-      && g.cash.length === 2 && g.cash.every(n => int(n, 0, 1e7)) && g.shops.length === 9
-      && g.shops.every(s => int(s.o, -1, 1) && int(s.lv, 0, 3) && int(s.sign, 0, 2) && (s.t === null || guest(s.t)))
-      && g.wait.every(t => int(t.tag, 0, 2) && int(t.need, 0, 3) && guest(t))
-      && g.rumor.length === 2 && g.rumor.every(i => int(i, 0, EVENTS.length - 1)) && g.log.every(x => typeof x.t === 'string')
-      && g.book.every(x => x.got.flat().length === 4) && (g.phase !== 'over' || g.book.length === MONTHS)
-      && (!['haggle', 'answer'].includes(g.phase) || (int(d.round, 1, 3) && int(d.from, 0, 1) && d.turn === +(g.phase === 'haggle')
-        && !badDeal(g, d)))
+      && g.cash.length === 2 && g.cash.every(n => int(n, 0, 1e7)) && g.shops.length === 9 && g.shops.every(shop)
+      && g.wait.every(t => int(t.tag, 0, 2) && int(t.need, 0, 3) && guest(t)) && g.log.every(x => typeof x.t === 'string')
+      && g.rumor.length === 2 && g.rumor.every(i => int(i, 0, EVENTS.length - 1)) && g.book.every(x => x.got.flat().length === 4)
+      && (!['haggle', 'answer'].includes(g.phase) || (int(d.round, 1, 3) && d.turn === +(g.phase === 'haggle') && !badDeal(g, d)))
       && (!c || (g.phase === 'foe' && c.plan.acts.every(x => !why(c, 1, x) && !act(c, 1, x))));
   } catch { return false; }
 }
@@ -580,26 +559,23 @@ const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const icon = k => `<svg class="ico" viewBox="0 0 16 16" role="img" aria-label="${TRADE[k]}"><path d="${ICON[k]}"/></svg>`;
 const plate = i => `<span class="plate">${SHOPS[i].name}</span>`;
-const them = () => esc(foeName(game));
-const DOTS = '<span class="dots"><i></i><i></i><i></i></span>';
-const plus = n => n < 0 ? `−${-n}` : `+${n}`;
-const dim = t => `<span class="dim">${t}</span>`;
+const them = () => esc(foeName(game)), plus = n => n < 0 ? `−${-n}` : `+${n}`;
+const DOTS = '<span class="dots"><i></i><i></i><i></i></span>', dim = t => `<span class="dim">${t}</span>`;
 const who2 = who => who ? `<b class="foe-t">${them()}</b>` : '<b class="you-t">你</b>';
 const say = t => `<div class="status"><span>${t}</span></div>`;
 const btn = (name, label, { sub = '', i = '', cls = '', off = false } = {}) => `<button class="b ${cls}" data-do="${name}" data-i="${i}"${
   off ? ' aria-disabled="true"' : ''}>${label}${sub === '' ? '' : `<small>${sub}</small>`}</button>`;
 const pair = (...list) => `<div class="pair">${list.filter(Boolean).join('')}</div>`;
-
 function drawing(i) {
-  const { lv, t } = game.shops[i], lamp = x => `<path class="l" d="M${x} 72V56"/><rect class="red" x="${x - 4}" y="45" width="8" height="11" rx="3"/>`;
+  const { lv, t } = game.shops[i], lamp = x => `|l M${x} 72V56|red ${x - 4} 45 8 11`;
   const flags = [.1, .26, .42, .58, .74, .9].map((k, n) => `${n % 2 ? 'red' : 'gold'} M${116 * k - 1} ${3 + 28 * k * (1 - k)}h6l-3 7z`);
   return `<svg class="art${t ? ' lit' : ''}" viewBox="0 0 120 76" preserveAspectRatio="xMidYMax meet" aria-hidden="true">${
-    lv > 1 ? draw(['l M-60 0Q-20 14 2 3q58 14 116 0 22 11 62-3', ...flags].join('|')) : ''}${draw(`soil -90 68 300 9|${SHOPS[i].art}`)}${
-    lv > 2 ? draw('gold -90 68.5 300 3.5') : ''}${lv ? lamp(6) + lamp(114) : ''}</svg>`;
+    draw(`${lv > 1 ? `l M-400 0H-60Q-20 14 2 3q58 14 116 0 22 11 62-3h340|${flags.join('|')}|` : ''}soil -400 68 920 9|${SHOPS[i].art}${
+      lv > 2 ? '|gold -400 68.5 920 3.5' : ''}${lv ? lamp(6) + lamp(114) : ''}`)}</svg>`;
 }
 function lot(i) {
-  const g = game, s = g.shops[i], join = i % 3 < 2 && s.o >= 0 && g.shops[i + 1].o === s.o, d = ui.draft;
-  const sel = d ? d.give === i || d.get === i : ui.sel === i;
+  const g = game, s = g.shops[i], join = i % 3 < 2 && s.o >= 0 && g.shops[i + 1].o === s.o;
+  const sel = ui.draft ? [ui.draft.give, ui.draft.get].includes(i) : ui.sel === i;
   const cls = ['lot', s.o < 0 ? '' : `o${s.o}`, sel && 'sel', join && 'join', ui.fresh === i && 'fresh'].filter(Boolean).join(' ');
   return `<button class="${cls}" style="--h:${SHOPS[i].hue}" data-do="pick" data-i="${i}" aria-pressed="${sel}">${drawing(i)}
     ${s.o < 0 ? '' : `<span class="seal">${s.o ? esc([...foeName(g)][0]) : '你'}</span>`}${plate(i)}<span class="foot">${icon(s.sign)}${
@@ -614,7 +590,7 @@ function seat(who) {
 }
 function detail(i) {
   const g = game, s = g.shops[i], h = SHOPS[i], bits = list => list.filter(Boolean).map(x => `<span>${x}</span>`).join('');
-  return `<p>${plate(i)} ${LANE[Math.floor(i / 3)]} · ${s.o < 0 ? `还没主，售价 ${h.price}` : `${who2(s.o)}的，估价 ${worth(g, i)}`}</p>
+  return `<p>${plate(i)} ${LANE[row(i)]} · ${s.o < 0 ? `还没主，售价 ${h.price}` : `${who2(s.o)}的，估价 ${worth(g, i)}`}</p>
     <p class="dim">${h.note}</p><p class="sum">${bits([...parts(g, i).map(x => `${x[0]} <b>${x[1]}</b>`),
       s.t ? `月租 <b>${rent(g, i)}</b>` : '没有租客'])}</p>
     <p class="sum dim">${bits([`${icon(s.sign)} ${TRADE[s.sign]}招牌`, `装修 ${s.lv} / 3 层`, s.t && `还租 ${s.t.left} 个月`])}</p>`;
@@ -652,8 +628,7 @@ function dealSheet(d, mode) {
     : mode === 'bid' ? pair(btn('bid', '照这个数还价', { cls: 'go', off: ui.bid === d.cash }), btn('unbid', '不改了'))
     : pair(btn('yes', '接受', { cls: 'go' }), d.round < 3 && btn('haggle', '还价'), btn('no', '拒绝'))}`;
 }
-const FAULT = { timeout: '想得太久，没等到回话。', format: '回话没听清。', busy: '还在忙上一件事。', cancelled: '这一问停下了。',
-  resume: '等着走这一步。' };
+const FAULT = { timeout: '想得太久，没等到回话', format: '回话没听清', busy: '还在忙上一件事', cancelled: '这一问停下了', resume: '等着走这一步' };
 const noLet = i => {
   const bad = game.wait.map(t => why(game, 0, { a: 'let', i, k: t.tag }));
   return !bad.length ? '候租的人都有着落了' : bad.includes('') ? '' : bad[0];
@@ -662,7 +637,7 @@ const noSign = i => why(game, 0, { a: 'sign', i, k: (game.shops[i].sign + 1) % 3
 const noAsk = () => game.asked ? '这个月已经开过口了' : game.shops.some(s => s.o >= 0) ? '' : '两家都还没有铺子';
 function dock() {
   const g = game, i = ui.sel, s = g.shops[i], one = s.o ? 'buy' : 'fix';
-  const facts = s.o < 0 ? `空铺 · 底租 ${SHOPS[i].base}` : s.t ? `${s.t.name}还租 ${s.t.left} 个月 · 月租 ${rent(g, i)}` : `空着 · 装修 ${s.lv} 层`;
+  const facts = s.o < 0 ? `空铺 · 底租 ${SHOPS[i].base}` : s.t ? `${s.t.name} ${rent(g, i)} · 还租 ${s.t.left} 月` : `空着 · 装修 ${s.lv} 层`;
   return `<div class="status"><span>${ui.hint ? `<b>${esc(ui.hint)}</b>` : `${plate(i)} ${facts}`}</span>
     <span class="left">剩 ${g.left} 步${[1, 2].map(n => `<i class="${n <= g.left ? 'on' : ''}"></i>`).join('')}</span></div><div class="acts">${[
     btn(one, s.o ? '盘下' : '装修', { i, sub: s.o ? `−${SHOPS[i].price}` : s.lv > 2 ? '满了' : `−${FIX[s.lv]}`, off: !!why(g, 0, { a: one, i }) }),
@@ -676,13 +651,13 @@ function desk() {
   if (ui.sheet === 0) return `<ol class="rules">${RULES.map(x => `<li>${x}</li>`).join('')}</ol>${pair(btn('close', '知道了', go))}`;
   if (ui.sheet === 1) return say(`这局走到${MONTH[g.month - 1]}了，重开就不算数。`) + pair(btn('start', '重开一局', go), btn('close', '接着玩'));
   if (ui.fault === 'load') return say('存档没读出来。') + pair(btn('reload', '再读一次', go), btn('start', '另开一局'));
-  if (ui.fault) return say(`${who}${FAULT[ui.fault] || '这一步没问成。'}`)
+  if (ui.fault) return say(`${who}${FAULT[ui.fault] || '这一步没问成'}。`)
     + pair(btn('again', ui.fault === 'resume' ? `请${who}走` : '再问一次', go), btn('stand', `${LOCAL}代走一步`));
   if (g.phase === 'over') {
     const [a, b] = [total(g, 0), total(g, 1)], head = a === b ? '不分高下' : `这一年${a > b ? '你' : who}赢了`;
     return say(`<b>${head}</b>，你 ${a}，${who} ${b}，差 ${Math.abs(a - b)}`) + pair(btn('start', '再来一局', go));
   }
-  if (g.plan) return say(`${who}正在办事${DOTS}`);
+  if (g.plan) return say(`${g.log.at(-1)?.who === 1 ? `${who}${esc(g.log.at(-1).t)}` : `${who}正在盘算`}${DOTS}`);
   if (g.phase === 'foe' || g.phase === 'haggle') return thinking() + (pending ? pair(btn('stand', `不等了，${LOCAL}代走`)) : '');
   if (g.phase === 'answer') return dealSheet(g.deal, ui.bid === null ? 'look' : 'bid');
   if (ui.draft) return dealSheet(ui.draft, 'draft');
@@ -707,14 +682,15 @@ function render() {
   $('street').innerHTML = LANE.map((name, n) => `<div class="row"><span class="lane">${name}</span>${
     [0, 1, 2].map(k => lot(n * 3 + k)).join('')}</div>`).join('');
   $('detail').innerHTML = detail(ui.sel); $('book').innerHTML = book(); $('desk').innerHTML = desk();
+  $('app').className = ui.draft || ui.sheet !== null || ui.bid !== null ? 'busy' : '';
   ui.fresh = -1;
   if (at && !at.isConnected) document.querySelector(`[data-do="${at.dataset.do}"][data-i="${at.dataset.i}"]`)?.focus({ preventScroll: true });
 }
 
 // ---------- What the buttons do ----------
 function commit() { put('estate.game', game); render(); }
-function go() {
-  Object.assign(ui, { sheet: null, draft: null, bid: null, hint: '' });
+function go(hint = '') {
+  Object.assign(ui, { sheet: null, draft: null, bid: null, hint });
   commit();
   if (game.phase === 'foe' || game.phase === 'haggle') think();
   else if (game.left === STEPS) $('mid').scrollTo(0, 0);
@@ -740,26 +716,19 @@ const DO = {
     if (d && own === 1) propose(d.give, d.get === i ? -1 : i);
     render();
   },
-  unpick(i) { const { give, get } = ui.draft; propose(give === i ? -1 : give, get === i ? -1 : get); render(); },
+  unpick(i) { const { give: a, get: b } = ui.draft; propose(a === i ? -1 : a, b === i ? -1 : b); render(); },
   buy: i => step({ a: 'buy', i }), fix: i => step({ a: 'fix', i }), stall: () => step({ a: 'stall', i: -1 }),
   let: k => step({ a: 'let', i: ui.sel, k }), sign: k => step({ a: 'sign', i: ui.sel, k }),
-  sheet(n) {
-    ui.hint = n === 2 ? noLet(ui.sel) : n === 3 ? noSign(ui.sel) : '';
-    if (!ui.hint) ui.sheet = n;
-    render();
-  },
+  sheet(n) { ui.hint = n === 2 ? noLet(ui.sel) : n === 3 ? noSign(ui.sel) : ''; if (!ui.hint) ui.sheet = n; render(); },
   close() { ui.sheet = ui.draft = null; render(); },
   offer(i) {
     const own = game.shops[i].o;
-    ui.hint = noAsk();
-    if (!ui.hint) propose(own === 0 ? i : -1, own === 1 ? i : -1);
-    render();
+    ui.hint = noAsk(); if (!ui.hint) propose(own ? -1 : i, own === 1 ? i : -1); render(); $('street').scrollIntoView({ block: 'nearest' });
   },
   dial(k) {
     const d = ui.draft || game.deal, [lo, hi] = d.give < 0 && d.get < 0 ? [0, 0] : cashRange(game, d);
     const cash = Math.max(lo, Math.min(hi, (ui.draft ? d.cash : ui.bid) + (d.from ? -k : k)));
-    if (ui.draft) d.cash = cash; else ui.bid = cash;
-    render();
+    if (ui.draft) d.cash = cash; else ui.bid = cash; render();
   },
   send() {
     if (game.phase !== 'you' || game.asked || badDeal(game, ui.draft)) return;
@@ -784,7 +753,6 @@ document.addEventListener('click', e => {
   if (b) DO[b.dataset.do](b.dataset.i === '' ? -1 : Number(b.dataset.i));
 });
 setInterval(() => { if (pending && $('secs')) $('secs').textContent = `${Math.round((Date.now() - pending.since) / 1000)} 秒`; }, 1000);
-
 async function boot() {
   let saved, old;
   ui.fault = null;

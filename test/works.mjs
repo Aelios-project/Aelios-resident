@@ -205,7 +205,7 @@ await test("the day's calls and the minute's are limited, retries among them", a
   fast.works.allow(other, { play: true });
   const codes = [];
   for (let i = 0; i < 14; i++) codes.push((await fast.works.play(other, String(i), { instruction: "x" })).code);
-  assert.deepEqual(codes.slice(11), [undefined, "limit", "limit"]);
+  assert.deepEqual(codes.slice(11), [undefined, "busy", "busy"]);
   assert.equal(service({ cfg: { PLAYGROUND_PLAYS: "0" } }).works.playsADay(), 0);
 });
 

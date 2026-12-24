@@ -1,0 +1,168 @@
+// What only a browser can show of the playground: the real page in Chrome, with a small stand-in for /web. A work
+// cannot reach the page around it, the key or the network; its saves last; its frame lives through every layout; and it
+// cannot go on asking the resident by itself. Usage: CHROME=/path/to/chrome node test/playground-browser.mjs
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { readFile } from "node:fs/promises";
+import { extname, join } from "node:path";
+import { openChrome, until } from "./support/chrome.mjs";
+
+const chrome = await openChrome();
+if (!chrome) {
+  console.log("SKIP no Chrome here: set CHROME to run the playground in a browser");
+  process.exit(0);
+}
+
+const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".json": "application/json", ".png": "image/png" };
+const PAGE = `<!doctype html>
+<html><head><title>探针</title></head><body style="margin:0">
+<button id="go" style="width:100%;height:100vh" onclick="window.clicked = (window.clicked || 0) + 1">go</button>
+<script>
+localStorage.setItem('n', String(Number(localStorage.getItem('n') || 0) + 1));
+window.first = { n: localStorage.n, mode: document.compatMode };
+</script></body></html>`;
+const work = { id: "w_000000000001", name: "探针", about: "", icon: "", window: {}, version: 1, size: 1, maker: "user", hosts: [], play: "on", origins: [], saved: 0, createdAt: 1, updatedAt: 1, openedAt: 0 };
+let saves = {};
+let rev = 0;
+const plays = [];
+const strays = [];
+const answers = {
+  "GET /web/check": () => ({ ok: true, aelios: true, name: "小满", avatar: null }),
+  "GET /web/messages": () => ({ rev: "1", data: [] }),
+  "GET /web/residents": () => ({ residents: [{ id: "default", name: "小满", avatar: null, saidAt: 1 }], max: 8 }),
+  "GET /web/works": () => ({ works: [work], plays: { used: plays.length, limit: 100 } }),
+  "GET /web/works/open": () => ({ work, source: PAGE, saves, rev, profile: {}, plays: { used: plays.length, limit: 100 } }),
+  "POST /web/works/save": (body) => {
+    if (body.rev !== rev) return { code: "moved", error: "别的设备" };
+    Object.assign(saves, body.set);
+    for (const key of body.drop) delete saves[key];
+    return { rev: ++rev };
+  },
+  "POST /web/works/play": (body) => (plays.push(body.request), { answer: { move: "I8", say: "轮到我了" } }),
+  "POST /web/works/event": () => ({ ok: true })
+};
+const server = createServer(async (request, response) => {
+  const path = new URL(request.url, "http://x").pathname;
+  if (path.startsWith("/stray")) strays.push(path);
+  const answer = answers[`${request.method} ${path}`];
+  if (path.startsWith("/web/")) {
+    let text = "";
+    for await (const part of request) text += part;
+    if (request.headers["x-web-key"] !== "k") strays.push(`no key: ${path}`);
+    response.writeHead(200, { "content-type": "application/json", "access-control-allow-origin": "*" }).end(JSON.stringify(answer ? answer(text ? JSON.parse(text) : null) : {}));
+    return;
+  }
+  const bytes = await readFile(join("public", path === "/" ? "index.html" : path)).catch(() => null);
+  response.writeHead(bytes ? 200 : 404, { "content-type": TYPES[extname(path)] ?? "text/html" }).end(bytes ?? "");
+});
+await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+const origin = `http://127.0.0.1:${server.address().port}`;
+
+async function test(name, fn) {
+  try { await fn(); console.log(`PASS ${name}`); } catch (error) { console.log(`FAIL ${name}: ${error.stack}`); process.exitCode = 1; }
+}
+const app = "Alpine.$data(document.querySelector('.shell'))";
+const page = await chrome.page(origin, { script: "try { localStorage.setItem('resident.key', 'k'); } catch (e) {}" });
+const inside = (expression) => page.frame(".game-frame iframe", expression);
+const open = () => until("the work to run", async () => (await page.eval(`!!${app}.game && !${app}.game.loading`)) && inside("!!window.first"));
+await until("the page", () => page.eval(`${app}.authed`));
+await page.eval(`void ${app}.openGame('${work.id}')`);
+await open();
+
+await test("a work runs with an origin of its own, and cannot reach the page, its key or its cookies", async () => {
+  assert.deepEqual(await inside("window.first"), { n: "1", mode: "CSS1Compat" });
+  assert.equal(await inside("self.origin"), "null");
+  for (const reach of ["parent.document.title", "parent.localStorage.getItem('resident.key')", "parent.Alpine", "top.location.href"]) {
+    assert.equal(await inside(`(() => { try { return String(${reach}); } catch (e) { return e.name; } })()`), "SecurityError", reach);
+  }
+  assert.equal(await inside("document.cookie"), "");
+  assert.equal(await inside("String(window.open('/stray/popup'))"), "null");
+});
+
+await test("it has no network, by any of the ways a page has, nor from a worker or a frame of its own", async () => {
+  const to = (name) => `'${origin}/stray/${name}'`;
+  await inside(`(async () => {
+    const quiet = (run) => { try { return run(); } catch (e) {} };
+    await fetch(${to("fetch")}).catch(() => {});
+    quiet(() => navigator.sendBeacon(${to("beacon")}, 'x'));
+    quiet(() => { new Image().src = ${to("image")}; });
+    quiet(() => new WebSocket(${to("socket")}.replace('http', 'ws')));
+    quiet(() => new EventSource(${to("events")}));
+    quiet(() => { const x = new XMLHttpRequest(); x.open('GET', ${to("xhr")}); x.send(); });
+    const add = (tag, given) => document.body.appendChild(Object.assign(document.createElement(tag), given));
+    add('script', { src: ${to("script")} });
+    add('link', { rel: 'stylesheet', href: ${to("style")} });
+    add('link', { rel: 'prefetch', href: ${to("prefetch")} });
+    add('iframe', { src: ${to("frame")} });
+    add('iframe', { srcdoc: '<script>fetch("${origin}/stray/child")<\\/script>' });
+    new Worker(URL.createObjectURL(new Blob(['fetch("${origin}/stray/worker")'])));
+    const form = add('form', { action: ${to("form")}, method: 'post' });
+    form.submit();
+    form.requestSubmit();
+    add('a', { href: ${to("link")} }).click();
+    await new Promise((resolve) => setTimeout(resolve, 700));
+  })()`);
+  assert.deepEqual(strays, []);
+  assert.equal(await inside("window.first.n"), "1", "none of it took the page away");
+});
+
+await test("what it asks the window for is checked, and a page that is not in the frame is not heard", async () => {
+  await page.eval(`window.postMessage({ resident: 1, run: 'r1' }, '*', [new MessageChannel().port2])`);
+  assert.equal(await inside("resident.profile().then((p) => p.name)"), "小满");
+  assert.equal(await inside("resident.play({ get instruction() { return () => {}; } }).catch((e) => e.code)"), "failed");
+  assert.equal(await inside("resident.storage.set('big', 'x'.repeat(600 * 1024)).catch((e) => e.code)"), "full");
+});
+
+await test("its saves are kept, and a page that loads itself again goes on from them", async () => {
+  await inside("resident.storage.set('board', { moves: ['H8'] })");
+  assert.deepEqual(saves, { "local:n": "1", board: '{"moves":["H8"]}' });
+  await inside("void setTimeout(() => location.reload())");
+  await until("the second run", async () => (await inside("window.first.n")) === "2");
+  assert.deepEqual(await inside("resident.storage.get('board')"), { moves: ["H8"] });
+  await until("its save", async () => saves["local:n"] === "2");
+});
+
+await test("the frame is the same one through every layout, and rests while it is put away", async () => {
+  await inside("void (window.same = 'yes')");
+  for (const [width, height] of [[390, 844], [844, 390], [717, 822], [1200, 800]]) {
+    await page.size(width, height);
+    for (const mode of ["fill", "mini", "split"]) await page.eval(`void ${app}.gameMode('${mode}')`);
+    await until("the frame to fit", async () => page.eval(`(() => { const f = document.querySelector('.game-frame iframe').getBoundingClientRect(), s = document.querySelector('.game-stage').getBoundingClientRect();
+      const c = document.querySelector('.compose').getBoundingClientRect(); return Math.abs(f.width - s.width) < 4 && f.height > 100 && c.width > 200 && c.bottom <= innerHeight + 1 && (c.top >= s.bottom || c.right <= s.left + 1); })()`));
+  }
+  assert.equal(await inside("window.same"), "yes");
+  await page.eval(`void ${app}.gameMode('mini')`);
+  await until("it to hear", () => inside("document.hidden"));
+  const ran = await inside("(async () => { let ran = 0; const id = setInterval(() => ran++, 10); requestAnimationFrame(() => ran++); await new Promise((r) => setTimeout(r, 200)); clearInterval(id); return ran; })()");
+  assert.equal(ran, 0);
+  await page.eval(`void ${app}.gameMode('split')`);
+  await until("it to go on", async () => !(await inside("document.hidden")));
+});
+
+await test("it cannot go on asking the resident by itself: after a few times with no touch, the user is asked", async () => {
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  const ask = "resident.play({ instruction: 'x', reply: { move: 'I8' } }).then((a) => a.move, (e) => e.code)";
+  const before = plays.length;
+  await inside(`void (window.loop = (async () => { const got = []; while (got.length < 8) got.push(await ${ask}); return got; })())`);
+  await until("the question", async () => (await page.eval(`${app}.game.ask`)) === "go on");
+  const spent = plays.length - before;
+  assert.ok(spent <= 4, `it had ${spent} answers first`);
+  await page.eval(`void ${app}.answerGame(false)`);
+  await until("the question again", async () => (await page.eval(`${app}.game.ask`)) === "go on");
+  assert.equal(plays.length - before, spent, "said no: nothing more was asked of the model");
+  // A touch in the frame is one the browser knows of here too.
+  const box = await page.eval("(() => { const r = document.querySelector('.game-frame iframe').getBoundingClientRect(); return [r.x + r.width / 2, r.y + 60]; })()");
+  await page.click(...box);
+  assert.equal(await inside("window.clicked"), 1);
+  assert.equal(await page.eval("navigator.userActivation.isActive"), true);
+});
+
+await test("a page that tries to go to an address is stopped, and what it knows does not get there", async () => {
+  await inside(`void setTimeout(() => { location.href = '${origin}/stray/leak?board=1'; })`);
+  await until("the window to say so", () => page.eval(`${app}.game.error`));
+  assert.deepEqual(strays, []);
+});
+
+chrome.close();
+server.close();
+server.closeAllConnections();

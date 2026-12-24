@@ -507,15 +507,26 @@ Enter a server's HTTPS address under **Other tools** (「别的工具（MCP）�
 - Tool descriptions go to the model on every turn, so they are shortened; at most 8 servers, at most 40 tools per turn.
 - When the resident wakes from sleep, connected servers take a few seconds to come back. One that has not reconnected yet keeps its last tool list (a call to it just waits a little longer), so the tool list does not change and the cache is not broken.
 
-### The playground
-
-**Playground** (「游乐园」) is for other people's play packages. A package is not code inside the resident: it is an MCP service running elsewhere (a Mac mini, someone's server, a separate Worker). A manifest registers it — the MCP address, how to authenticate, the whitelist of tools the resident may use, the author, the license, and the source repository locked to one commit. Only the manifest is read; nothing in the package's repository is executed, and its words are data, never a change to the resident's own rules or permissions.
+**Play packages** (「玩法包」) are MCP servers too, with a manifest: the MCP address, how to authenticate, the whitelist of tools the resident may use, the author, the license, and the source repository locked to one commit. Install one at the bottom of the same section. Only the manifest is read; nothing in the package's repository is executed, and its words are data, never a change to the resident's own rules or permissions.
 
 - Install from a repository (its root `aelios-playground.json`) or paste a manifest. The commit is locked, so a later change by the author does not arrive on its own; installing the same id again is the manual upgrade.
 - A package starts off. On mounts only the whitelisted tools and adds one line to the system prompt; off removes both completely, while the package's own progress and its namespace stay for next time.
 - What happens in a package is written to that package's own namespace, not to Aelios' formal memory. `park_remember` keeps a moment there; `park_recall` reads it back.
 - Uninstall offers the namespace's moments and doings: pick which to keep as mementos in Aelios' precious memories; the rest is deleted and read back as zero.
 - A work without a license can be installed for local testing only; it is not listed in Aelios commu.
+
+### The playground
+
+**The playground** (「游乐园」) holds single-file HTML works: a board game, an interactive story, a pet, a little museum of the two of you, anything. The resident can write one and play it with you, then keep improving it; you can also put in an HTML file of your own. A work opens beside the chat, so you talk while you play.
+
+- **Getting one**: say "let's play gomoku"; it writes the page and puts it there, and a card to open it shows under the reply. A model without tools can write the whole page into the chat, which becomes a card to keep it; so do an `.html` file it hands you and a page a thread made. Your own files go in through **+** beside the message box → 「游乐园」. [`examples/playground/`](examples/playground/) has a gomoku and a property-trading board game to try.
+- **Playing**: on an upright phone the work is above the chat; on a wide screen, an open foldable or a phone on its side it is beside it, and you can drag the line between them. It can also fill the page (the chat comes up when you call it) or shrink to a small pill. It stays the same running page through all of it.
+- **The resident plays too**: when its turn comes, the page asks it. It decides with its own persona and the current model, and what it says appears in the window. You are asked once per work before this starts. These calls are not part of the conversation, never send the chat's history or the page's source, and do not touch the chat's cache; they are on the usage page as 「陪玩」, at most 100 in 24 hours by default. If a page goes on asking while you touch nothing, it stops and asks you.
+- **The chat knows what you are playing**: while a work is open, what happened since you last spoke goes along with your next message, so you can just say "that was a mean move". Turn it off under **⋯** in the window. None of this goes into Aelios' recall or memory.
+- **Saves**: each work of each resident has its own, and an update leaves them alone. The saves from before every update are kept with the old version (the last 10), so you can go back to an earlier page with or without them. When you delete a work you can pick a few moments to keep in Aelios.
+- **Safety**: every work is untrusted code. It runs in a sandboxed frame without an origin, cannot reach the resident's page, your key or other works, and has no network; a library from outside loads only from sites you let through one by one (and a work with one hears nothing of your chat when the resident plays). The Worker never runs a work's code.
+
+To have another AI write one, give it the [author guide](docs/playground-guide.md) (in Chinese). Whether the resident makes works itself, and how many times a day it plays, are under Settings → 「游乐园」.
 
 ### Background help
 
@@ -645,6 +656,8 @@ Everything is changed on the settings page, except `WEB_KEY` (a Cloudflare secre
 | `WEB_SEARCH` | `on` | `off` turns search off; `ceramic`, `exa` or `linkup` picks which Cloudflare Web Search backend to use once your own keys have all failed |
 | `TAVILY_API_KEY` / `BRAVE_API_KEY` / `PERPLEXITY_API_KEY` | empty | Your own search keys, used in this order |
 | `READING_NOTES` | `on` | Lets you request annotations in the text and Markdown file reader |
+| `PLAYGROUND` | `on` | `off` stops the resident from making and changing works in its playground; the ones there still play |
+| `PLAYGROUND_PLAYS` | `100` | How many times in 24 hours playground works may ask the resident to play; `0` is never |
 | `IMAGE_GENERATION` | `off` | `on` offers ChatGPT's own image tool on your turns on the ChatGPT plan (`chatgpt/…` through Aelios); the picture shows under the reply. Needs an Aelios that passes the tool on; a route that turns it down gets the turn without it, and is not offered it again for an hour |
 | `WEB_FETCH` | `on` | `off` turns page reading off |
 | `XHS_READ` | `off` | Read Xiaohongshu shares before replying when page reading is on |

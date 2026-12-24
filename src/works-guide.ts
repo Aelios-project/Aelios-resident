@@ -10,14 +10,14 @@ export const WORKS_GUIDE = `# 单文件 HTML 玩法作者指南
 它跑在一个隔开的窗口里，所以：
 
 - **没有网络。** 外面的脚本、字体、图片、接口都连不上。需要什么就写进文件里：图用内联 SVG、Canvas、emoji 或 \`data:\`，字体用系统字体，声音用 Web Audio。
-- 用不了：弹新窗口、跳到别的网页、下载、摄像头麦克风、IndexedDB、Cookie、Service Worker。\`<a href>\` 只留页内锚点。
+- 用不了：弹新窗口、自己跳到别的网页、下载、摄像头麦克风、IndexedDB、Cookie、Service Worker。表单只有 \`submit\` 事件，不会真的提交；点了外面的链接，窗口会先问用户要不要打开。
 - Canvas、SVG、WebGL、WebAssembly、Web Audio、\`blob:\` Worker、触摸、键盘、手柄都能用。
 - \`alert\` 会变成一条不拦人的提示，\`confirm\`、\`prompt\` 靠重放那次点击来模拟。能用，但最好自己画。
 - \`localStorage\` 照常用，会自动存成这个玩法的存档。
 
 ## 二、窗口
 
-窗口的大小随时会变：手机上它在聊天上方，常见是 360×360 到 430×500；电脑和折叠屏上它在聊天旁边，可能又高又窄；也可能铺满。用户会拖分隔线、转屏幕。
+近两三年的 Chrome、Safari、Firefox 都有人用。窗口的大小随时会变：手机上它在聊天上方，常见是 360×360 到 430×500；电脑和折叠屏上它在聊天旁边，可能又高又窄；也可能铺满。用户会拖分隔线、转屏幕。
 
 - 用流式布局：\`html, body { height: 100%; margin: 0 }\`，棋盘这类方的用 \`min(100vw, 100vh - 工具条高度)\`，内容多就让页面自己上下滚。
 - 监听 \`resize\` 时只重画，不要重开一局。
@@ -30,12 +30,12 @@ export const WORKS_GUIDE = `# 单文件 HTML 玩法作者指南
 <meta name="resident-window" content="ratio=1/1; min=320x360; open=split; icon=⚫">
 \`\`\`
 
-- \`ratio\`：最舒服的宽高比，用来决定一开始给它多大地方。
-- \`min\`：最少要多大。窗口比它小时整页等比缩小。固定尺寸的画布写它的尺寸，比如 \`min=960x540\`。
+- \`ratio\`：页面最舒服的宽高比（不算窗口的标题栏），用来决定一开始给它多大地方。
+- \`min\`：最少要多大。窗口比它小时整页等比缩小，页面里读到的 \`innerWidth\`、\`innerHeight\` 不会小于它。固定尺寸的画布写它的尺寸，比如 \`min=960x540\`。
 - \`open\`：\`split\` 跟聊天并排（默认），\`fill\` 一打开就铺满。
 - \`icon\`：一个 emoji。
 
-颜色可以跟着住户的界面走，换白天黑夜时会自己变。写成带默认值的变量，单独打开时也好看：
+颜色可以跟着住户的界面走。下面这些变量在 \`:root\` 上，换白天黑夜时会变，用 CSS 的地方自己跟着变；画在 Canvas 上的，听 \`window\` 的 \`residenttheme\` 事件重画。写成带默认值的变量，单独打开时也好看：
 
 \`\`\`css
 body { background: var(--resident-bg, #0b0f1e); color: var(--resident-text, #eceaf6); }
@@ -60,17 +60,15 @@ const R = window.resident;            // 可能是 undefined
 | \`await R.storage.get(key)\` | 读存档，没有就是 \`null\`。值是任意 JSON |
 | \`await R.storage.set(key, value)\` | 存。存好了才返回；超了限额 \`code\` 是 \`full\` |
 | \`await R.storage.delete(key)\`、\`await R.storage.keys()\` | 删、列 |
-| \`await R.profile()\` | \`{ name, avatar, theme, canPlay }\`：住户的名字、头像（\`data:\` 图或空串）、\`dark\` / \`light\`、能不能请它陪玩 |
-| \`await R.event({ text, state, moment })\` | 告诉住户发生了什么，不调用模型 |
-| \`await R.play({ … })\` | 请住户决定一步，会调用一次模型 |
+| \`await R.profile()\` | \`{ name, avatar, theme, canPlay }\`：住户的名字、头像（\`data:\` 图或空串）、\`dark\` / \`light\`、能不能请它陪玩（用户拒绝过、或不许陪玩时是 \`false\`） |
+| \`R.event({ text, state, moment })\` | 告诉住户发生了什么，不调用模型，也不会失败 |
+| \`await R.play({ … }, { signal })\` | 请住户决定一步，会调用一次模型 |
 
-存档每个值最多 256 KB，一共 512 KB、200 个键。给存档写上版本号，读到认不出的就当没有，别删它：
+存档每个值最多 256 KB，一共 512 KB、200 个键。\`localStorage\` 和 \`R.storage\` 算在一起，但键各归各的；\`localStorage\` 满了抛 \`QuotaExceededError\`。只存字符串就用 \`localStorage\`，要知道存好了没有再用 \`R.storage\`。玩法更新时存档会留着，所以给存档写上版本号，新版要读得懂旧的；认不出来的当作没有，重新开始：
 
 \`\`\`js
 const save = { v: 1, moves };
 \`\`\`
-
-玩法更新时存档会留着，所以新版要读得懂旧存档。
 
 ### \`event\`：让住户知道局面
 
@@ -78,8 +76,8 @@ const save = { v: 1, moves };
 R?.event({ text: '第 3 局结束，白棋赢了', state: { round: 3, black: 1, white: 2 }, moment: true });
 \`\`\`
 
-- \`text\`：一句话，发生了什么。只在有意义的时候发：开局、回合结束、大事、终局。不要每一帧、每次点击都发。
-- \`state\`：现在的局面，写给住户看的简短摘要（不超过 2000 字符）。只留最新一份，用户在聊天里说到这一局时，住户看得到它。
+- \`text\`：一句话的旁白，住户会读到，用户挑纪念时也会看到，所以别写“你”“我”，写“用户”和住户的名字。只在有意义的时候发：开局、回合结束、大事、终局。一分钟最多 30 条，不要每一帧、每次点击都发。
+- \`state\`：现在的局面，写给住户看的简短摘要（JSON 后不超过 2000 字符）。只留最新一份，用户在聊天里说到这一局时，住户看得到它。悔棋、改局之后可以只发 \`state\`。
 - \`moment: true\`：这件事值得纪念。用户以后可以挑着把它留进住户的长期记忆。
 
 ### \`play\`：请住户来下这一步
@@ -87,16 +85,19 @@ R?.event({ text: '第 3 局结束，白棋赢了', state: { round: 3, black: 1, 
 \`\`\`js
 const answer = await R.play({
   instruction: '你执白，选一个空位落子',     // 要它决定什么，一两句话
-  state: { size: 15, moves: ['H8', 'G7'] },   // 它需要知道的局面，不超过 8000 字符
+  state: { size: 15, moves: ['H8', 'G7'] },   // 它需要知道的局面
   reply: { move: 'I8' },                      // 想要的回答长什么样：给一个例子
-  choices: ['I8', 'H9', 'J10']                // 可选：合法的选项，能列就列
+  choices: ['I8', 'H9', 'J10'],               // 可选：几个说得过去的选项，它多半会原样挑一个
+  feedback: undefined                         // 可选：上一次的答案为什么不行，一句话
 });
 // answer 就是照着 reply 的一个对象，外加住户说的一句话：{ move: 'I8', say: '想偷偷连五个？' }
 \`\`\`
 
-- 住户看到的只有这次请求、它在这一局里最近说过的几句话，还有自己的人格。它**看不到**画面和源码，所以局面要写清楚：坐标怎么数、谁先手、现在轮到谁、规则要点。
-- \`say\` 不用你显示，窗口会用住户的头像冒一个气泡。想自己画就加 \`quiet: true\`。
-- **自己检查答案。** 规则、判定、骰子、发牌、算分全部由你的代码做。答案不合法就带上原因再问一次，最多两次，还不行就用你自己的算法走一步：
+- 整个请求变成 JSON 后不超过 12000 字符，\`instruction\` 不超过 2000。
+- 第一次调用时窗口会问用户要不要让住户一起玩，\`play\` 等到用户点了才往下走。用户说不，以后就直接是 \`denied\`，不会再弹；用户可以在窗口的菜单里再打开。
+- 住户看到的只有这次请求、它在这一局里最近说过的几句话、聊天的最后几句，还有自己的人格。它**看不到**画面和源码，所以局面要写清楚：坐标怎么数、谁先手、现在轮到谁、规则要点。
+- \`say\` 不用你显示，窗口会用住户的头像冒一个气泡。想自己画就在请求里加 \`quiet: true\`。
+- **自己检查答案。** 窗口只保证它是一个对象、有 \`reply\` 里的那些键；值对不对、在不在 \`choices\` 里都要你查。规则、判定、骰子、发牌、算分全部由你的代码做。答案不合法就带上原因再问，一共问两次，还不行就用你自己的算法走一步：
 
 \`\`\`js
 async function askMove() {
@@ -111,24 +112,24 @@ async function askMove() {
 \`\`\`
 
 - 每调一次都花用户的钱。只在真的要它做决定或说话时才调，一回合一次，不要放进定时器、动画循环，也不要拿它算能用代码算出来的东西。
-- 可以取消：\`R.play(request, { signal })\`，传一个 \`AbortSignal\`。用户重开一局时记得取消。
-- 一次只能有一个 \`play\` 在进行。它可能要几秒到一分钟，等的时候把“它在想”画出来，别的按钮照常能用。
+- 可以取消：传一个 \`AbortSignal\`。用户重开一局、悔棋时记得取消，取消后马上可以再问。
+- 一次只能有一个 \`play\` 在进行。它可能要几秒到一分钟，等的时候把“它在想”画出来，别的按钮照常能用。重新打开时如果正轮到住户，再问一次就行。
 
-\`play\` 失败时看 \`error.code\`，每一种都要能继续玩：
+\`play\` 失败时看 \`error.code\`，每一种都要能继续玩，都不要自动重试：
 
 | \`code\` | 意思 | 该怎么办 |
 | --- | --- | --- |
-| \`denied\` | 用户没同意让住户陪玩 | 用本地对手，或改成两个人轮流 |
-| \`limit\` | 今天的次数用完了，或问得太快 | 同上，别自动重试 |
-| \`busy\` | 上一次还没回来 | 等它 |
-| \`timeout\`、\`failed\`、\`format\` | 超时、出错、答得不像样 | 给一个「再问一次」按钮，或本地走一步 |
-| \`cancelled\` | 被取消了 | 什么都不用做 |
+| \`denied\` | 用户不让住户陪玩 | 用本地对手，或改成两个人轮流 |
+| \`limit\` | 今天的次数用完了 | 同上 |
+| \`busy\` | 上一次还没回来，或问得太快 | 给一个「再问一次」按钮，或本地走一步 |
+| \`timeout\`、\`failed\`、\`format\` | 太久、出错、答得不像样 | 同上 |
+| \`cancelled\` | 你自己用 \`signal\` 取消的 | 什么都不用做 |
 
 没有 \`resident\` 时（单独打开），游戏也要能玩：放一个简单的本地对手，或让两个人轮流。
 
 ## 四、收起来的时候
 
-用户会把窗口收成一个小胶囊。那时页面收到标准的 \`visibilitychange\`，\`document.hidden\` 是 \`true\`，动画帧和 \`setInterval\` 会停住，声音会静掉；回来时接着走。正在等的 \`play\` 不会断。随时可能被关掉，所以每走一步就存一次。
+用户会把窗口收成一个小胶囊。那时页面收到标准的 \`visibilitychange\`，\`document.hidden\` 是 \`true\`，动画帧和 \`setInterval\` 会停住，声音会静掉，\`setTimeout\` 照走；回来时接着走。正在等的 \`play\` 不会断。随时可能被关掉，所以每走一步就存一次。
 
 ## 五、一个完整的例子
 
@@ -145,13 +146,16 @@ async function askMove() {
   html, body { height: 100%; margin: 0 }
   body { display: grid; place-content: center; gap: 16px; justify-items: center; font: 16px system-ui;
     background: var(--resident-bg, #0b0f1e); color: var(--resident-text, #eceaf6) }
-  button { min-height: 44px; padding: 0 20px; border: 0; border-radius: 12px; font: inherit;
+  form { display: flex; gap: 8px }
+  input, button { min-height: 44px; border-radius: 12px; font: inherit; font-size: 16px }
+  input { width: 6em; padding: 0 14px; color: inherit; border: 1px solid var(--resident-line, #2c3350); background: var(--resident-panel, #171c31) }
+  button { padding: 0 20px; border: 0;
     background: var(--resident-accent, #e8c27a); color: var(--resident-on-accent, #1b1630) }
 </style>
 </head>
 <body>
 <p id="say">我想了一个 1 到 100 的数</p>
-<div><input id="n" type="number" min="1" max="100" aria-label="你猜"> <button id="go">猜</button></div>
+<form id="ask"><input id="n" inputmode="numeric" autocomplete="off" aria-label="你猜"><button>猜</button></form>
 <script>
   const R = window.resident;
   const say = document.getElementById('say');
@@ -159,7 +163,8 @@ async function askMove() {
   if (!game || game.v !== 1) game = { v: 1, secret: 1 + Math.floor(Math.random() * 100), tries: 0 };
   const save = () => localStorage.setItem('game', JSON.stringify(game));
   save();
-  document.getElementById('go').addEventListener('click', async () => {
+  document.getElementById('ask').addEventListener('submit', (event) => {
+    event.preventDefault();
     const n = Number(document.getElementById('n').value);
     if (!Number.isInteger(n) || n < 1 || n > 100) { say.textContent = '要 1 到 100 的整数'; return; }
     game.tries += 1;

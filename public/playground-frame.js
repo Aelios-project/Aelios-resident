@@ -101,7 +101,8 @@ function playgroundHost(boot) {
       keys: async function () { return Array.from(saves.keys()).filter(function (key) { return key.indexOf(LOCAL) !== 0; }); }
     }),
     profile: function () { return ask('profile'); },
-    event: function (event) { return ask('event', event); },
+    // Nothing in a game hangs on it, so it never fails it.
+    event: function (event) { return ask('event', event).catch(function () { return false; }); },
     play: function (request, options) { return ask('play', request, options && options.signal); }
   });
   // Configurable, so a page with a `resident` of its own still runs.
@@ -197,11 +198,23 @@ function playgroundHost(boot) {
   window.confirm = question(false, function () { return true; });
   window.prompt = question(true, function (given) { return given === undefined ? null : String(given); });
 
+  // Sending a form or following a link would take the frame to an address, which is refused and leaves nothing of the
+  // page. A form is for its submit event; a link is offered to the user instead.
+  HTMLFormElement.prototype.submit = function () {};
+  window.addEventListener('submit', function (event) { event.preventDefault(); });
+  window.addEventListener('click', function (event) {
+    var link = event.target.closest && event.target.closest('a[href], area[href]');
+    if (!link || event.defaultPrevented || String(link.getAttribute('href')).charAt(0) === '#') return;
+    event.preventDefault();
+    if (/^https:\/\//i.test(link.href)) tell('link', { url: link.href });
+  });
+
   // ---- what the window around it wants to know ----
   var colours = document.createElement('style');
   function theme(next) {
     colours.textContent = 'html{overscroll-behavior:contain}:root{' + Object.keys(next.colours).map(function (name) { return '--resident-' + name + ':' + next.colours[name]; }).join(';') + '}';
     document.documentElement.dataset.residentTheme = next.name;
+    window.dispatchEvent(new Event('residenttheme'));
   }
   theme(boot.theme);
   document.head.appendChild(colours);

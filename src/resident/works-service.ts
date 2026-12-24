@@ -376,7 +376,7 @@ export class WorksService {
   private overLimit(): PlayFailure | null {
     const limit = this.playsADay();
     if (this.playsUsed() >= limit) return { code: "limit", error: limit ? `一天最多陪玩 ${limit} 次，已经用完了` : "陪玩次数设成了 0" };
-    if (this.playsUsed(Date.now() - 60_000) >= PLAYS_A_MINUTE) return { code: "limit", error: "问得太快了，歇一会儿再来" };
+    if (this.playsUsed(Date.now() - 60_000) >= PLAYS_A_MINUTE) return { code: "busy", error: "问得太快了，歇一会儿再来" };
     return null;
   }
 
