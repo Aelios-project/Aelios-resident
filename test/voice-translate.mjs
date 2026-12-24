@@ -30,7 +30,7 @@ const memory = { url: "https://memory.example", key: "fixture", namespace: "defa
 // What chatModel(name, { auxiliary: true, effort: TRANSLATE_EFFORT }) builds for a model through Aelios.
 const modelOf = (id) => aeliosModel(memory, id, { auxiliary: true, thinking: { effort: TRANSLATE_EFFORT } });
 const usage = { prompt_tokens: 40, completion_tokens: 1990, total_tokens: 2030, completion_tokens_details: { reasoning_tokens: 1990 } };
-const chat = (content, finish = "stop") => Response.json({ id: "fixture", object: "chat.completion", created: 0, model: "gpt-5.5", choices: [{ index: 0, message: { role: "assistant", content }, finish_reason: finish }], usage });
+const chat = (content, finish = "stop") => Response.json({ id: "fixture", object: "chat.completion", created: 0, model: "gpt-5.2", choices: [{ index: 0, message: { role: "assistant", content }, finish_reason: finish }], usage });
 const messages = (text) => Response.json({ id: "msg_fixture", type: "message", role: "assistant", model: "claude-opus-5", content: [{ type: "text", text }], stop_reason: "end_turn", stop_sequence: null, usage: { input_tokens: 40, output_tokens: 20 } });
 
 let passed = 0;
@@ -63,7 +63,7 @@ try {
       return chat("<think>敬語をどう訳すか</think>你好，今天也辛苦了。");
     };
     const steps = [];
-    const translation = await translateText(modelOf("openai/gpt-5.5"), "こんにちは、今日もお疲れさま。", { onStep: (step) => steps.push(step) });
+    const translation = await translateText(modelOf("openai/gpt-5.2"), "こんにちは、今日もお疲れさま。", { onStep: (step) => steps.push(step) });
     assert.equal(translation, "你好，今天也辛苦了。");
     assert.equal(requests.length, 1);
     const [{ url, body, headers }] = requests;
@@ -89,9 +89,9 @@ try {
 
   await test("a reply that ran out of room while thinking says so instead of coming back empty", async () => {
     globalThis.fetch = async () => chat("", "length");
-    await assert.rejects(translateText(modelOf("openai/gpt-5.5"), "長い話"), /到了输出上限还没写出译文/);
+    await assert.rejects(translateText(modelOf("openai/gpt-5.2"), "長い話"), /到了输出上限还没写出译文/);
     globalThis.fetch = async () => chat("<think>まだ考え中</think>");
-    await assert.rejects(translateText(modelOf("openai/gpt-5.5"), "長い話"), /模型没有返回译文/);
+    await assert.rejects(translateText(modelOf("openai/gpt-5.2"), "長い話"), /模型没有返回译文/);
   });
 
   await test("a model that takes too long gives a timeout the page can show", async () => {
@@ -101,7 +101,7 @@ try {
     // AbortSignal.timeout's timer does not keep Node running by itself.
     const awake = setTimeout(() => {}, 5_000);
     try {
-      await assert.rejects(translateText(modelOf("openai/gpt-5.5"), "長い話", { timeoutMs: 50 }), { message: "模型 1 秒内没有译完，请再试一次" });
+      await assert.rejects(translateText(modelOf("openai/gpt-5.2"), "長い話", { timeoutMs: 50 }), { message: "模型 1 秒内没有译完，请再试一次" });
     } finally {
       clearTimeout(awake);
     }
@@ -113,7 +113,7 @@ try {
     });
     const awake = setTimeout(() => {}, 5_000);
     try {
-      await assert.rejects(translateText(modelOf("openai/gpt-5.5"), "長い話", { timeoutMs: 50 }), { message: "模型 1 秒内没有译完，请再试一次" });
+      await assert.rejects(translateText(modelOf("openai/gpt-5.2"), "長い話", { timeoutMs: 50 }), { message: "模型 1 秒内没有译完，请再试一次" });
     } finally {
       clearTimeout(awake);
     }

@@ -480,6 +480,47 @@ export async function main() {
     }
   });
 
+  await step("OpenAI's GPT goes on the Responses API, in pro mode with GPT_PRO and on flex with GPT_FLEX", async () => {
+    const config = (key, text) => web("/web/config", "test-web-key", { key, text });
+    const last = async () => (await log()).findLast((entry) => /^aelios\.(?:chat|responses|messages)$/.test(entry.kind));
+    const say = async (text) => {
+      const before = (await sent()).length;
+      await post(text);
+      const [reply] = await waitForSends(before, 1);
+      return { reply, call: await last() };
+    };
+    try {
+      assert.equal((await config("GPT_PRO", "maybe")).status, 400);
+      assert.equal((await config("GPT_PRO", "on")).status, 200);
+      assert.equal((await config("GPT_FLEX", "on")).status, 200);
+      await config("THINKING_EFFORT", "high");
+      assert.equal((await web("/web/model", "test-web-key", { text: "openai/gpt-5.6-sol" })).status, 200);
+      const trial = await last();
+      assert.deepEqual([trial.kind, trial.purpose, trial.body.reasoning, trial.body.service_tier], ["aelios.responses", "auxiliary", { summary: "auto", effort: "high" }, undefined], "a model is tried the quick way");
+      let { reply, call } = await say("反复想想再答");
+      assert.match(reply, /想了几遍/);
+      assert.deepEqual([call.kind, call.purpose, call.body.reasoning.mode, call.body.service_tier, call.body.store], ["aelios.responses", null, "pro", "flex", false]);
+      assert.ok(call.body.input.at(-1).content.some((part) => part.text.includes("反复想想再答")));
+      ({ call } = await say("再想一次"));
+      assert.ok(JSON.stringify(call.body.input).includes("想了几遍"), "its last reply goes back");
+      assert.ok(!/SEALED-THINKING|掂量了几遍|item_reference/.test(JSON.stringify(call.body.input)), "without the thinking behind it");
+      const { rows } = await (await web("/web/usage", "test-web-key")).json();
+      const row = rows.find((entry) => entry.model === "openai/gpt-5.6-sol" && entry.kind === "chat");
+      assert.deepEqual([row.run, row.input, row.cacheRead, row.output, row.reasoning], ["pro flex", 100_000, 200_000, 1000, 600]);
+      // Half of 100k × $5 + 200k × $0.50 + 1k × $30 per million: pro's total says nothing about a long prompt.
+      assert.ok(Math.abs(row.cost - 0.315) < 1e-9, String(row.cost));
+      await config("GPT_PRO", "off");
+      ({ call } = await say("只走半价"));
+      assert.deepEqual([call.kind, call.body.service_tier, call.body.reasoning], ["aelios.responses", "flex", { summary: "auto", effort: "high" }]);
+      await config("GPT_FLEX", "");
+      ({ call } = await say("都关了"));
+      assert.deepEqual([call.kind, call.body.service_tier, call.body.store], ["aelios.responses", undefined, false]);
+    } finally {
+      for (const key of ["GPT_PRO", "GPT_FLEX", "THINKING_EFFORT"]) await config(key, "");
+      await web("/web/model", "test-web-key", { text: "@cf/test/glm" });
+    }
+  });
+
   await step("the usage timeline has a row for every call, with the cache split and a list price, and no chat", async () => {
     assert.equal((await web("/web/usage", "wrong")).status, 401);
     const usage = await (await web("/web/usage", "test-web-key")).json();

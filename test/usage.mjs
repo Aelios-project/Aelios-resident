@@ -300,6 +300,18 @@ const every = bandedStore.rows(null, 1_000).rows;
 assert.equal(every.length, bandedStore.totals(0).calls);
 assert.ok(Math.abs(every.reduce((sum, one) => sum + one.cost, 0) - bandedStore.totals(0).cost) < 1e-9);
 near(every[0].cost - every[1].cost, (5_000 * 0.75) / 1e6);
+// GPT on flex is half price; in pro mode the prompt is several passes added up, which does not make it a long one.
+const runs = [["flex", 0.5, 1], ["pro", 1, 0], ["pro flex", 0.5, 0], [undefined, 1, 1]];
+for (const [run, rate, long] of runs) {
+  const was = bandedStore.totals(0).cost;
+  bandedStore.add({ ...prompt("openai/gpt-6.1-sol", 300_000), run });
+  const cost = (rate * 300_000 * (long ? 4 : 2)) / 1e6;
+  const [one] = bandedStore.rows(null, 1).rows;
+  assert.equal(one.run, run);
+  near(one.cost, cost);
+  assert.ok(Math.abs(bandedStore.totals(0).cost - was - cost) < 1e-9, String(run));
+}
+assert.equal(u.entryOf({ usage: { inputTokens: 5, outputTokens: 1 }, response: { headers: { "x-resident-gpt-run": "pro flex" } } }, label, 0, "1h").run, "pro flex");
 const old = new DatabaseSync(":memory:");
 const oldSql = (strings, ...values) => {
   const statement = old.prepare(strings.join("?"));

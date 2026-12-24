@@ -153,6 +153,9 @@ const LONG_PRICES: Record<string, { over: number; price: Price }> = {
 /** Kiro bills in credits: 1,000 credits for $20. */
 export const KIRO_USD_PER_CREDIT = 20 / 1000;
 
+/** What OpenAI charges for a call on flex processing (gpt-run.ts), as a share of its standard price. */
+export const FLEX_RATE = 0.5;
+
 /**
  * The model a name is, whatever wraps it: anthropic/claude-opus-5.5, claude-opus-5-5, a relay's
  * custom-x/anthropic/claude-opus-5.5, Vertex's claude-opus-5-5@20260101 and a dated claude-opus-4-5-20251101 are

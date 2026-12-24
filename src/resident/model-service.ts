@@ -14,6 +14,7 @@ import { noModel } from "../no-model";
 import { capturePicture, pictureTools } from "../picture-summary";
 import type { Sql } from "../sticker-store";
 import { geminiGuardsOf } from "../gemini-guards";
+import { GPT_RUN_STALL_MS, gptRunFor, gptRunOf } from "../gpt-run";
 import { effortOf, type Effort } from "../thinking";
 import { USAGE_KEEP_DAYS, UsageStore, creditsEntry, entryOf, usageSpans, type StepLike, type UsageLabel, type UsageRow, type UsageTotals } from "../usage";
 import { MEMORY_HEADER, aeliosModel, onMessages, type Thinking } from "../via-aelios";
@@ -105,7 +106,10 @@ export class ModelService {
       thinking,
       redo: () => this.host.redoId(),
       session: () => this.host.sessionId(),
-      guards: () => geminiGuardsOf(this.host.cfg())
+      guards: () => geminiGuardsOf(this.host.cfg()),
+      // Pro mode and flex are for the conversation. A model being tried has 90 seconds to answer, and on a call every
+      // second before the first word is heard.
+      ...(asked && !outside && !call ? { gpt: gptRunOf(this.host.cfg()) } : {})
     });
   }
 
@@ -317,14 +321,20 @@ export class ModelService {
     return withXhsShare(message, said, () => this.webReader(), signal);
   }
 
-  /** A turn whose model is served by a box that is not connected runs on the default model, and the chat says so. */
-  async offlineBoxModel(call = false): Promise<{ model?: ThinkModel }> {
+  /**
+   * What a turn runs with besides the picked model. One whose box is not connected runs on the default model, and the
+   * chat says so; a call has its own thinking; GPT in pro mode or on flex gets longer before it counts as stuck.
+   */
+  async turnModel(call = false): Promise<{ model?: ThinkModel; chatStreamStallTimeoutMs?: number }> {
     const id = this.host.currentModel();
     if ((await boxOnline(this.host.env, this.host.residentId(), id)) === false) {
       this.host.addNotice(BOX_OFFLINE_NOTICE(id));
       return { model: this.chatModel(this.host.defaultModel(), { call }) };
     }
-    return call && this.thinkingEffort(true) !== this.thinkingEffort(false) ? { model: this.chatModel(id, { call }) } : {};
+    const run = gptRunFor(id, gptRunOf(this.host.cfg()));
+    const slow = run.pro || run.flex;
+    if (call) return slow || this.thinkingEffort(true) !== this.thinkingEffort(false) ? { model: this.chatModel(id, { call }) } : {};
+    return slow ? { chatStreamStallTimeoutMs: Math.max(GPT_RUN_STALL_MS, Number(this.host.cfg().CHAT_STALL_SECONDS) * 1000 || 0) } : {};
   }
 
   private thinkingEffort(call: boolean) {

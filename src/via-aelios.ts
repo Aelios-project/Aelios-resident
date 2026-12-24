@@ -4,6 +4,7 @@
 //   Claude        anthropic/… or any id with "claude" in it goes on the Messages API, so the prompt cache works:
 //                 Aelios puts the cache marker on her message and its recall after it, so the earlier turns are
 //                 still read from the cache.
+//   openai/gpt-…  from GPT-5.4 on the Responses API, which it needs for tools with thinking (gpt-run.ts).
 //   anything else chat completions.
 // The model goes under the name Aelios lists it by, or the one typed in, as it is: the resident is one more client of
 // Aelios, and how a provider spells a version (claude-opus-5.5 or 5-5) is Aelios' business. Only the resident's own
@@ -20,7 +21,7 @@
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { createOpenAI } from "@ai-sdk/openai";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
-import type { LanguageModel } from "ai";
+import { wrapLanguageModel, type LanguageModel } from "ai";
 import type { AeliosConfig } from "./aelios";
 import { withoutOldThinkingIn } from "./claude-run";
 import { withChatReasoning } from "./chat-reasoning";
@@ -28,6 +29,7 @@ import { withContinuation } from "./gemini-continue";
 import { framingApplies, NO_GEMINI_GUARDS, withFraming, withOutputFloor, type GeminiGuards } from "./gemini-guards";
 import { isGeminiModel, isThoughtSignatureError, prepareGeminiSignatures, stripGeminiSignaturesOnError } from "./gemini-signatures";
 import { bytesOf } from "./base64";
+import { gptOnResponses, gptRunFor, onResponses, PLAIN_RUN, withGptRun, type GptRun } from "./gpt-run";
 import { isNote } from "./prompts";
 import { fallbackReasoningEffort, isReasoningEffortError, withReasoningEffort, withThinking, type Effort } from "./thinking";
 
@@ -121,14 +123,16 @@ type Message = { role?: unknown; content?: unknown };
 
 /** The text of the last message that was said rather than a tool result: hers, or one of the system's notes. */
 export function lastSaid(body: Record<string, unknown>): string {
-  const messages = Array.isArray(body.messages) ? (body.messages as Message[]) : [];
+  // The Responses API calls them `input`, and their text input_text.
+  const said = body.messages ?? body.input;
+  const messages = Array.isArray(said) ? (said as Message[]) : [];
   for (let i = messages.length - 1; i >= 0; i--) {
     const { role, content } = messages[i] ?? {};
     if (role !== "user") continue;
     if (typeof content === "string") return content;
     if (!Array.isArray(content)) continue;
     const text = content
-      .filter((part: { type?: unknown; text?: unknown }) => part?.type === "text" && typeof part.text === "string")
+      .filter((part: { type?: unknown; text?: unknown }) => (part?.type === "text" || part?.type === "input_text") && typeof part.text === "string")
       .map((part: { text: string }) => part.text)
       .join("\n");
     if (text) return text;
@@ -146,6 +150,8 @@ export type MemoryReport = (status: string) => void;
 
 /** How the conversation's calls think (thinking.ts); left out for work outside it, such as shrinking a web page. */
 export type Thinking = { effort: Effort | null | (() => Effort | null) };
+
+const effortNow = (thinking?: Thinking): Effort | null => (typeof thinking?.effort === "function" ? thinking.effort() : thinking?.effort ?? null);
 
 /** The id a reply asked for again goes out with (REQUEST_ID_HEADER), or null. */
 export type Redo = () => string | null;
@@ -240,7 +246,7 @@ function sender(messages: boolean, auxiliary: boolean, report?: MemoryReport, th
     if (again) headers.set(REQUEST_ID_HEADER, again);
     const sessionId = session?.();
     if (sessionId) headers.set(SESSION_ID_HEADER, sessionId);
-    const effort = typeof thinking?.effort === "function" ? thinking.effort() : thinking?.effort ?? null;
+    const effort = effortNow(thinking);
     // Claude's earlier thinking goes back without its blocks, for the reason in claude-run.ts.
     if (messages) body = withoutOldThinkingIn(body);
     if (messages && thinking) body = withThinking(body, effort);
@@ -326,7 +332,7 @@ function videoAsImageUrl(inner: typeof globalThis.fetch): typeof globalThis.fetc
 export function aeliosModel(
   memory: AeliosConfig,
   id: string,
-  { auxiliary = false, report, thinking, redo, session, videoInput = false, guards, images }: { auxiliary?: boolean; report?: MemoryReport; thinking?: Thinking; redo?: Redo; session?: () => string | null; videoInput?: boolean; guards?: () => GeminiGuards; images?: ImageGeneration } = {}
+  { auxiliary = false, report, thinking, redo, session, videoInput = false, guards, images, gpt = PLAIN_RUN }: { auxiliary?: boolean; report?: MemoryReport; thinking?: Thinking; redo?: Redo; session?: () => string | null; videoInput?: boolean; guards?: () => GeminiGuards; images?: ImageGeneration; gpt?: GptRun } = {}
 ): LanguageModel {
   const name = aeliosName(id);
   const baseURL = aeliosBase(memory);
@@ -340,8 +346,14 @@ export function aeliosModel(
     // Replies the route cut short are continued inside the call (gemini-continue.ts), when the owner asks.
     return guards?.().continueOnCut ? withContinuation(model) : model;
   }
+  const run = gptRunFor(name, gpt);
+  if (gptOnResponses(name)) {
+    const fetch = withGptRun(sender(false, auxiliary, report, undefined, redo), name, (body) => ({ ...run, pro: run.pro && !isAuxiliary(body) }), () => thinking && effortNow(thinking));
+    return wrapLanguageModel({ model: createOpenAI({ baseURL, apiKey: memory.key, name: "aelios", fetch }).responses(name), middleware: onResponses });
+  }
   const plan = /^chatgpt\//i.test(name);
-  const fetch = sender(false, auxiliary, report, thinking, redo, takesCompletionTokens(name), plan ? session : undefined, undefined, undefined, plan ? images : undefined);
+  const sent = sender(false, auxiliary, report, thinking, redo, takesCompletionTokens(name), plan ? session : undefined, undefined, undefined, plan ? images : undefined);
+  const fetch = run.flex ? withGptRun(sent, name, () => run) : sent;
   // Aelios translates plan reasoning summaries to reasoning_content, a Chat extension
   // the strict OpenAI adapter discards even while retaining reasoning token usage.
   // The compatible adapter also emits video_url parts for video input.

@@ -87,6 +87,7 @@ function gptEfforts(slug: string): readonly ReasoningEffort[] | undefined {
     /(?:^|-)(?:image|audio|realtime|transcribe|tts)(?:-|$)/.test(variant)) return;
   if (major >= 6) return Number(minor ?? 0) >= 2 ? MAX_EFFORTS : GPT_6_1_EFFORTS;
   if (minor === undefined) return MINIMAL_EFFORTS;
+  if (Number(minor) >= 6) return GPT_6_1_EFFORTS;
   return Number(minor) >= 2 ? GPT_5_2_EFFORTS : GPT_5_1_EFFORTS;
 }
 

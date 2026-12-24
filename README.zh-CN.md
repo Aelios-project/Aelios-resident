@@ -635,6 +635,8 @@ GitHub 那边接着做时，每次都是新开的，上一单的结果只是参�
 | `CACHE_TTL` | `1h` | Claude 的缓存留多久：`1h` 或 `5m` |
 | `PATH_CACHE` | `on` | 把走过的聊天存着，醒来和每一轮只读新说的那一段，不整段读（Cloudflare 按读到的行数算）；`off` 什么都不存，每次醒来和每一轮都把整段聊天走一遍：多长都读得对，不退回 SDK 只读 1 万条的读法，但满 10 万条时每次约读 50 万行（估算）。无论此项如何设置，若保存记录失败会退回每次整段重走（5 分钟后重试保存）；若住户自己的走分支查询失败，会暂时退回 SDK 只读 1 万条的读法（5 分钟后重试） |
 | `THINKING_EFFORT` | `auto` | 支持调档的 Claude、GPT（o 系列和 GPT-5 起）、Gemini API（2.5 起）和 `agy` 基础模型的思考强度。可选 `none`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`。`auto` 用模型默认档。实际档位按模型支持的范围调整。Claude 换档后第一句会重写缓存 |
+| `GPT_PRO` | `off` | 只对经 Aelios 的 OpenAI 自家 GPT-5.6 到 6.2（`openai/…`）有效。`on` 用 pro 模式聊天：每句反复想几遍再答，token 是平时的好几倍，字一次出来。通话时，还有它自己醒来的时候（签到、心跳、写交接信）不用 |
+| `GPT_FLEX` | `off` | 只对经 Aelios 的 OpenAI 自家 GPT-5 到 6.1（`openai/…`）有效。`on` 走 flex：半价，会慢一些；OpenAI 没位子时那一句改按原价发。可以和 `GPT_PRO` 一起开，通话时不用。用量页会标出走了 flex 的调用 |
 | `GEMINI_OUTPUT_FLOOR` | `off` | 只对经 Aelios 的 Gemini 模型有效。填 token 数（256 到 65536）：Gemini 请求的输出预算低于它时抬到它。Gemini 的思考也从输出预算里扣，太小会让长回复提前结束。`off` 是不保底 |
 | `GEMINI_CONTINUE_ON_CUT` | `off` | 只对经 Aelios 的 Gemini 模型有效。Gemini 的线路可能把回复返回成空的，或中途停下（content_filter 或 length 结束）。`on` 会在同一轮里让它从停下的原话处接着写，最多多试 2 次；你只看到一条完整的回复 |
 | `GEMINI_FRAMING` | `off` | 只对经 Aelios 的 Gemini 模型有效，且只加在你自己的回合上。双方最近一句里出现明确的涩涩词（比如做爱、djb）时，请求里会多一段说明（亲亲抱抱、「开车」这类日常用语不会触发），讲清场景的事实——在场者都是成年人、在共同创作虚构故事、你情我愿——免得故事因为误会而被打断 |

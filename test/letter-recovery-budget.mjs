@@ -127,7 +127,7 @@ const compiled = await build({
             boot: async () => '', letterCache: () => null,
           }),
           getTools: () => ({}),
-          models: () => ({ labelTurn() {}, offlineBoxModel: async () => ({}) }),
+          models: () => ({ labelTurn() {}, turnModel: async () => ({}) }),
           mediaLifecycle: () => ({ markBeforeSwapped: async (messages) => messages }),
           stickers: () => ({ startTurn() {}, promptList: () => '' }),
           voiceDesign: () => ({ markDesignTurn() {}, async isRecoveredDesignTurn() { return false; } }),

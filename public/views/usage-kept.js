@@ -30,7 +30,7 @@
           <span class="kind" x-text="kindText(row)"></span>
           <span class="cost" x-text="row.cost === null ? '没有价格' : '约 ' + money(row.cost)"></span>
         </div>
-        <div class="small" x-text="row.model || '（没报模型名）'"></div>
+        <div class="small" x-text="modelText(row)"></div>
         <div class="small" x-show="!row.credits"><span x-text="rowNums(row)"></span><span style="color: var(--accent-text)" x-show="row.input + row.cacheRead + row.cacheWrite > 0" x-text="' · hit ' + hitText(row)"></span></div>
         <div class="small" x-show="row.tools.length" x-text="'调了 ' + row.tools.join('、')"></div>
       </div>
