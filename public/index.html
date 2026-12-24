@@ -85,7 +85,7 @@ document.addEventListener('alpine:init', function () {
 </head>
 <body>
 <div class="sky" aria-hidden="true"></div>
-<div class="shell" :class="{ 'has-rail': authed && !miniApp && residents.list.length > 0, 'rail-folded': railFolded, ...gameClass() }" x-effect="watchWorks(lines); theme; themeGame()" x-data="resident()" x-init="start()" x-cloak>
+<div class="shell" :class="{ 'has-rail': authed && !miniApp && residents.list.length > 0, 'rail-folded': railFolded, ...gameClass() }" x-effect="watchWorks(lines)" x-data="resident()" x-init="start()" x-cloak>
 
   <!-- ===== the residents (src/residents.ts): a drawer on a phone; on a wide screen (a computer's browser) a
        sidebar beside the page, with the page's own tools on top and the resident on the page as a card ===== -->
@@ -362,6 +362,7 @@ document.addEventListener('alpine:init', function () {
               </template>
               <template x-for="card in playCards(row.line)" :key="card.key">
                 <div class="page-card play-card"><span class="game-icon" aria-hidden="true" x-text="card.icon"></span><span class="txt"><b x-text="card.name"></b><span x-text="card.sub"></span></span>
+                  <button class="icon-btn sm" type="button" x-show="card.page && !card.writing" @click="copyPage(card)" title="复制代码" aria-label="复制代码"><i class="i i-copy" aria-hidden="true"></i></button>
                   <button class="btn small" :class="card.work && 'primary'" type="button" x-show="!card.writing" :disabled="Boolean(park.busy)" @click="playCard(card)" x-text="card.work ? '打开' : '放进游乐园'"></button></div>
               </template>
               <template x-for="f in madeDocsOf(row.line)" :key="f.key">

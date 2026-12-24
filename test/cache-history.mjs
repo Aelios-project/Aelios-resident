@@ -270,6 +270,17 @@ test("fixed cutoff preserves the entire serialized prefix after 8+ appended mess
   assert.deepEqual(original, snapshot);
 });
 
+test("a page written for the playground is cut short in the next window, other calls and signed ones are not", () => {
+  const page = "x".repeat(5000);
+  const call = (toolName, more = {}) => ({ role: "assistant", content: [{ type: "tool-call", toolCallId: toolName, toolName, input: { action: "write", html: page, edits: [{ old: "a", new: page }] }, ...more }] });
+  const messages = freeze([call("playground"), call("make_file"), call("playground", { providerOptions: { google: { thoughtSignature: "s" } } }), call("playground")]);
+  const [cut, other, signed, recent] = historyForWindow(messages, 3).map((message) => message.content[0].input);
+  assert.equal(cut.html.length, 500);
+  assert.equal(cut.edits[0].new.length, 500);
+  assert.equal(cut.action, "write");
+  for (const whole of [other, signed, recent]) assert.equal(whole.html, page);
+});
+
 test("multi-step tools inside a turn never recut or alter any already-sent prefix", () => {
   const original = freeze(historyFixture());
   const cutoff = historyCutoff(original);

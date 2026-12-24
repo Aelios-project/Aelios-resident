@@ -6,8 +6,8 @@
   marker.replaceWith(range.createContextualFragment(String.raw`
   <!-- ===== the playground (playground.js): the window a work runs in. Its frame is never moved in the document. ===== -->
   <template x-if="game">
-    <section class="game" :class="{ side: gameSide, fill: (game.mode === 'mini' ? game.back : game.mode) === 'fill', away: !gameShown() }" :aria-label="game.name || '玩法'" :aria-hidden="String(!gameShown())" x-effect="view; gameShown(); $nextTick(() => { sizeGame(); pauseGame(); })">
-      <div class="game-bar">
+    <section class="game" :class="{ side: gameSide, fill: (game.mode === 'mini' ? game.back : game.mode) === 'fill', away: !gameShown() }" :aria-label="game.name || '玩法'" :aria-hidden="String(!gameShown())" x-effect="view; railFolded; residents.list.length; gameShown(); $nextTick(() => { sizeGame(); pauseGame(); })">
+      <div class="game-bar" x-effect="theme; themeGame()">
         <span class="game-icon" aria-hidden="true" x-text="workIcon(game)"></span>
         <span class="game-name" x-text="game.name || '打开中…'"></span>
         <span class="game-wait" x-show="game.thinking" role="status" x-text="identity.name + '在想…'"></span>
@@ -50,7 +50,7 @@
             </div>
           </template>
           <div class="game-note" x-show="game.link">
-            <p>它给了一个链接：<span x-text="game.link"></span></p>
+            <p>它给了一个外面的链接：<b x-text="hostOf(game.link)"></b> <span x-text="game.link"></span></p>
             <div class="acts"><button class="btn small" type="button" @click="game.link = ''">不看</button><a class="btn small" :href="game.link || '#'" target="_blank" rel="noopener noreferrer" @click="game.link = ''">打开</a></div>
           </div>
           <div class="game-note" x-show="game.broke">

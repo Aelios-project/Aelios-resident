@@ -9,6 +9,9 @@ function playgroundPage(getEpoch) {
   // A page's own calls to the model without a touch from the user in between, before it has to ask to go on.
   var UNATTENDED = 3;
   var EVENTS_A_MINUTE = 30;
+  // A page that keeps loading itself again is stopped instead of started once more.
+  var RESTARTS = 4;
+  var RESTART_MS = 15000;
   var LIMITS = { value: 256 * 1024, total: 512 * 1024, keys: 200 };
   // The running page: its frame, port and what it saved. Kept out of the page's state, nothing on screen reads it.
   var run = null;
@@ -16,6 +19,7 @@ function playgroundPage(getEpoch) {
   var measured = null;
   var seen = '';
   var sayTimer = 0;
+  var restarts = [];
 
   var freshSheet = function () { return { open: false, busy: '', error: '', more: '', versions: [], notes: null, keep: {}, same: null }; };
   function split() { try { return JSON.parse(localStorage.getItem(SPLIT) || '{}') || {}; } catch (e) { return {}; } }
@@ -168,6 +172,10 @@ function playgroundPage(getEpoch) {
       });
       return cards;
     },
+    async copyPage(card) {
+      try { await navigator.clipboard.writeText(card.page); this.notify('代码复制了'); } catch (e) { this.notify('没复制上'); }
+    },
+    hostOf(link) { try { return new URL(link).host; } catch (e) { return ''; } },
     playCard(card) {
       if (card.work) return this.openGame(card.work);
       if (card.file) return this.keepFile(card.file);
@@ -222,6 +230,7 @@ function playgroundPage(getEpoch) {
 
     // ---- the window ----
     async openGame(id) {
+      if (this.view === 'persona' && this.personaDirty && !confirm('改的还没保存，不要了吗？')) return;
       this.park.open = false;
       if (this.view !== 'chat') { this.closeFile(); this.view = 'chat'; }
       if (this.game && this.game.id === id) { this.gameMode(this.game.mode === 'mini' ? this.game.back : this.game.mode); return; }
@@ -230,31 +239,47 @@ function playgroundPage(getEpoch) {
         thinking: false, ask: '', say: '', news: false, menu: false, zoom: 'auto', tell: true };
       await this.runGame(id);
     },
-    /** Starts the work, or starts it over: a new document in a new frame, from the saves as they are now. */
-    async runGame(id) {
+    /**
+     * Starts the work, or starts it over: a new document in a new frame, from the saves as they are now. What the last
+     * run of it could not save yet goes on into this one, and `again` (it loaded itself again) keeps its counts.
+     */
+    async runGame(id, again) {
       var game = this.game;
       var epoch = getEpoch();
-      await this.flushSaves();
+      var before = run && run.id === id ? run : null;
+      await this.flushSaves(false, run);
+      if (before !== null && run !== before || this.game?.id !== id) return;
       this.stopRun();
-      var mine = run = { id: id, name: 'r' + (++runs), port: null, saves: {}, rev: 0, set: {}, drop: {}, waiting: [], timer: 0, busy: null, moved: false, plays: new Map(), last: null, events: [], alone: 0, touched: true, frame: null };
+      var mine = run = { id: id, name: 'r' + (++runs), port: null, saves: {}, rev: 0, set: {}, drop: {}, waiting: [], timer: 0, busy: null, moved: false, plays: new Map(), last: before && before.last,
+        events: again ? before.events : [], alone: again ? before.alone : 0, touched: !again, asked: new Set(), frame: null, left: before && !before.moved ? this.unsaved(before) : null };
       measured = null;
       Object.assign(game, { loading: true, error: '', newer: false, moved: false, blocked: [], broke: null, link: '', thinking: false, ask: '', say: '', menu: false });
       try {
         var data = await this.api('/web/works/open?id=' + id);
-        if (run !== mine || epoch !== getEpoch() || this.game !== game && this.game?.id !== id) return;
+        if (run !== mine || epoch !== getEpoch() || this.game?.id !== id) return;
         this.plays = data.plays;
         var fresh = !game.version;
-        Object.assign(this.game, { name: data.work.name, icon: data.work.icon, version: data.work.version, hosts: data.work.hosts, play: data.work.play, window: data.work.window });
+        Object.assign(game, { name: data.work.name, icon: data.work.icon, version: data.work.version, hosts: data.work.hosts, play: data.work.play, window: data.work.window });
         Object.assign(mine, { saves: data.saves, rev: data.rev });
-        if (fresh && data.work.window.open === 'fill') this.game.mode = 'fill';
+        if (mine.left && mine.left.rev === data.rev) {
+          Object.assign(mine, { saves: mine.left.saves, set: mine.left.set, drop: mine.left.drop });
+          mine.timer = setTimeout(() => this.flushSaves(false, mine), 1000);
+        }
+        mine.left = null;
+        if (fresh && data.work.window.open === 'fill') game.mode = 'fill';
         this.$nextTick(() => {
           if (run !== mine) return;
           this.sizeGame();
           this.startFrame(data.source);
         });
       } catch (error) {
-        if (run === mine && this.game) Object.assign(this.game, { loading: false, error: error.message });
+        if (run === mine) Object.assign(game, { loading: false, error: error.message });
       }
+    },
+    /** What a run still has to save, with everything it goes with; null when all of it is away. */
+    unsaved(one) {
+      if (one.left) return one.left;
+      return Object.keys(one.set).length || Object.keys(one.drop).length ? { rev: one.rev, saves: one.saves, set: one.set, drop: one.drop } : null;
     },
     startFrame(source) {
       var stage = this.$refs.gameStage;
@@ -284,6 +309,8 @@ function playgroundPage(getEpoch) {
     stopRun() {
       if (!run) return;
       if (run.port) run.port.close();
+      // A question still open is answered for it: nobody waits on a page that is gone.
+      if (run.answer) run.answer(false);
       if (run.room) run.room.disconnect();
       if (run.frame) run.frame.remove();
       if (run.plays.size) this.api('/web/works/stop', { method: 'POST', body: { id: run.id } }).catch(function () {});
@@ -308,7 +335,15 @@ function playgroundPage(getEpoch) {
       var data = event.data;
       if (!run || !run.frame || event.source !== run.frame.contentWindow || event.origin !== 'null') return;
       if (!data || data.resident !== 1 || data.run !== run.name || !event.ports[0]) return;
-      if (run.port) return void this.runGame(run.id);
+      if (run.port) {
+        var now = Date.now();
+        restarts = restarts.filter(function (at) { return at > now - RESTART_MS; });
+        if (restarts.push(now) <= RESTARTS) return void this.runGame(run.id, true);
+        run.port.close();
+        run.frame.remove();
+        this.game.error = '它一直在重新打开自己，先停下了';
+        return;
+      }
       run.port = event.ports[0];
       var mine = run;
       run.port.onmessage = (message) => { if (run === mine && this.game) this.askedByGame(message.data || {}); };
@@ -319,7 +354,12 @@ function playgroundPage(getEpoch) {
       var game = this.game;
       var data = message.data;
       if (message.kind === 'size') return this.measuredGame(data);
-      if (message.kind === 'blocked') { if (game.blocked.length < 8 && /^[a-z0-9.-]{4,100}$/i.test(String(data && data.host)) && game.blocked.indexOf(data.host) < 0) game.blocked.push(data.host); return; }
+      if (message.kind === 'blocked') {
+        // Each site once: one the user said no to is not asked about again.
+        var host = String(data && data.host || '');
+        if (mine.asked.size < 8 && /^[a-z0-9.-]{4,100}$/i.test(host) && !mine.asked.has(host)) { mine.asked.add(host); game.blocked.push(host); }
+        return;
+      }
       if (message.kind === 'link') { game.link = /^https:\/\/[^\s]{1,600}$/.test(String(data && data.url)) ? data.url : ''; return; }
       if (message.kind === 'error') { if (!game.broke) game.broke = { message: String(data && data.message || '').slice(0, 300), line: Number(data && data.line) || 0 }; return; }
       if (message.kind === 'cancel') { var going = mine.plays.get(message.call); if (going) going(); return; }
@@ -344,7 +384,7 @@ function playgroundPage(getEpoch) {
       return new Promise((resolve) => {
         mine.waiting.push(resolve);
         clearTimeout(mine.timer);
-        mine.timer = setTimeout(() => this.flushSaves(), 300);
+        mine.timer = setTimeout(() => this.flushSaves(false, mine), 300);
       });
     },
     async flushSaves(leaving, mine = run) {
@@ -354,22 +394,36 @@ function playgroundPage(getEpoch) {
       var set = mine.set;
       var drop = Object.keys(mine.drop);
       var waiting = mine.waiting;
-      if (!drop.length && !Object.keys(set).length || mine.moved) return;
-      Object.assign(mine, { set: {}, drop: {}, waiting: [] });
+      var answer = function (given) { waiting.forEach(function (done) { done(given); }); };
+      if (!drop.length && !Object.keys(set).length) return;
+      mine.waiting = [];
+      // The user has not said yet which side goes on: what is saved here stays here until then.
+      if (mine.moved) return answer({ code: 'failed', error: '别的设备上有新的进度' });
+      Object.assign(mine, { set: {}, drop: {} });
       var body = { id: mine.id, rev: mine.rev, set: set, drop: drop };
-      mine.busy = this.api('/web/works/save', { method: 'POST', body: body, keepalive: Boolean(leaving) && JSON.stringify(body).length < 60000 }).then((data) => {
-        if (data.code === 'moved') { mine.moved = true; if (this.game && run === mine) this.game.moved = true; }
-        if (data.rev) mine.rev = data.rev;
-        var answer = data.code ? { code: data.code === 'full' ? 'full' : 'failed', error: data.error } : { value: true };
-        waiting.forEach(function (done) { done(answer); });
-      }).catch((error) => {
-        // Not sent: what was not saved again since goes back into the next one.
+      var back = function () {
+        // What was not saved again since goes back into the next one.
         mine.set = Object.assign({}, set, mine.set);
         drop.forEach(function (key) { if (!(key in mine.set)) mine.drop[key] = true; });
-        waiting.forEach(function (done) { done({ code: 'failed', error: error.message }); });
-        if (run !== mine || error.moved) return;
-        this.notify('存档没存上，一会儿再试');
-        mine.timer = setTimeout(() => this.flushSaves(), 8000);
+      };
+      mine.busy = this.api('/web/works/save', { method: 'POST', body: body, keepalive: Boolean(leaving) && JSON.stringify(body).length < 60000 }).then((data) => {
+        if (data.rev) mine.rev = data.rev;
+        if (data.code === 'moved') {
+          back();
+          mine.moved = true;
+          if (run === mine && this.game) { this.game.moved = true; if (this.game.mode === 'mini') this.game.news = true; }
+        }
+        answer(data.code ? { code: data.code === 'full' ? 'full' : 'failed', error: data.error } : { value: true });
+      }).catch((error) => {
+        answer({ code: 'failed', error: error.message });
+        // Refused as it is, or its resident is not on the page any more: sending it again would not help.
+        if (error.moved || error.status >= 400 && error.status < 500) return;
+        back();
+        mine.failed = (mine.failed || 0) + 1;
+        // The window may be closed by now: what it had is still sent for a while.
+        if (run !== mine && mine.failed > 5) return this.notify('刚才那局最后几步没存上');
+        if (mine.failed === 1) this.notify('存档没存上，一会儿再试');
+        mine.timer = setTimeout(() => this.flushSaves(false, mine), Math.min(60000, 4000 * mine.failed));
       }).finally(function () { mine.busy = null; });
       await mine.busy;
     },
@@ -432,7 +486,7 @@ function playgroundPage(getEpoch) {
           if (game.play === 'off') return { code: 'denied', error: '没让它陪玩' };
           var yes = await asked('play');
           if (run !== mine || cancelled) return { code: 'cancelled', error: '取消了' };
-          await this.allowWork(mine.id, { play: yes });
+          this.tookWorks(await this.api('/web/works/allow', { method: 'POST', body: { id: mine.id, play: yes } }));
           if (!yes) return { code: 'denied', error: '没让它陪玩' };
         }
         mine.alone = mine.touched || !navigator.userActivation || navigator.userActivation.isActive ? 0 : mine.alone + 1;
@@ -477,7 +531,7 @@ function playgroundPage(getEpoch) {
     fixGame() {
       var broke = this.game.broke;
       this.game.broke = null;
-      this.prefill('「' + this.game.name + '」出错了：' + broke.message + (broke.line ? '（第 ' + broke.line + ' 行）' : '') + '。帮我修一下');
+      this.prefill('「' + this.game.name + '」出错了，帮我修一下。它报的是' + (broke.line ? '第 ' + broke.line + ' 行' : '') + '：“' + broke.message.replace(/\s+/g, ' ').slice(0, 160) + '”');
       if (this.game.mode === 'fill') this.game.chat = true;
     },
     changeGame() {
@@ -629,6 +683,7 @@ function playgroundPage(getEpoch) {
       var view = window.visualViewport;
       // Safari lays its keyboard over the page instead of making the page shorter: do it here while a game is open.
       if (view) view.addEventListener('resize', () => {
+        if (this.miniApp || view.scale > 1.05) return;
         var under = this.gameShown() && window.innerHeight - view.height > 120;
         var style = document.documentElement.style;
         if (under) style.setProperty('--app-height', view.height + 'px'); else if (this.keyboardOver) style.removeProperty('--app-height');

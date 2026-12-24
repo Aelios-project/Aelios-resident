@@ -11,7 +11,7 @@ import {
   HOSTS_MAX, KEEP_VERSIONS, MAX_WORKS, PLAY_RULES, SAVE_KEYS_MAX, SAVE_TOTAL_BYTES, WORK_ID, bytesOf, eventIn, factsOf, gameNote, nameOf, newWorkId,
   outsideHost, plain, playAnswer, playAsk, playInput, playedLine, savesIn, sourceProblem, type WorkFacts, type WorkWindow
 } from "../works";
-import type { SqlTag, WebIdentity } from "./types";
+import type { SqlTag } from "./types";
 import { QUOTE_MARK, STAMP_PREFIX, textOf, withoutFiles } from "./web-history-service";
 
 export type WorksHost = {
@@ -23,7 +23,6 @@ export type WorksHost = {
   /** A file a reply handed over (made-files.ts), and one of a thread's. */
   chatFile(key: string): Uint8Array | null;
   threadFile(root: string, path: string): Promise<Uint8Array | null>;
-  identity(): WebIdentity;
   persona(): string;
   /** The last lines of the chat, oldest first, for the mood a move is made in. */
   chatLines(): string[];
@@ -40,8 +39,8 @@ type WorkRow = {
   id: string; name: string; named: number; version: number; hosts: string; play: number; state: string; told_at: number;
   saves_rev: number; created_at: number; updated_at: number; opened_at: number;
 };
-type VersionRow = { work: string; n: number; source: string; size: number; facts: string; maker: string; origin: string; turn: string; note: string; saves: string | null; at: number };
-type VersionHead = Omit<VersionRow, "source" | "saves" | "work"> & { saved: number };
+type VersionRow = { work: string; n: number; source: string; size: number; facts: string; maker: string; origin: string; turn: string; note: string; at: number };
+type VersionHead = Omit<VersionRow, "source" | "work"> & { saved: number };
 
 export type WorkView = {
   id: string; name: string; about: string; icon: string; window: WorkWindow; version: number; size: number; maker: Maker; hosts: string[];
@@ -63,6 +62,8 @@ const VERSIONS_BYTES = 6 * 1024 * 1024;
 const LOG_LINES = 8;
 const CHAT_LINES = 6;
 const DAY_MS = 86_400_000;
+/** With nothing new in it, an open work is mentioned again only after this long. */
+const TOLD_LASTS_MS = 6 * 3_600_000;
 
 const failed = (error: string): Failure => ({ error });
 const listOf = (json: string): string[] => { try { return JSON.parse(json) as string[]; } catch { return []; } };
@@ -82,8 +83,10 @@ export class WorksService {
         hosts TEXT NOT NULL DEFAULT '[]', play INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL DEFAULT '', told_at INTEGER NOT NULL DEFAULT 0,
         saves_rev INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, opened_at INTEGER NOT NULL DEFAULT 0)`;
       sql`CREATE TABLE IF NOT EXISTS playground_versions (work TEXT NOT NULL, n INTEGER NOT NULL, source TEXT NOT NULL, size INTEGER NOT NULL,
-        facts TEXT NOT NULL, maker TEXT NOT NULL, origin TEXT NOT NULL, turn TEXT NOT NULL, note TEXT NOT NULL, saves TEXT, at INTEGER NOT NULL,
+        facts TEXT NOT NULL, maker TEXT NOT NULL, origin TEXT NOT NULL, turn TEXT NOT NULL, note TEXT NOT NULL, at INTEGER NOT NULL,
         PRIMARY KEY (work, n))`;
+      // Apart from the source: both in one row could be more than a row holds.
+      sql`CREATE TABLE IF NOT EXISTS playground_kept_saves (work TEXT NOT NULL, n INTEGER NOT NULL, saves TEXT NOT NULL, PRIMARY KEY (work, n))`;
       sql`CREATE TABLE IF NOT EXISTS playground_saves (work TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (work, key))`;
       sql`CREATE TABLE IF NOT EXISTS playground_plays (at INTEGER NOT NULL, work TEXT NOT NULL)`;
       this.#ready = true;
@@ -100,8 +103,8 @@ export class WorksService {
   }
 
   private heads(work: string): VersionHead[] {
-    return this.sql<VersionHead>`SELECT n, size, facts, maker, origin, turn, note, at, saves IS NOT NULL AS saved
-      FROM playground_versions WHERE work = ${work} ORDER BY n DESC`;
+    return this.sql<VersionHead>`SELECT n, size, facts, maker, origin, turn, note, at, EXISTS (SELECT 1 FROM playground_kept_saves k WHERE k.work = v.work AND k.n = v.n) AS saved
+      FROM playground_versions v WHERE work = ${work} ORDER BY n DESC`;
   }
 
   private saves(work: string): Record<string, string> {
@@ -178,7 +181,8 @@ export class WorksService {
 
   /**
    * A new version of a work. Its saves stay as they are, and the version it takes the place of keeps a copy of them,
-   * so going back can bring both. What one reply changes in several edits is one version.
+   * so going back can bring both. What one reply changes in several edits is one version. The sites it was let through
+   * to were for the page as it was: a changed one has to be let through again.
    */
   update(id: unknown, draft: Draft, again = false): { work: WorkView } | Failure {
     const row = this.row(id);
@@ -189,18 +193,18 @@ export class WorksService {
     if (before.source === draft.source && !again) return { work: this.view(row) };
     const now = Date.now();
     const turn = this.turnOf(draft);
-    if (!again && turn && before.turn === turn && before.saves === null && row.opened_at < before.at) {
+    if (!again && turn && before.turn === turn && row.opened_at < before.at) {
       this.sql`UPDATE playground_versions SET source = ${draft.source}, size = ${bytesOf(draft.source)}, facts = ${JSON.stringify(factsOf(draft.source))},
         note = ${plain(draft.note, 120) || before.note}, at = ${now} WHERE work = ${row.id} AND n = ${row.version}`;
     } else {
-      this.sql`UPDATE playground_versions SET saves = ${JSON.stringify(this.saves(row.id))} WHERE work = ${row.id} AND n = ${row.version}`;
+      this.sql`INSERT OR REPLACE INTO playground_kept_saves (work, n, saves) VALUES (${row.id}, ${row.version}, ${JSON.stringify(this.saves(row.id))})`;
       this.addVersion(row.id, row.version + 1, draft, now);
       this.prune(row.id);
     }
     const given = plain(draft.name, 40);
     const name = given || (row.named ? row.name : nameOf("", draft.source, row.name));
     this.sql`UPDATE playground_works SET version = (SELECT MAX(n) FROM playground_versions WHERE work = ${row.id}), name = ${name},
-      named = ${given ? 1 : row.named}, updated_at = ${now} WHERE id = ${row.id}`;
+      named = ${given ? 1 : row.named}, hosts = '[]', updated_at = ${now} WHERE id = ${row.id}`;
     return { work: this.one(row.id)! };
   }
 
@@ -217,7 +221,10 @@ export class WorksService {
     let bytes = 0;
     for (const [index, head] of this.heads(work).entries()) {
       bytes += head.size;
-      if (index >= KEEP_VERSIONS || (index >= 3 && bytes > VERSIONS_BYTES)) this.sql`DELETE FROM playground_versions WHERE work = ${work} AND n = ${head.n}`;
+      if (index >= KEEP_VERSIONS || (index >= 3 && bytes > VERSIONS_BYTES)) {
+        this.sql`DELETE FROM playground_versions WHERE work = ${work} AND n = ${head.n}`;
+        this.sql`DELETE FROM playground_kept_saves WHERE work = ${work} AND n = ${head.n}`;
+      }
     }
   }
 
@@ -227,11 +234,12 @@ export class WorksService {
     const old = row && this.version(row.id, n);
     if (!row || !old) return failed("没有这个版本了");
     if (n === row.version) return failed("现在就是这一版");
-    if (withSaves && old.saves === null) return failed("那一版没有留下存档");
+    const [kept] = this.sql<{ saves: string }>`SELECT saves FROM playground_kept_saves WHERE work = ${row.id} AND n = ${n}`;
+    if (withSaves && !kept) return failed("那一版没有留下存档");
     // With the saves going back too, the ones it has now are kept with the version it leaves, even when the page is the same.
     const back = this.update(row.id, { source: old.source, note: `退回第 ${n} 版`, maker }, withSaves);
     if ("error" in back || !withSaves) return back;
-    this.replaceSaves(row.id, Object.entries(JSON.parse(old.saves!) as Record<string, string>));
+    this.replaceSaves(row.id, Object.entries(JSON.parse(kept.saves) as Record<string, string>));
     return { work: this.one(row.id)! };
   }
 
@@ -260,6 +268,7 @@ export class WorksService {
     if ("error" in saved) return saved;
     this.stop(row.id);
     this.sql`DELETE FROM playground_versions WHERE work = ${row.id}`;
+    this.sql`DELETE FROM playground_kept_saves WHERE work = ${row.id}`;
     this.sql`DELETE FROM playground_saves WHERE work = ${row.id}`;
     this.sql`DELETE FROM playground_works WHERE id = ${row.id}`;
     this.host.notes().remove(row.id);
@@ -267,11 +276,11 @@ export class WorksService {
   }
 
   /** Everything the page needs to run it. */
-  open(id: unknown): { work: WorkView; source: string; saves: Record<string, string>; rev: number; profile: WebIdentity } | Failure {
+  open(id: unknown): { work: WorkView; source: string; saves: Record<string, string>; rev: number } | Failure {
     const row = this.row(id);
     if (!row) return failed("没有这个玩法了");
     this.sql`UPDATE playground_works SET opened_at = ${Date.now()} WHERE id = ${row.id}`;
-    return { work: this.one(row.id)!, source: this.version(row.id, row.version)!.source, saves: this.saves(row.id), rev: row.saves_rev, profile: this.host.identity() };
+    return { work: this.one(row.id)!, source: this.version(row.id, row.version)!.source, saves: this.saves(row.id), rev: row.saves_rev };
   }
 
   private replaceSaves(work: string, pairs: readonly [string, string][]): void {
@@ -336,7 +345,7 @@ export class WorksService {
 
   private log(id: string, limit: number, after = 0): string[] {
     return this.host.notes().recent(id, limit, after).reverse()
-      .map((note) => `- ${stamp(new Date(note.created_at), this.host.timeZone())} ${note.kind === "played" ? "you: " : ""}${plain(note.content, 300)}`);
+      .map((note) => `- ${stamp(new Date(note.created_at), this.host.timeZone())} ${note.kind === "played" ? "you: " : ""}${plain(note.content, 200)}`);
   }
 
   /** How a work stands, for the resident to look at when it wants to. */
@@ -354,8 +363,8 @@ export class WorksService {
   noteFor(id: unknown): string {
     const row = this.row(id);
     if (!row) return "";
-    const since = this.log(row.id, 12, row.told_at);
-    if (row.told_at >= row.opened_at && !since.length) return "";
+    const since = this.log(row.id, 8, row.told_at);
+    if (!since.length && row.told_at > Date.now() - TOLD_LASTS_MS) return "";
     this.sql`UPDATE playground_works SET told_at = ${Date.now()} WHERE id = ${row.id}`;
     return gameNote({ id: row.id, name: row.name, since, state: row.state });
   }
@@ -400,8 +409,11 @@ export class WorksService {
     this.#playing = mine;
     try {
       if (ask.state) this.sql`UPDATE playground_works SET state = ${ask.state} WHERE id = ${row.id}`;
-      // A page let through to an outside site could send on what it is told, so it hears nothing of the chat.
-      const chat = listOf(row.hosts).length ? [] : this.host.chatLines();
+      // The mood of the chat is for a page made here that has nowhere to send it: not for one from somewhere else, nor
+      // for one that was let through to a site.
+      const { maker, origin } = this.version(row.id, row.version)!;
+      const ours = maker === "resident" || /^(?:file|thread|chat):/.test(origin);
+      const chat = ours && !listOf(row.hosts).length ? this.host.chatLines() : [];
       const messages: ModelMessage[] = [{ role: "user", content: playInput(ask, row.name, this.log(row.id, LOG_LINES), chat) }];
       for (let tries = 0; ; tries++) {
         const over = this.overLimit();

@@ -62,6 +62,14 @@ function compactOutput(output: ToolResultPart["output"]): ToolResultPart["output
   }
 }
 
+/** A playground call's arguments with the long texts in them (a page's source, an edit's pieces) cut short. */
+function withoutPages(input: unknown): unknown {
+  if (typeof input === "string") return shortened(input);
+  if (Array.isArray(input)) return input.map(withoutPages);
+  if (input && typeof input === "object") return Object.fromEntries(Object.entries(input).map(([key, value]) => [key, withoutPages(value)]));
+  return input;
+}
+
 /** A pure view: original messages, images and tool outputs remain untouched in Sessions. */
 export function historyForWindow(messages: ModelMessage[], cutoff: number): ModelMessage[] {
   // The provider-executed flag lives on the CALL, not ToolResultPart. Match repeated IDs in order.
@@ -74,6 +82,15 @@ export function historyForWindow(messages: ModelMessage[], cutoff: number): Mode
         const calls = nativeCalls.get(part.toolCallId) ?? [];
         calls.push(part.providerExecuted === true);
         nativeCalls.set(part.toolCallId, calls);
+      }
+      // A page it wrote for its playground is kept there and can be read again (works-tool.ts). One that carries a
+      // provider's signature is left as it was signed.
+      if (message.content.some((part) => part.type === "tool-call" && part.toolName === "playground")) {
+        return {
+          ...message,
+          content: message.content.map((part) =>
+            part.type === "tool-call" && part.toolName === "playground" && !part.providerOptions ? { ...part, input: withoutPages(part.input) } : part)
+        };
       }
     }
     if (message.role === "tool") {

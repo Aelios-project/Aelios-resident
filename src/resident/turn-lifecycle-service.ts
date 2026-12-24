@@ -145,7 +145,8 @@ export class TurnLifecycleService {
   afterToolCall(ctx: ToolCallResultContext): void {
     // A thread's file may hold what the thread read on the web.
     const readFile = ctx.toolName === "find" && Boolean((ctx.input as { path?: unknown } | undefined)?.path);
-    const outside = ["web_search", "web_fetch", "playground"].includes(ctx.toolName) || ctx.toolName.startsWith("mcp_") || readFile;
+    const readWork = ctx.toolName === "playground" && ["read", "look"].includes(String((ctx.input as { action?: unknown } | undefined)?.action));
+    const outside = ["web_search", "web_fetch"].includes(ctx.toolName) || ctx.toolName.startsWith("mcp_") || readFile || readWork;
     if (ctx.requestId && outside) {
       this.markTurn(ctx.requestId, "outside");
     }

@@ -327,7 +327,7 @@ function settle(g) {
   const head = `榆钱巷${MONTH[g.month - 1]}底，应验的是${e.name}（${e.hint}）；用户进账 ${x}，${foe}进账 ${y}`;
   if (g.month < MONTHS) { g.month += 1; openMonth(g); return tell(g, head, false); }
   Object.assign(g, { phase: 'over', left: 0 });
-  past.games = [...past.games, { you: a, foe: b, name: foe }].slice(-60);
+  past.games = [...past.games, { you: a, foe: b, name: foe }].slice(-500);
   put('estate.history', past);
   tell(g, `${head}。一年到头，用户身家 ${a}，${foe}身家 ${b}，${a === b ? '打平' : `${a > b ? '用户' : foe}赢了`}`, true);
 }
@@ -455,8 +455,7 @@ let game = null, pending = null, profile = { name: '住户', avatar: '', canPlay
 const later = (ms, run) => { const id = game.id; setTimeout(() => { if (game.id === id) run(); }, ms); };
 function begin() {
   const id = game.id, job = { ctl: new AbortController(), since: Date.now(), live: () => game.id === id && pending === job };
-  pending = job; ui.fault = null; render();
-  return job;
+  pending = job; ui.fault = null; render(); return job;
 }
 function drop() { const job = pending; pending = null; job?.ctl.abort(); }
 async function think() {
@@ -496,7 +495,7 @@ function stand() {
 }
 function take(res, say) {
   const g = game, n = g.log.length;
-  ui.fault = null; ui.note = ''; g.say = say;
+  ui.fault = null; g.say = say;
   if (g.phase === 'foe') { g.plan = res; commit(); runPlan(); } else { answer(g, 1, res); go(foeName(g) + g.log[n].t); }
 }
 // The plan is saved before it is played out, so a reload in the middle neither pays for nor rerolls it.
@@ -520,8 +519,7 @@ function tell(g, text, moment) {
 }
 
 // ---------- Saves ----------
-const dirty = new Map();
-let flushing = false;
+const dirty = new Map(); let flushing = false;
 async function put(key, value) {
   dirty.set(key, clone(value));
   if (flushing) return;
@@ -674,7 +672,7 @@ function render() {
   const g = game, at = document.activeElement?.closest('[data-do]'), last = g.book.at(-1), recent = g.log.at(-1), over = g.phase === 'over';
   $('top').innerHTML = `${seat(0)}<div class="now">${MONTH[g.month - 1]}<i>第 ${g.month} / ${MONTHS} 月</i><div class="ticks">${
     MONTH.map((_, i) => `<span class="${i < g.month ? 'on' : ''}"></span>`).join('')}</div></div>${seat(1)}`;
-  $('say').innerHTML = `<p>${ui.note ? esc(ui.note) : g.say ? `${who2(1)}：${esc(g.say)}`
+  $('say').innerHTML = `<p>${ui.note ? `${dim(esc(ui.note))} ` : ''}${g.say ? `${who2(1)}：${esc(g.say)}` : ui.note ? ''
     : recent ? dim(`${recent.who < 0 ? '' : recent.who ? them() : '你'}${esc(recent.t)}`) : dim('巷子空着，挑一间盘下来。')}</p>`;
   $('news').innerHTML = `<b>${over ? '年终' : '风声'}</b> ${over ? '巷口贴了红纸，各家算总账。' : omen(g).join(` ${dim('或')} `)}${
     last ? `<br>${dim(`${MONTH[last.m - 1]}底应验${last.e}：你 ${plus(last.got[0][0] + last.got[0][1])}，${them()} ${
@@ -690,10 +688,10 @@ function render() {
 // ---------- What the buttons do ----------
 function commit() { put('estate.game', game); render(); }
 function go(hint = '') {
-  Object.assign(ui, { sheet: null, draft: null, bid: null, hint });
+  Object.assign(ui, { sheet: ui.sheet < 2 ? ui.sheet : null, draft: null, bid: null, hint });   // rules and restart stay open
   commit();
+  if (game.left === STEPS && game.phase === (game.first ? 'foe' : 'you')) $('mid').scrollTo(0, 0);   // a new month: show its rumours
   if (game.phase === 'foe' || game.phase === 'haggle') think();
-  else if (game.left === STEPS) $('mid').scrollTo(0, 0);
 }
 function step(x) {
   ui.hint = game.phase === 'you' ? why(game, 0, x) : '还没轮到你';
@@ -732,13 +730,14 @@ const DO = {
   },
   send() {
     if (game.phase !== 'you' || game.asked || badDeal(game, ui.draft)) return;
+    ui.note = '';
     Object.assign(game, { deal: { ...ui.draft, turn: 1, round: 1, back: 0 }, asked: true, phase: 'haggle' });
     note(game, 0, `递出报价：${items(game.deal, 0)}，换${items(game.deal, 1)}`); go();
   },
   haggle() { ui.bid = game.deal.cash; render(); }, unbid() { ui.bid = null; render(); },
   bid() { if (ui.bid !== game.deal.cash) settleDeal({ kind: 'bid', cash: ui.bid }); },
   yes: () => settleDeal({ kind: 'yes' }), no: () => settleDeal({ kind: 'no' }),
-  rest() { if (game.phase === 'you') { turnOver(game, 0); go(); } },
+  rest() { if (game.phase === 'you') { ui.note = ''; turnOver(game, 0); go(); } },
   again: () => think(), reload: () => boot(), stand() { drop(); stand(); },
   invite() { game.foe = 'resident'; ui.off = ''; ui.note = `下一步起，由${profile.name}亲自来走。`; commit(); },
   start() {

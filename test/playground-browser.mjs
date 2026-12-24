@@ -20,12 +20,16 @@ const PAGE = `<!doctype html>
 <script>
 localStorage.setItem('n', String(Number(localStorage.getItem('n') || 0) + 1));
 window.first = { n: localStorage.n, mode: document.compatMode };
+setInterval(() => { if (localStorage.getItem('loop')) location.reload(); }, 50);
 </script></body></html>`;
 const work = { id: "w_000000000001", name: "探针", about: "", icon: "", window: {}, version: 1, size: 1, maker: "user", hosts: [], play: "on", origins: [], saved: 0, createdAt: 1, updatedAt: 1, openedAt: 0 };
 let saves = {};
 let rev = 0;
 const plays = [];
 const strays = [];
+// The server cannot be reached for saving, and how often that was tried.
+let down = false;
+let refused = 0;
 const answers = {
   "GET /web/check": () => ({ ok: true, aelios: true, name: "小满", avatar: null }),
   "GET /web/messages": () => ({ rev: "1", data: [] }),
@@ -49,6 +53,7 @@ const server = createServer(async (request, response) => {
     let text = "";
     for await (const part of request) text += part;
     if (request.headers["x-web-key"] !== "k") strays.push(`no key: ${path}`);
+    if (down && path === "/web/works/save") { refused += 1; response.writeHead(503).end(); return; }
     response.writeHead(200, { "content-type": "application/json", "access-control-allow-origin": "*" }).end(JSON.stringify(answer ? answer(text ? JSON.parse(text) : null) : {}));
     return;
   }
@@ -120,6 +125,36 @@ await test("its saves are kept, and a page that loads itself again goes on from 
   await until("the second run", async () => (await inside("window.first.n")) === "2");
   assert.deepEqual(await inside("resident.storage.get('board')"), { moves: ["H8"] });
   await until("its save", async () => saves["local:n"] === "2");
+});
+
+await test("saves that did not get through are sent again, also after the window is closed, and into the next run", async () => {
+  down = true;
+  await inside("void resident.storage.set('late', 1).catch(() => {})");
+  await until("a failed save", async () => refused > 0);
+  await page.eval(`void ${app}.runGame('${work.id}')`);
+  down = false;
+  await until("it to be saved", async () => saves.late === "1", 12000);
+  await open();
+  down = true;
+  refused = 0;
+  await inside("void resident.storage.set('last', 2).catch(() => {})");
+  await until("a failed save", async () => refused > 0);
+  await page.eval(`void ${app}.closeGame()`);
+  down = false;
+  await until("it to be saved after all", async () => saves.last === "2", 12000);
+  await page.eval(`void ${app}.openGame('${work.id}')`);
+  await open();
+});
+
+await test("a page that keeps starting itself again is stopped, and its counts are not forgotten", async () => {
+  await inside("void localStorage.setItem('loop', '1')");
+  await until("it to be stopped", () => page.eval(`${app}.game.error`), 20000);
+  await page.eval("new Promise((resolve) => setTimeout(resolve, 500))");
+  assert.equal(await page.eval("document.querySelectorAll('.game-frame iframe').length"), 0);
+  delete saves["local:loop"];
+  rev += 1;
+  await page.eval(`void ${app}.runGame('${work.id}')`);
+  await open();
 });
 
 await test("the frame is the same one through every layout, and rests while it is put away", async () => {

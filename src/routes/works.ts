@@ -1,7 +1,10 @@
 import type { WorksInput } from "../resident/works-web";
-import { WORK_MAX_BYTES } from "../works";
-import { JSON_MAX_BYTES, NO_STORE, readBoundedBytes, type residentOf, tooLargeByHeader } from "./http";
+import { SAVE_TOTAL_BYTES, WORK_MAX_BYTES } from "../works";
+import { NO_STORE, readBoundedBytes, type residentOf, tooLargeByHeader } from "./http";
 import { slowAnswer } from "./slow-answer";
+
+// Saves come as JSON inside JSON, where every quote takes two more characters.
+const BODY_MAX_BYTES = 4 * SAVE_TOTAL_BYTES;
 
 /** The playground's works (resident/works-web.ts). A page to keep comes as it is, with its name in the address. */
 export async function handleWorks(request: Request, url: URL, agent: Awaited<ReturnType<typeof residentOf>>): Promise<Response> {
@@ -17,7 +20,7 @@ export async function handleWorks(request: Request, url: URL, agent: Awaited<Ret
         return Response.json({ error: "这个文件不是 UTF-8 文本" }, { status: 400 });
       }
     } else {
-      if (tooLargeByHeader(request, JSON_MAX_BYTES)) return Response.json({ error: "发的东西太大了" }, { status: 413 });
+      if (tooLargeByHeader(request, BODY_MAX_BYTES)) return Response.json({ error: "发的东西太大了" }, { status: 413 });
       input = await request.json<WorksInput>().catch(() => ({}));
     }
   }

@@ -466,7 +466,6 @@ export class ResidentServices {
       aelios: () => aeliosConfig(this.cfg),
       chatFile: (key) => this.webChat().webFile(key),
       threadFile: (id, path) => this.tasks().webThreadFile(id, path),
-      identity: () => this.config().webIdentity(),
       persona: () => this.config().personas(1)[0]?.text || DEFAULT_PERSONA,
       chatLines: () => chatLines(this.host.messages),
       model: () => this.host.resolveModel(this.models().chatModel(this.savedModel() || this.defaultModel, { auxiliary: true, thinking: false })),
