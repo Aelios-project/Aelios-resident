@@ -62,6 +62,7 @@ export type StepLike = {
   model?: { modelId?: string };
   usage?: LanguageModelUsage;
   response?: { modelId?: string; headers?: Record<string, string> };
+  providerMetadata?: Record<string, Record<string, unknown>>;
   toolCalls?: ReadonlyArray<{ toolName?: string }>;
 };
 
@@ -89,6 +90,16 @@ export type UsageEntry = UsageLabel & {
 const count = (value: unknown): number => (typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.round(value) : 0);
 
 /**
+ * How the call was run: as asked (GPT_RUN_HEADER), but on flex only if OpenAI says so. Paid from Cloudflare's credits
+ * (Unified Billing) a flex request is run at the standard tier and price, without an error (seen 2026-12-24).
+ */
+function runOf(step: StepLike): string {
+  const asked = step.response?.headers?.[GPT_RUN_HEADER]?.slice(0, 20) ?? "";
+  const tier = step.providerMetadata?.openai?.serviceTier;
+  return typeof tier === "string" && tier !== "flex" ? asked.replace(/ ?flex$/, "") : asked;
+}
+
+/**
  * The row for a step; null when the provider reported no tokens. Anthropic says how much of a cache write went to
  * the one-hour cache; when a provider does not, the Claude cache setting supplies the fallback.
  */
@@ -111,6 +122,7 @@ export function entryOf(step: StepLike, label: UsageLabel, at: number, ttl: "5m"
   const model = String(step.model?.modelId || step.response?.modelId || "").slice(0, 200);
   const claudeTtl = ttl === "1h" && !rawWrites && /claude/i.test(model);
   const cacheWrite1h = Math.min(cacheWrite, told ? count(creation.ephemeral_1h_input_tokens) : claudeTtl ? cacheWrite : 0);
+  const run = runOf(step);
   const tools = [...new Set((step.toolCalls ?? []).map((call) => String(call?.toolName ?? "").slice(0, 60)).filter(Boolean))].slice(0, 12);
   return {
     ...label,
@@ -124,7 +136,7 @@ export function entryOf(step: StepLike, label: UsageLabel, at: number, ttl: "5m"
     output,
     reasoning: Math.min(output, count(usage.outputTokenDetails?.reasoningTokens)),
     tools,
-    ...(step.response?.headers?.[GPT_RUN_HEADER] ? { run: step.response.headers[GPT_RUN_HEADER].slice(0, 20) } : {})
+    ...(run ? { run } : {})
   };
 }
 

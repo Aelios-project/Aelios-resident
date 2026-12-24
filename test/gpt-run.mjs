@@ -43,8 +43,8 @@ const usage = { input_tokens: 13_500, input_tokens_details: { cached_tokens: 5_7
 const thought = { id: "rs_1", type: "reasoning", summary: [{ type: "summary_text", text: "Weighed it." }], encrypted_content: "SEALED" };
 const call = { id: "fc_1", type: "function_call", call_id: "call_1", name: "ping", arguments: '{"value":1}', status: "completed" };
 const words = { id: "msg_1", type: "message", role: "assistant", status: "completed", content: [{ type: "output_text", text: "OK", annotations: [] }] };
-function responsesAnswer(stream, items) {
-  const response = { id: "resp_1", object: "response", created_at: 0, model: "gpt-5.6-sol", status: "completed", service_tier: "flex", output: items, usage, error: null, incomplete_details: null };
+function responsesAnswer(stream, items, tier = "flex") {
+  const response = { id: "resp_1", object: "response", created_at: 0, model: "gpt-5.6-sol", status: "completed", service_tier: tier, output: items, usage, error: null, incomplete_details: null };
   if (!stream) return Response.json(response);
   const events = [{ type: "response.created", response: { ...response, status: "in_progress", output: [], usage: null } }];
   items.forEach((item, output_index) => {
@@ -164,6 +164,15 @@ try {
   await new Promise((done) => setTimeout(done, 2_050));
   ({ sent } = await sending((body) => responsesAnswer(body.stream, [words]), say({ gpt: both })));
   assert.deepEqual(sent.map(({ body }) => body.service_tier), ["flex"]);
+  // Cloudflare's own billing answers a flex request at the standard tier, and says so only in the answer.
+  for (const stream of [false, true]) {
+    const work = async () => {
+      const ask = { model: aeliosModel(memory, SOL, { gpt: both }), prompt: "你好", maxRetries: 0 };
+      return stream ? { steps: await streamText(ask).steps } : generateText(ask);
+    };
+    ({ result } = await sending((body) => responsesAnswer(body.stream, [words], "default"), work));
+    assert.equal(entryOf(result.steps[0], { kind: "chat", via: "web" }, 0, "1h").run, "pro", "flex is what OpenAI ran, not what was asked");
+  }
   // Another 429 is hers to see.
   ({ sent } = await sending(() => refusal(429, { code: "insufficient_quota", message: "You exceeded your current quota." }), async () => assert.rejects(say({ gpt: both }), /quota/)));
   assert.equal(sent.length, 1);
