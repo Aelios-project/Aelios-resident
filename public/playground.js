@@ -15,6 +15,8 @@ function playgroundPage(getEpoch) {
   var LIMITS = { value: 256 * 1024, total: 512 * 1024, keys: 200 };
   // The running page: its frame, port and what it saved. Kept out of the page's state, nothing on screen reads it.
   var run = null;
+  // The one closed last, while it still has something to save.
+  var closed = null;
   var runs = 0;
   var measured = null;
   var seen = '';
@@ -246,12 +248,15 @@ function playgroundPage(getEpoch) {
     async runGame(id, again) {
       var game = this.game;
       var epoch = getEpoch();
-      var before = run && run.id === id ? run : null;
-      await this.flushSaves(false, run);
-      if (before !== null && run !== before || this.game?.id !== id) return;
+      var before = run && run.id === id ? run : closed && closed.id === id ? closed : null;
+      await this.flushSaves(false, before);
+      if (this.game?.id !== id || before && run !== before && closed !== before) return;
       this.stopRun();
+      // From here on what it could not save is the new run's to send.
+      if (before) clearTimeout(before.timer);
+      closed = null;
       var mine = run = { id: id, name: 'r' + (++runs), port: null, saves: {}, rev: 0, set: {}, drop: {}, waiting: [], timer: 0, busy: null, moved: false, plays: new Map(), last: before && before.last,
-        events: again ? before.events : [], alone: again ? before.alone : 0, touched: !again, asked: new Set(), frame: null, left: before && !before.moved ? this.unsaved(before) : null };
+        events: again ? before.events : [], alone: again ? before.alone : 0, touched: !again, asked: new Set(), frame: null, left: before ? this.unsaved(before) : null };
       measured = null;
       Object.assign(game, { loading: true, error: '', newer: false, moved: false, blocked: [], broke: null, link: '', thinking: false, ask: '', say: '', menu: false });
       try {
@@ -261,11 +266,11 @@ function playgroundPage(getEpoch) {
         var fresh = !game.version;
         Object.assign(game, { name: data.work.name, icon: data.work.icon, version: data.work.version, hosts: data.work.hosts, play: data.work.play, window: data.work.window });
         Object.assign(mine, { saves: data.saves, rev: data.rev });
-        if (mine.left && mine.left.rev === data.rev) {
-          Object.assign(mine, { saves: mine.left.saves, set: mine.left.set, drop: mine.left.drop });
+        if (mine.left && mine.left.rev !== data.rev) game.moved = mine.moved = true;
+        else if (mine.left) {
+          Object.assign(mine, { saves: mine.left.saves, set: mine.left.set, drop: mine.left.drop, left: null });
           mine.timer = setTimeout(() => this.flushSaves(false, mine), 1000);
         }
-        mine.left = null;
         if (fresh && data.work.window.open === 'fill') game.mode = 'fill';
         this.$nextTick(() => {
           if (run !== mine) return;
@@ -320,6 +325,7 @@ function playgroundPage(getEpoch) {
     /** Resolves once its last saves are away; the window is gone at once. */
     closeGame() {
       var saved = this.flushSaves();
+      closed = run || closed;
       this.stopRun();
       this.game = null;
       return saved;
@@ -427,16 +433,19 @@ function playgroundPage(getEpoch) {
       }).finally(function () { mine.busy = null; });
       await mine.busy;
     },
-    /** Another device went on with this game: play on from there, or with what is here. */
+    /** Another device went on with this game: play on from there, or with what is here (or was, in the run before). */
     async settleMoved(here) {
       var mine = run;
-      if (!here) { Object.assign(mine, { set: {}, drop: {} }); return this.runGame(mine.id); }
-      try {
-        var data = await this.api('/web/works/save', { method: 'POST', body: { id: mine.id, all: true, set: mine.saves } });
+      if (here) try {
+        var data = await this.api('/web/works/save', { method: 'POST', body: { id: mine.id, all: true, set: mine.left ? mine.left.saves : mine.saves } });
         if (data.code) throw new Error(data.error);
-        Object.assign(mine, { rev: data.rev, set: {}, drop: {}, moved: false });
-        this.game.moved = false;
-      } catch (error) { this.notify(error.message); }
+        mine.rev = data.rev;
+      } catch (error) { return this.notify(error.message); }
+      var from = mine.left;
+      Object.assign(mine, { set: {}, drop: {}, moved: false, left: null });
+      this.game.moved = false;
+      // What runs now is already the side that was chosen, or it has to be loaded.
+      if (Boolean(from) === here) return this.runGame(mine.id);
     },
 
     // ---- what it can ask ----

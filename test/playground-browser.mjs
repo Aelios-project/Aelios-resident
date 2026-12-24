@@ -37,9 +37,10 @@ const answers = {
   "GET /web/works": () => ({ works: [work], plays: { used: plays.length, limit: 100 } }),
   "GET /web/works/open": () => ({ work, source: PAGE, saves, rev, profile: {}, plays: { used: plays.length, limit: 100 } }),
   "POST /web/works/save": (body) => {
-    if (body.rev !== rev) return { code: "moved", error: "别的设备" };
+    if (body.all) saves = {};
+    else if (body.rev !== rev) return { code: "moved", error: "别的设备" };
     Object.assign(saves, body.set);
-    for (const key of body.drop) delete saves[key];
+    for (const key of body.drop ?? []) delete saves[key];
     return { rev: ++rev };
   },
   "POST /web/works/play": (body) => (plays.push(body.request), { answer: { move: "I8", say: "轮到我了" } }),
@@ -144,6 +145,32 @@ await test("saves that did not get through are sent again, also after the window
   await until("it to be saved after all", async () => saves.last === "2", 12000);
   await page.eval(`void ${app}.openGame('${work.id}')`);
   await open();
+});
+
+await test("when another device played on meanwhile, the user says which side goes on, and the other is not lost before", async () => {
+  down = true;
+  refused = 0;
+  await inside("void resident.storage.set('here', 1).catch(() => {})");
+  await until("a failed save", async () => refused > 0);
+  saves.there = "1";
+  rev += 1;
+  await page.eval(`void ${app}.closeGame()`);
+  await page.eval(`void ${app}.openGame('${work.id}')`);
+  down = false;
+  await until("the question", () => page.eval(`${app}.game?.moved`));
+  assert.equal(saves.here, undefined);
+  await page.eval(`void ${app}.settleMoved(true)`);
+  await until("this side", async () => saves.here === "1" && saves.there === undefined);
+  await open();
+  assert.equal(await inside("resident.storage.get('here')"), 1);
+  // And the other way round.
+  saves.there = "2";
+  rev += 1;
+  await inside("void resident.storage.set('here', 3).catch(() => {})");
+  await until("the question again", () => page.eval(`${app}.game.moved`));
+  await page.eval(`void ${app}.settleMoved(false)`);
+  await until("that side", async () => (await inside("resident.storage.get('there')")) === 2);
+  assert.equal(saves.here, "1");
 });
 
 await test("a page that keeps starting itself again is stopped, and its counts are not forgotten", async () => {
