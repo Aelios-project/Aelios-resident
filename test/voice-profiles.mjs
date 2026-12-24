@@ -34,6 +34,7 @@ function fixture(t, env = {}) {
       statement.run(...params);
       return [];
     },
+    gptTakes: async () => ({ model: '', pro: false, flex: false, refused: false }),
     telegramState: async () => ({}), wecomState: async () => ({}), canOfferProactiveCall: () => true
   };
   const open = () => new ConfigService(host);
