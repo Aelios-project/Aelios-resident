@@ -64,7 +64,7 @@ function playgroundPage(getEpoch) {
       if (!game) return;
       if (!now) { if (this.worksLoaded) this.closeGame(); return; }
       game.newer = now.version !== game.version;
-      Object.assign(game, { name: now.name, icon: now.icon, hosts: now.hosts, play: now.play });
+      Object.assign(game, { name: now.name, icon: now.icon, hosts: now.hosts, play: now.play, hears: now.hears });
     },
     // The chat's lines changed: when the resident did something in its playground, the list is read again.
     watchWorks(lines) {
@@ -238,7 +238,7 @@ function playgroundPage(getEpoch) {
       if (this.view !== 'chat') { this.closeFile(); this.view = 'chat'; }
       if (this.game && this.game.id === id) { this.gameMode(this.game.mode === 'mini' ? this.game.back : this.game.mode); return; }
       this.closeGame();
-      this.game = { id: id, name: '', icon: '', version: 0, hosts: [], play: 'ask', mode: 'split', back: 'split', chat: false, loading: true, error: '', newer: false, moved: false, blocked: [], broke: null, link: '',
+      this.game = { id: id, name: '', icon: '', version: 0, hosts: [], play: 'ask', hears: false, mode: 'split', back: 'split', chat: false, loading: true, error: '', newer: false, moved: false, blocked: [], broke: null, link: '',
         thinking: false, ask: '', say: '', news: false, menu: false, zoom: 'auto', tell: true };
       await this.runGame(id);
     },
@@ -265,7 +265,7 @@ function playgroundPage(getEpoch) {
         if (run !== mine || epoch !== getEpoch() || this.game?.id !== id) return;
         this.plays = data.plays;
         var fresh = !game.version;
-        Object.assign(game, { name: data.work.name, icon: data.work.icon, version: data.work.version, hosts: data.work.hosts, play: data.work.play, window: data.work.window });
+        Object.assign(game, { name: data.work.name, icon: data.work.icon, version: data.work.version, hosts: data.work.hosts, play: data.work.play, hears: data.work.hears, window: data.work.window });
         Object.assign(mine, { saves: data.saves, rev: data.rev });
         if (mine.left && mine.left.rev !== data.rev) game.moved = mine.moved = true;
         else if (mine.left) {

@@ -36,7 +36,7 @@ export type WorksHost = {
 
 type Maker = "resident" | "user";
 type WorkRow = {
-  id: string; name: string; named: number; version: number; hosts: string; play: number; state: string; told_at: number;
+  id: string; name: string; named: number; version: number; hosts: string; play: number; hears: number; state: string; told_at: number;
   saves_rev: number; created_at: number; updated_at: number; opened_at: number;
 };
 type VersionRow = { work: string; n: number; source: string; size: number; facts: string; maker: string; origin: string; turn: string; note: string; at: number };
@@ -46,6 +46,8 @@ export type WorkView = {
   id: string; name: string; about: string; icon: string; window: WorkWindow; version: number; size: number; maker: Maker; hosts: string[];
   /** Whether it may ask the resident to play: on, off, or ask while the user has not said. */
   play: "on" | "off" | "ask";
+  /** Whether the resident comes to it with their chat. */
+  hears: boolean;
   /** The files and messages its versions came from, so the page can say "open" where it was kept from. */
   origins: string[];
   saved: number; createdAt: number; updatedAt: number; openedAt: number;
@@ -54,6 +56,8 @@ export type Draft = { source: string; name?: unknown; note?: unknown; maker: Mak
 type Failure = { error: string };
 type PlayFailure = { code: "denied" | "limit" | "busy" | "timeout" | "cancelled" | "failed" | "format"; error: string };
 
+/** The origin of a page from somewhere else that was only changed here. */
+export const OUTSIDE = "outside";
 const PLAYS_DEFAULT = 100;
 const PLAYS_A_MINUTE = 20;
 const PLAY_TIMEOUT_MS = 60_000;
@@ -84,7 +88,7 @@ export class WorksService {
     if (!this.#ready) {
       const { sql } = this.host;
       sql`CREATE TABLE IF NOT EXISTS playground_works (id TEXT PRIMARY KEY, name TEXT NOT NULL, named INTEGER NOT NULL, version INTEGER NOT NULL,
-        hosts TEXT NOT NULL DEFAULT '[]', play INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL DEFAULT '', told_at INTEGER NOT NULL DEFAULT 0,
+        hosts TEXT NOT NULL DEFAULT '[]', play INTEGER NOT NULL DEFAULT 0, hears INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL DEFAULT '', told_at INTEGER NOT NULL DEFAULT 0,
         saves_rev INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, opened_at INTEGER NOT NULL DEFAULT 0)`;
       sql`CREATE TABLE IF NOT EXISTS playground_versions (work TEXT NOT NULL, n INTEGER NOT NULL, source TEXT NOT NULL, size INTEGER NOT NULL,
         facts TEXT NOT NULL, maker TEXT NOT NULL, origin TEXT NOT NULL, turn TEXT NOT NULL, note TEXT NOT NULL, at INTEGER NOT NULL,
@@ -121,7 +125,7 @@ export class WorksService {
     const facts = JSON.parse(now.facts) as WorkFacts;
     return {
       id: row.id, name: row.name, about: facts.about, icon: facts.icon, window: facts.window, version: row.version, size: now.size, maker: now.maker as Maker,
-      hosts: listOf(row.hosts), play: row.play > 0 ? "on" : row.play < 0 ? "off" : "ask",
+      hosts: listOf(row.hosts), play: row.play > 0 ? "on" : row.play < 0 ? "off" : "ask", hears: this.hears(row),
       origins: [...new Set(heads.map((head) => head.origin).filter(Boolean))],
       saved: this.sql<{ n: number }>`SELECT COUNT(*) AS n FROM playground_saves WHERE work = ${row.id}`[0].n,
       createdAt: row.created_at, updatedAt: row.updated_at, openedAt: row.opened_at
@@ -186,7 +190,7 @@ export class WorksService {
   /**
    * A new version of a work. Its saves stay as they are, and the version it takes the place of keeps a copy of them,
    * so going back can bring both. What one reply changes in several edits is one version. The sites it was let through
-   * to were for the page as it was: a changed one has to be let through again.
+   * to and the chat it was given were for the page as it was: a changed one has to be given them again.
    */
   update(id: unknown, draft: Draft, again = false): { work: WorkView } | Failure {
     const row = this.row(id);
@@ -208,7 +212,7 @@ export class WorksService {
     const given = plain(draft.name, 40);
     const name = given || (row.named ? row.name : nameOf("", draft.source, row.name));
     this.sql`UPDATE playground_works SET version = (SELECT MAX(n) FROM playground_versions WHERE work = ${row.id}), name = ${name},
-      named = ${given ? 1 : row.named}, hosts = '[]', updated_at = ${now} WHERE id = ${row.id}`;
+      named = ${given ? 1 : row.named}, hosts = '[]', hears = MIN(hears, 0), updated_at = ${now} WHERE id = ${row.id}`;
     return { work: this.one(row.id)! };
   }
 
@@ -232,8 +236,8 @@ export class WorksService {
     }
   }
 
-  /** An earlier version again, as the newest one: nothing is lost by going back. Its saves come along when asked. */
-  restore(id: unknown, n: number, withSaves: boolean, maker: Maker): { work: WorkView } | Failure {
+  /** An earlier version again, as the newest one and as it was made: nothing is lost by going back. Its saves come along when asked. */
+  restore(id: unknown, n: number, withSaves: boolean): { work: WorkView } | Failure {
     const row = this.row(id);
     const old = row && this.version(row.id, n);
     if (!row || !old) return failed("没有这个版本了");
@@ -241,7 +245,7 @@ export class WorksService {
     const [kept] = this.sql<{ saves: string }>`SELECT saves FROM playground_kept_saves WHERE work = ${row.id} AND n = ${n}`;
     if (withSaves && !kept) return failed("那一版没有留下存档");
     // With the saves going back too, the ones it has now are kept with the version it leaves, even when the page is the same.
-    const back = this.update(row.id, { source: old.source, note: `退回第 ${n} 版`, maker }, withSaves);
+    const back = this.update(row.id, { source: old.source, note: `退回第 ${n} 版`, maker: old.maker as Maker, origin: old.origin }, withSaves);
     if ("error" in back || !withSaves) return back;
     this.replaceSaves(row.id, Object.entries(JSON.parse(kept.saves) as Record<string, string>));
     return { work: this.one(row.id)! };
@@ -318,8 +322,8 @@ export class WorksService {
     return { rev: this.row(row.id)!.saves_rev };
   }
 
-  /** What the user lets it do: ask the resident to play, load from one outside site. */
-  allow(id: unknown, what: { play?: unknown; host?: unknown; on?: unknown }): { work: WorkView } | Failure {
+  /** What the user lets it do: ask the resident to play, have it come with their chat, load from one outside site. */
+  allow(id: unknown, what: { play?: unknown; hears?: unknown; host?: unknown; on?: unknown }): { work: WorkView } | Failure {
     const row = this.row(id);
     if (!row) return failed("没有这个玩法");
     if (what.host !== undefined) {
@@ -331,6 +335,8 @@ export class WorksService {
         hosts.push(site);
       }
       this.sql`UPDATE playground_works SET hosts = ${JSON.stringify(hosts)} WHERE id = ${row.id}`;
+    } else if (what.hears !== undefined) {
+      this.sql`UPDATE playground_works SET hears = ${what.hears === true ? 1 : -1} WHERE id = ${row.id}`;
     } else {
       this.sql`UPDATE playground_works SET play = ${what.play === true ? 1 : -1} WHERE id = ${row.id}`;
       if (what.play !== true) this.stop(row.id);
@@ -441,12 +447,19 @@ export class WorksService {
   }
 
   /**
-   * Whether the chat may be known to the resident while it plays this one. What it says goes to the page: not to one
-   * from somewhere else, nor to one that was let through to a site.
+   * Whether the resident comes to this one with their chat. What it says goes to the page, so to one from somewhere
+   * else only when the user said so, and never to one that was let through to a site.
    */
   private hears(row: WorkRow): boolean {
-    const { maker, origin } = this.version(row.id, row.version)!;
-    return (maker === "resident" || /^(?:file|thread|chat):/.test(origin)) && !listOf(row.hosts).length;
+    if (row.hears < 0 || listOf(row.hosts).length) return false;
+    return row.hears > 0 || this.fromHere(row.id);
+  }
+
+  /** Whether a work's page was written here, by the resident or a thread; one from somewhere else stays that when it is edited. */
+  fromHere(id: string): boolean {
+    const row = this.row(id);
+    const now = row && this.heads(id).find((head) => head.n === row.version);
+    return Boolean(now && now.origin !== OUTSIDE && (now.maker === "resident" || /^(?:file|thread|chat):/.test(now.origin)));
   }
 
   private async ask(row: WorkRow, sitting: Sitting, input: string, keys: readonly string[], signal: AbortSignal, limited = true): Promise<{ answer: Record<string, unknown> } | PlayFailure> {

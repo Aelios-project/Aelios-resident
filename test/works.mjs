@@ -120,15 +120,15 @@ await test("versions: saves stay through an update, going back can bring the old
   works.update(work.id, { source: page("2"), maker: "resident", note: "加了悔棋" });
   assert.deepEqual(works.open(work.id).saves, { a: "1" });
   works.save(work.id, 1, { set: { a: "2", b: "3" } }, false);
-  assert.equal(works.restore(work.id, 1, false, "user").work.version, 3);
+  assert.equal(works.restore(work.id, 1, false).work.version, 3);
   assert.deepEqual(works.open(work.id).saves, { a: "2", b: "3" });
   assert.equal(works.open(work.id).source, page("1"));
   // The page is the same one; its saves go back, and the ones it had stay with the version it left.
-  assert.equal(works.restore(work.id, 1, true, "user").work.version, 4);
+  assert.equal(works.restore(work.id, 1, true).work.version, 4);
   assert.deepEqual(works.open(work.id).saves, { a: "1" });
-  works.restore(work.id, 3, true, "user");
+  works.restore(work.id, 3, true);
   assert.deepEqual(works.open(work.id).saves, { a: "2", b: "3" });
-  assert.match(works.restore(work.id, 99, false, "user").error, /没有/);
+  assert.match(works.restore(work.id, 99, false).error, /没有/);
   for (let i = 0; i < 15; i++) works.update(work.id, { source: page(`n${i}`), maker: "user" });
   const kept = works.versions(work.id);
   assert.equal(kept.length, 10);
@@ -178,12 +178,16 @@ await test("the resident plays only when allowed, one at a time, with its person
   assert.deepEqual([works.one(id).hosts, works.one(id).play], [[], "on"]);
   works.allow(id, { play: false });
   assert.equal((await works.play(id, "4", request)).code, "denied");
-  // Nor does a page from somewhere else hear the chat; one a thread made is from here.
+  // Nor does a page from somewhere else hear the chat, until the user says so; one a thread made is from here.
   for (const [origin, hears] of [["", false], ["thread:t_1:game.html", true]]) {
     const other = works.create({ source: page(origin), maker: "user", origin }).work.id;
     works.allow(other, { play: true });
     await works.play(other, "5", request);
     assert.equal(JSON.stringify(calls.at(-1).prompt).includes("你让让我嘛"), hears);
+    assert.equal(works.allow(other, { hears: !hears }).work.hears, !hears);
+    await works.play(other, "6", request);
+    assert.equal(JSON.stringify(calls.at(-1).prompt).includes("你让让我嘛"), !hears);
+    assert.equal(works.update(other, { source: page("again"), maker: "user" }).work.hears, false, "what was given was for the page as it was");
   }
 });
 
@@ -205,6 +209,20 @@ await test("an answer that cannot be read is asked for once more; a stop, a time
   assert.equal(fell.code, "failed");
   assert.ok(!/SECRET|pw@/.test(fell.error), fell.error);
   assert.equal((await works.play(id, "5", {})).code, "failed");
+});
+
+await test("a page from somewhere else stays one when the resident edits it or goes back to it; one it writes is its own", async () => {
+  const { works, tool } = service();
+  const { id } = works.create({ source: page("outside"), maker: "user" }).work;
+  await tool({ action: "edit", id, edits: [{ old: "outside", new: "changed" }] });
+  assert.equal(works.one(id).hears, false);
+  await tool({ action: "back", id, version: 1 });
+  assert.equal(works.one(id).hears, false);
+  await tool({ action: "write", id, html: page("mine") });
+  assert.equal(works.one(id).hears, true);
+  await tool({ action: "edit", id, edits: [{ old: "mine", new: "ours" }] });
+  works.restore(id, 4, false);
+  assert.deepEqual([works.one(id).hears, works.one(id).maker], [true, "resident"]);
 });
 
 await test("the day's calls and the minute's are limited, retries among them", async () => {

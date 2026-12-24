@@ -27,7 +27,7 @@ export async function worksWeb(works: WorksService, action: string, input: Works
       const removed = await works.remove(id, Array.isArray(input.keep) ? input.keep.map(String) : []);
       return reply("error" in removed ? removed : { ...removed, ...list() });
     }
-    case "POST restore": return reply(works.restore(id, Number(input.version), input.saves === true, "user"));
+    case "POST restore": return reply(works.restore(id, Number(input.version), input.saves === true));
     case "POST allow": return reply(works.allow(id, input));
     case "POST event": return reply(works.event(id, input.event));
     case "POST stop": works.stop(id, input.call); return reply({ ok: true });
