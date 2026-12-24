@@ -464,6 +464,7 @@ export class Resident extends Think<Env> {
   async webUninstallPlayground(id: string, keep: string[]) { return this.#services.playground().uninstall(id, keep); }
 
   async webWorks(action: string, input: WorksInput) { return worksWeb(this.#services.works(), action, input); }
+  async wrapUpGames(): Promise<void> { return this.#services.works().wrapUp(); }
 
   webStickers() { return this.#services.stickers().webStickers(); }
   async webImportStickerZip(bytes: Uint8Array, name: string) { return this.#services.stickers().webImportStickerZip(bytes, name); }

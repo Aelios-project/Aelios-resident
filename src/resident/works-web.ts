@@ -31,7 +31,8 @@ export async function worksWeb(works: WorksService, action: string, input: Works
     case "POST allow": return reply(works.allow(id, input));
     case "POST event": return reply(works.event(id, input.event));
     case "POST stop": works.stop(id, input.call); return reply({ ok: true });
-    case "POST play": return reply(await works.play(id, input.call, input.request));
+    case "POST play": return reply(await works.play(id, input.call, input.request, input.tell !== false));
+    case "POST close": return reply(await works.putAway(id, input.tell !== false));
     default: return reply({ error: "没有这个操作" }, 404);
   }
 }

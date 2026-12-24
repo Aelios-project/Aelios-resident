@@ -160,6 +160,29 @@ page.tookWorks({ works: [] });
 assert.equal(page.game, null, 'a removed work closes');
 console.log('PASS the window follows where the page is and what happens to its work');
 
+// Closed: the resident is asked for its note only when it may play, and is told when the chat is not to hear of it.
+const closes = [];
+kept.length = 0;
+page.api = async (path, options) => { closes.push([path, copy(options.body)]); return { writing: options.body.tell }; };
+for (const [play, tell] of [['ask', true], ['on', true], ['on', false]]) {
+  page.game = { id: 'w_000000000001', mode: 'split', play, tell };
+  await page.closeGame();
+  assert.equal(page.game, null);
+}
+assert.deepEqual(closes, [['/web/works/close', { id: 'w_000000000001', tell: true }], ['/web/works/close', { id: 'w_000000000001', tell: false }]]);
+assert.deepEqual(kept, ['收起来了，小满在记这一局']);
+const hadLines = page.lines;
+const at = new Date(2026, 11, 24, 20, 33).getTime();
+page.lines = [
+  { id: 'a', role: 'assistant', kind: 'chat', text: '来', at: at - 1, via: 'web' },
+  { id: 'played_1', role: 'assistant', kind: 'played', text: '我赢了', at, via: null, played: { name: '五子棋', icon: '⚫', from: at - 23 * 60_000, to: at } }
+];
+assert.deepEqual(copy(page.rows()).map((row) => row.type), ['day', 'line', 'played']);
+assert.equal(page.playedWhen(page.lines[1]), '一起玩的 · 20:10 – 20:33');
+assert.deepEqual([page.takeBackable(page.lines[0]), page.takeBackable(page.lines[1])], [false, true]);
+page.lines = hadLines;
+console.log('PASS a game put away leaves a card in the chat, which can be deleted while it is the last thing there');
+
 // The document: the policy and the host come before anything the page wrote, whatever it begins with.
 const make = vm.runInContext('playgroundDocument', context);
 const boot = { run: 'r1', saves: { k: '"</script><b>\u2028"' }, theme: { name: 'dark', colours: {} }, limits: {} };

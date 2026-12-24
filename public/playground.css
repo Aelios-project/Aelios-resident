@@ -73,6 +73,13 @@
 .play-card .txt { flex: 1; }
 .play-card .game-icon { width: 34px; height: 34px; border-radius: 10px; font-size: 18px; }
 
+/* What a game left in the chat once it was put away. */
+.played-card .game-icon { width: 24px; height: 24px; font-size: 14px; }
+.played-card .head span:not(.game-icon) { white-space: nowrap; }
+.played-card .head span.game-icon { margin-left: 0; color: var(--accent-text); }
+.played-card .head b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.played-card .head .icon-btn { align-self: center; margin: -6px -6px -6px 0; color: var(--text-3); }
+
 /* What is in the playground. */
 .park-list { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 8px; padding: 4px 16px 12px; }
 .park-list .empty { display: grid; justify-items: center; gap: 12px; padding: 24px 8px; }

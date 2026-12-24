@@ -96,6 +96,7 @@ function residentChatPage(getEpoch, pollMs) {
         }
         if (line.kind === 'notice') { out.push({ key: line.id, type: 'notice', text: line.text }); return; }
         if (line.kind === 'window') { out.push({ key: line.id, type: 'window', text: line.text }); lastVia = null; return; }
+        if (line.kind === 'played') { out.push({ key: line.id, type: 'played', line: line }); lastVia = null; return; }
         if (line.kind === 'letter') { out.push({ key: line.id, type: 'letter', line: line }); lastVia = null; return; }
         // A message it wrote without being asked says so once, above it.
         if (line.role === 'assistant' && (line.via === 'checkin' || line.via === 'task') && lastVia !== line.via) {
@@ -123,7 +124,7 @@ function residentChatPage(getEpoch, pollMs) {
     },
     // Its latest reply, once it is done, can be taken back from its menu: deleted, or answered again.
     takeBackable(line) {
-      if (line.role !== 'assistant' || line.kind !== 'chat' || line.pending || this.takingBack || this.replying()) return false;
+      if (line.role !== 'assistant' || line.kind !== 'chat' && line.kind !== 'played' || line.pending || this.takingBack || this.replying()) return false;
       var last = this.lines.filter(function (l) { return l.kind !== 'notice'; }).pop();
       return Boolean(last && last.id === line.id);
     },

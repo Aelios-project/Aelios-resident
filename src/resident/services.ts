@@ -39,7 +39,7 @@ import { VoiceDesignService } from "./voice-design-service";
 import { VoiceService } from "./voice-service";
 import { WebChatService } from "./web-chat-service";
 import { QUOTE_MARK, STAMP_PREFIX, textOf, withoutFiles, WebHistoryService } from "./web-history-service";
-import { WorksService, chatLines } from "./works-service";
+import { WorksService } from "./works-service";
 
 // The page makes the avatar a 512-pixel square before it comes.
 const AVATAR_MAX_BYTES = 512 * 1024;
@@ -58,7 +58,7 @@ export interface ResidentHost extends Pick<Think<Env>,
   schedule<T>(
     when: Date | number | string,
     callback: "alarmRings" | "deliverLetters" | "groupTurn" | "heartbeatAgain" | "idleLetter" | "machineNote" |
-      "proactiveCallTimeout" | "residentWipeAgain" | "resumeLetter" | "runLocalTask" | "taskQuiet" | "threadWaitCheck" | "wecomHoldDue",
+      "proactiveCallTimeout" | "residentWipeAgain" | "resumeLetter" | "runLocalTask" | "taskQuiet" | "threadWaitCheck" | "wecomHoldDue" | "wrapUpGames",
     payload?: T,
     options?: Parameters<Think<Env>["schedule"]>[3]
   ): Promise<{ id: string }>;
@@ -467,9 +467,10 @@ export class ResidentServices {
       chatFile: (key) => this.webChat().webFile(key),
       threadFile: (id, path) => this.tasks().webThreadFile(id, path),
       persona: () => this.config().personas(1)[0]?.text || DEFAULT_PERSONA,
-      chatLines: () => chatLines(this.host.messages),
+      messages: () => this.host.messages,
+      tell: (messages) => this.host.runBetweenTurns(() => this.host.addMessages(messages)),
+      wake: (seconds) => this.host.schedule(seconds, "wrapUpGames", {}),
       model: () => this.host.resolveModel(this.models().chatModel(this.savedModel() || this.defaultModel, { auxiliary: true, thinking: false })),
-      cacheControl: () => promptCache(this.cfg).anthropic.cacheControl,
       recordUsage: (step, label) => this.models().recordUsage(step, label),
       turn: () => this.host.activeTurn?.requestId
     });

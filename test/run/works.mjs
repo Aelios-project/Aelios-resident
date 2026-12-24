@@ -102,6 +102,26 @@ export async function works() {
     await web("/web/config", KEY, { key: "PLAYGROUND", text: "" });
   });
 
+  await step("put away, the game becomes one note in the chat: a card on the page, words of its own to the model, and it can be deleted", async () => {
+    const lines = async () => (await get("/web/messages")).data;
+    const written = async () => { for (let i = 0; i < 40; i++) { const last = (await lines()).at(-1); if (last.kind === "played") return last; await sleep(250); } assert.fail("no note"); };
+    await get(`/web/works/open?id=${id}`);
+    await act("event", { id, event: { text: "第 2 局开始", state: { round: 2 } } });
+    await act("play", { id, call: "8", request: { instruction: "x", reply: { move: "I8" } } });
+    await act("event", { id, event: { text: "白棋赢了" } });
+    const before = await lines();
+    assert.deepEqual(await act("close", { id }), { writing: true });
+    const note = await written();
+    assert.match(note.text, /^记下了：.*第 1 局开始.*第 2 局开始.*you: .*轮到我了.*白棋赢了/);
+    assert.deepEqual([note.played.name, note.played.icon, note.role], ["五子棋", "⚫", "assistant"]);
+    assert.deepEqual((await lines()).slice(0, -1), before, "one line more, everything before it as it was");
+    assert.deepEqual(await act("close", { id }), { writing: false });
+    const { answer } = await act("play", { id: (await get("/web/works")).works.find((work) => work.maker === "resident" && work.name === "它的棋").id, call: "9", request: { instruction: "x", state: { as: "look" }, reply: { move: "I8" } } });
+    assert.match(answer.say, /You: 记下了：/, "the next game begins with what the last one left");
+    assert.deepEqual(await (await web("/web/take-back", KEY, { id: note.id })).json(), { status: "removed" });
+    assert.deepEqual(await lines(), before);
+  });
+
   await step("a page handed over as a file is kept by its key, and a removed work leaves nothing", async () => {
     const line = await say(`玩法 ${JSON.stringify({ action: "write", html: page("x"), name: "临时" })}`);
     const other = JSON.parse(line.activity.find((item) => item.name === "playground").output).id;

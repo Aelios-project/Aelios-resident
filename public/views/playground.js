@@ -28,7 +28,7 @@
         </button>
         <div class="game-notes">
           <div class="game-note" x-show="game.ask === 'play'" role="alertdialog" aria-label="让它陪玩">
-            <p><b x-text="'让' + identity.name + '一起玩？'"></b><span x-text="'轮到' + identity.name + '时会用它的模型想一步，算在你的用量里，一天最多 ' + plays.limit + ' 次。'"></span></p>
+            <p><b x-text="'让' + identity.name + '一起玩？'"></b><span x-text="'轮到' + identity.name + '时会用它的模型想一步，算在你的用量里，一天最多 ' + plays.limit + ' 次。玩完它会在聊天里记一小段。'"></span></p>
             <div class="acts"><button class="btn small" type="button" @click="answerGame(false)">不用</button><button class="btn small primary" type="button" @click="answerGame(true)">一起玩</button></div>
           </div>
           <div class="game-note" x-show="game.ask === 'go on'" role="alertdialog" aria-label="还要继续吗">
@@ -65,7 +65,7 @@
             <button type="button" :aria-pressed="String(game.zoom === 'plain')" @click="zoomGame('plain')">原样</button>
           </div>
           <button type="button" role="menuitem" @click="changeGame()" x-text="'让' + identity.name + '改一改'"></button>
-          <button type="button" role="menuitemcheckbox" :aria-checked="String(game.tell)" @click="game.tell = !game.tell"><span x-text="'聊天时' + identity.name + '看得到这一局'"></span><i class="i i-check" x-show="game.tell" aria-hidden="true"></i></button>
+          <button type="button" role="menuitemcheckbox" :aria-checked="String(game.tell)" @click="game.tell = !game.tell"><span x-text="'聊天里' + identity.name + '知道这一局'"></span><i class="i i-check" x-show="game.tell" aria-hidden="true"></i></button>
           <button type="button" role="menuitemcheckbox" :aria-checked="String(game.play === 'on')" @click="allowWork(game.id, { play: game.play !== 'on' })"><span x-text="identity.name + '陪玩（今天 ' + plays.used + ' / ' + plays.limit + '）'"></span><i class="i i-check" x-show="game.play === 'on'" aria-hidden="true"></i></button>
           <template x-for="host in game.hosts" :key="host"><button type="button" role="menuitem" @click="letThrough(host, false)" x-text="'不再放行 ' + host"></button></template>
           <button type="button" role="menuitem" @click="runGame(game.id)">重新打开</button>

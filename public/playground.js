@@ -323,13 +323,24 @@ function playgroundPage(getEpoch) {
       run = null;
       clearTimeout(sayTimer);
     },
-    /** Resolves once its last saves are away; the window is gone at once. */
+    /** Resolves once its last saves are away; the window is gone at once. The resident takes a note of it into the chat. */
     closeGame() {
+      var game = this.game;
       var saved = this.flushSaves();
       closed = run || closed;
       this.stopRun();
       this.game = null;
-      return saved;
+      if (!game || game.play !== 'on') return saved;
+      var name = this.identity.name;
+      return Promise.all([saved, this.api('/web/works/close', { method: 'POST', body: { id: game.id, tell: game.tell } }).then((data) => {
+        if (data.writing) this.notify('收起来了，' + name + '在记这一局');
+      }).catch(function () {})]);
+    },
+    /** When the two of them were at it: "20:10 – 20:33", or the minute when it was over within one. */
+    playedWhen(line) {
+      var from = this.clock(line.played.from);
+      var to = this.clock(line.played.to);
+      return '一起玩的 · ' + from + (from === to ? '' : ' – ' + to);
     },
     /** The page goes to another resident, or out: nothing of this one's playground stays. */
     closePark() {
@@ -509,7 +520,7 @@ function playgroundPage(getEpoch) {
         game.say = '';
         if (mine.last) await mine.last.catch(function () {});
         if (cancelled) return { code: 'cancelled', error: '取消了' };
-        mine.last = this.api('/web/works/play', { method: 'POST', body: { id: mine.id, call: String(call), request: request } });
+        mine.last = this.api('/web/works/play', { method: 'POST', body: { id: mine.id, call: String(call), request: request, tell: game.tell } });
         var data = await mine.last;
         if (cancelled) return { code: 'cancelled', error: '取消了' };
         // Stopped, and not by the page: the user took back that it may ask.

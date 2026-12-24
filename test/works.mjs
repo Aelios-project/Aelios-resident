@@ -13,20 +13,22 @@ const entry = join(dir, "entry.ts");
 const { writeFileSync } = await import("node:fs");
 const root = process.cwd();
 writeFileSync(entry, `export * as w from ${JSON.stringify(join(root, "src/works.ts"))};
-export { WorksService, chatLines } from ${JSON.stringify(join(root, "src/resident/works-service.ts"))};
+export { WorksService } from ${JSON.stringify(join(root, "src/resident/works-service.ts"))};
+export { chatSoFar } from ${JSON.stringify(join(root, "src/resident/sittings.ts"))};
 export { worksTools } from ${JSON.stringify(join(root, "src/works-tool.ts"))};
 export { worksWeb } from ${JSON.stringify(join(root, "src/resident/works-web.ts"))};
 export { PlaygroundNotes } from ${JSON.stringify(join(root, "src/playground-notes.ts"))};`);
 const out = join(dir, "works.mjs");
 await build({ entryPoints: [entry], bundle: true, platform: "node", format: "esm", outfile: out, logLevel: "error", external: ["cloudflare:*", "node:*"],
   banner: { js: "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);" } });
-const { w, WorksService, worksTools, worksWeb, chatLines, PlaygroundNotes } = await import(pathToFileURL(join(root, out)).href);
+const { w, WorksService, worksTools, worksWeb, chatSoFar, PlaygroundNotes } = await import(pathToFileURL(join(root, out)).href);
 rmSync(dir, { recursive: true, force: true });
 
 async function test(name, fn) {
   try { await fn(); console.log(`PASS ${name}`); } catch (error) { console.log(`FAIL ${name}: ${error.stack}`); process.exitCode = 1; }
 }
 
+const say = (role, text, metadata, id = `m${Math.random()}`) => ({ id, role, metadata, parts: [{ type: "text", text }] });
 const page = (body = "", head = "") => `<!doctype html>\n<html><head><title>五子棋</title>${head}</head>\n<body>${body}</body></html>`;
 
 /** A service on a database of its own. `answers`: what the model says to each call, in order. */
@@ -50,13 +52,16 @@ function service({ answers = [], cfg = {}, chat = [], keep = async () => ({ ok: 
     }
   };
   const files = { key: new Map(), thread: new Map() };
+  const told = [];
+  const wakes = [];
   const works = new WorksService({
     sql, cfg: () => cfg, timeZone: () => "Asia/Shanghai", notes: () => notes, aelios: () => null,
     chatFile: (key) => files.key.get(key) ?? null, threadFile: async (id, path) => files.thread.get(`${id}/${path}`) ?? null,
-    identity: () => ({ id: "default", name: "住户", avatar: null }), persona: () => "PERSONA", chatLines: () => chat,
-    model: () => model, cacheControl: () => ({ type: "ephemeral", ttl: "5m" }), recordUsage: (step, label) => usage.push(label), turn: () => state.turn
+    identity: () => ({ id: "default", name: "住户", avatar: null }), persona: () => "PERSONA", messages: () => chat,
+    tell: async (messages) => { told.push(...messages); chat.push(...messages); }, wake: async (seconds) => { wakes.push(seconds); },
+    model: () => model, recordUsage: (step, label) => usage.push(label), turn: () => state.turn
   });
-  return { db, works, notes, calls, usage, state, files, tool: (input) => worksTools(works).playground.execute(input, { toolCallId: "c", messages: [] }) };
+  return { db, works, notes, told, wakes, calls, usage, state, files, tool: (input) => worksTools(works).playground.execute(input, { toolCallId: "c", messages: [] }) };
 }
 
 await test("a page's name, line, icon and window hints are read without running it, whatever order they are in", () => {
@@ -148,7 +153,7 @@ await test("saves: limits, another device's progress is not written over, and on
 });
 
 await test("the resident plays only when allowed, one at a time, with its persona and never the source", async () => {
-  const chat = ["They: 你让让我嘛"];
+  const chat = [say("user", "[12-24 周四 20:00] 你让让我嘛")];
   const { works, calls, usage, notes } = service({ answers: ['{"move":"I8","say":"想偷偷连五个？"}'], chat });
   const { id } = works.create({ source: page("SECRET SOURCE"), maker: "resident" }).work;
   const request = { instruction: "选一步", state: { moves: ["H8"] }, reply: { move: "I8" } };
@@ -273,12 +278,106 @@ await test("the page: one of the same name is asked about, and a removed work le
   assert.equal((await worksWeb(works, "POST nope", {})).status, 404);
 });
 
-await test("the chat's last lines leave out notes, group talk and pictures' summaries", () => {
-  const say = (role, text, metadata) => ({ id: "m", role, metadata, parts: [{ type: "text", text }] });
-  assert.deepEqual(chatLines([
+await test("the resident sits down with the letter and the chat as it was; what is said since comes with each move", async () => {
+  const chat = [say("user", "太早的"), say("assistant", "[Handoff letter] 他说下棋输了请吃面", undefined, "compaction_1"), say("user", "[12-24 周四 20:00] 今天好累"), say("assistant", "那下盘棋")];
+  const { works, calls, wakes } = service({ chat });
+  const { id } = works.create({ source: page(), maker: "resident" }).work;
+  works.allow(id, { play: true });
+  works.open(id);
+  await works.play(id, "1", { instruction: "x" });
+  assert.deepEqual(wakes, [1800]);
+  const system = () => calls.at(-1).prompt[0].content;
+  assert.match(system(), /^PERSONA\n\n[\s\S]*Don't repeat yourself[\s\S]*输了请吃面\n\n[\s\S]*They: 今天好累\nYou: 那下盘棋$/);
+  assert.ok(!system().includes("太早的"), "the letter stands for what came before it");
+  const first = system();
+  chat.push(say("user", "你快点嘛"));
+  await works.play(id, "2", { instruction: "x" });
+  assert.equal(system(), first, "the same through the sitting, so it is read from the cache");
+  assert.match(calls.at(-1).prompt[1].content[0].text, /In the chat since you two sat down:\nThey: 你快点嘛/);
+});
+
+await test("put away, the sitting becomes one note in the chat; nothing is written of one it had no part in, or that is kept out", async () => {
+  const { works, calls, told, wakes, usage } = service({ answers: ['{"move":"I8","say":"承让"}', '{"note":"赢了她一盘，\\n她说下回要我让三子。"}'], cfg: { PLAYGROUND_PLAYS: "1" } });
+  const { id } = works.create({ source: page("", '<meta name="resident-window" content="icon=⚫">'), maker: "user" }).work;
+  works.allow(id, { play: true });
+  works.open(id);
+  works.event(id, { text: "第 1 局开始" });
+  assert.deepEqual(await works.putAway(id, true), { writing: false }, "nobody played");
+  assert.equal((await works.play(id, "1", { instruction: "x", reply: { move: "I8" } })).answer.move, "I8");
+  works.event(id, { text: "白棋赢了", state: { winner: "white" } });
+  assert.equal(works.noteFor(undefined), "", "still open: only the page that has it says so");
+  assert.deepEqual(await works.putAway(id, true), { writing: true });
+  assert.equal(wakes.at(-1), 1);
+  assert.match(works.noteFor(undefined), /just put away 「五子棋」[\s\S]*白棋赢了/, "a message sent before the note is there knows of it");
+  assert.equal(works.noteFor(undefined), "");
+  await works.wrapUp();
+  assert.equal(calls.length, 2, "past the day's limit: the last call of the sitting is its note");
+  assert.match(calls[1].prompt.at(-1).content[0].text, /第 1 局开始[\s\S]*you: \{"move":"I8"\} 「承让」[\s\S]*白棋赢了[\s\S]*\{"winner":"white"\}/);
+  assert.deepEqual(told.map(({ role }) => role), ["user", "assistant"]);
+  assert.ok(w.isWrapLine(told[0].parts[0].text) && told[0].parts[0].text.startsWith("(Not from them"));
+  assert.equal(told[1].parts[0].text, "赢了她一盘， 她说下回要我让三子。");
+  assert.deepEqual([told[1].metadata.played.name, told[1].metadata.played.icon], ["五子棋", "⚫"]);
+  assert.deepEqual(usage.map(({ kind }) => kind), ["play", "play"]);
+  await works.wrapUp();
+  assert.equal(works.noteFor(id), "", "what the note told is not told again");
+  assert.deepEqual(await works.putAway(id, true), { writing: false });
+  assert.equal(told.length, 2);
+  // Kept out of the chat, or no longer allowed to ask: no call either.
+  const other = service();
+  const mine = other.works.create({ source: page(), maker: "resident" }).work.id;
+  other.works.allow(mine, { play: true });
+  await other.works.play(mine, "1", { instruction: "x", reply: { move: "I8" } }, false);
+  assert.deepEqual(await other.works.putAway(mine, false), { writing: false });
+  assert.equal(other.works.noteFor(undefined), "");
+  await other.works.wrapUp();
+  assert.deepEqual([other.calls.length - 2, other.told.length], [0, 0]);
+});
+
+await test("a page left open is put away after half an hour, a failed note is tried again, and going on meanwhile loses nothing", async (now = Date.now) => {
+  const fail = () => { throw new Error("no model"); };
+  let resume;
+  const { works, calls, told, db } = service({ answers: ['{"say":"一"}', fail, async () => { await resume(); return '{"note":"第一段"}'; }, '{"say":"二"}', '{"note":"第二段"}'] });
+  const { id } = works.create({ source: page(), maker: "resident" }).work;
+  works.allow(id, { play: true });
+  const sitting = () => db.prepare("SELECT * FROM playground_sittings").get();
+  try {
+    let at = now();
+    Date.now = () => at;
+    works.open(id);
+    at += 1000;
+    await works.play(id, "1", { instruction: "x" });
+    await works.wrapUp();
+    assert.equal(calls.length, 1, "not yet");
+    at += 31 * 60_000;
+    await works.wrapUp();
+    assert.deepEqual([calls.length, told.length, sitting().tries], [2, 0, 1]);
+    await works.wrapUp();
+    assert.equal(calls.length, 2, "not at once again");
+    at += 11 * 60_000;
+    resume = async () => { at += 10; await works.play(id, "2", { instruction: "x" }); };
+    // The model answers the calls in the order they come: the move asked for while the note is written is the fourth.
+    await works.wrapUp();
+    assert.deepEqual(told.map((message) => message.parts[0].text).filter((text) => text.startsWith("第")), ["第一段"]);
+    assert.ok(sitting().began > 0, "they sat down again");
+    at += 1000;
+    assert.equal((await works.putAway(id, true)).writing, true);
+    await works.wrapUp();
+    assert.match(calls.at(-1).prompt.at(-1).content[0].text, /「二」/);
+    assert.doesNotMatch(calls.at(-1).prompt.at(-1).content[0].text, /「一」/);
+    assert.equal(told.at(-1).parts[0].text, "第二段");
+    assert.equal(sitting().began, 0);
+    assert.equal(new Set(told.map((message) => message.id)).size, 4);
+  } finally {
+    Date.now = now;
+  }
+});
+
+await test("the chat as text leaves out notes, group talk and pictures' summaries", () => {
+  assert.deepEqual(chatSoFar([
     say("user", "[12-24 周四 20:00] 在吗"), say("assistant", '在呀\n<pic-summary n="1">x</pic-summary>'), say("user", "(Not from them: a heartbeat)"),
     say("user", "[12-24 周四 20:01] 群里", { group: "g" }), say("assistant", "SKIP")
-  ]), ["They: 在吗", "You: 在呀"]);
+  ], 40), { letter: "", lines: ["They: 在吗", "You: 在呀"] });
+  assert.deepEqual(chatSoFar([say("user", "一"), say("user", "二")], 1).lines, ["They: 二"]);
 });
 
 await test("the guide's own example page is one, with the hints it teaches", () => {

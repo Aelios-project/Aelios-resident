@@ -84,16 +84,20 @@ function groupTurn(me: string, round: number, heard: string[], pictures: number)
 /**
  * What a playground page asks for. `state.as`: words answers without JSON (once: only the first time), slow takes 4
  * seconds, look tells what it was shown besides the request; otherwise it takes the first of `choices`, or `reply`.
+ * When the game is put away, its note tells what happened there.
  */
 function playedBy(prompt: Prompt, said: string): { text: string; delayMs?: number } {
   const again = prompt.some((message) => message.role === "assistant");
   const first = textOf(prompt.find((message) => message.role === "user")?.content);
+  const system = textOf(prompt.find((message) => message.role === "system")?.content);
+  const heard = (text: string) => text.split("\n").filter((line) => /^(- \d|They: |You: )/.test(line)).map((line) => line.slice(0, 50)).join("|");
+  if (first.includes('Answer with {"note"')) return { text: JSON.stringify({ note: `记下了：${heard(first)}` }) };
   const ask = JSON.parse(first.slice(first.indexOf(" asks:\n") + 7)) as { state?: { as?: string }; choices?: unknown[]; reply?: Record<string, unknown>; feedback?: string };
   const as = ask.state?.as;
   if (as === "words" || (as === "once" && !again)) return { text: "我想想……下这里吧" };
   const [key] = Object.keys(ask.reply ?? {});
   const move = key ? { ...ask.reply, [key]: ask.choices?.[0] ?? ask.reply![key] } : {};
-  const say = as === "look" ? first.slice(0, first.indexOf("\u300c")) + first.split("\n").filter((line) => /^(- |They: |You: )/.test(line)).join("|") : ask.feedback ? "换一个" : said.startsWith("The page could not") ? "这回说清楚" : "轮到我了";
+  const say = as === "look" ? `${heard(system.split("\n").slice(-3).join("\n"))}#${heard(first)}` : ask.feedback ? "换一个" : said.startsWith("The page could not") ? "这回说清楚" : "轮到我了";
   return { text: `好的：\n\`\`\`json\n${JSON.stringify({ ...move, say })}\n\`\`\``, ...(as === "slow" ? { delayMs: 4000 } : {}) };
 }
 

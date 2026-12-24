@@ -75,7 +75,7 @@ type WebChatHost = {
   letterPending(): boolean;
   threadFile(root: string, path: string): Promise<Uint8Array | null>;
   annotationModel(): LanguageModel;
-  gameNote(work: string): string;
+  gameNote(work: string | undefined): string;
   recordUsage(step: StepLike, label: UsageLabel): void;
   cancelSpeech(id: string): void;
   cancelChat(id: string, reason: string): void;
@@ -210,7 +210,7 @@ export class WebChatService {
       this.#lastCallSayAt = Date.now();
     }
     this.host.clearNewWindowConfirm?.();
-    const played = input.game ? this.host.gameNote(input.game) : "";
+    const played = input.call ? "" : this.host.gameNote(input.game);
     return this.#webBurst.add(
       {
         id: crypto.randomUUID(),
