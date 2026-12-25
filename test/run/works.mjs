@@ -126,7 +126,9 @@ export async function works() {
     await act("play", { id, call: "8", request: { instruction: "x", reply: { move: "I8" } } });
     await act("event", { id, event: { text: "白棋赢了" } });
     const before = await lines();
+    // The resident had its part in it more than once: a game, however soon it was over. Asked for, the note comes at once.
     assert.deepEqual(await act("close", { id }), { writing: true });
+    assert.deepEqual(await act("close", { id, note: true }), { writing: true });
     const note = await written();
     assert.match(note.text, /^记下了：.*第 1 局开始.*第 2 局开始.*you: .*轮到我了.*白棋赢了/);
     assert.deepEqual([note.played.name, note.played.icon, note.role], ["五子棋", "⚫", "assistant"]);
