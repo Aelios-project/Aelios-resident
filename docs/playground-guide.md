@@ -60,13 +60,13 @@ const R = window.resident;            // 可能是 undefined
 | --- | --- |
 | `R.version` | 协议版本，现在是 `1` |
 | `await R.storage.get(key)` | 读存档，没有就是 `null`。值是任意 JSON，读不会失败 |
-| `await R.storage.set(key, value)` | 存。存好了才返回；超了限额 `code` 是 `full` |
+| `await R.storage.set(key, value)` | 存。存好了才返回，存得太勤会等一会儿；超了限额 `code` 是 `full` |
 | `await R.storage.delete(key)`、`await R.storage.keys()` | 删、列 |
 | `await R.profile()` | `{ name, avatar, theme, canPlay }`：住户的名字、头像（`data:` 图或空串）、`dark` / `light`、能不能请它陪玩（用户拒绝过、或不许陪玩时是 `false`） |
 | `R.event({ text, state, moment })` | 告诉住户发生了什么，不调用模型，也不会失败 |
 | `await R.play({ … }, { signal })` | 请住户决定一步，会调用一次模型 |
 
-存档每个值最多 256 KB，一共 512 KB、200 个键。`localStorage` 和 `R.storage` 算在一起，但键各归各的；`localStorage` 满了抛 `QuotaExceededError`。只存字符串就用 `localStorage`，要知道存好了没有再用 `R.storage`。玩法更新时存档会留着，所以给存档写上版本号，新版要读得懂旧的；认不出来的当作没有，重新开始：
+存档每个值最多 256 KB，一共 512 KB、200 个键。`localStorage` 和 `R.storage` 算在一起，但键各归各的；`localStorage` 满了抛 `QuotaExceededError`。有变化才存，走一步存一次就够；一直在变的（挂机、养宠物）半分钟存一次，离开多久用时间戳算，别每秒存。只存字符串就用 `localStorage`，要知道存好了没有再用 `R.storage`。玩法更新时存档会留着，所以给存档写上版本号，新版要读得懂旧的；认不出来的当作没有，重新开始：
 
 ```js
 const save = { v: 1, moves };
@@ -78,7 +78,7 @@ const save = { v: 1, moves };
 R?.event({ text: '第 3 局结束，白棋赢了', state: { round: 3, black: 1, white: 2 }, moment: true });
 ```
 
-- `text`：一句话的旁白（最多 300 字），住户会读到，用户挑纪念时也会看到，所以别写“你”“我”，写“用户”和住户的名字。只在有意义的时候发：开局、回合结束、大事、终局。一分钟最多 30 条，不要每一帧、每次点击都发。
+- `text`：一句话的旁白（最多 300 字），住户会读到，用户挑纪念时也会看到，所以别写“你”“我”，写“用户”和住户的名字。只在有意义的时候发：开局、回合结束、大事、终局。一分钟最多 30 条，一小时最多 300 条，不要每一帧、每次点击都发。
 - `state`：现在的局面，写给住户看的简短摘要，任意 JSON，超过 2000 字符会截断。只留最新一份，用户在聊天里说到这一局时，住户看得到它。悔棋、改局之后可以只发 `state`。
 - 用户关掉窗口、或半小时没动静，住户会照着这些经过写一小段记进聊天，之后接着聊就靠它。所以终局、胜负、打的赌要发，不然它回去说不清谁赢了。
 - `moment: true`：这件事值得纪念。用户以后可以挑着把它留进住户的长期记忆。
