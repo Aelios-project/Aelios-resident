@@ -44,11 +44,15 @@ const answers = {
     return { rev: ++rev };
   },
   "POST /web/works/play": (body) => (plays.push(body.request), { answer: { move: "I8", say: "轮到我了" } }),
-  "POST /web/works/allow": (body) => ({ work: Object.assign(work, { play: body.play ? "on" : "off", hears: body.hears === true }) }),
-  "POST /web/works/event": () => ({ ok: true })
+  "POST /web/works/allow": (body) => ({ work: Object.assign(work, body.play === undefined ? {} : { play: body.play ? "on" : "off", hears: body.hears === true }) }),
+  "POST /web/works/event": () => ({ ok: true }),
+  "GET /web/works/versions": () => ({ versions: [{ n: work.version, maker: "user", at: 1, saved: false }, { n: 1, maker: "user", at: 1, saved: false }] }),
+  "POST /web/works/restore": () => ({ work: Object.assign(work, { version: work.version + 1 }) }),
+  "GET /web/works/guide": () => ({ guide: "x" }),
+  "POST /web/works/add": (body, query) => (query.get("replace") ? { work: Object.assign(work, { version: work.version + 1 }) } : { same: { id: work.id, name: work.name } })
 };
 const server = createServer(async (request, response) => {
-  const path = new URL(request.url, "http://x").pathname;
+  const { pathname: path, searchParams } = new URL(request.url, "http://x");
   if (path.startsWith("/stray")) strays.push(path);
   const answer = answers[`${request.method} ${path}`];
   if (path.startsWith("/web/")) {
@@ -56,7 +60,7 @@ const server = createServer(async (request, response) => {
     for await (const part of request) text += part;
     if (request.headers["x-web-key"] !== "k") strays.push(`no key: ${path}`);
     if (down && path === "/web/works/save") { refused += 1; response.writeHead(503).end(); return; }
-    response.writeHead(200, { "content-type": "application/json", "access-control-allow-origin": "*" }).end(JSON.stringify(answer ? answer(text ? JSON.parse(text) : null) : {}));
+    response.writeHead(200, { "content-type": "application/json", "access-control-allow-origin": "*" }).end(JSON.stringify(answer ? answer(/^text\/html/.test(request.headers["content-type"]) ? text : text ? JSON.parse(text) : null, searchParams) : {}));
     return;
   }
   const bytes = await readFile(join("public", path === "/" ? "index.html" : path)).catch(() => null);
@@ -196,6 +200,38 @@ await test("a page that keeps starting itself again is stopped, and its counts a
   rev += 1;
   await page.eval(`void ${app}.runGame('${work.id}')`);
   await open();
+});
+
+await test("the window starts over from a button that is gone by then", async () => {
+  const press = async (selector, words = "") => {
+    const at = `[...document.querySelectorAll('${selector}')].find((one) => one.offsetWidth && one.textContent.includes('${words}'))`;
+    await until(`${selector} ${words}`, () => page.eval(`!!${at}`));
+    await page.eval(`${at}.click()`);
+  };
+  const restarted = async (how) => {
+    await until(`a new run after ${how}`, async () => (await page.eval(`${app}.game && !${app}.game.loading && !${app}.game.error`)) && (await inside("!!window.first && !window.old")));
+    await page.size(1200, 800);
+    await page.size(390, 844);
+    await until(`the window to follow the screen after ${how}`, () => page.eval("Math.abs(document.querySelector('.game-frame iframe').getBoundingClientRect().width - document.querySelector('.game-stage').clientWidth) < 4 && !document.querySelector('.shell').classList.contains('game-side')"));
+  };
+  // Its next version, brought from another AI.
+  await inside("void (window.old = 1)");
+  await page.eval(`void (${app}.openPark(), ${app}.addToPark())`);
+  await page.eval(`(() => { const box = [...document.querySelectorAll('.park-new textarea')].at(-1); box.value = ${JSON.stringify(PAGE)}; box.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+  await press(".park-list .game-note button", "换成新版");
+  await restarted("bringing a new version");
+  // An earlier version.
+  await inside("void (window.old = 1)");
+  await page.eval(`void ${app}.openPark()`);
+  await press(".park-item .icon-btn");
+  await press(".park-more .version button", "用这版");
+  await page.eval(`void (${app}.park.open = false)`);
+  await restarted("going back to a version");
+  // A site let through.
+  await inside("void (window.old = 1)");
+  await page.eval(`void (${app}.game.blocked = ['cdn.example.com'])`);
+  await press(".game-notes button", "放行");
+  await restarted("letting a site through");
 });
 
 await test("the frame is the same one through every layout, and rests while it is put away", async () => {
