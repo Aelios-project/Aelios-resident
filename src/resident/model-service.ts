@@ -78,15 +78,16 @@ export class ModelService {
    * The model the conversation runs on: a box (claude-code/…, kiro/…, agy/…, codex/…), or Aelios, which recalls and records
    * (via-aelios.ts). With neither set up it fails with NO_MODEL.
    * `thinking: false` for work outside the conversation, which keeps the model's own way of thinking; `effort` sets
-   * how hard it thinks instead, for one-shot work such as a translation (voice-translate.ts).
+   * how hard it thinks instead, for one-shot work such as a translation (voice-translate.ts). `beside` for a call that
+   * goes on from the conversation and is kept nowhere (besideModel).
    */
-  chatModel(id: string, { auxiliary = false, thinking: asked = true, call = false, effort }: { auxiliary?: boolean; thinking?: boolean; call?: boolean; effort?: Effort } = {}): ThinkModel {
+  chatModel(id: string, { auxiliary = false, thinking: asked = true, call = false, beside = false, effort }: { auxiliary?: boolean; thinking?: boolean; call?: boolean; beside?: boolean; effort?: Effort } = {}): ThinkModel {
     if (id === "fake" && this.host.env.FAKE_MODEL === "true") {
       return fakeModel(this.host.env.TG_API_BASE?.trim() || this.host.env.AELIOS_URL?.trim() || undefined);
     }
     const thinking: Thinking | undefined = effort ? { effort } : asked ? { effort: () => this.thinkingEffort(call) } : undefined;
     // Claude on her own subscription goes to the Claude box, with or without Aelios (claude-code.ts).
-    if (isClaudeCode(id)) return this.claudeCode(id, { auxiliary, thinking });
+    if (isClaudeCode(id)) return this.claudeCode(id, { auxiliary, beside, thinking });
     if (isKiro(id)) return this.kiro(id, auxiliary);
     if (isAgy(id)) return this.agy(id, { auxiliary, thinking });
     if (isCodex(id)) return this.codex(id, auxiliary);
@@ -97,7 +98,7 @@ export class ModelService {
       this.host.waitUntil(this.host.storage.put("aelios_memory", { status, model: id, at: Date.now() }));
     };
     // Think uses an empty ID for its primary session. The Durable Object owns that transcript.
-    const outside = auxiliary || this.host.isVoiceDesignTurn();
+    const outside = auxiliary || beside || this.host.isVoiceDesignTurn();
     return aeliosModel(memory, id, {
       auxiliary: outside,
       // ChatGPT's image_generation tool, on the plan (chatgpt/…) only, when the owner turned it on.
@@ -113,6 +114,17 @@ export class ModelService {
     });
   }
 
+  /**
+   * The conversation's model for one call beside it (turn-lifecycle-service.ts): set up as for a turn, thinking
+   * included, so the request matches what the cache holds, but nothing is recalled, recorded or kept of it. Null for
+   * a box with a live session per conversation (Kiro, agy, Codex): one more message there would be in the chat.
+   */
+  besideModel(): LanguageModel | null {
+    const id = this.host.currentModel();
+    const plug = plugOfModel(id);
+    return plug && plug !== "claude" ? null : this.host.resolveModel(this.chatModel(id, { beside: true }));
+  }
+
   /** Whether her turns' model goes through Aelios' gateway (chatModel), rather than to a box or the test's model. */
   throughAelios(): boolean {
     const id = this.host.currentModel();
@@ -123,15 +135,16 @@ export class ModelService {
   /**
    * `claude-code/<model>`: the turn goes to the Claude box, signed in with her setup token. The conversation keeps
    * what the box wrote for it (res_claude_code), and with Aelios connected the resident recalls and records her
-   * turns itself, since they do not pass through Aelios. Work outside the conversation is one call, nothing kept.
+   * turns itself, since they do not pass through Aelios. Work outside the conversation is one call, nothing kept; a
+   * call beside it is sent what the box wrote for the conversation, which is what the cache was made from.
    */
-  private claudeCode(id: string, { auxiliary, thinking }: { auxiliary: boolean; thinking?: Thinking }): ThinkModel {
-    const memory = auxiliary || this.host.isVoiceDesignTurn() ? null : aeliosConfig(this.host.cfg());
+  private claudeCode(id: string, { auxiliary, beside, thinking }: { auxiliary: boolean; beside: boolean; thinking?: Thinking }): ThinkModel {
+    const memory = auxiliary || beside || this.host.isVoiceDesignTurn() ? null : aeliosConfig(this.host.cfg());
     return claudeCodeModel(
       id,
       {
         send: (body) => boxTurn(this.host.env, this.host.residentId(), "claude", body),
-        ...(auxiliary ? {} : { segments: { load: () => this.claudeCodeHeld(), save: (segments) => this.holdClaudeCode(segments) } }),
+        ...(auxiliary ? {} : { segments: { load: () => this.claudeCodeHeld(), save: (segments) => { if (!beside) this.holdClaudeCode(segments); } } }),
         ...(memory ? this.memoryHooks(memory, id) : {})
       },
       thinking

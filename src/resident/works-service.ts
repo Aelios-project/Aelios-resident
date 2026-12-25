@@ -1,4 +1,4 @@
-import { type LanguageModel, type ModelMessage, type UIMessage, generateText } from "ai";
+import { type LanguageModel, type ModelMessage, type SystemModelMessage, type UIMessage, stepCountIs, streamText } from "ai";
 import type { AeliosConfig } from "../aelios";
 import { hideUrls } from "../mcp-servers";
 import type { Memento, PlaygroundNotes } from "../playground-notes";
@@ -6,10 +6,11 @@ import { stamp } from "../prompts";
 import type { StepLike, UsageLabel } from "../usage";
 import {
   HOSTS_MAX, KEEP_VERSIONS, MAX_WORKS, PLAY_RULES, SAVE_KEYS_MAX, SAVE_TOTAL_BYTES, WORK_ID, bytesOf, eventIn, factsOf, gameNote, nameOf, newWorkId,
-  outsideHost, plain, playAnswer, playAsk, playInput, playedLine, savesIn, sourceProblem, wrapInput, wrapLine, type PlayedMeta, type WorkFacts, type WorkWindow
+  chatAsText, outsideHost, plain, playAnswer, playAsk, playInput, playedLine, savesIn, sourceProblem, wrapInput, wrapLine, type PlayedMeta, type WorkFacts, type WorkWindow
 } from "../works";
 import { promptCache } from "./cache-window-service";
-import { Sittings, TRIES, type Sitting } from "./sittings";
+import { Sittings, TRIES, chatSoFar, type Sitting } from "./sittings";
+import type { BesideRequest } from "./turn-lifecycle-service";
 import type { SqlTag } from "./types";
 
 export type WorksHost = {
@@ -28,8 +29,12 @@ export type WorksHost = {
   tell(messages: UIMessage[]): Promise<void>;
   /** Calls wrapUp after so many seconds, also when this object has gone in between. */
   wake(seconds: number): Promise<unknown>;
-  /** The chat's own model for a call beside the conversation: nothing is recalled, recorded or added to it. */
+  /** The chat with one more message after it, read from its cache and kept out of it; null when its model cannot take that. */
+  beside(said: string): Promise<BesideRequest | null>;
+  /** The chat's model for a call that stands by itself: nothing is recalled, recorded or added to it. */
   model(): LanguageModel;
+  /** A call read the chat from its cache, which lasts from then on. */
+  cacheUsed(): void;
   recordUsage(step: StepLike, label: UsageLabel): void;
   /** The running turn, so that several edits in one reply make one version. */
   turn(): string | undefined;
@@ -37,7 +42,7 @@ export type WorksHost = {
 
 type Maker = "resident" | "user";
 type WorkRow = {
-  id: string; name: string; named: number; version: number; hosts: string; play: number; hears: number; state: string; told_at: number;
+  id: string; name: string; named: number; version: number; hosts: string; play: number; state: string; told_at: number;
   saves_rev: number; created_at: number; updated_at: number; opened_at: number;
 };
 type VersionRow = { work: string; n: number; source: string; size: number; facts: string; maker: string; origin: string; turn: string; note: string; at: number };
@@ -45,26 +50,24 @@ type VersionHead = Omit<VersionRow, "source" | "work"> & { saved: number };
 
 export type WorkView = {
   id: string; name: string; about: string; icon: string; window: WorkWindow; version: number; size: number; maker: Maker; hosts: string[];
-  /** Whether it may ask the resident to play: on, off, or ask while the user has not said. */
-  play: "on" | "off" | "ask";
-  /** Whether the resident comes to it with their chat. */
-  hears: boolean;
+  /** Whether the resident plays along and hears of it in the chat: on until the user turns it off. */
+  play: "on" | "off";
   /** The files and messages its versions came from, so the page can say "open" where it was kept from. */
   origins: string[];
   saved: number; createdAt: number; updatedAt: number; openedAt: number;
 };
 export type Draft = { source: string; name?: unknown; note?: unknown; maker: Maker; origin?: string };
 type Failure = { error: string };
+type Request = Pick<BesideRequest, "model" | "messages"> & { instructions: string | SystemModelMessage; tools?: BesideRequest["tools"]; maxOutputTokens?: number };
 type PlayFailure = { code: "denied" | "limit" | "busy" | "timeout" | "cancelled" | "failed" | "format"; error: string };
 
-/** The origin of a page from somewhere else that was only changed here. */
-export const OUTSIDE = "outside";
 const PLAYS_DEFAULT = 100;
 const PLAYS_A_MINUTE = 20;
-const PLAY_TIMEOUT_MS = 60_000;
+const PLAY_TIMEOUT_MS = 120_000;
 /** Longer than any page's source kept twice over; the oldest versions go first. */
 const VERSIONS_BYTES = 6 * 1024 * 1024;
-const LOG_LINES = 12;
+const LOG_LINES = 8;
+const CHAT_LINES = 40;
 const WRAP_LINES = 60;
 const NOTE_CHARS = 800;
 const DAY_MS = 86_400_000;
@@ -89,7 +92,7 @@ export class WorksService {
     if (!this.#ready) {
       const { sql } = this.host;
       sql`CREATE TABLE IF NOT EXISTS playground_works (id TEXT PRIMARY KEY, name TEXT NOT NULL, named INTEGER NOT NULL, version INTEGER NOT NULL,
-        hosts TEXT NOT NULL DEFAULT '[]', play INTEGER NOT NULL DEFAULT 0, hears INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL DEFAULT '', told_at INTEGER NOT NULL DEFAULT 0,
+        hosts TEXT NOT NULL DEFAULT '[]', play INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL DEFAULT '', told_at INTEGER NOT NULL DEFAULT 0,
         saves_rev INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, opened_at INTEGER NOT NULL DEFAULT 0)`;
       sql`CREATE TABLE IF NOT EXISTS playground_versions (work TEXT NOT NULL, n INTEGER NOT NULL, source TEXT NOT NULL, size INTEGER NOT NULL,
         facts TEXT NOT NULL, maker TEXT NOT NULL, origin TEXT NOT NULL, turn TEXT NOT NULL, note TEXT NOT NULL, at INTEGER NOT NULL,
@@ -126,7 +129,7 @@ export class WorksService {
     const facts = JSON.parse(now.facts) as WorkFacts;
     return {
       id: row.id, name: row.name, about: facts.about, icon: facts.icon, window: facts.window, version: row.version, size: now.size, maker: now.maker as Maker,
-      hosts: listOf(row.hosts), play: row.play > 0 ? "on" : row.play < 0 ? "off" : "ask", hears: this.hears(row),
+      hosts: listOf(row.hosts), play: row.play < 0 ? "off" : "on",
       origins: [...new Set(heads.map((head) => head.origin).filter(Boolean))],
       saved: this.sql<{ n: number }>`SELECT COUNT(*) AS n FROM playground_saves WHERE work = ${row.id}`[0].n,
       createdAt: row.created_at, updatedAt: row.updated_at, openedAt: row.opened_at
@@ -191,7 +194,7 @@ export class WorksService {
   /**
    * A new version of a work. Its saves stay as they are, and the version it takes the place of keeps a copy of them,
    * so going back can bring both. What one reply changes in several edits is one version. The sites it was let through
-   * to and the chat it was given were for the page as it was: a changed one has to be given them again.
+   * to were for the page as it was: a changed one has to be given them again.
    */
   update(id: unknown, draft: Draft, again = false): { work: WorkView } | Failure {
     const row = this.row(id);
@@ -213,7 +216,7 @@ export class WorksService {
     const given = plain(draft.name, 40);
     const name = given || (row.named ? row.name : nameOf("", draft.source, row.name));
     this.sql`UPDATE playground_works SET version = (SELECT MAX(n) FROM playground_versions WHERE work = ${row.id}), name = ${name},
-      named = ${given ? 1 : row.named}, hosts = '[]', hears = CASE hosts WHEN '[]' THEN hears ELSE MIN(hears, 0) END, updated_at = ${now} WHERE id = ${row.id}`;
+      named = ${given ? 1 : row.named}, hosts = '[]', updated_at = ${now} WHERE id = ${row.id}`;
     return { work: this.one(row.id)! };
   }
 
@@ -323,8 +326,8 @@ export class WorksService {
     return { rev: this.row(row.id)!.saves_rev };
   }
 
-  /** What the user lets it do: ask the resident to play, have it come with their chat, load from one outside site. */
-  allow(id: unknown, what: { play?: unknown; hears?: unknown; host?: unknown; on?: unknown }): { work: WorkView } | Failure {
+  /** What the user lets it do: have the resident play along, load from one outside site. */
+  allow(id: unknown, what: { play?: unknown; host?: unknown; on?: unknown }): { work: WorkView } | Failure {
     const row = this.row(id);
     if (!row) return failed("没有这个玩法");
     if (what.host !== undefined) {
@@ -336,11 +339,6 @@ export class WorksService {
         hosts.push(site);
       }
       this.sql`UPDATE playground_works SET hosts = ${JSON.stringify(hosts)} WHERE id = ${row.id}`;
-    }
-    if (what.hears !== undefined) {
-      // One made here comes with the chat by itself; a yes is only kept for a page from somewhere else, so it is never passed on to one.
-      const yes = this.fromHere(row.id) ? 0 : 1;
-      this.sql`UPDATE playground_works SET hears = ${what.hears === true ? yes : -1} WHERE id = ${row.id}`;
     }
     if (what.play !== undefined) {
       this.sql`UPDATE playground_works SET play = ${what.play === true ? 1 : -1} WHERE id = ${row.id}`;
@@ -383,7 +381,7 @@ export class WorksService {
   noteFor(id: unknown): string {
     const open = this.row(id);
     const row = open ?? this.row(this.#sittings.waiting());
-    if (!row) return "";
+    if (!row || row.play < 0) return "";
     const since = this.log(row.id, 8, row.told_at);
     if (!since.length && (!open || row.told_at > Date.now() - TOLD_LASTS_MS)) return "";
     this.told(row.id, Date.now());
@@ -419,13 +417,13 @@ export class WorksService {
   }
 
   /**
-   * A page asks for the resident's part. The model gets the persona, the rules, the chat as it was when they sat down
-   * and what the page says of the game, never its source; none of it goes into the conversation until the sitting is
-   * over (wrapUp). An answer that cannot be read is asked for once more; every call counts.
+   * A page asks for the resident's part. The model gets the chat as it is and after it what the page says of the game,
+   * never its source; none of it goes into the conversation until the sitting is over (wrapUp). An answer that cannot
+   * be read is asked for once more; every call counts.
    */
-  async play(id: unknown, call: unknown, raw: unknown, tell = true): Promise<{ answer: Record<string, unknown> } | PlayFailure> {
+  async play(id: unknown, call: unknown, raw: unknown): Promise<{ answer: Record<string, unknown> } | PlayFailure> {
     const row = this.row(id);
-    if (!row || row.play <= 0) return { code: "denied", error: "还没同意让它陪玩" };
+    if (!row || row.play < 0) return { code: "denied", error: "没让它陪玩" };
     if (this.#playing) return { code: "busy", error: "上一步还没想好" };
     const ask = playAsk(raw);
     if ("error" in ask) return { code: "failed", error: ask.error };
@@ -434,9 +432,9 @@ export class WorksService {
     this.#playing = mine;
     try {
       if (ask.state) this.sql`UPDATE playground_works SET state = ${ask.state} WHERE id = ${row.id}`;
-      const sitting = await this.#sittings.at(row.id, row.opened_at, !tell);
-      const input = playInput(ask, row.name, this.log(row.id, LOG_LINES), this.hears(row) ? this.#sittings.since(sitting) : []);
-      const read = await this.ask(row, sitting, input, ask.keys, abort.signal);
+      await this.#sittings.at(row.id, row.opened_at);
+      const log = this.log(row.id, LOG_LINES);
+      const read = await this.ask(row, (afterChat) => playInput(ask, row.name, log, afterChat), ask.keys, abort.signal);
       if ("code" in read) return read;
       const line = playedLine(read.answer);
       if (line) this.host.notes().add(row.id, "played", line);
@@ -452,57 +450,72 @@ export class WorksService {
   }
 
   /**
-   * Whether the resident comes to this one with their chat. What it says goes to the page, so to one from somewhere
-   * else only when the user said so, and never to one that was let through to a site.
+   * What the model is sent. The chat itself, and the question after it: the resident is asked in the middle of what
+   * the two of them are saying, and all but the question is read from the cache. A model that cannot take that gets the
+   * persona and the end of the chat as text. A page let through to a site could pass on what it is told: that one is
+   * played with the persona alone.
    */
-  private hears(row: WorkRow): boolean {
-    if (row.hears < 0 || listOf(row.hosts).length) return false;
-    return row.hears > 0 || this.fromHere(row.id);
+  private async request(row: WorkRow, input: (afterChat: boolean) => string): Promise<Request> {
+    const alone = listOf(row.hosts).length > 0;
+    const beside = alone ? null : await this.host.beside(input(true));
+    if (beside) return beside;
+    const chat = alone ? "" : chatAsText(chatSoFar(this.host.messages(), CHAT_LINES));
+    const content = [this.host.persona(), PLAY_RULES, chat].filter(Boolean).join("\n\n");
+    return {
+      model: this.host.model(), messages: [{ role: "user", content: input(false) }], maxOutputTokens: 4096,
+      instructions: { role: "system", content, providerOptions: promptCache(this.host.cfg()) }
+    };
   }
 
-  /** Whether a work's page was written here, by the resident or a thread; one from somewhere else stays that when it is edited. */
-  fromHere(id: string): boolean {
-    const row = this.row(id);
-    const now = row && this.heads(id).find((head) => head.n === row.version);
-    return Boolean(now && now.origin !== OUTSIDE && (now.maker === "resident" || /^(?:file|thread|chat):/.test(now.origin)));
-  }
-
-  private async ask(row: WorkRow, sitting: Sitting, input: string, keys: readonly string[], signal: AbortSignal, limited = true): Promise<{ answer: Record<string, unknown> } | PlayFailure> {
-    const messages: ModelMessage[] = [{ role: "user", content: input }];
+  private async ask(row: WorkRow, input: (afterChat: boolean) => string, keys: readonly string[], signal: AbortSignal, limited = true): Promise<{ answer: Record<string, unknown> } | PlayFailure> {
+    const count = () => this.sql`INSERT INTO playground_plays (at, work) VALUES (${Date.now()}, ${row.id})`;
+    const more: ModelMessage[] = [];
+    let request: Request | null = null;
     for (let tries = 0; ; tries++) {
       const over = limited && this.overLimit();
       if (over) return over;
-      this.sql`INSERT INTO playground_plays (at, work) VALUES (${Date.now()}, ${row.id})`;
-      const result = await generateText({
-        model: this.host.model(),
-        instructions: {
-          role: "system",
-          content: [this.host.persona(), PLAY_RULES, this.hears(row) && sitting.opening].filter(Boolean).join("\n\n"),
-          // The same through a whole sitting: read back from the cache at every move.
-          providerOptions: promptCache(this.host.cfg())
-        },
-        messages,
-        maxOutputTokens: 4096,
+      request ??= await this.request(row, input);
+      const { tools } = request;
+      count();
+      const text = await this.said({
+        ...request,
+        messages: [...request.messages, ...more],
+        // A call to one of the chat's tools is told that it is not for now, and the answer comes after that.
+        stopWhen: stepCountIs(2),
         maxRetries: 0,
         abortSignal: AbortSignal.any([signal, AbortSignal.timeout(PLAY_TIMEOUT_MS)]),
-        onStepEnd: (step) => this.host.recordUsage(step, { kind: "play", via: "web" })
+        onStepEnd: (step) => {
+          if (step.stepNumber) count();
+          if (tools) this.host.cacheUsed();
+          this.host.recordUsage(step, { kind: "play", via: "web" });
+        }
       });
-      const read = playAnswer(result.text, keys);
+      const read = playAnswer(text, keys);
       if ("answer" in read) return read;
       if (tries) return { code: "format", error: "它答得不像样，再问一次试试" };
-      messages.push(
-        { role: "assistant", content: result.text.trim().slice(0, 2000) || "…" },
+      more.push(
+        { role: "assistant", content: text.trim().slice(0, 2000) || "…" },
         { role: "user", content: `The page could not read that: ${read.problem}. Answer again with only the JSON object.` }
       );
     }
   }
 
+  /** Streamed as the chat's turns are: the tools of a call that is not come out a little different, and nothing of it is in the cache. */
+  private async said(call: Parameters<typeof streamText>[0] & { abortSignal: AbortSignal }): Promise<string> {
+    let failure: unknown;
+    try {
+      return await streamText({ ...call, onError: ({ error }) => { failure = error; } }).text;
+    } catch (error) {
+      throw call.abortSignal.aborted ? call.abortSignal.reason : failure ?? error;
+    }
+  }
+
   // ---- back to the chat ----
 
-  /** The page was closed. `tell` false: what happens in this work is kept out of the chat. */
-  async putAway(id: unknown, tell: boolean): Promise<{ writing: boolean }> {
+  /** The page was closed. */
+  async putAway(id: unknown): Promise<{ writing: boolean }> {
     const row = this.row(id);
-    if (!row || !this.#sittings.putAway(row.id, !tell)) return { writing: false };
+    if (!row || row.play < 0 || !this.#sittings.putAway(row.id)) return { writing: false };
     await this.host.wake(1);
     return { writing: this.playedIn(this.lately(row.id)) };
   }
@@ -531,13 +544,14 @@ export class WorksService {
   private async wrap(due: Sitting): Promise<void> {
     const at = Date.now();
     const row = this.row(due.work);
-    if (!row || row.play <= 0 || due.quiet || due.tries >= TRIES || !this.playedIn(this.lately(due.work, due.began))) return this.#sittings.over(due, at);
+    if (!row || row.play < 0 || due.tries >= TRIES || !this.playedIn(this.lately(due.work, due.began))) return this.#sittings.over(due, at);
     const sitting = this.#sittings.trying(due);
     const notes = this.lately(row.id, sitting.began);
     const [from, to] = [notes.at(-1)!.created_at, notes[0].created_at];
     const clock = (time: number) => stamp(new Date(time), this.host.timeZone());
     const when = `${clock(from)} to ${clock(to)}`;
-    const read = await this.ask(row, sitting, wrapInput(row.name, when, this.log(row.id, WRAP_LINES, sitting.began), row.state), ["note"], new AbortController().signal, false);
+    const told = wrapInput(row.name, when, this.log(row.id, WRAP_LINES, sitting.began), row.state);
+    const read = await this.ask(row, () => told, ["note"], new AbortController().signal, false);
     const note = "answer" in read && typeof read.answer.note === "string" ? plain(read.answer.note, NOTE_CHARS) : "";
     if (!note) return;
     const { icon } = this.view(row);

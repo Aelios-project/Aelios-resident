@@ -1,9 +1,10 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { ChatResponseResult, StreamCallback, Think, ToolCallResultContext, TurnConfig, TurnContext } from "@cloudflare/think";
 import type { MessengerContext, toMessengerUserMessage } from "@cloudflare/think/messengers";
-import type { ToolSet, UIMessage } from "ai";
+import { convertToModelMessages, type LanguageModel, type ModelMessage, type ToolSet, type UIMessage } from "ai";
 import { aeliosConfig, ingest } from "../aelios";
 import { quietAfterTools } from "../after-tools";
+import type { CacheControl } from "../cache-window";
 import { taskOfNote } from "../cloud-tasks";
 import { GROUP_HEAD } from "../group";
 import type { MadeFiles } from "../made-files";
@@ -45,6 +46,7 @@ interface TurnLifecycleHost {
   activeTurn(): Think<Env>["activeTurn"];
   messages(): UIMessage[];
   getTools(): ToolSet;
+  getSystemPrompt(): string;
   herThread(): Promise<string | null>;
   deliverNotice: Think<Env>["deliverNotice"];
   webChanged(): void;
@@ -58,7 +60,7 @@ interface TurnLifecycleHost {
   cache(): Pick<CacheWindowService, "historyControl" | "windowHistory" | "boot" | "letterCache">;
   channels(): Pick<ChannelsService, "download">;
   letters(): LettersService;
-  models(): Pick<ModelService, "prepareIncoming" | "compressor" | "attachmentPictureReader" | "labelTurn" | "turnModel" | "clearTurn" | "throughAelios">;
+  models(): Pick<ModelService, "prepareIncoming" | "compressor" | "attachmentPictureReader" | "labelTurn" | "turnModel" | "clearTurn" | "throughAelios" | "besideModel">;
   mediaLifecycle(): Pick<MediaLifecycleService, "markBeforeSwapped" | "swapPictures" | "noteOpenedPictures" | "learn">;
   voice(): Pick<VoiceService, "noteHeardVoice" | "startTurn" | "webSpeech" | "speakTo" | "setFinishingVoice" | "isFinishingVoice" | "clearTurnVoice" | "dropWebVoice" | "consumeTurnVoice" | "rememberMessengerReply" | "finishWebVoice">
     & Partial<Pick<VoiceService, "emitCallEvent">>;
@@ -73,6 +75,21 @@ interface TurnLifecycleHost {
   madeFiles(): Pick<MadeFiles, "withReply">;
   aeliosConfig?: typeof aeliosConfig;
   ingest?: typeof ingest;
+}
+
+/** One call beside the conversation: the chat as its own requests hold it, then a message that stays out of it. */
+export type BesideRequest = { model: LanguageModel; instructions: string; messages: ModelMessage[]; tools: ToolSet };
+
+const NOT_NOW = "Not here: nothing can be looked up or done from this one. Answer what you were asked, with what you know.";
+// Think lays its workspace's tools down first, and one of ours by such a name keeps that place.
+const LAID_FIRST = ["read", "write", "edit", "list", "ls", "find", "grep", "delete"];
+
+/** The chat's tools as every request of it lists them, which keeps the cache; what they do is left out. */
+function toolsAsListed(tools: ToolSet): ToolSet {
+  const names = Object.keys(tools);
+  const first = LAID_FIRST.filter((name) => names.includes(name));
+  return Object.fromEntries([...first, ...names.filter((name) => !first.includes(name))]
+    .map((name) => [name, { ...tools[name], execute: async () => NOT_NOW, toModelOutput: undefined, needsApproval: undefined } as ToolSet[string]]));
 }
 
 /** How long, and how many, failed turns' reasons are kept for their door (noteFailure). */
@@ -370,23 +387,45 @@ export class TurnLifecycleService {
       if (admission === "budget") throw new Error("Letter history exceeds the safe hydration budget; original chat was not folded.");
     }
     const chatCache = promptCache(this.host.cfg()).anthropic.cacheControl;
-    const messages = await this.host.mediaLifecycle().markBeforeSwapped(withoutOpenedPictures(this.host.cache().windowHistory(ctx.messages)).messages, this.host.letters().writing() ? null : chatCache);
-    const boot = await this.host.cache().boot();
-    const stickers = this.host.stickers().promptList();
+    const letterTurn = this.host.letters().writing();
+    const context = await this.context(ctx.system, ctx.messages, letterTurn ? { letter: this.host.cache().letterCache() } : { chat: chatCache }, letterTurn ? null : chatCache);
     // Only our own tools: Think's workspace file tools would cost tokens every turn and do nothing here.
     const own = Object.keys(this.host.getTools());
     return {
       ...(await this.host.models().turnModel(onCall)),
-      ...buildContext({
-        stableInstructions: [withoutThinkBlock(ctx.system), stickers, boot && `[长期记忆开机包]\n${boot}`],
-        messages,
-        cache: this.host.letters().writing() ? { letter: this.host.cache().letterCache() } : { chat: chatCache }
-      }),
+      ...context,
       activeTools: Object.keys(ctx.tools).filter((name) => own.includes(name)),
       ...(voiceDesign ? { maxSteps: 1 } : {}),
       // Words after tools that only repeat the reply, or say there is nothing to say, never go out (after-tools.ts).
       experimental_transform: quietAfterTools()
     };
+  }
+
+  /** What every request of the conversation begins with: the fixed instructions, then the history as this cache window shows it. */
+  private async context(system: string, history: ModelMessage[], cache: { chat: CacheControl } | { letter: CacheControl | null }, swapped: CacheControl | null) {
+    const messages = await this.host.mediaLifecycle().markBeforeSwapped(withoutOpenedPictures(this.host.cache().windowHistory(history)).messages, swapped);
+    const boot = await this.host.cache().boot();
+    return buildContext({ stableInstructions: [withoutThinkBlock(system), this.host.stickers().promptList(), boot && `[长期记忆开机包]\n${boot}`], messages, cache });
+  }
+
+  /**
+   * A call that goes on from the conversation without being in it (a playground page asks for the resident's part,
+   * works-service.ts): the same tools, instructions and messages as a turn has, so it is read from the cache the chat
+   * keeps, then `said`. Where the marker sits is as for a letter: nothing would ever read what `said` wrote. Null for
+   * a box that holds the conversation in a live session of its own, which has no place for one more beside it.
+   */
+  async beside(said: string): Promise<BesideRequest | null> {
+    const model = this.host.models().besideModel();
+    if (!model) return null;
+    const tools = this.host.getTools();
+    const all = this.host.messages();
+    // Up to the last reply. What they wrote after it is being answered in the chat at this moment.
+    const end = this.turnBusy() ? all.findLastIndex((message) => message.role === "user") : all.findLastIndex((message) => message.role === "assistant") + 1;
+    const told = all.slice(0, Math.max(0, end)).map((message) => (message.role === "system" ? { ...message, role: "user" as const } : message));
+    const history = await convertToModelMessages(told, { tools, ignoreIncompleteToolCalls: true });
+    const cache = promptCache(this.host.cfg()).anthropic.cacheControl;
+    const { instructions, messages } = await this.context(this.host.getSystemPrompt().trimEnd(), [...history, { role: "user", content: said }], { letter: cache }, cache);
+    return { model, instructions, messages, tools: toolsAsListed(tools) };
   }
 
   /**

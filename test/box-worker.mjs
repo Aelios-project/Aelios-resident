@@ -211,6 +211,47 @@ await step("an agy/ model routes attachments and chat or call effort to the agy 
   }
 });
 
+await step("a playground page's move goes to the Claude box after the chat as the box wrote it, and is not in the chat's next turn", async () => {
+  const turns = [];
+  const reply = (text) => [
+    { type: "message_start", message: { id: "m", type: "message", role: "assistant", model: "claude-opus-5-5", content: [], usage: { input_tokens: 1, output_tokens: 1 } } },
+    { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+    { type: "content_block_delta", index: 0, delta: { type: "text_delta", text } },
+    { type: "content_block_stop", index: 0 },
+    { type: "message_delta", delta: { stop_reason: "end_turn", stop_sequence: null }, usage: { output_tokens: 1 } },
+    { type: "message_stop" }
+  ];
+  const { link } = await pairAndConnect("Claude box", {
+    claude: { check: async () => null, turn: async (body, write) => {
+      const n = turns.push(body);
+      for (const e of reply(JSON.stringify(body.prompt).includes("五子棋") ? '{"move":"I8","say":"承让"}' : `第 ${n} 句`)) write({ e });
+      write({ done: { prompt: [{ type: "user", uuid: `p${n}` }], reply: [{ type: "assistant", uuid: `r${n}` }] } });
+    } }
+  });
+  const say = async (text) => assert.equal((await json("/web/say", { text })).status, "completed");
+  const wrote = (body) => body.history.slice(-4).map((item) => item.entries?.[0].uuid ?? item.role);
+  try {
+    await until(async () => (await json("/web/boxes")).boxes.find((box) => box.online && box.serves.includes("claude")));
+    assert.equal((await json("/web/model", { text: "claude-code/claude-opus-5-5" })).model, "claude-code/claude-opus-5-5");
+    turns.length = 0;
+    await say("一");
+    await say("二");
+    const added = await fetch(`${WORKER}/web/works/add`, { method: "POST", headers: { "x-web-key": KEY, "content-type": "text/html" }, body: "<!doctype html><title>五子棋</title><body></body>" });
+    const { work } = await added.json();
+    const play = (call) => json("/web/works/play", { id: work.id, call, request: { instruction: "选一步", reply: { move: "I8" } } });
+    assert.deepEqual((await play("1")).answer, { move: "I8", say: "承让" });
+    assert.equal((await play("2")).answer.move, "I8");
+    const [, chat, move, next] = turns;
+    assert.deepEqual([wrote(move), wrote(next)], [["p1", "r1", "p2", "r2"], ["p1", "r1", "p2", "r2"]], "every message as the box has it, and no move among them");
+    assert.deepEqual([move.system, move.tools, move.effort, move.thinking, move.model], [chat.system, chat.tools, chat.effort, chat.thinking, chat.model], "the rest is what the cache was made with");
+    await say("三");
+    assert.deepEqual(wrote(turns[4]), ["p1", "r1", "p2", "r2"]);
+    assert.ok(!JSON.stringify(turns[4]).includes("I8"));
+  } finally {
+    link.stop();
+  }
+});
+
 await step("a box whose features header did not arrive (a proxy dropped it) is asked all the same, and its quota shows", async () => {
   class NoHeader extends WebSocket {
     constructor(url, options) {

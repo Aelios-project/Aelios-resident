@@ -48,7 +48,7 @@ export interface ResidentHost extends Pick<Think<Env>,
   "session" | "messages" | "activeTurn" | "hydrationByteBudget" | "mcp" | "dynamicAgents" |
   "resolveModel" | "getGateway" | "cancelSchedule" | "saveMessages" | "addMessages" |
   "submitMessages" | "inspectSubmission" | "cancelSubmission" | "cancelChat" | "addMcpServer" |
-  "removeMcpServer" | "getMcpServers" | "deliverNotice" | "destroy" | "getTools" | "onRequest" | "getMessengerContext"
+  "removeMcpServer" | "getMcpServers" | "deliverNotice" | "destroy" | "getTools" | "getSystemPrompt" | "onRequest" | "getMessengerContext"
 > {
   readonly env: Env;
   readonly ctx: DurableObjectState;
@@ -148,7 +148,7 @@ export class ResidentServices {
       sql: this.host.sql,
       storage: this.host.ctx.storage,
       cfg: () => this.cfg,
-      getTools: () => this.host.getTools(),
+      getTools: () => this.host.getTools(), getSystemPrompt: () => this.host.getSystemPrompt(),
       activeTurn: () => this.host.activeTurn,
       messages: () => this.host.messages,
       herThread: () => this.herThread(),
@@ -468,11 +468,11 @@ export class ResidentServices {
       threadFile: (id, path) => this.tasks().webThreadFile(id, path),
       persona: () => this.config().personas(1)[0]?.text || DEFAULT_PERSONA,
       messages: () => this.host.messages,
-      tell: (messages) => this.host.runBetweenTurns(() => this.host.addMessages(messages)),
-      wake: (seconds) => this.host.schedule(seconds, "wrapUpGames", {}),
+      tell: (messages) => this.host.runBetweenTurns(() => this.host.addMessages(messages)), wake: (seconds) => this.host.schedule(seconds, "wrapUpGames", {}),
+      // A turn waits this long for the other servers' tools too (resident.ts): without them the request is another one.
+      beside: (said) => this.host.mcp.waitForConnections({ timeout: 5000 }).then(() => this.turnLifecycle().beside(said)), cacheUsed: () => this.cacheWindow().setWindow("used_at", Date.now()),
       model: () => this.host.resolveModel(this.models().chatModel(this.savedModel() || this.defaultModel, { auxiliary: true, thinking: false })),
-      recordUsage: (step, label) => this.models().recordUsage(step, label),
-      turn: () => this.host.activeTurn?.requestId
+      recordUsage: (step, label) => this.models().recordUsage(step, label), turn: () => this.host.activeTurn?.requestId
     });
   }
 
