@@ -530,7 +530,8 @@ export class WorksService {
     if (this.untold(row)) await this.#sittings.at(row.id, row.opened_at);
     if (!this.#sittings.putAway(row.id)) return { writing: false };
     await this.host.wake(1);
-    return { writing: this.lately(row.id).length > 0 };
+    const notes = this.lately(row.id);
+    return { writing: notes.some((note) => note.kind === "played") || (notes.length > 0 && this.overLimit()?.code !== "limit") };
   }
 
   /**

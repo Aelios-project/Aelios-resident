@@ -408,7 +408,7 @@ await test("a game gets its note when the resident never got to answer, or was n
     spent.works.open(second);
     at += 60_000;
     await spent.works.event(second, { text: "她自己赢了" });
-    await spent.works.putAway(second);
+    assert.deepEqual(await spent.works.putAway(second), { writing: false }, "and the page does not say that one is coming");
     await spent.works.wrapUp();
     assert.deepEqual([spent.calls.length, spent.told.length], [1, 0]);
     await spent.works.putAway(first);
