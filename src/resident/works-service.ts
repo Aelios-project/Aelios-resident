@@ -298,6 +298,7 @@ export class WorksService {
     const row = this.row(id);
     if (!row) return failed("玩法不存在");
     this.sql`UPDATE playground_works SET opened_at = ${Date.now()} WHERE id = ${row.id}`;
+    this.#sittings.reopened(row.id);
     return { work: this.one(row.id)!, source: this.version(row.id, row.version)!.source, saves: this.saves(row.id), rev: row.saves_rev };
   }
 

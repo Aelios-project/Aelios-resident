@@ -95,6 +95,11 @@ export class Sittings {
     return row;
   }
 
+  /** Opened again before its note was written, as after a slip of the finger: they go on, and there is none yet. */
+  reopened(work: string): void {
+    this.sql`UPDATE playground_sittings SET due = ${Date.now() + QUIET_MS}, away = 0 WHERE work = ${work} AND began > 0 AND away > 0`;
+  }
+
   /** They want no note of what was put away. False when it is too late for that, or there was none to come. */
   drop(work: string): boolean {
     const known = this.row(work);

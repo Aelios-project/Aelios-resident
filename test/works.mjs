@@ -400,6 +400,19 @@ await test("a look at how a game turned out leaves no note, unless they ask for 
     assert.deepEqual(await one.works.putAway(id), { writing: true });
     assert.deepEqual(await later(one), [7, 6]);
 
+    // Closed by a slip and opened again at once: they go on, and there is one note of all of it.
+    const slip = service({ answers: ['{"note":"一整局。"}'] });
+    const same = slip.works.create({ source: page(), maker: "resident" }).work.id;
+    await sit(slip, same, [[60_000, { text: "上半场" }], [90_000, { text: "中场" }]]);
+    assert.deepEqual(await slip.works.putAway(same), { writing: true });
+    at += 3000;
+    await sit(slip, same, [[2000, { text: "下半场" }]]);
+    assert.deepEqual(await later(slip), [0, 0]);
+    assert.deepEqual(await slip.works.putAway(same), { writing: true });
+    assert.deepEqual(await later(slip), [1, 2]);
+    assert.match(slip.calls[0].prompt.at(-1).content[0].text, /上半场[\s\S]*中场[\s\S]*下半场/);
+    await slip.works.wrapUp();
+
     // Said in time, there is neither a note nor a call for one; while it is being written, it is let go; after that it is there.
     let during;
     const two = service({ answers: [async () => { await during(); return '{"note":"第二局。"}'; }, '{"note":"第三局。"}'] });

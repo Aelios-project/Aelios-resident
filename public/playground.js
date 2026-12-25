@@ -42,6 +42,8 @@ function playgroundPage(getEpoch) {
       if (this.view !== 'chat') this.view = 'chat';
       if (this.game && this.game.id === id) { this.gameMode(this.game.mode === 'mini' ? this.game.back : this.game.mode); return; }
       this.closeGame();
+      // What was offered as a window closed: if it was this one, it goes on, and there is no note to call off.
+      this.toast = '';
       this.game = { id: id, name: '', icon: '', version: 0, hosts: [], play: 'on', mode: 'split', back: 'split', chat: false, loading: true, error: '', newer: false, moved: false, blocked: [], broke: null, link: '',
         thinking: false, ask: false, say: '', news: false, menu: false, zoom: 'auto' };
       await this.runGame(id);
@@ -141,6 +143,7 @@ function playgroundPage(getEpoch) {
       var asked = note !== undefined;
       try {
         var data = await this.api('/web/works/close', { method: 'POST', body: asked ? { id: id, note: note } : { id: id } });
+        if (this.game?.id === id) return;
         if (data.writing) this.notify(this.identity.name + '正在写这一局的小结', asked ? null : { label: '取消', run: () => this.putAwayGame(id, false) });
         else if (data.short) this.notify('时间较短，未写小结', { label: '写小结', run: () => this.putAwayGame(id, true) });
         else if (asked) this.notify(note ? '无法写小结' : data.dropped ? '已取消' : '小结已写入聊天');

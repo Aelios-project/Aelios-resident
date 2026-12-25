@@ -221,7 +221,15 @@ for (const [answer, label, then, note, said] of [
   assert.deepEqual(closes.at(-1), ['/web/works/close', { id: 'w_000000000001', note }]);
   assert.deepEqual([kept.at(-1), act ?? null], [said, null]);
 }
+// Open again by the time the answer comes: nothing is offered for a window that is there.
 kept.length = 0;
+answers.push({ writing: true });
+page.game = { id: 'w_000000000001', mode: 'split', play: 'on' };
+const closing = page.closeGame();
+page.game = { id: 'w_000000000001', mode: 'split', play: 'on' };
+await closing;
+assert.deepEqual(kept, []);
+page.game = null;
 answers.push({ writing: false });
 await close();
 assert.deepEqual(kept, [], 'nothing happened in it: nothing is said');
