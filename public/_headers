@@ -1,0 +1,6 @@
+# Frames in the page hold pages somebody else wrote (a file, a playground work). They come as text or a blob, so a
+# frame may never go to an address: a page inside could otherwise take what it knows along by opening one.
+# Kept here and not in a <meta> of index.html: Chrome holds back every script after such a <meta> and then asks for
+# them one at a time, which on a slow line is ten seconds before the page shows.
+/
+  Content-Security-Policy: frame-src blob:

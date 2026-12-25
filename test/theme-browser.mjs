@@ -4,9 +4,9 @@
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { readFile } from "node:fs/promises";
-import { extname, join } from "node:path";
+import { join } from "node:path";
 import { openChrome, until } from "./support/chrome.mjs";
+import { sendPublic } from "./support/public-files.mjs";
 
 async function test(name, fn) {
   try { await fn(); console.log(`PASS ${name}`); } catch (error) { console.log(`FAIL ${name}: ${error.stack}`); process.exitCode = 1; }
@@ -32,7 +32,6 @@ if (!chrome) {
   process.exit(process.exitCode ?? 0);
 }
 
-const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".json": "application/json", ".png": "image/png", ".md": "text/plain; charset=utf-8" };
 const strays = [];
 let theme = "";
 let posts = 0;
@@ -57,8 +56,7 @@ const server = createServer(async (request, response) => {
     response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(answer ? answer(text ? JSON.parse(text) : null) : {}));
     return;
   }
-  const bytes = await readFile(join("public", path === "/" ? "index.html" : path)).catch(() => null);
-  response.writeHead(bytes ? 200 : 404, { "content-type": TYPES[extname(path)] ?? "text/html" }).end(bytes ?? "");
+  await sendPublic(path, response);
 });
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 const origin = `http://127.0.0.1:${server.address().port}`;

@@ -87,6 +87,8 @@ function resident() {
     keyInput: '',
     showKey: false,
     authed: false,
+    // Coming in with the key kept on this device: nothing to type unless it is refused.
+    opening: Boolean(readKey()),
     loginError: '',
     aelios: false,
     identity: { name: '住户', avatar: null },
@@ -215,7 +217,10 @@ function resident() {
       if (opts.raw) headers['content-type'] = opts.type || 'application/octet-stream';
       var payload = opts.raw || (opts.body ? JSON.stringify(opts.body) : undefined);
       var request = { method: opts.method || 'GET', headers: headers, body: payload, signal: opts.signal, keepalive: Boolean(opts.keepalive) };
-      var response = await fetch(path, request);
+      // The first two were asked for by index.html, before this script was here.
+      var asked = window.asked && request.method === 'GET' && window.asked.key === this.key && window.asked[path];
+      if (asked) delete window.asked[path];
+      var response = (asked && await asked) || await fetch(path, request);
       stillHere();
       if (response.status === 401 && this.miniApp) {
         try {
@@ -225,7 +230,7 @@ function resident() {
         } catch (error) { this.authed = false; this.loginError = error.message; throw error; }
       }
       stillHere();
-      if (response.status === 401) { this.authed = false; this.loginError = this.miniApp ? '请关闭小窗后重新打开，或检查允许的用户' : '密钥不正确'; throw new Error(this.loginError); }
+      if (response.status === 401) { this.authed = this.opening = false; this.loginError = this.miniApp ? '请关闭小窗后重新打开，或检查允许的用户' : '密钥不正确'; throw new Error(this.loginError); }
       if (!response.ok) {
         var problem = await response.json().catch(function () { return {}; });
         stillHere();
@@ -241,14 +246,15 @@ function resident() {
     async check(key) {
       var epoch = doorEpoch;
       this.key = key;
+      this.opening = Boolean(key) && key === readKey();
       this.wearKept();
       try {
-        var data = await this.api('/web/check');
+        if (this.miniApp && !this.miniToken) await this.miniSession(false);
+        // Together: one after the other is twice the wait on a slow line.
+        var [data, messages] = await Promise.all([this.api('/web/check'), this.api('/web/messages')]);
         if (epoch !== doorEpoch) return;
         this.aelios = Boolean(data.aelios);
         this.identity = { name: data.name || '住户', avatar: data.avatar || null };
-        var messages = await this.api('/web/messages');
-        if (epoch !== doorEpoch) return;
         this.lines = this.took(messages) || [];
         this.draft = this.loadTextDraft('chat', this.resident, '');
         this.authed = true;
@@ -276,7 +282,7 @@ function resident() {
         }
         this.authed = false;
         this.wearLook('');
-        this.loginError = error.message;
+        this.loginError = !data && error instanceof TypeError ? '网络连接失败，请重试' : error.message;
       }
     },
     login() {
