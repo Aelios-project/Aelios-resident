@@ -269,6 +269,35 @@ await test("it cannot go on asking the resident by itself: after a few times wit
   assert.equal(await page.eval("navigator.userActivation.isActive"), true);
 });
 
+await test("a page that saves all the time is saved less often, not lost, and what did not change is not sent", async () => {
+  let sent = 0;
+  const save = answers["POST /web/works/save"];
+  answers["POST /web/works/save"] = (body) => { sent += 1; return save(body); };
+  await inside("(async () => { for (let i = 0; i < 60; i++) { localStorage.setItem('frame', String(i)); await new Promise((r) => setTimeout(r, 50)); } })()");
+  assert.ok(sent >= 1, "one that never rests is saved while it goes on");
+  await until("the last of them", async () => saves["local:frame"] === "59");
+  sent = 0;
+  await inside("(async () => { for (let i = 0; i < 4; i++) { localStorage.setItem('frame', '59'); localStorage.removeItem('never'); await resident.storage.set('here', await resident.storage.get('here')); } await new Promise((r) => setTimeout(r, 500)); })()");
+  assert.equal(sent, 0, "nothing changed");
+  await inside("(async () => { for (let i = 0; i < 12; i++) { for (let k = 0; k < 40; k++) localStorage.setItem('k' + k, String(i)); await new Promise((r) => setTimeout(r, 400)); } })()");
+  assert.ok(sent >= 2 && sent <= 4, `${sent} saves of 12`);
+  assert.notEqual(saves["local:k0"], "11");
+  // Another device went on, and the user takes this side while a save still waits for its turn: whoever waits for it hears.
+  rev += 1;
+  await page.eval(`${app}.flushSaves()`);
+  assert.equal(await page.eval(`${app}.game.moved`), true);
+  await inside("void resident.storage.set('held', 1).then(() => { window.held = 'saved'; }, (e) => { window.held = e.code; })");
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  await page.eval(`void ${app}.settleMoved(true)`);
+  await until("the one that waited", async () => (await inside("window.held")) === "saved" && saves.held === "1");
+  await inside("void localStorage.setItem('k0', '12')");
+  await page.eval(`void ${app}.closeGame()`);
+  await until("the last of it once it is closed", async () => saves["local:k0"] === "12" && saves["local:k39"] === "11");
+  answers["POST /web/works/save"] = save;
+  await page.eval(`void ${app}.openGame('${work.id}')`);
+  await open();
+});
+
 await test("a page that tries to go to an address is stopped, and what it knows does not get there", async () => {
   await inside(`void setTimeout(() => { location.href = '${origin}/stray/leak?board=1'; })`);
   await until("the window to say so", () => page.eval(`${app}.game.error`));

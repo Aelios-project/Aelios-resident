@@ -9,6 +9,11 @@ function playgroundPage(getEpoch) {
   // A page's own calls to the model without a touch from the user in between, before it has to ask to go on.
   var UNATTENDED = 3;
   var EVENTS_A_MINUTE = 30;
+  var EVENTS_AN_HOUR = 300;
+  // Every value saved is some rows written, and a free Cloudflare account has a day's worth of those for its residents
+  // and their memory together; when they are gone nothing there starts. So a page may save this many values as it
+  // likes, and gets one more every so often: a page that saves all the time saves what it has by then, a little less often.
+  var SAVES = { most: 120, each: 3000 };
   // A page that keeps loading itself again is stopped instead of started once more.
   var RESTARTS = 4;
   var RESTART_MS = 15000;
@@ -26,6 +31,11 @@ function playgroundPage(getEpoch) {
 
   // Not Alpine's $refs and $root: they look from the button that was clicked, which may be off the page once an answer is back.
   function onPage(name) { return document.querySelector(name); }
+  function paceOf(mine) {
+    var now = Date.now();
+    mine.pace = { left: Math.min(SAVES.most, mine.pace.left + (now - mine.pace.at) / SAVES.each), at: now };
+    return mine.pace;
+  }
   var freshSheet = function () { return { open: false, busy: '', error: '', more: '', versions: [], notes: null, keep: {}, same: null, adding: false, idea: '', prompt: '', guided: Boolean(guide) }; };
   function split() { try { return JSON.parse(localStorage.getItem(SPLIT) || '{}') || {}; } catch (e) { return {}; } }
   function isPage(name) { return /\.x?html?$/i.test(name || ''); }
@@ -302,7 +312,7 @@ function playgroundPage(getEpoch) {
       if (before) clearTimeout(before.timer);
       closed = null;
       var mine = run = { id: id, name: 'r' + (++runs), port: null, saves: {}, rev: 0, set: {}, drop: {}, waiting: [], timer: 0, busy: null, moved: false, plays: new Map(), last: before && before.last,
-        events: again ? before.events : [], alone: again ? before.alone : 0, touched: !again, asked: new Set(), frame: null, left: before ? this.unsaved(before) : null };
+        events: again ? before.events : [], alone: again ? before.alone : 0, touched: !again, asked: new Set(), frame: null, kept: {}, since: 0, pace: before ? before.pace : { left: SAVES.most, at: Date.now() }, left: before ? this.unsaved(before) : null };
       measured = null;
       Object.assign(game, { loading: true, error: '', newer: false, moved: false, blocked: [], broke: null, link: '', thinking: false, ask: '', say: '', menu: false });
       try {
@@ -311,7 +321,7 @@ function playgroundPage(getEpoch) {
         this.plays = data.plays;
         var fresh = !game.version;
         Object.assign(game, { name: data.work.name, icon: data.work.icon, version: data.work.version, hosts: data.work.hosts, play: data.work.play, hears: data.work.hears, window: data.work.window });
-        Object.assign(mine, { saves: data.saves, rev: data.rev });
+        Object.assign(mine, { saves: data.saves, kept: Object.assign({}, data.saves), rev: data.rev });
         if (mine.left && mine.left.rev !== data.rev) game.moved = mine.moved = true;
         else if (mine.left) {
           Object.assign(mine, { saves: mine.left.saves, set: mine.left.set, drop: mine.left.drop, left: null });
@@ -442,12 +452,22 @@ function playgroundPage(getEpoch) {
       var mine = run;
       var entries = change && typeof change === 'object' ? { set: Object.entries(change.set || {}), drop: Array.isArray(change.drop) ? change.drop : [] } : null;
       if (!entries || entries.set.some(function (pair) { return typeof pair[1] !== 'string'; })) return { code: 'failed', error: '这份存档存不了' };
+      // What is there already is not saved again.
+      if (!mine.busy && !mine.moved) entries = {
+        set: entries.set.filter(function (pair) { return pair[0] in mine.set || pair[0] in mine.drop || !Object.hasOwn(mine.kept, pair[0]) || mine.kept[pair[0]] !== pair[1]; }),
+        drop: entries.drop.filter(function (key) { return key in mine.set || Object.hasOwn(mine.kept, key); })
+      };
+      if (!entries.set.length && !entries.drop.length) return { value: true };
       entries.set.forEach(function (pair) { mine.saves[pair[0]] = mine.set[pair[0]] = pair[1]; delete mine.drop[pair[0]]; });
       entries.drop.forEach(function (key) { delete mine.saves[key]; delete mine.set[key]; mine.drop[key] = true; });
       return new Promise((resolve) => {
         mine.waiting.push(resolve);
         clearTimeout(mine.timer);
-        mine.timer = setTimeout(() => this.flushSaves(false, mine), 300);
+        var pace = paceOf(mine);
+        mine.since = mine.since || pace.at;
+        var short = Math.min(SAVES.most, Object.keys(mine.set).length + Object.keys(mine.drop).length) - pace.left;
+        // A page that never rests is saved every two seconds while it may.
+        mine.timer = setTimeout(() => this.flushSaves(false, mine), short > 0 ? short * SAVES.each : Math.max(0, Math.min(300, mine.since + 2000 - pace.at)));
       });
     },
     async flushSaves(leaving, mine = run) {
@@ -458,14 +478,17 @@ function playgroundPage(getEpoch) {
       var drop = Object.keys(mine.drop);
       var waiting = mine.waiting;
       var answer = function (given) { waiting.forEach(function (done) { done(given); }); };
-      if (!drop.length && !Object.keys(set).length) return;
       mine.waiting = [];
+      if (!drop.length && !Object.keys(set).length) return answer({ value: true });
       // The user has not said yet which side goes on: what is saved here stays here until then.
       if (mine.moved) return answer({ code: 'failed', error: '别的设备上有新的进度' });
-      Object.assign(mine, { set: {}, drop: {} });
+      var values = drop.length + Object.keys(set).length;
+      paceOf(mine).left -= values;
+      Object.assign(mine, { set: {}, drop: {}, since: 0 });
       var body = { id: mine.id, rev: mine.rev, set: set, drop: drop };
       var back = function () {
         // What was not saved again since goes back into the next one.
+        mine.pace.left += values;
         mine.set = Object.assign({}, set, mine.set);
         drop.forEach(function (key) { if (!(key in mine.set)) mine.drop[key] = true; });
       };
@@ -475,6 +498,9 @@ function playgroundPage(getEpoch) {
           back();
           mine.moved = true;
           if (run === mine && this.game) { this.game.moved = true; if (this.game.mode === 'mini') this.game.news = true; }
+        } else if (!data.code) {
+          Object.assign(mine.kept, set);
+          drop.forEach(function (key) { delete mine.kept[key]; });
         }
         answer(data.code ? { code: data.code === 'full' ? 'full' : 'failed', error: data.error } : { value: true });
       }).catch((error) => {
@@ -494,15 +520,16 @@ function playgroundPage(getEpoch) {
     async settleMoved(here) {
       var mine = run;
       if (here) try {
-        var data = await this.api('/web/works/save', { method: 'POST', body: { id: mine.id, all: true, set: mine.left ? mine.left.saves : mine.saves } });
+        var all = Object.assign({}, mine.left ? mine.left.saves : mine.saves);
+        var data = await this.api('/web/works/save', { method: 'POST', body: { id: mine.id, all: true, set: all } });
         if (data.code) throw new Error(data.error);
-        mine.rev = data.rev;
+        Object.assign(mine, { rev: data.rev, kept: all });
       } catch (error) { return this.notify(error.message); }
       var from = mine.left;
       Object.assign(mine, { set: {}, drop: {}, moved: false, left: null });
       this.game.moved = false;
       // What runs now is already the side that was chosen, or it has to be loaded.
-      if (Boolean(from) === here) return this.runGame(mine.id);
+      return Boolean(from) === here ? this.runGame(mine.id) : this.flushSaves(false, mine);
     },
 
     // ---- what it can ask ----
@@ -518,10 +545,11 @@ function playgroundPage(getEpoch) {
       return { value: { name: this.identity.name, avatar: avatar, theme: this.theme, canPlay: this.game.play !== 'off' && this.plays.limit !== 0 } };
     },
     async gameEvent(event) {
-      // A page that tells every frame is not told to anybody.
+      // Of a page that tells every frame, only this many are passed on.
       var now = Date.now();
-      run.events = run.events.filter(function (at) { return at > now - 60000; });
-      if (run.events.push(now) > EVENTS_A_MINUTE) return { value: false };
+      run.events = run.events.filter(function (at) { return at > now - 3600000; });
+      if (run.events.length >= EVENTS_AN_HOUR || run.events.filter(function (at) { return at > now - 60000; }).length >= EVENTS_A_MINUTE) return { value: false };
+      run.events.push(now);
       var data = await this.api('/web/works/event', { method: 'POST', body: { id: run.id, event: event } });
       if (this.game.mode === 'mini') this.game.news = true;
       return { value: data.ok === true };
