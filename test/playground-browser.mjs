@@ -282,8 +282,17 @@ await test("a page that saves all the time is saved less often, not lost, and wh
   await inside("(async () => { for (let i = 0; i < 12; i++) { for (let k = 0; k < 40; k++) localStorage.setItem('k' + k, String(i)); await new Promise((r) => setTimeout(r, 400)); } })()");
   assert.ok(sent >= 2 && sent <= 4, `${sent} saves of 12`);
   assert.notEqual(saves["local:k0"], "11");
+  // Another device went on, and the user takes this side while a save still waits for its turn: whoever waits for it hears.
+  rev += 1;
+  await page.eval(`${app}.flushSaves()`);
+  assert.equal(await page.eval(`${app}.game.moved`), true);
+  await inside("void resident.storage.set('held', 1).then(() => { window.held = 'saved'; }, (e) => { window.held = e.code; })");
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  await page.eval(`void ${app}.settleMoved(true)`);
+  await until("the one that waited", async () => (await inside("window.held")) === "saved" && saves.held === "1");
+  await inside("void localStorage.setItem('k0', '12')");
   await page.eval(`void ${app}.closeGame()`);
-  await until("the last of it once it is closed", async () => saves["local:k0"] === "11" && saves["local:k39"] === "11");
+  await until("the last of it once it is closed", async () => saves["local:k0"] === "12" && saves["local:k39"] === "11");
   answers["POST /web/works/save"] = save;
   await page.eval(`void ${app}.openGame('${work.id}')`);
   await open();

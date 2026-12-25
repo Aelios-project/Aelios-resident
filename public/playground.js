@@ -478,15 +478,17 @@ function playgroundPage(getEpoch) {
       var drop = Object.keys(mine.drop);
       var waiting = mine.waiting;
       var answer = function (given) { waiting.forEach(function (done) { done(given); }); };
-      if (!drop.length && !Object.keys(set).length) return;
       mine.waiting = [];
+      if (!drop.length && !Object.keys(set).length) return answer({ value: true });
       // The user has not said yet which side goes on: what is saved here stays here until then.
       if (mine.moved) return answer({ code: 'failed', error: '别的设备上有新的进度' });
-      paceOf(mine).left -= drop.length + Object.keys(set).length;
+      var values = drop.length + Object.keys(set).length;
+      paceOf(mine).left -= values;
       Object.assign(mine, { set: {}, drop: {}, since: 0 });
       var body = { id: mine.id, rev: mine.rev, set: set, drop: drop };
       var back = function () {
         // What was not saved again since goes back into the next one.
+        mine.pace.left += values;
         mine.set = Object.assign({}, set, mine.set);
         drop.forEach(function (key) { if (!(key in mine.set)) mine.drop[key] = true; });
       };
@@ -527,7 +529,7 @@ function playgroundPage(getEpoch) {
       Object.assign(mine, { set: {}, drop: {}, moved: false, left: null });
       this.game.moved = false;
       // What runs now is already the side that was chosen, or it has to be loaded.
-      if (Boolean(from) === here) return this.runGame(mine.id);
+      return Boolean(from) === here ? this.runGame(mine.id) : this.flushSaves(false, mine);
     },
 
     // ---- what it can ask ----
