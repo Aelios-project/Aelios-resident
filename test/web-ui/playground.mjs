@@ -140,6 +140,41 @@ await page.keepFile({ key: 'k9', path: 'a.html' });
 assert.equal(adds.at(-1)[0], '/web/works/add');
 console.log('PASS keeping a page sends it as it is and asks when the name is taken');
 
+// Written by another AI: the prompt goes out with the guide in it, and what comes back is found in whatever was copied.
+page.api = async (path) => { assert.equal(path, '/web/works/guide'); return { guide: '# 指南' }; };
+Object.assign(page.park, { open: true, same: null, adding: false, idea: '', error: '', busy: '' });
+await page.addToPark();
+assert.deepEqual([page.park.adding, page.park.guided], [true, true]);
+const copied = [];
+const hadNavigator = context.navigator;
+context.navigator = { clipboard: { writeText: async (text) => { copied.push(text); } } };
+await page.copyPrompt();
+page.park.idea = ' 两个人轮流画画猜词 ';
+await page.copyPrompt();
+context.navigator = hadNavigator;
+assert.match(copied[0], /先问我两三句/);
+assert.match(copied[1], /我想玩的：两个人轮流画画猜词\n/);
+assert.doesNotMatch(copied[1], /先问我/);
+for (const text of copied) { assert.ok(text.endsWith('# 指南')); assert.ok(!text.includes(page.identity.name), 'nothing of the resident goes out'); }
+const brought = [];
+page.api = async (path, options) => { brought.push([path, await options.raw.text()]); return { work: { id: 'w_000000000003', origins: [] }, works: page.works }; };
+const paste = async (value) => { const target = { value }; await page.pastePage({ target }); return target.value; };
+const words = '好的，这是你要的页面，直接存成文件就能玩：';
+for (const text of [whole, words + '\n\n```html\n' + whole + '\n```\n\n要改就跟我说。', words + '\nhtml\nCopy code\n' + whole + '\n\n要改就跟我说。']) {
+  assert.equal(await paste(text), '', 'the box is free again');
+  assert.deepEqual(brought.pop(), ['/web/works/add?', whole]);
+}
+const fenced = whole.replace('<body>', '<body><script>const md = `\n```\nx\n```\n`;</script>');
+await paste('```html\n' + fenced + '\n```');
+assert.equal(brought.pop()[1], fenced, 'a fence inside the page does not cut it');
+assert.equal(await paste('还在打字'), '还在打字');
+await paste(words + whole.slice(0, -8));
+assert.match(page.park.error, /没贴全/);
+await paste(words.repeat(4));
+assert.match(page.park.error, /没看到网页代码/);
+assert.deepEqual(brought, []);
+console.log('PASS the prompt for another AI carries the guide, and a page is found in what was copied back');
+
 // The window: which classes the shell gets, and what goes along with a message.
 page.authed = true;
 page.view = 'chat';

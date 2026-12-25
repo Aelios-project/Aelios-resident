@@ -1,5 +1,6 @@
 // What the web page asks of the playground's works (/web/works…, routes/works.ts), in one place: each action's input
 // is whatever the request held, checked by the service, and its answer goes back as JSON text.
+import { WORKS_GUIDE } from "../works-guide";
 import type { Draft, WorksService } from "./works-service";
 
 export type WorksInput = Record<string, unknown>;
@@ -13,6 +14,7 @@ export async function worksWeb(works: WorksService, action: string, input: Works
   const list = () => ({ works: works.list(), plays: plays() });
   switch (action) {
     case "GET list": return reply(list());
+    case "GET guide": return reply({ guide: WORKS_GUIDE });
     case "GET open": return reply({ ...works.open(id), plays: plays() }, 404);
     case "GET source": {
       const found = works.source(id, input.version === undefined ? undefined : Number(input.version));

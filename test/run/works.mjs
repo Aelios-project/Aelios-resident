@@ -18,6 +18,11 @@ export async function works() {
   };
   let id;
 
+  await step("the page can have the author guide, to hand to another AI", async () => {
+    assert.match((await get("/web/works/guide")).guide, /^# .+作者指南/);
+    assert.equal((await fetch(`${base}/web/works/guide`)).status, 401);
+  });
+
   await step("a page is kept as it is, without a key nothing is, and one too big or not text is refused", async () => {
     assert.equal((await fetch(`${base}/web/works`)).status, 401);
     const added = await (await addPage(page("一"))).json();

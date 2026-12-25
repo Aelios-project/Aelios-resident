@@ -22,8 +22,9 @@ function playgroundPage(getEpoch) {
   var seen = '';
   var sayTimer = 0;
   var restarts = [];
+  var guide = '';
 
-  var freshSheet = function () { return { open: false, busy: '', error: '', more: '', versions: [], notes: null, keep: {}, same: null }; };
+  var freshSheet = function () { return { open: false, busy: '', error: '', more: '', versions: [], notes: null, keep: {}, same: null, adding: false, idea: '', guided: Boolean(guide) }; };
   function split() { try { return JSON.parse(localStorage.getItem(SPLIT) || '{}') || {}; } catch (e) { return {}; } }
   function isPage(name) { return /\.x?html?$/i.test(name || ''); }
   // A fenced code block that holds a whole page, as a model without tools hands one over.
@@ -40,6 +41,23 @@ function playgroundPage(getEpoch) {
   function titleIn(source) {
     var title = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(source.slice(0, 20000));
     return title ? title[1].replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/\s+/g, ' ').trim().slice(0, 40) : '';
+  }
+
+  // The page in what was copied from another AI: the code alone, or its whole reply. '' without one, null when its end is missing.
+  function pageCopied(text) {
+    var whole = pagesIn(text).pages.filter(function (page) { return /<\/html>\s*$/i.test(page.source); });
+    if (whole.length) return whole[whole.length - 1].source;
+    var from = text.search(/<!doctype\s+html|<html[\s>]/i);
+    var to = text.toLowerCase().lastIndexOf('</html>');
+    return from < 0 ? '' : to < from ? null : text.slice(from, to + 7);
+  }
+  // What another AI is given to write one. It knows nothing of the resident, and only the user can hand its page over.
+  function outsidePrompt(idea) {
+    return '请帮我写一个单文件 HTML 玩法。\n\n'
+      + (idea.trim() ? '我想玩的：' + idea.trim() : '我还没说想玩什么。先问我两三句，弄清楚了再写。')
+      + '\n\n跟我一起玩的是我家的住户，那是另一个 AI，不是你。轮到它、或值得它说一句的地方，照下面指南的第三节用 `resident.play` 请它来；我说了只想自己玩的除外。'
+      + '\n\n写好给我完整的一份 HTML：能发文件就发一个 .html 文件，不能就整份放进一个代码块，从 `<!doctype html>` 到 `</html>`，不省略，不分段。以后我说要改，也给我改好的整份。'
+      + '\n\n下面是作者指南，照它写。\n\n---\n\n' + guide;
   }
 
   return {
@@ -124,7 +142,10 @@ function playgroundPage(getEpoch) {
     keptPage(data) {
       this.notify('放进游乐园了');
       this.park.open = false;
+      // Its new version was just asked for: the open window does not ask again.
+      var old = this.game && this.game.id === data.work.id && this.game.version !== data.work.version;
       this.openGame(data.work.id);
+      if (old) this.runGame(data.work.id);
     },
     addPageFile(event) {
       var input = event.target;
@@ -133,6 +154,27 @@ function playgroundPage(getEpoch) {
       if (!file) return;
       if (file.size > 1024 * 1024) { this.park.error = '一个玩法最多 1 MB'; return; }
       return this.keepPage((how) => this.sendPage(file, { name: file.name }, how));
+    },
+    // Another AI writes it: the user takes the prompt there, and brings back what it wrote.
+    addToPark() {
+      this.park.adding = !this.park.adding;
+      this.park.error = '';
+      if (!this.park.adding || guide) return;
+      return this.api('/web/works/guide').then((data) => { guide = data.guide; this.park.guided = true; }).catch((error) => { this.park.error = error.message; });
+    },
+    async copyPrompt() {
+      try { await navigator.clipboard.writeText(outsidePrompt(this.park.idea)); this.notify('复制好了，拿去贴给外面的 AI'); } catch (e) { this.notify('这个浏览器不让复制，换一个试试'); }
+    },
+    pastePage(event) {
+      var text = event.target.value;
+      // Too short for a page: somebody is typing.
+      if (text.length < 60) return;
+      event.target.value = '';
+      var page = pageCopied(text);
+      if (!page) { this.park.error = page === null ? '没贴全，结尾的 </html> 不见了。让它把整份再发一次。' : '这里面没看到网页代码，要从 <!doctype html> 一直复制到 </html>。'; return; }
+      var raw = new Blob([page], { type: 'text/html' });
+      if (raw.size > 1024 * 1024) { this.park.error = '一个玩法最多 1 MB'; return; }
+      return this.keepPage((how) => this.sendPage(raw, {}, how));
     },
     sendPage(raw, about, how) {
       var query = new URLSearchParams(Object.assign({}, about, how.replace ? { replace: how.replace } : {}, how.fresh ? { fresh: '1' } : {}));
@@ -239,7 +281,7 @@ function playgroundPage(getEpoch) {
       if (this.game && this.game.id === id) { this.gameMode(this.game.mode === 'mini' ? this.game.back : this.game.mode); return; }
       this.closeGame();
       this.game = { id: id, name: '', icon: '', version: 0, hosts: [], play: 'ask', hears: false, mode: 'split', back: 'split', chat: false, loading: true, error: '', newer: false, moved: false, blocked: [], broke: null, link: '',
-        thinking: false, ask: '', say: '', news: false, menu: false, zoom: 'auto', tell: true };
+        thinking: false, ask: '', bring: false, say: '', news: false, menu: false, zoom: 'auto', tell: true };
       await this.runGame(id);
     },
     /**
@@ -501,13 +543,13 @@ function playgroundPage(getEpoch) {
         if (settle) settle(false);
         this.api('/web/works/stop', { method: 'POST', body: { id: mine.id, call: String(call) } }).catch(function () {});
       });
-      var asked = (what) => new Promise(function (resolve) { settle = resolve; game.ask = what; mine.answer = resolve; }).finally(function () { settle = null; game.ask = ''; });
+      var asked = (what) => new Promise(function (resolve) { settle = resolve; game.ask = what; game.bring = false; mine.answer = resolve; }).finally(function () { settle = null; game.ask = ''; });
       try {
         if (game.play !== 'on') {
           if (game.play === 'off') return { code: 'denied', error: '没让它陪玩' };
           var yes = await asked('play');
           if (run !== mine || cancelled) return { code: 'cancelled', error: '取消了' };
-          this.tookWorks(await this.api('/web/works/allow', { method: 'POST', body: { id: mine.id, play: yes } }));
+          this.tookWorks(await this.api('/web/works/allow', { method: 'POST', body: Object.assign({ id: mine.id, play: yes }, yes && game.bring ? { hears: true } : {}) }));
           if (!yes) return { code: 'denied', error: '没让它陪玩' };
         }
         mine.alone = mine.touched || !navigator.userActivation || navigator.userActivation.isActive ? 0 : mine.alone + 1;

@@ -28,7 +28,8 @@
         </button>
         <div class="game-notes">
           <div class="game-note" x-show="game.ask === 'play'" role="alertdialog" aria-label="让它陪玩">
-            <p><b x-text="'让' + identity.name + '一起玩？'"></b><span x-text="'轮到' + identity.name + '时会用它的模型想一步，算在你的用量里，一天最多 ' + plays.limit + ' 次。玩完它会在聊天里记一小段。' + (game.hears || game.hosts.length ? '' : '这个是别处拿来的，先不带你们的聊天，要带就在「⋯」里打开。')"></span></p>
+            <p><b x-text="'让' + identity.name + '一起玩？'"></b><span x-text="'轮到' + identity.name + '时会用它的模型想一步，算在你的用量里，一天最多 ' + plays.limit + ' 次。玩完它会在聊天里记一小段。'"></span></p>
+            <label class="check" x-show="!game.hears && !game.hosts.length"><input type="checkbox" x-model="game.bring"><span x-text="'带着你们的聊天来。这个是别处拿来的，不勾就只带' + identity.name + '自己的人设'"></span></label>
             <div class="acts"><button class="btn small" type="button" @click="answerGame(false)">不用</button><button class="btn small primary" type="button" @click="answerGame(true)">一起玩</button></div>
           </div>
           <div class="game-note" x-show="game.ask === 'go on'" role="alertdialog" aria-label="还要继续吗">
@@ -85,15 +86,23 @@
     <section class="sheet park" role="dialog" aria-label="游乐园">
       <span class="grab" aria-hidden="true"></span>
       <div class="sheet-head"><h2>游乐园</h2>
-        <label class="icon-btn" title="放一个 HTML 进来" aria-label="放一个 HTML 进来"><i class="i i-plus" aria-hidden="true"></i><input type="file" accept=".html,.htm,text/html" @change="addPageFile($event)" hidden></label>
+        <button class="icon-btn" type="button" @click="addToPark()" :aria-expanded="String(park.adding)" title="放一个进来" aria-label="放一个进来"><i class="i i-plus" aria-hidden="true"></i></button>
         <button class="icon-btn" type="button" @click="park.open = false" aria-label="关上" title="关上"><i class="i i-x" aria-hidden="true"></i></button></div>
       <div class="park-list">
         <p class="error" x-show="park.error" x-text="park.error"></p>
+        <div class="park-new" x-show="park.adding && !park.same">
+          <p><b>让外面的 AI 写</b>点右边复制提示词，贴给 ChatGPT、Claude 这些，它就知道怎么写。</p>
+          <div class="park-take"><textarea rows="2" maxlength="1000" x-model="park.idea" aria-label="想玩什么" placeholder="想玩什么？空着也行，它会先问你"></textarea>
+            <button class="icon-btn primary" type="button" :disabled="!park.guided" @click="copyPrompt()" title="复制提示词" aria-label="复制提示词"><i class="i i-copy" aria-hidden="true"></i></button></div>
+          <p><b>写好了拿回来</b>它写的代码或整条回复，贴在下面就行；有文件就点右边选。</p>
+          <div class="park-take"><textarea rows="2" aria-label="网页代码" placeholder="贴在这里" :disabled="Boolean(park.busy)" @input="pastePage($event)"></textarea>
+            <label class="icon-btn" title="选 HTML 文件" aria-label="选 HTML 文件"><i class="i i-import" aria-hidden="true"></i><input type="file" accept=".html,.htm,text/html" @change="addPageFile($event)" hidden></label></div>
+        </div>
         <template x-if="park.same">
           <div class="game-note"><p x-text="'已经有一个「' + park.same.name + '」了。换成新的一版，存档留着；还是另放一个？'"></p>
             <div class="acts"><button class="icon-btn sm" type="button" @click="park.same = null" title="算了" aria-label="算了"><i class="i i-x" aria-hidden="true"></i></button><button class="btn small" type="button" :disabled="Boolean(park.busy)" @click="keepSame(false)">另放一个</button><button class="btn small primary" type="button" :disabled="Boolean(park.busy)" @click="keepSame(true)">换成新版</button></div></div>
         </template>
-        <div class="empty" x-show="worksLoaded && !works.length"><p x-text="'这里还空着。想玩什么就跟' + identity.name + '说，它会自己写一个放进来，陪你玩；也可以放一个你有的 HTML。'"></p><button class="btn small primary" type="button" @click="makeGame()" x-text="'让' + identity.name + '做一个'"></button></div>
+        <div class="empty" x-show="worksLoaded && !works.length && !park.adding"><p x-text="'这里还空着。想玩什么就跟' + identity.name + '说，它会自己写一个放进来，陪你玩；也可以拿提示词去让外面的 AI 写，写好放进来。'"></p><div class="acts"><button class="btn small" type="button" @click="addToPark()">让外面的 AI 写</button><button class="btn small primary" type="button" @click="makeGame()" x-text="'让' + identity.name + '做一个'"></button></div></div>
         <template x-for="work in works" :key="work.id">
           <div class="park-item" :class="park.more === work.id && 'open'">
             <div class="park-row">

@@ -213,7 +213,7 @@ export class WorksService {
     const given = plain(draft.name, 40);
     const name = given || (row.named ? row.name : nameOf("", draft.source, row.name));
     this.sql`UPDATE playground_works SET version = (SELECT MAX(n) FROM playground_versions WHERE work = ${row.id}), name = ${name},
-      named = ${given ? 1 : row.named}, hosts = '[]', hears = MIN(hears, 0), updated_at = ${now} WHERE id = ${row.id}`;
+      named = ${given ? 1 : row.named}, hosts = '[]', updated_at = ${now} WHERE id = ${row.id}`;
     return { work: this.one(row.id)! };
   }
 
@@ -336,9 +336,13 @@ export class WorksService {
         hosts.push(site);
       }
       this.sql`UPDATE playground_works SET hosts = ${JSON.stringify(hosts)} WHERE id = ${row.id}`;
-    } else if (what.hears !== undefined) {
-      this.sql`UPDATE playground_works SET hears = ${what.hears === true ? 1 : -1} WHERE id = ${row.id}`;
-    } else {
+    }
+    if (what.hears !== undefined) {
+      // One made here comes with the chat by itself; a yes is only kept for a page from somewhere else, so it is never passed on to one.
+      const yes = this.fromHere(row.id) ? 0 : 1;
+      this.sql`UPDATE playground_works SET hears = ${what.hears === true ? yes : -1} WHERE id = ${row.id}`;
+    }
+    if (what.play !== undefined) {
       this.sql`UPDATE playground_works SET play = ${what.play === true ? 1 : -1} WHERE id = ${row.id}`;
       if (what.play !== true) this.stop(row.id);
     }

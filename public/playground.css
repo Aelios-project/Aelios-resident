@@ -84,6 +84,14 @@
 .park-list { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 8px; padding: 4px 16px 12px; }
 .park-list .empty { display: grid; justify-items: center; gap: 12px; padding: 24px 8px; }
 .park-list .empty p { margin: 0; max-width: 30em; }
+.park-list .acts { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
+.park-new { display: grid; gap: 8px; padding: 12px; border: 1px solid var(--line); border-radius: 16px; background: var(--panel); }
+.park-new p { margin: 0; font-size: 13px; line-height: 1.6; color: var(--text-2); }
+.park-new b { display: block; font-size: 14px; color: var(--text-1); }
+.park-take + p { margin-top: 4px; }
+.park-take { display: flex; align-items: center; gap: 4px; }
+.park-new textarea { flex: 1; min-width: 0; padding: 9px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--input-bg); outline: 0; resize: none; font-size: 16px; line-height: 1.5; }
+.park-new textarea:focus { border-color: var(--accent); }
 .park-item { border: 1px solid var(--line); border-radius: 16px; background: var(--panel); }
 .park-row { display: flex; align-items: center; padding-right: 6px; }
 .park-open { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; padding: 10px 4px 10px 12px; border: 0; background: none; text-align: left; }
