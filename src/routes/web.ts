@@ -122,6 +122,7 @@ export async function handleWeb(request: Request, env: Env, url: URL, at: At): P
           commit?: string;
           path?: string;
           keep?: string[];
+          css?: string;
         })
       : {};
   switch (`${request.method} ${url.pathname}`) {
@@ -271,6 +272,13 @@ export async function handleWeb(request: Request, env: Env, url: URL, at: At): P
     }
     case "POST /web/wallpaper/remove":
       return Response.json(await agent.webSetWallpaper(null));
+    case "GET /web/theme":
+      return Response.json(await agent.webTheme(), { headers: NO_STORE });
+    case "POST /web/theme": {
+      if (typeof body.css !== "string") return Response.json({ error: "缺少主题代码" }, { status: 400 });
+      const saved = await agent.webSetTheme(body.css);
+      return Response.json(saved, { status: "error" in saved ? 400 : 200 });
+    }
     case "POST /web/task/choose": {
       await agent.noteOrigin(at.base);
       const chosen = await agent.webChoose(String(body.id ?? ""), String(body.text ?? ""));

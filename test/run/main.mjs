@@ -593,7 +593,7 @@ export async function main() {
       ["CACHE_TTL", "2h", /可选值/],
       ["AELIOS_URL", "ftp://x", /https/],
       ["NOT_A_SETTING", "x", /设置不存在/],
-      ["CHECKIN_SCHEDULE", "whenever you like", /时间格式无效/]
+      ["CHECKIN_SCHEDULE", "whenever you like", /请检查时间格式/]
     ]) {
       const response = await web("/web/config", "test-web-key", { key, text });
       assert.equal(response.status, 400, key);

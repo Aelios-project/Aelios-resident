@@ -216,7 +216,7 @@ function residentSettingsPage(getEpoch, invalidateDoor) {
       var box = this.$refs && this.$refs.config;
       if (box) box.scrollTop = 0;
       var load = { push: ['loadPushState'], mcp: ['loadMcp', 'loadPlayground'], playground: ['loadPark'], stickers: ['loadStickers'], web: ['loadSites'], tasks: ['loadTasks', 'loadMachine'],
-        heartbeat: ['loadAlarms'], letter: ['loadLetter'], boxes: ['loadBoxes', 'loadQuota'] }[id] || [];
+        theme: ['loadLookGuide'], heartbeat: ['loadAlarms'], letter: ['loadLetter'], boxes: ['loadBoxes', 'loadQuota'] }[id] || [];
       load.forEach((name) => { if (this[name]) Promise.resolve(this[name]()).catch(function () {}); });
       await this.loadConfig();
     },

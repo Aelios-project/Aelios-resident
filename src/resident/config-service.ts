@@ -28,6 +28,7 @@ const PERSONA_VERSIONS = 10;
 const RECENT_MODELS = 8;
 const DEFAULT_NAME = "住户";
 const PAGE_KEEP_MS = 60 * 60 * 1000;
+const THEME_MAX = 128 * 1024;
 
 /**
  * The model as the web page edits it. An empty model means the default is in use. memoryOff: on her latest turn
@@ -361,6 +362,18 @@ export class ConfigService {
     this.saveSetting("wallpaper", key);
     if (before) this.host.media().remove(before);
     return { ok: true };
+  }
+
+  /** The user's own look for the page, as CSS. Kept as it came: the page takes out of it what a look has no use for, each time it wears it. */
+  webTheme(): { css: string } {
+    return { css: this.settings("theme")?.value ?? "" };
+  }
+
+  /** "" goes back to the page's own. */
+  webSetTheme(css: string): { css: string } | { error: string } {
+    if (new TextEncoder().encode(css).length > THEME_MAX) return { error: `主题最多 ${THEME_MAX / 1024} KB` };
+    this.saveSetting("theme", css);
+    return { css };
   }
 
   async webModel(): Promise<WebModel> {

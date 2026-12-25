@@ -96,6 +96,7 @@ function resident() {
     // The wide screen's sidebar, folded away to give the conversation the whole width.
     railFolded: recall('resident.rail') === 'folded',
     themePref: recall('resident.theme') || 'auto',
+    ground: '',
     theme: (typeof document !== 'undefined' && document.documentElement.dataset.theme) || 'dark',
     view: 'chat',
     // Wide enough for the resident's page and what is opened from it side by side.
@@ -178,7 +179,7 @@ function resident() {
     },
     syncTelegramTheme() {
       if (!telegram) return;
-      var color = this.theme === 'dark' ? '#070a16' : '#F8F5EF';
+      var color = /^#[0-9a-f]{6}$/i.test(this.ground) ? this.ground : this.theme === 'dark' ? '#070a16' : '#F8F5EF';
       try { telegram.setHeaderColor(color); telegram.setBackgroundColor(color); if (telegram.isVersionAtLeast('7.10')) telegram.setBottomBarColor(color); } catch (error) {}
     },
     async miniSession(renew) {
@@ -238,6 +239,7 @@ function resident() {
     async check(key) {
       var epoch = doorEpoch;
       this.key = key;
+      this.wearKept();
       try {
         var data = await this.api('/web/check');
         if (epoch !== doorEpoch) return;
@@ -253,6 +255,7 @@ function resident() {
         if (!this.miniApp) writeKey(key);
         this.loadPersona().catch(function () {});
         this.loadModel().catch(function () {});
+        this.loadLook().catch(function () {});
         this.loadWallpaper().catch(function () {});
         this.loadTasks().catch(function () {});
         this.loadAlarms().catch(function () {});
@@ -270,6 +273,7 @@ function resident() {
           return this.check(key);
         }
         this.authed = false;
+        this.wearLook('');
         this.loginError = error.message;
       }
     },
@@ -400,6 +404,7 @@ function resident() {
       this.picUrls = {};
       this.stickerList = [];
       this.personaLoaded = false;
+      this.wearLook('');
       this.hangWallpaper(null);
       this.persona = { text: '', at: null, fallback: '', versions: [] };
       this.model = { model: '', removed: '', at: null, fallback: '', recent: [], lastUsage: null, memoryOff: false };
@@ -496,6 +501,8 @@ function resident() {
       this.outbox = [];
       this.view = 'chat';
       this.personaLoaded = false;
+      this.wearLook('');
+      this.forgetLooks();
       this.hangWallpaper(null);
       this.config = { fields: [] };
       this.configDraft = {};
@@ -569,7 +576,8 @@ function resident() {
       this.theme = dark ? 'dark' : 'light';
       document.documentElement.dataset.theme = this.theme;
       var meta = document.querySelector && document.querySelector('meta[name="theme-color"]');
-      if (meta) meta.setAttribute('content', dark ? '#070a16' : '#F8F5EF');
+      this.ground = (typeof getComputedStyle === 'undefined' ? '' : getComputedStyle(document.documentElement).getPropertyValue('--bg').trim()) || (dark ? '#070a16' : '#F8F5EF');
+      if (meta) meta.setAttribute('content', this.ground);
       this.syncTelegramTheme();
     },
     notify(message) {
@@ -580,6 +588,7 @@ function resident() {
   },
     residentChatPage(getEpoch, POLL_MS),
     residentParkPage(),
+    residentThemePage(),
     residentVoicePage(),
     residentCallPage(getEpoch),
     residentModelsPage(FAVORITES),

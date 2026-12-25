@@ -115,6 +115,7 @@ function residentSettingsFields() {
     ] },
     { id: 'mcp', title: 'MCP 工具', fields: [] },
     { id: 'boxes', title: '盒子', fields: [] },
+    { id: 'theme', title: '主题', fields: [] },
     { id: 'persona', title: '人设', fields: [
       { key: 'PERSONA_EDIT', label: '允许住户修改人设', def: 'off', labels: ON_OFF, help: '修改前的内容保存在历史版本中。' }
     ] },

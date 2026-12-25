@@ -375,7 +375,7 @@ function residentModelsPage(FAVORITES) {
     },
     async removeAvatar() {
       if (!confirm('移除头像？')) return;
-      try { this.identity = await this.api('/web/avatar/remove', { method: 'POST', body: {} }); } catch (error) { this.notify(error.message); }
+      try { this.identity = await this.api('/web/avatar/remove', { method: 'POST', body: {} }); } catch (error) { if (!error.moved) this.notify(error.message); }
     },
     // ---- the wallpaper: a picture of theirs behind this resident's chat ----
     async loadWallpaper() { this.hangWallpaper(await this.api('/web/wallpaper', { blob: true })); },

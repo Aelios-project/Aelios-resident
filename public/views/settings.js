@@ -40,6 +40,25 @@
       </div>
     </template>
 
+    <!-- the look: another AI writes it, and it is brought back here -->
+    <template x-if="configSection === 'theme'">
+      <div class="section">
+        <p class="error" x-show="lookError" x-text="lookError"></p>
+        <div class="card sets" x-show="look.css">
+          <div class="set"><div class="line"><span class="set-name"><span x-text="look.name"></span><small class="needs" x-show="lookStopped">会遮挡页面，已停用</small></span>
+            <button class="icon-btn sm" type="button" @click="exportLook()" title="导出 CSS" aria-label="导出 CSS"><i class="i i-download" aria-hidden="true"></i></button>
+            <button class="btn small" type="button" :disabled="lookBusy" @click="resetLook()">恢复默认</button></div></div>
+        </div>
+        <div class="card park-new">
+          <div class="line"><b>由 AI 设计</b><button class="btn small" type="button" :disabled="!lookGuided" @click="copyLookPrompt()"><i class="i i-copy" aria-hidden="true"></i>复制提示词</button></div>
+          <textarea rows="2" maxlength="1000" x-model="lookIdea" aria-label="想要的样式" placeholder="想要的样式（可留空）"></textarea>
+          <template x-if="lookPrompt"><textarea rows="3" readonly aria-label="提示词" :value="lookPrompt" @focus="$event.target.select()"></textarea></template>
+          <div class="line"><b>导入主题</b><label class="btn small"><i class="i i-upload" aria-hidden="true"></i>上传<input class="sr" type="file" accept=".css,.txt,.md,text/css,text/plain" @change="pickLook($event)" aria-label="上传 CSS 文件"></label></div>
+          <textarea rows="2" aria-label="主题代码" placeholder="或粘贴主题代码" @input="pasteLook($event)"></textarea>
+        </div>
+      </div>
+    </template>
+
     <!-- the playground: what is in it, opened by a tap -->
     <template x-if="configSection === 'playground'">
       <div class="section park">

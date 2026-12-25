@@ -7,7 +7,7 @@
   <!-- ===== the playground (playground.js): the window a work runs in. Its frame is never moved in the document. ===== -->
   <template x-if="game">
     <section class="game" :class="{ side: gameSide, fill: (game.mode === 'mini' ? game.back : game.mode) === 'fill', away: !gameShown() }" :aria-label="game.name || '玩法'" :aria-hidden="String(!gameShown())" x-effect="view; railFolded; residents.list.length; gameShown(); $nextTick(() => { sizeGame(); pauseGame(); })">
-      <div class="game-bar" x-effect="theme; themeGame()">
+      <div class="game-bar" x-effect="theme; look.css; lookDraft; themeGame()">
         <span class="game-icon" aria-hidden="true" x-text="workIcon(game)"></span>
         <span class="game-name" x-text="game.name || '正在加载…'"></span>
         <span class="game-wait" x-show="game.thinking" role="status" x-text="identity.name + '思考中…'"></span>

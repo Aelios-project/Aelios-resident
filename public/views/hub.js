@@ -45,6 +45,9 @@
           <button type="button" :aria-pressed="themePref === 'auto'" @click="setTheme('auto')" title="跟随系统" aria-label="跟随系统"><i class="i i-auto" aria-hidden="true"></i></button>
         </div>
       </div>
+      <button class="li" type="button" :class="paned && rowOf() === 'theme' && 'on'" :aria-current="paned && rowOf() === 'theme' ? 'page' : null" @click="openRow('theme')">
+        <span class="name">主题</span><span class="val" x-text="look.name || '默认'"></span>${VIEW_ICONS.chev}
+      </button>
       <div class="li">
         <label class="name wall-pick"><span>聊天壁纸</span><span class="val" x-text="wallpaperBusy ? '正在上传…' : wallpaper ? '更换' : '选择图片'"></span>
           <input class="sr" type="file" accept="image/*" @change="pickWallpaper($event)" :disabled="wallpaperBusy" aria-label="聊天壁纸"></label>

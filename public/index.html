@@ -71,6 +71,7 @@ document.addEventListener('alpine:init', function () {
 <script src="/playground.js"></script>
 <script src="/app/chat.js"></script>
 <script src="/app/park.js"></script>
+<script src="/app/theme.js"></script>
 <script src="/app/call-realtime.js"></script>
 <script src="/app/voice.js"></script>
 <script src="/app/call-audio.js"></script>
@@ -88,7 +89,7 @@ document.addEventListener('alpine:init', function () {
 </head>
 <body>
 <div class="sky" aria-hidden="true"></div>
-<div class="shell" :class="{ 'has-rail': authed && !miniApp && residents.list.length > 0, 'rail-folded': railFolded, 'two-pane': paned && Boolean(rowOf()), papered: hung(), ...gameClass() }" x-effect="watchWorks(lines)" x-data="resident()" x-init="start()" x-cloak>
+<div class="shell" :class="{ 'has-rail': authed && !miniApp && residents.list.length > 0, 'rail-folded': railFolded, 'two-pane': paned && Boolean(rowOf()), papered: hung(), ...gameClass() }" x-effect="watchWorks(lines); plainLook(lookAsks())" x-data="resident()" x-init="start()" x-cloak>
   <!-- a picture of theirs behind the chat -->
   <div class="wallpaper" x-show="hung()" :style="{ backgroundImage: wallpaper ? 'url(' + wallpaper + ')' : 'none' }" aria-hidden="true"></div>
 

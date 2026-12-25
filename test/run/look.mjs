@@ -53,4 +53,15 @@ export async function lookSteps({ KEY, json, set }) {
     assert.equal((await web("/web/wallpaper/remove", KEY, {})).status, 200);
     assert.equal((await wallpaper()).status, 204);
   });
+
+  await step("a theme: kept as it came, up to 128 KB, only with the web key, and cleared", async () => {
+    assert.deepEqual((await json("/web/theme")).data, { css: "" });
+    const css = "/* 名称：雨夜 */\n:root { --bg: #101418; }";
+    assert.deepEqual(await json("/web/theme", { css }), { status: 200, data: { css } });
+    assert.equal((await json("/web/theme", {})).status, 400);
+    assert.equal((await json("/web/theme", { css: "字".repeat(50 * 1024) })).status, 400, "bytes, not letters");
+    assert.equal((await fetch(`${WORKER}/web/theme`)).status, 401);
+    assert.deepEqual((await json("/web/theme")).data, { css });
+    assert.deepEqual((await json("/web/theme", { css: "" })).data, { css: "" });
+  });
 }

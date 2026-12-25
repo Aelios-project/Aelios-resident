@@ -83,7 +83,7 @@ page.stickers = { on: true, packs: [{ id: 'a' }, { id: 'b' }], left: 0 };
   const rows = page.HOME.flat();
   assert.deepEqual(Array.from(rows, (row) => row.id), ['search', 'playground', 'threads', 'kept', 'persona', 'aelios', 'letter', 'heartbeat', 'voice', 'stickers', 'web', 'mcp', 'im', 'push', 'boxes', 'usage']);
   assert.ok(rows.every((row) => row.title), 'every row has a title');
-  const elsewhere = { model: 'the picker', tasks: 'the threads page', identity: 'its name on its page' };
+  const elsewhere = { model: 'the picker', tasks: 'the threads page', identity: 'its name on its page', theme: 'beside day and night' };
   for (const group of page.CONFIG_GROUPS) assert.equal(rows.filter((row) => row.id === group.id).length, elsewhere[group.id] ? 0 : 1, group.id);
   const keys = page.CONFIG_GROUPS.flatMap((group) => Array.from(group.fields, (meta) => meta.key));
   assert.equal(new Set(keys).size, keys.length, 'a setting is in one place');
