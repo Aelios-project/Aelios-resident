@@ -247,6 +247,7 @@ function resident() {
     },
     async check(key) {
       var epoch = doorEpoch;
+      var on = this.resident;
       this.key = key;
       this.opening = Boolean(key) && key === readKey();
       this.loginError = '';
@@ -276,7 +277,8 @@ function resident() {
         this.scrollSoon(true);
         this.poll();
       } catch (error) {
-        if (error.moved || epoch !== doorEpoch) return;
+        // Nor when one the page has left since is only now given up on.
+        if (error.moved || epoch !== doorEpoch || on !== this.resident) return;
         // A resident deleted since this device last opened it: back to the first one.
         if (error.status === 404 && this.resident !== 'default' && !this.miniApp) {
           this.resident = 'default';

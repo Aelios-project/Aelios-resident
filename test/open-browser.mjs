@@ -27,10 +27,12 @@ let hold = false;
 let release = () => {};
 // The API answers, waits until it is let go, or cannot be reached.
 let api = "answers";
+let lost = [];
 const waiting = [];
 const server = createServer(async (request, response) => {
-  const { pathname: path } = new URL(request.url, "http://x");
-  asked.push(path);
+  const { pathname: path, searchParams } = new URL(request.url, "http://x");
+  // Looking for something new, once it is open, is not part of opening it.
+  if (!searchParams.has("since")) asked.push(path);
   if (path.endsWith(".js")) {
     most = Math.max(most, ++coming);
     await new Promise((resolve) => setTimeout(resolve, 40));
@@ -38,8 +40,8 @@ const server = createServer(async (request, response) => {
     coming -= 1;
   }
   if (!path.includes("/web/")) return sendPublic(path, response);
-  if (api === "gone") return request.socket.destroy();
-  if (api === "waits") await new Promise((resolve) => waiting.push(resolve));
+  if (api === "gone" || lost.includes(path)) return request.socket.destroy();
+  if (api === "waits") await new Promise((resolve) => waiting.push((cut) => (cut ? request.socket.destroy() : resolve())));
   if (request.headers["x-web-key"] !== "k") return response.writeHead(401).end("{}");
   if (path.startsWith("/r/gone/")) return response.writeHead(404).end("{}");
   response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(answers[path.replace(/^\/r\/two/, "")] ?? {}));
@@ -48,12 +50,19 @@ await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 const origin = `http://127.0.0.1:${server.address().port}`;
 const app = "Alpine.$data(document.querySelector('.shell'))";
 const count = (path) => asked.filter((one) => one === path).length;
-const open = (kept = {}, at = "/") => chrome.page(origin + at, { width: 420, height: 800, script: `try { localStorage.clear(); Object.assign(localStorage, ${JSON.stringify(kept)}); } catch (e) {}` });
+// One page at a time: one left open goes on asking for what is new.
+let last = null;
+async function open(kept = {}, at = "/") {
+  await last?.close();
+  asked = [];
+  waiting.length = 0;
+  last = await chrome.page(origin + at, { width: 420, height: 800, script: `try { localStorage.clear(); Object.assign(localStorage, ${JSON.stringify(kept)}); } catch (e) {}` });
+  return last;
+}
 const shown = (page, selector) => page.eval(`!!document.querySelector(${JSON.stringify(selector)})?.offsetParent`);
 const words = (page) => page.eval("document.querySelector('.login > p')?.textContent");
 
 async function test(name, fn) {
-  asked = [];
   try { await fn(); console.log(`PASS ${name}`); } catch (error) { console.log(`FAIL ${name}: ${error.stack}`); process.exitCode = 1; }
 }
 
@@ -80,7 +89,6 @@ await test("the resident last open here is the one asked for, and ?r= goes befor
   let page = await open({ "resident.key": "k", "resident.current": "two" });
   await until("the chat", () => page.eval(`!!window.Alpine && ${app}.authed`));
   assert.deepEqual([count("/r/two/web/check"), count("/web/check")], [1, 0]);
-  asked = [];
   page = await open({ "resident.key": "k", "resident.current": "two" }, "/?r=default");
   await until("the chat", () => page.eval(`!!window.Alpine && ${app}.authed`));
   assert.deepEqual([count("/r/two/web/check"), count("/web/check"), count("/web/messages")], [0, 1, 1]);
@@ -125,11 +133,17 @@ await test("a notification tapped while it is still connecting opens the residen
   await page.eval("void navigator.serviceWorker.dispatchEvent(new MessageEvent('message', { data: { open: location.origin + '/?r=two' } }))");
   await until("the other one is asked for", async () => count("/r/two/web/check") === 1);
   api = "answers";
+  const first = waiting.splice(0, 2);
   for (const go of waiting.splice(0)) go();
   await until("the chat", () => page.eval(`${app}.authed`));
-  assert.equal(await page.eval(`${app}.resident`), "two");
-
+  lost = ["/web/check", "/web/messages"];
   asked = [];
+  for (const cut of first) cut(true);
+  await until("they are tried again, in vain", async () => count("/web/check") && count("/web/messages"));
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  lost = [];
+  assert.deepEqual(await page.eval(`[${app}.resident, ${app}.authed, ${app}.loginError]`), ["two", true, ""], "the first one failing late does not take the chat away");
+
   page = await open({ "resident.key": "k", "resident.current": "gone" });
   await until("the chat", () => page.eval(`!!window.Alpine && ${app}.authed`));
   assert.deepEqual([await page.eval(`${app}.resident`), count("/r/gone/web/check"), count("/web/check")], ["default", 1, 1]);
