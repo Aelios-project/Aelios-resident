@@ -99,9 +99,11 @@ function resident() {
     ground: '',
     theme: (typeof document !== 'undefined' && document.documentElement.dataset.theme) || 'dark',
     view: 'chat',
-    // Wide enough for the resident's page and what is opened from it side by side.
+    // Wide enough for its page (or settings) and what is opened from it side by side.
     paned: false,
-    lastRow: '',
+    // Which of them what is open was opened from ('' when it was the chat), and the row last open on each.
+    homeNow: '',
+    lastRow: { profile: 'persona', settings: 'search' },
     toast: '',
     async start() {
       var self = this;
@@ -114,7 +116,7 @@ function resident() {
       try {
         var wide = matchMedia(TWO_PANES);
         this.paned = wide.matches;
-        wide.addEventListener('change', function () { self.paned = wide.matches; if (self.paned && self.view === 'profile') self.openProfile(); });
+        wide.addEventListener('change', function () { self.paned = wide.matches; if (self.paned && self.HOME[self.view]) self.openHome(self.view); });
       } catch (e) {}
       document.addEventListener('visibilitychange', function () {
         if (document.hidden || !self.authed) return;
@@ -521,17 +523,22 @@ function resident() {
     // ---- moving between pages ----
     goBack() {
       if (this.picker.open) return this.closePicker();
-      if (this.view === 'thread' || this.view === 'config' && this.configSection === 'tasks') return this.leaveView() && this.openThreads();
-      if (this.rowOf() && !this.paned) { if (this.leaveView()) this.openProfile(); return; }
+      if (this.homeNow && this.underThreads()) return this.leaveView() && this.openThreads();
+      if (this.rowOf() && !this.paned) { if (this.leaveView()) this.openHome(this.homeNow); return; }
       if (this.leaveView()) { this.view = 'chat'; this.scrollSoon(true); }
     },
-    // Which row of the resident's page what is on the screen was opened from; '' for the chat and what belongs to it.
+    // In the chat again: what is opened next is opened from it, and goes back to it.
+    atChat() { if (this.view === 'chat' || this.view === 'group') this.homeNow = ''; },
+    underThreads() { return this.view === 'thread' || this.view === 'config' && this.configSection === 'tasks'; },
+    // Which row what is on the screen was opened from; '' for the chat and what was opened from it.
     rowOf() {
+      if (!this.homeNow) return '';
       if (this.view === 'config') return this.configSection === 'tasks' ? 'threads' : this.configSection;
       return { search: 'search', threads: 'threads', thread: 'threads', kept: 'kept', persona: 'persona', usage: 'usage' }[this.view] || '';
     },
-    // Whether a page shows its own way back: beside the resident's page only one opened from another does.
-    backHere() { return !this.paned || this.view === 'thread' || this.view === 'config' && this.configSection === 'tasks'; },
+    onHome(home) { return this.view === home || this.paned && this.homeNow === home && Boolean(this.rowOf()); },
+    // Whether a page shows its own way back: beside its page or settings only one opened from another does.
+    backHere() { return !this.paned || !this.rowOf() || this.underThreads(); },
     // Leaving a page: what was typed and not saved is asked about once.
     leaveView() {
       if (this.view === 'persona' && this.personaDirty) {

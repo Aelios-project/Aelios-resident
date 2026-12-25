@@ -3,7 +3,7 @@ function residentSettingsPage(getEpoch, invalidateDoor) {
   var parts = residentSettingsFields();
   var CONFIG_GROUPS = parts.CONFIG_GROUPS;
   var DOOR_STEPS = parts.DOOR_STEPS;
-  // The rows of the resident's page that are pages of their own; the others are sections here.
+  // The rows (HOME) that are pages of their own; the others are sections here.
   var PAGES = { search: 'openSearch', threads: 'openThreads', kept: 'openKept', persona: 'openSettings', usage: 'openUsage' };
   var slideTimer = 0;
 
@@ -196,10 +196,10 @@ function residentSettingsPage(getEpoch, invalidateDoor) {
       var group = this.groupOf(this.configSection);
       return group ? group.title : '';
     },
-    // A row of the resident's page: its own page, or a section of settings.
+    // A row of its page or of settings: a page of its own, or a section here.
     openRow(id) {
       if (!this.leaveView()) return;
-      this.lastRow = id;
+      if (this.homeNow) this.lastRow[this.homeNow] = id;
       return PAGES[id] ? this[PAGES[id]]() : this.openSection(id);
     },
     async openSection(id) {
@@ -444,7 +444,6 @@ function residentSettingsPage(getEpoch, invalidateDoor) {
     rowText(id) {
       var needs = this.sectionNeeds(id);
       switch (id) {
-        case 'playground': return this.works.length ? String(this.works.length) : '';
         case 'threads': return this.workingTasks() ? this.workingTasks() + ' 个进行中' : needs ? '需要处理' : '';
         case 'persona': return this.personaLoaded && !this.persona.text ? '未设置' : '';
         case 'aelios': return !this.aelios ? '未连接' : needs ? '当前模型不可用' : '';

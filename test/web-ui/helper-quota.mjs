@@ -59,7 +59,7 @@ assert.match(page, /class="qbar" aria-hidden="true"/, 'the bar is decoration: th
 assert.doesNotMatch(page, /刷新|refresh/i, 'no refresh button: the box keeps a reading 15 minutes');
 
 const quota = vm.runInContext('testPage()', context);
-quota.view = 'profile';
+quota.view = quota.homeNow = 'settings';
 const quotaAsked = [];
 quota.api = async (path) => (quotaAsked.push(path), path === '/web/boxes' ? { boxes: [] } : path === '/web/config' ? { fields: [] } : { quotas: quotaList(), asking: false });
 await quota.openSection('boxes');
@@ -67,7 +67,7 @@ assert.deepEqual(quotaAsked, ['/web/boxes', '/web/boxes/quota', '/web/config'], 
 assert.deepEqual(Array.from(quota.quotaCards().map((item) => item.boxName + ' ' + item.plug)),
   ['Mac claude', 'Mac kiro', 'Mac agy', 'Cloud claude', 'Cloud kiro', 'Cloud agy'], 'by box, then Claude, Kiro, agy');
 quota.goBack();
-assert.equal(quota.view, 'profile', 'back to the profile it was opened from');
+assert.equal(quota.view, 'settings', 'back to settings, where it was opened from');
 
 const [kiro, agy, claude, noted, off, failed] = quotaList();
 assert.equal(quota.plugTitle('agy'), 'Antigravity');
