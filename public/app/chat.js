@@ -423,7 +423,7 @@ function residentChatPage(getEpoch, pollMs) {
     },
     async send(payload, shown) {
       // A game is open beside the chat: what went on in it goes along (works.ts).
-      if (this.game && this.gameShown() && this.game.tell) payload.game = this.game.id;
+      if (this.game && this.gameShown()) payload.game = this.game.id;
       var item = Object.assign({ tid: 'local_' + (++seq), at: Date.now(), state: 'sending', error: '', text: '', pics: [], files: [], quote: null, voice: null, sticker: null }, shown,
         { payload: payload, known: this.lines.map(function (line) { return line.id; }) });
       this.outbox.push(item);

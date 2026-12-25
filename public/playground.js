@@ -94,7 +94,7 @@ function playgroundPage(getEpoch) {
       if (!game) return;
       if (!now) { if (this.worksLoaded) this.closeGame(); return; }
       game.newer = now.version !== game.version;
-      Object.assign(game, { name: now.name, icon: now.icon, hosts: now.hosts, play: now.play, hears: now.hears });
+      Object.assign(game, { name: now.name, icon: now.icon, hosts: now.hosts, play: now.play });
     },
     // The chat's lines changed: when the resident did something in its playground, the list is read again.
     watchWorks(lines) {
@@ -293,8 +293,8 @@ function playgroundPage(getEpoch) {
       if (this.view !== 'chat') { this.closeFile(); this.view = 'chat'; }
       if (this.game && this.game.id === id) { this.gameMode(this.game.mode === 'mini' ? this.game.back : this.game.mode); return; }
       this.closeGame();
-      this.game = { id: id, name: '', icon: '', version: 0, hosts: [], play: 'ask', hears: false, mode: 'split', back: 'split', chat: false, loading: true, error: '', newer: false, moved: false, blocked: [], broke: null, link: '',
-        thinking: false, ask: '', bring: false, say: '', news: false, menu: false, zoom: 'auto', tell: true };
+      this.game = { id: id, name: '', icon: '', version: 0, hosts: [], play: 'on', mode: 'split', back: 'split', chat: false, loading: true, error: '', newer: false, moved: false, blocked: [], broke: null, link: '',
+        thinking: false, ask: false, say: '', news: false, menu: false, zoom: 'auto' };
       await this.runGame(id);
     },
     /**
@@ -314,13 +314,13 @@ function playgroundPage(getEpoch) {
       var mine = run = { id: id, name: 'r' + (++runs), port: null, saves: {}, rev: 0, set: {}, drop: {}, waiting: [], timer: 0, busy: null, moved: false, plays: new Map(), last: before && before.last,
         events: again ? before.events : [], alone: again ? before.alone : 0, touched: !again, asked: new Set(), frame: null, kept: {}, since: 0, pace: before ? before.pace : { left: SAVES.most, at: Date.now() }, left: before ? this.unsaved(before) : null };
       measured = null;
-      Object.assign(game, { loading: true, error: '', newer: false, moved: false, blocked: [], broke: null, link: '', thinking: false, ask: '', say: '', menu: false });
+      Object.assign(game, { loading: true, error: '', newer: false, moved: false, blocked: [], broke: null, link: '', thinking: false, ask: false, say: '', menu: false });
       try {
         var data = await this.api('/web/works/open?id=' + id);
         if (run !== mine || epoch !== getEpoch() || this.game?.id !== id) return;
         this.plays = data.plays;
         var fresh = !game.version;
-        Object.assign(game, { name: data.work.name, icon: data.work.icon, version: data.work.version, hosts: data.work.hosts, play: data.work.play, hears: data.work.hears, window: data.work.window });
+        Object.assign(game, { name: data.work.name, icon: data.work.icon, version: data.work.version, hosts: data.work.hosts, play: data.work.play, window: data.work.window });
         Object.assign(mine, { saves: data.saves, kept: Object.assign({}, data.saves), rev: data.rev });
         if (mine.left && mine.left.rev !== data.rev) game.moved = mine.moved = true;
         else if (mine.left) {
@@ -387,7 +387,7 @@ function playgroundPage(getEpoch) {
       this.game = null;
       if (!game || game.play !== 'on') return saved;
       var name = this.identity.name;
-      return Promise.all([saved, this.api('/web/works/close', { method: 'POST', body: { id: game.id, tell: game.tell } }).then((data) => {
+      return Promise.all([saved, this.api('/web/works/close', { method: 'POST', body: { id: game.id } }).then((data) => {
         if (data.writing) this.notify('收起来了，' + name + '在记这一局');
       }).catch(function () {})]);
     },
@@ -555,13 +555,13 @@ function playgroundPage(getEpoch) {
       return { value: data.ok === true };
     },
     /**
-     * It asks the resident to play. The user agrees once per work; a page that goes on asking with nobody touching
-     * anything has to be waved on. The browser says whether there was a touch, in this page or in the frame: the page
-     * inside cannot make one up.
+     * It asks the resident to play. A page that goes on asking with nobody touching anything has to be waved on. The
+     * browser says whether there was a touch, in this page or in the frame: the page inside cannot make one up.
      */
     async gamePlay(request, call) {
       var mine = run;
       var game = this.game;
+      if (game.play === 'off') return { code: 'denied', error: '没让它陪玩' };
       if (mine.plays.size) return { code: 'busy', error: '上一步还没想好' };
       clearTimeout(sayTimer);
       var cancelled = false;
@@ -574,26 +574,22 @@ function playgroundPage(getEpoch) {
         if (settle) settle(false);
         this.api('/web/works/stop', { method: 'POST', body: { id: mine.id, call: String(call) } }).catch(function () {});
       });
-      var asked = (what) => new Promise(function (resolve) { settle = resolve; game.ask = what; game.bring = false; mine.answer = resolve; }).finally(function () { settle = null; game.ask = ''; });
       try {
-        if (game.play !== 'on') {
-          if (game.play === 'off') return { code: 'denied', error: '没让它陪玩' };
-          var yes = await asked('play');
-          if (run !== mine || cancelled) return { code: 'cancelled', error: '取消了' };
-          this.tookWorks(await this.api('/web/works/allow', { method: 'POST', body: Object.assign({ id: mine.id, play: yes }, yes && game.bring ? { hears: true } : {}) }));
-          if (!yes) return { code: 'denied', error: '没让它陪玩' };
-        }
         mine.alone = mine.touched || !navigator.userActivation || navigator.userActivation.isActive ? 0 : mine.alone + 1;
         mine.touched = false;
         if (mine.alone > UNATTENDED) {
-          if (!(await asked('go on'))) return { code: cancelled ? 'cancelled' : 'denied', error: '先停在这儿' };
+          game.ask = true;
+          var on = await new Promise(function (resolve) { settle = mine.answer = resolve; });
+          settle = null;
+          game.ask = false;
+          if (!on) return { code: cancelled ? 'cancelled' : 'denied', error: '先停在这儿' };
           mine.alone = 0;
         }
         game.thinking = true;
         game.say = '';
         if (mine.last) await mine.last.catch(function () {});
         if (cancelled) return { code: 'cancelled', error: '取消了' };
-        mine.last = this.api('/web/works/play', { method: 'POST', body: { id: mine.id, call: String(call), request: request, tell: game.tell } });
+        mine.last = this.api('/web/works/play', { method: 'POST', body: { id: mine.id, call: String(call), request: request } });
         var data = await mine.last;
         if (cancelled) return { code: 'cancelled', error: '取消了' };
         // Stopped, and not by the page: the user took back that it may ask.
