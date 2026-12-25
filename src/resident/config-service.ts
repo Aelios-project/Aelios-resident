@@ -488,7 +488,8 @@ export class ConfigService {
       } catch (error) {
         this.storeConfig(key, before ?? "");
         await this.host.reconcileSchedules().catch(() => undefined);
-        return { error: `设置失败：${error instanceof Error ? error.message : String(error)}` };
+        const why = error instanceof Error ? error.message : String(error);
+        return { error: key === "CHECKIN_SCHEDULE" ? "时间格式无效，如 every day at 09:00" : `设置失败：${why}` };
       }
     }
     if (key === "TIME_ZONE") await this.host.rearmAlarms();
