@@ -72,8 +72,7 @@ try {
     }
     return false;
   });
-  async function engineTurn(body, { signal = new AbortController().signal } = {}) {
-    const lines = [];
+  async function engineTurn(body, { signal = new AbortController().signal, lines = [] } = {}) {
     await engines.codex.turn({ model: "gpt-test", system: "SYSTEM", messages: [said("hi", "m1")], ...body },
       (line) => lines.push(line), signal);
     return lines;
@@ -162,11 +161,13 @@ try {
   await test("a turn stopped midway ends cancelled and its process group is gone", async () => {
     setMode("hang");
     const stop = new AbortController();
-    const turn = engineTurn({ messages: [said("hang forever", "m1")] }, { signal: stop.signal });
-    await until(() => lastExec()?.prompt.includes("hang forever"));
+    const lines = [];
+    const turn = engineTurn({ messages: [said("hang forever", "m1")] }, { signal: stop.signal, lines });
+    // Stopped once it has said something: on a busy machine the process is up well before its first words.
+    await until(() => joined(lines) === "partial reply");
     const pid = lastExec().pid;
     stop.abort();
-    const lines = await turn;
+    await turn;
     assert.equal(joined(lines), "partial reply");
     assert.deepEqual(lines.at(-1), { error: "cancelled" }, JSON.stringify(lines));
     await processGone(pid);

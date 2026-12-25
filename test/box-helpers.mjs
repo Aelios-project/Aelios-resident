@@ -93,7 +93,7 @@ fi
     assert.match(await engine.check("start"), /agy is not installed/);
     process.env.AGY_BIN = resolve(fake);
     writeFileSync(fake, `${script}echo 'Authentication required' >&2\nexit 1\n`, { mode: 0o755 });
-    assert.match(await engine.check("connect"), /agy acp --login.*sign in with Google/);
+    assert.match(await engine.check("timer"), /agy acp --login.*sign in with Google/, "installed since: the next timer sees it");
     writeFileSync(fake, `${script}echo 'Error: Eligibility check failed: Verify your account to continue.' >&2\necho 'https://accounts.google.com/v3/signin/continue?plt=EXAMPLE' >&2\nexit 1\n`);
     clock += ACCOUNT_MS.every;
     assert.match(await engine.check("connect"), /Google asks to verify this agy account/, "not taken for a signed-out agy, though its link says signin");
@@ -217,6 +217,17 @@ await step("agy's account check survives restarts: a crash loop asks once, and t
   }
 });
 
+await step("agy's account is asked once however many checks come while it answers", async () => {
+  let asked = 0;
+  const answer = Promise.withResolvers();
+  const check = accountCheck(() => (asked++, answer.promise));
+  const all = Promise.all([check("timer"), tick().then(() => check("connect")), tick().then(() => check("start"))]);
+  await tick(20);
+  answer.resolve(null);
+  assert.deepEqual(await all, [null, null, null]);
+  assert.equal(asked, 1);
+});
+
 await step("AGY_ACCOUNT_CHECK=off: agy models is never run; an installed agy counts as usable", async () => {
   const calls = join(dir, "off-calls");
   writeFileSync(calls, "");
@@ -261,12 +272,23 @@ await step("a helper too slow to answer at first comes back by itself, and a wor
   assert.equal(await check("timer"), null, "it ran before: slow is not gone");
   assert.equal(runs.length, 0, "and the timer starts nothing for a helper that works");
 
-  // Taken away: the next timer says so.
+  // Taken away: the next timer says so, and a reconnect still waits for nothing.
   await check("connect");
   await answer(MISSING);
   const gone = check("timer");
   await answer(MISSING);
   assert.equal(await gone, MISSING);
+  assert.equal(await check("connect"), MISSING);
+  await answer(null);
+  assert.equal(await check("connect"), null, "back again");
+  await answer(null);
+
+  // A look that breaks changes nothing, and the next one is made all the same.
+  let broken = true;
+  const shaky = localCheck(async () => { if (broken) throw new Error("no more processes"); return null; });
+  await assert.rejects(shaky("start"));
+  broken = false;
+  assert.equal(await shaky("timer"), null);
 });
 
 await step("why a helper does not run is said as it is", async () => {

@@ -65,6 +65,8 @@ export function runLink({ url, token, name, engines, version, secrets = () => []
   let measuring = false;
   let connectedOnce = false;
   let rechecking = false;
+  // The connection whose hello no longer says what this box can serve, kept only until its running turns end.
+  let outdated = null;
 
   const blank = (text) => secrets().reduce((out, secret) => (secret ? out.split(secret).join("[key]") : out), text);
   const tokenSecret = typeof token === "string" && token.length >= 4 ? token : "";
@@ -91,8 +93,10 @@ export function runLink({ url, token, name, engines, version, secrets = () => []
   async function plugs(when) {
     const up = [];
     const down = {};
-    for (const [plug, engine] of Object.entries(engines)) {
-      const why = await engine.check(when).catch((error) => String(error?.message ?? error));
+    // Side by side: one slow helper does not make the others wait their turn.
+    const said = await Promise.all(Object.entries(engines).map(async ([plug, engine]) =>
+      [plug, await engine.check(when).catch((error) => String(error?.message ?? error))]));
+    for (const [plug, why] of said) {
       if (why) down[plug] = String(why).slice(0, 140);
       else up.push(plug);
     }
@@ -144,6 +148,7 @@ export function runLink({ url, token, name, engines, version, secrets = () => []
       engine?.turned?.(end);
       if (end.status === "done") engine?.quota?.recovered?.();
       log(`turn ${tag} end ${JSON.stringify({ plug: plugName, ...end, ms: Date.now() - started })}`);
+      if (outdated && outdated === socket && !running.size) closeSocket(1000, "plugs changed");
     }
   }
 
@@ -226,7 +231,11 @@ export function runLink({ url, token, name, engines, version, secrets = () => []
           if (rechecking) return;
           rechecking = true;
           try {
-            if (JSON.stringify(await plugs("timer")) !== JSON.stringify(now)) close(1000, "plugs changed");
+            const changed = JSON.stringify(await plugs("timer")) !== JSON.stringify(now);
+            // A new hello takes a new connection, and a lost connection ends its turns: a running one is let finish.
+            if (!changed) outdated = null;
+            else if (running.size) outdated = ws;
+            else close(1000, "plugs changed");
           } finally {
             rechecking = false;
           }

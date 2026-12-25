@@ -347,6 +347,42 @@ await step("a re-check never starts while the last one is still running", async 
   }
 });
 
+await step("a helper that comes back is announced on a new connection, after the turns running on the old one", async () => {
+  const net = hubSide();
+  let agyWhy = "agy did not answer in time on this machine";
+  const finish = Promise.withResolvers();
+  let stopped = false;
+  const engines = {
+    claude: { check: async () => null, async turn(_body, write, signal) {
+      signal.addEventListener("abort", () => (stopped = true));
+      await finish.promise;
+      write({ text: "all of it" });
+      write({ done: true });
+    } },
+    agy: { check: async () => agyWhy, turn: async () => {} }
+  };
+  mock.timers.enable({ apis: ["setInterval"] });
+  const link = runLink({ url: "wss://r", token: "bt_test", engines, name: "M", WebSocketImpl: net.Socket, backoff: FAST });
+  try {
+    await tick(20);
+    const reply = read(net.turn("claude", { messages: [] }));
+    await tick();
+    agyWhy = null;
+    for (let i = 0; i < 12; i++) mock.timers.tick(25_000);
+    await tick(20);
+    assert.equal(net.state.sockets.length, 1, "the running turn is not cut");
+    finish.resolve();
+    assert.deepEqual(await reply, [{ text: "all of it" }, { done: true }]);
+    assert.equal(stopped, false);
+    await tick(60);
+    assert.equal(net.state.sockets.length, 2, "then the box says hello again");
+    assert.deepEqual(net.state.hellos.map((hello) => hello.plugs), [["claude"], ["claude", "agy"]]);
+  } finally {
+    link.stop();
+    mock.timers.reset();
+  }
+});
+
 await step("a lost box ends its turn with the reason and only the new turn replies on reconnect", async () => {
   const net = hubSide();
   const logs = [];

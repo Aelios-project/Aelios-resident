@@ -5,9 +5,9 @@
 //
 // `check(when)` runs on "start", on each new connection ("connect") and on the 5-minute re-check ("timer"). A
 // signed-in account must not be touched on a timer, in a crash loop, or again and again after failures:
-//   - helpers' own processes (`kiro-cli --version`, `agy --version`) are local. A helper that works is looked at on
-//     "start" and, without holding the connection up, on "connect"; one that does not is looked at again by the timer
-//     too, so it comes back by itself (localCheck). Each runs in its own process group, killed at its deadline (runGroup).
+//   - helpers' own processes (`kiro-cli --version`, `agy --version`) are local. They start on "start" and, without
+//     holding the connection up, on "connect"; the timer starts one only for a helper that did not work, so it comes
+//     back by itself (localCheck). Each runs in its own process group, killed at its deadline (runGroup).
 //   - codex's installed/signed-in check is local (`--version`, `login status`) and goes the same way.
 //   - agy's account check (`agy models`, which asks Google as the box's user) is kept in the config folder with when
 //     it ran (accountCheck), so a restart does not repeat it; AGY_ACCOUNT_CHECK=off never runs it.
@@ -134,6 +134,7 @@ function due(when, last, age, suspect, limits) {
 export function accountCheck(check, { file = AGY_ACCOUNT, limits = ACCOUNT_MS, failedTurn = AGY_SIGN_IN, now = Date.now } = {}) {
   let last;
   let suspect = false;
+  let asking = null;
   const keep = (record) => {
     last = record;
     return saveState(file, record);
@@ -146,9 +147,13 @@ export function accountCheck(check, { file = AGY_ACCOUNT, limits = ACCOUNT_MS, f
     }
     // A clock set back while the box runs: the last check counts from now, it is not waited for until the clock catches up.
     if (last && last.at > now()) last = { ...last, at: now() };
-    if (due(when, last, last ? now() - last.at : Infinity, suspect, limits)) {
-      suspect = false;
-      await keep({ at: now(), why: await check() });
+    // One at a time: a reconnect while the timer's is still running waits for that one.
+    if (asking || due(when, last, last ? now() - last.at : Infinity, suspect, limits)) {
+      asking ??= (async () => {
+        suspect = false;
+        await keep({ at: now(), why: await check() });
+      })().finally(() => (asking = null));
+      await asking;
     }
     return last.why;
   };
@@ -184,11 +189,11 @@ export function reachCheck(check, { failedTurn = NETWORK } = {}) {
 }
 
 /**
- * What a helper's own local check said last (null: it runs here). One that ran is not waited for again: a reconnect,
- * which every update of the resident causes, says hello at once and looks behind it, and the next timer announces a
- * change. One that did not run is looked at by every reconnect and timer, so a machine that was only slow, or got its
- * helper later, offers it within 5 minutes instead of at the next lost connection. A helper that ran before and is late
- * now is slow, not gone: it stays offered.
+ * What a helper's own local check said last (null: it runs here). Only the start of the box waits for it: a reconnect,
+ * which every update of the resident causes, says hello at once with what is known and looks behind it, so no helper
+ * keeps the box offline. The timer looks again at one that did not run, so a machine that was only slow, or got its
+ * helper later, offers it within minutes instead of at the next lost connection; one that runs starts no process. A
+ * helper that ran before and is late now is slow, not gone: it stays offered.
  */
 export function localCheck(check) {
   let last;
@@ -198,9 +203,9 @@ export function localCheck(check) {
     return last;
   }).finally(() => (asking = null)));
   return async (when = "start") => {
-    if (last !== null || when === "start") return ask();
+    if (last === undefined || when === "start") return ask();
     if (when === "connect") ask().catch(() => {});
-    return last;
+    return when === "timer" && last !== null ? ask() : last;
   };
 }
 
@@ -250,7 +255,7 @@ export function createEngines(creds, ctx, { reachable = kiroReachable, agyAccoun
         await takeTurn(turn, write, signal, ctx);
       },
       // agy shares its sign-in with the chat's sessions: never read while a turn runs.
-      quota: quotaReader(() => agyQuota(), { deadlineMs: AGY_DEADLINE_MS + 15_000, skipWhenBusy: true })
+      quota: quotaReader(() => agyQuota(), { deadlineMs: 2 * AGY_DEADLINE_MS + 5000, skipWhenBusy: true })
     },
     codex: {
       check: (when) => codexHere(when),
