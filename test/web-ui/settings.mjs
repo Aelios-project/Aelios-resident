@@ -338,6 +338,21 @@ console.log('PASS a GPT setting that is on says when the model in use cannot tak
   assert.deepEqual(at(), [true, 2, '高'], 'follows the finger');
   await new Promise((resolve) => setTimeout(resolve, 400));
   assert.deepEqual([saved, settings.sliding], [[['THINKING_EFFORT', 'high']], null], 'saved once it rests, the middle too');
+  // Moved while another save is under way: kept, and saved after it.
+  settings.configBusy = 'WEB_PUSH';
+  settings.stepTo(meta, '4');
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  assert.deepEqual([saved.length, ...at()], [1, true, 4, '最高']);
+  settings.configBusy = '';
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  assert.deepEqual([saved.at(-1), settings.sliding], [['THINKING_EFFORT', 'max'], null]);
+  // Another resident by then: not saved there.
+  settings.stepTo(meta, '0');
+  settings.resident = 'two';
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  assert.equal(saved.length, 2);
+  settings.resident = 'default';
+  settings.sliding = null;
   set('high');
   settings.stepReset(meta);
   assert.deepEqual(saved.at(-1), ['THINKING_EFFORT', '']);

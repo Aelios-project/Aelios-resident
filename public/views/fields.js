@@ -44,7 +44,7 @@ function settingRows(list) {
         <template x-if="controlOf(meta) === 'steps'">
           <div class="slide" :class="stepSet(meta) && 'on'" :style="'--at:' + stepAt(meta) / Math.max(1, stepsOf(meta).length - 1)">
             <template x-for="(one, i) in stepsOf(meta)" :key="one"><i aria-hidden="true" :class="stepSet(meta) && i < stepAt(meta) && 'on'" :style="'--dot:' + i / Math.max(1, stepsOf(meta).length - 1)"></i></template>
-            <input type="range" min="0" step="1" :max="stepsOf(meta).length - 1" :value="stepAt(meta)" :aria-label="meta.label" :aria-valuetext="stepLabel(meta)" @input="stepTo(meta, $event.target.value)" @pointerup="stepTo(meta, $event.target.value)">
+            <input type="range" min="0" step="1" :max="stepsOf(meta).length - 1" :value="stepAt(meta)" :aria-label="meta.label" :aria-valuetext="stepLabel(meta)" @input="stepTo(meta, $event.target.value)" @pointerup="stepTo(meta, $event.target.value)" @keydown.enter.prevent="stepTo(meta, $event.target.value)">
           </div>
         </template>
         <template x-if="controlOf(meta) === 'hours' && hoursOn(meta)">

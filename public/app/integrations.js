@@ -13,6 +13,7 @@ function emptySiteDraft() {
       this.siteDraft = emptySiteDraft();
       this.stickerLink = '';
       this.sectionAdd = false;
+      this.sliding = null;
     },
     mcpBusy: '',
     mcpError: '',

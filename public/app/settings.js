@@ -56,7 +56,7 @@ function residentSettingsPage(getEpoch, invalidateDoor) {
     pickChoice(meta, choice) {
       var f = this.field(meta.key);
       if (!f || choice === this.inEffect(meta)) return;
-      this.saveConfig(meta.key, choice === (f.fromWorker.toLowerCase() || meta.def) ? '' : choice);
+      return this.saveConfig(meta.key, choice === (f.fromWorker.toLowerCase() || meta.def) ? '' : choice);
     },
     // Threads call APIs (CLOUD_TASK_HTTP) with the keys of 带钥匙的网站, so the keys show even with page reading off.
     threadApis() {
@@ -131,13 +131,18 @@ function residentSettingsPage(getEpoch, invalidateDoor) {
     stepLabel(meta) { return meta.labels[this.stepSet(meta) ? this.stepsOf(meta)[this.stepAt(meta)] : meta.def]; },
     // Saved once the knob rests; the arrow keys pass over the ones between.
     stepTo(meta, at) {
-      this.sliding = Number(at);
+      at = this.sliding = Number(at);
       var epoch = getEpoch();
+      var on = this.resident;
       clearTimeout(slideTimer);
-      slideTimer = setTimeout(() => {
-        if (epoch !== getEpoch()) { this.sliding = null; return; }
-        var pick = this.stepsOf(meta)[this.sliding];
-        Promise.resolve(pick && this.pickChoice(meta, pick)).finally(() => { this.sliding = null; });
+      slideTimer = setTimeout(async () => {
+        if (epoch !== getEpoch() || on !== this.resident) return;
+        // One save at a time: this one waits for the one under way.
+        if (this.configBusy) return this.stepTo(meta, at);
+        var pick = this.stepsOf(meta)[at];
+        if (pick) await this.pickChoice(meta, pick);
+        // Moved again meanwhile: that one is still to be saved.
+        if (this.sliding === at) this.sliding = null;
       }, 300);
     },
     stepReset(meta) { clearTimeout(slideTimer); this.sliding = null; return this.pickChoice(meta, meta.def); },

@@ -360,12 +360,15 @@ function residentModelsPage(FAVORITES) {
       event.target.value = '';
       if (!file || this.avatarBusy) return;
       this.avatarBusy = true;
+      var on = this.resident;
       try {
         var blob = await shrinkPicture(file, 512, true);
+        // Made small for the resident it was picked for: not for one switched to meanwhile.
+        if (on !== this.resident || !this.authed) return;
         this.identity = await this.api('/web/avatar', { method: 'POST', raw: blob, type: blob.type });
         this.notify('头像已更新');
       } catch (error) {
-        this.notify(error.message);
+        if (!error.moved) this.notify(error.message);
       } finally {
         this.avatarBusy = false;
       }
@@ -388,9 +391,11 @@ function residentModelsPage(FAVORITES) {
       event.target.value = '';
       if (!file || this.wallpaperBusy) return;
       this.wallpaperBusy = true;
+      var on = this.resident;
       try {
         var blob = await shrinkPicture(file, 2048, false);
         if (blob.size > 2 * 1024 * 1024) blob = await shrinkPicture(blob, 1440, false);
+        if (on !== this.resident || !this.authed) return;
         await this.api('/web/wallpaper', { method: 'POST', raw: blob, type: blob.type });
         this.hangWallpaper(blob);
       } catch (error) {

@@ -150,4 +150,5 @@ input.secret { -webkit-text-security: disc; font-family: var(--mono); }
 :root:not([data-theme="light"]) .wallpaper { filter: brightness(.72); }
 .papered { --panel: var(--sheet-bg); --panel-strong: var(--sheet-bg); --glass: color-mix(in srgb, var(--sheet-bg) 92%, transparent); }
 .shell.papered .row.me :is(.bubble, .voice) { background: color-mix(in srgb, var(--accent) 24%, var(--sheet-bg)); }
-.shell.papered .busy > button, .shell.papered .who-g { background: var(--panel); }
+.shell.papered .busy > button, .shell.papered .who-g, .shell.papered .empty { background: var(--panel); }
+.shell.papered .empty { padding: 6px 14px; border-radius: 999px; }

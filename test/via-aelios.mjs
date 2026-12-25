@@ -142,7 +142,8 @@ test("thinking: request adaptive summaries on supported Claude models", () => {
     assert.deepEqual(withThinking({ model }, null), { model, thinking: shown });
     assert.deepEqual(withThinking({ model }, "high"), { model, thinking: shown, output_config: { effort: "high" } });
   }
-  assert.deepEqual(withThinking({ model: "claude-opus-4-5" }, "max"), { model: "claude-opus-4-5", output_config: { effort: "max" } });
+  assert.deepEqual(withThinking({ model: "claude-opus-4-5" }, "max"), { model: "claude-opus-4-5", output_config: { effort: "high" } }, "the nearest it takes");
+  assert.deepEqual(withThinking({ model: "claude-opus-4-6" }, "xhigh").output_config, { effort: "high" });
   for (const model of ["claude-sonnet-4-5", "claude-haiku-4-5", "claude-haiku-4-6", "claude-3-7-sonnet-20250219", "openai/gpt-5"]) {
     assert.deepEqual(withThinking({ model }, "high"), { model });
   }

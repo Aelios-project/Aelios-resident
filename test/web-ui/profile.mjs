@@ -36,5 +36,17 @@ console.log('PASS its page: a row for each thing, beside what is open on a wide 
   }
   // As text it would replace what x-show sets, and the picture would be behind every page.
   assert.match(html, /class="wallpaper" x-show="hung\(\)" :style="\{/);
+
+  // Picked for one resident, and another is open by the time the picture is small: it is nobody's.
+  const shrink = context.shrinkPicture;
+  const sent = [];
+  context.shrinkPicture = async () => { page.resident = 'two'; return { size: 9, type: 'image/webp' }; };
+  page.api = async (path) => { sent.push(path); return {}; };
+  for (const pick of ['pickWallpaper', 'pickAvatar']) {
+    page.resident = 'default';
+    await page[pick]({ target: { files: [{}], value: 'x' } });
+  }
+  context.shrinkPicture = shrink;
+  assert.deepEqual([sent, page.wallpaperBusy, page.avatarBusy], [[], false, false]);
 }
 console.log('PASS the wallpaper: behind the chat only, and let go when another takes its place');

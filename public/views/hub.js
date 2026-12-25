@@ -48,7 +48,7 @@
       <div class="li">
         <label class="name wall-pick"><span>聊天壁纸</span><span class="val" x-text="wallpaperBusy ? '正在上传…' : wallpaper ? '更换' : '选择图片'"></span>
           <input class="sr" type="file" accept="image/*" @change="pickWallpaper($event)" :disabled="wallpaperBusy" aria-label="聊天壁纸"></label>
-        <button class="icon-btn sm" type="button" x-show="wallpaper" @click="removeWallpaper()" title="移除壁纸" aria-label="移除壁纸"><i class="i i-x" aria-hidden="true"></i></button>
+        <button class="icon-btn sm" type="button" x-show="wallpaper" :disabled="wallpaperBusy" @click="removeWallpaper()" title="移除壁纸" aria-label="移除壁纸"><i class="i i-x" aria-hidden="true"></i></button>
       </div>
       <button class="li" type="button" x-show="home.can === 'prompt'" @click="addToHome()"><span class="name">添加到主屏幕</span></button>
       <div class="li" x-show="home.can === 'ios'"><span class="name">添加到主屏幕</span><span class="val">在 Safari 的分享菜单中添加</span></div>

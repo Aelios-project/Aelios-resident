@@ -342,7 +342,9 @@ export class ConfigService {
   webWallpaper(has: string): { key: string; file: MediaFile | null } | null {
     const key = this.settings("wallpaper")?.value;
     if (!key) return null;
-    return has.includes(key) ? { key, file: null } : { key, file: this.host.media().get(key) };
+    if (has.includes(key)) return { key, file: null };
+    const file = this.host.media().get(key);
+    return file && { key, file };
   }
 
   /** null takes it away. */
@@ -512,7 +514,7 @@ export class ConfigService {
         this.storeConfig(key, before ?? "");
         await this.host.reconcileSchedules().catch(() => undefined);
         const why = error instanceof Error ? error.message : String(error);
-        return { error: key === "CHECKIN_SCHEDULE" ? "时间格式无效，如 every day at 09:00" : `设置失败：${why}` };
+        return { error: key === "CHECKIN_SCHEDULE" ? "设置失败，请检查时间格式，如 every day at 09:00" : `设置失败：${why}` };
       }
     }
     if (key === "TIME_ZONE") await this.host.rearmAlarms();

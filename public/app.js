@@ -231,9 +231,7 @@ function resident() {
         throw failed;
       }
       if (opts.stream) return response;
-      if (opts.blob) return response.blob();
-      if (opts.bytes) return new Uint8Array(await response.arrayBuffer());
-      var result = await response.json();
+      var result = opts.blob ? await response.blob() : opts.bytes ? new Uint8Array(await response.arrayBuffer()) : await response.json();
       stillHere();
       return result;
     },

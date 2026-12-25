@@ -58,9 +58,18 @@ export function withThinking(body: Record<string, unknown>, effort: Effort | nul
   if (supportsAdaptiveThinking(claude) && (!thinking || (thinking.type === "adaptive" && thinking.display === undefined))) {
     out.thinking = { type: "adaptive", ...thinking, display: "summarized" };
   }
-  const mapped = claudeEffort(effort);
-  if (mapped && takesEffort(claude)) out.output_config = { ...(out.output_config as object | undefined), effort: mapped };
+  const levels = claudeEfforts(claude);
+  const asked = claudeEffort(effort);
+  // One chosen on another model: the nearest this one takes, as the page shows it.
+  const level = asked && levels.findLast(one => EFFORTS.indexOf(one) <= EFFORTS.indexOf(asked));
+  if (level) out.output_config = { ...(out.output_config as object | undefined), effort: level };
   return out;
+}
+
+function claudeEfforts(claude: Claude): readonly Effort[] {
+  if (!takesEffort(claude)) return [];
+  if (claude.version >= 4.7) return MAX_EFFORTS;
+  return claude.version >= 4.6 ? [...STANDARD_EFFORTS, "max"] : STANDARD_EFFORTS;
 }
 
 function modelSlug(name: string): string {
@@ -111,11 +120,7 @@ export function effortLevels(model: string): readonly Effort[] {
   if (plug === "kiro" || plug === "codex") return [];
   if (plug === "agy" && /-(?:none|minimal|low|medium|high|xhigh|max|ultra)$/i.test(model)) return [];
   const claude = claudeOf(model);
-  if (claude) {
-    if (!takesEffort(claude)) return [];
-    if (claude.version >= 4.7) return MAX_EFFORTS;
-    return claude.version >= 4.6 ? [...STANDARD_EFFORTS, "max"] : STANDARD_EFFORTS;
-  }
+  if (claude) return claudeEfforts(claude);
   if (plug === "claude-code") return MAX_EFFORTS;
   const slug = modelSlug(model);
   return gptEfforts(slug) ?? geminiEfforts(slug) ?? (plug === "agy" ? STANDARD_EFFORTS : []);
