@@ -332,14 +332,16 @@ function residentModelsPage(FAVORITES) {
       }, 60);
     },
 
-    // The resident's page. Beside what is opened from it on a wide screen (`paned`), which then starts with something.
-    async openProfile() {
-      this.view = 'profile';
+    // Who it is, and settings. Beside what is opened from them on a wide screen (`paned`), which then starts with something.
+    openProfile() { return this.openHome('profile'); },
+    openSettingsHome() { return this.openHome('settings'); },
+    async openHome(home) {
+      this.view = this.homeNow = home;
       this.panel = '';
       this.nameEdit.open = false;
-      if (this.paned) this.openRow(this.lastRow || 'playground');
+      if (this.paned) this.openRow(this.lastRow[home]);
       var quietly = (load) => { if (this[load]) Promise.resolve(this[load](false)).catch(function () {}); };
-      ['loadPersona', 'loadModel', 'loadTasks', 'loadLetter', 'loadWorks', 'loadPlayground', 'loadPushState', 'peekQuota'].forEach(quietly);
+      ['loadPersona', 'loadModel', 'loadTasks', 'loadLetter', 'loadPlayground', 'loadPushState', 'peekQuota'].forEach(quietly);
       if (!this.miniApp) quietly('loadUpdate');
       await this.loadConfig();
       try { var usage = await this.api('/web/usage'); this.usage = { loaded: true, busy: false, totals: usage.totals, rows: usage.rows, more: usage.more, keepDays: usage.keepDays }; } catch (e) {}
@@ -450,9 +452,6 @@ function residentModelsPage(FAVORITES) {
         if (el && matchMedia('(pointer: fine)').matches) el.focus();
       });
     },
-    closeSettings() {
-      if (this.leaveView()) this.view = 'profile';
-    },
     async savePersona() {
       if (this.savingPersona) return;
       this.savingPersona = true;
@@ -460,7 +459,7 @@ function residentModelsPage(FAVORITES) {
         this.persona = await this.api('/web/persona', { method: 'POST', body: { text: this.personaDraft } });
         this.personaDraft = this.persona.text;
         this.notify(this.persona.text ? '已保存，下一条消息起生效' : '已清空，使用默认人设');
-        if (!this.paned) this.view = 'profile';
+        if (this.view === 'persona' && (!this.paned || !this.rowOf())) this.goBack();
       } catch (error) {
         this.notify(error.message);
       } finally {

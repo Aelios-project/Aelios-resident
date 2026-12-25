@@ -109,7 +109,7 @@ for (const binding of ['letterLine()', 'letter.write && letter.write.error', 'le
 }
 assert.equal(statePage.letter.write.error, unsafeError, 'raw error is kept as text, not interpolated into HTML');
 assert.equal(statePage.letter.delivery.latest.lastError, unsafeError);
-assert.ok(letterPanel.includes('x-show="letterCanRetry()"') && letterPanel.includes('@click="handoff()"') && letterPanel.includes('@click="newWindow()"'));
+assert.ok(letterPanel.includes('x-show="letterCanRetry()"'));
 console.log('PASS one line says how the last letter went and how many are left; retry visibility follows what retry can resend, including older failures; error bindings use x-text, never x-html');
 const retryCalls = [];
 statePage.api = async (path, options) => {

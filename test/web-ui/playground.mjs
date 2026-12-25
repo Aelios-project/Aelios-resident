@@ -15,10 +15,6 @@ page.playground = {
 };
 assert.equal(page.rowText('mcp'), '');
 assert.ok(!page.sectionNeeds('mcp'));
-assert.equal(page.rowText('playground'), '');
-page.works = [{}, {}];
-assert.equal(page.rowText('playground'), '2');
-page.works = [];
 assert.equal(page.playgroundText(page.playground.packages[0]), '已关闭 · 3 条记录');
 assert.equal(page.playgroundText(page.playground.packages[1]), '2 个工具 · 0 条记录');
 page.playground.packages[1].state = 'failed';

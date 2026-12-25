@@ -201,6 +201,7 @@ timeline.api = async (path) => {
     ? { totals: { today: usageTotals(2), week: usageTotals(9, { unpriced: 3 }), month: usageTotals(4, { unpriced: 4, cost: 0 }) }, rows: firstRows, more: true, keepDays: 90 }
     : { totals: null, rows: [{ ...firstRows[1], id: 1 }], more: false, keepDays: 90 };
 };
+timeline.homeNow = 'settings';
 await timeline.openUsage();
 assert.equal(timeline.view, 'usage');
 assert.equal(timeline.usage.rows.length, 2);
@@ -229,8 +230,8 @@ assert.deepEqual(usageAsked, ['/web/usage', '/web/usage?before=2'], 'the usage p
 assert.equal(timeline.usage.rows.length, 3);
 assert.equal(timeline.usage.more, false);
 timeline.goBack();
-assert.equal(timeline.view, 'profile', 'back to the profile it was opened from');
-console.log('PASS the usage timeline opens from the profile, sums today, 7 and 30 days, lists each call and pages back');
+assert.equal(timeline.view, 'settings', 'back to settings, where it was opened from');
+console.log('PASS the usage timeline opens from settings, sums today, 7 and 30 days, lists each call and pages back');
 
 // What the helpers have left is with the boxes (test/web-ui/helper-quota.mjs): nothing of it on the usage page.
 const usageMarkup = html.slice(html.indexOf("<section class=\"page\" x-show=\"authed && view === 'usage'\""), html.indexOf('<!-- ===== kept voices'));

@@ -78,20 +78,101 @@ console.log('PASS voice settings show once a provider is picked, with that provi
 console.log('PASS switching voice providers loads only their own saved profile and keeps keys out of input fields');
 page.config = { fields: [...voiceFields('elevenlabs'), { key: 'STICKERS', kind: 'choice', value: '', fromWorker: '', choices: ['on', 'off'] }, { key: 'TG_ALLOWED', kind: 'text', value: '', fromWorker: '@her' }], voice: { hears: 'whisper', gap: 'VOICE_ID' } };
 page.stickers = { on: true, packs: [{ id: 'a' }, { id: 'b' }], left: 0 };
-// Everything there is has one row on the resident's page, and only one: a section of settings, or a page of its own.
+// Everything there is has one row, and only one: on its page (who it is) or in settings, a section or a page of its own.
+// What is used while talking is behind the + instead.
 {
-  const rows = page.HOME.flat();
-  assert.deepEqual(Array.from(rows, (row) => row.id), ['search', 'playground', 'threads', 'kept', 'persona', 'aelios', 'letter', 'heartbeat', 'voice', 'stickers', 'web', 'mcp', 'im', 'push', 'boxes', 'usage']);
+  const ids = (home) => Array.from(page.HOME[home].flat(), (row) => row.id);
+  assert.deepEqual(ids('profile'), ['persona', 'aelios', 'letter', 'heartbeat', 'voice', 'kept', 'stickers']);
+  assert.deepEqual(ids('settings'), ['search', 'threads', 'usage', 'im', 'push', 'web', 'mcp', 'boxes']);
+  const rows = [...page.HOME.profile.flat(), ...page.HOME.settings.flat()];
   assert.ok(rows.every((row) => row.title), 'every row has a title');
-  const elsewhere = { model: 'the picker', tasks: 'the threads page', identity: 'its name on its page', theme: 'beside day and night' };
+  const elsewhere = { model: 'the picker', tasks: 'the threads page', identity: 'its name on its page', theme: 'a row of its own in settings', playground: 'the +' };
   for (const group of page.CONFIG_GROUPS) assert.equal(rows.filter((row) => row.id === group.id).length, elsewhere[group.id] ? 0 : 1, group.id);
   const keys = page.CONFIG_GROUPS.flatMap((group) => Array.from(group.fields, (meta) => meta.key));
   assert.equal(new Set(keys).size, keys.length, 'a setting is in one place');
-  assert.equal((html.match(/@click="openPicker\(\)"/g) || []).length, 2, 'the model: under the name, and where the chat says it has no memory');
-  assert.equal((html.match(/@click="openProfile\(\)"/g) || []).length, 2, 'its page: from its picture and the dots');
-  assert.ok(!html.includes('openConfig'), 'there is no second list of settings');
+  const times = (what) => html.split(what).length - 1;
+  assert.equal(times('@click="openPicker()"'), 2, 'the model: under the name, and where the chat says it has no memory');
+  assert.deepEqual([times('@click="openProfile()"'), times('@click="openSettingsHome()"')], [1, 1], 'its picture opens who it is, the dots settings');
+  const tiles = html.slice(html.indexOf('<div class="tiles">'), html.indexOf('x-if="panelTab === \'stickers\'"'));
+  for (const what of ['startCall()', "openSection('playground')", 'handoff()', 'newWindow()']) assert.ok(tiles.includes(`@click="${what}"`) && times(`@click="${what}"`) === 1, `${what}: behind the +, and only there`);
 }
-console.log('PASS the resident\'s page has a row for each thing, once');
+// Back goes to where a thing was opened from: the page its row is on, or the chat. Never two pages, and always a way back.
+{
+  const open = async (paned) => {
+    const page = vm.runInContext('testPage()', context);
+    page.authed = true;
+    page.paned = paned;
+    page.api = async () => ({ ok: true, text: '', versions: [], tasks: [], threads: [], totals: {}, rows: [] });
+    page.notify = () => {};
+    page.loadConfig = async () => {};
+    page.scrollSoon = () => {};
+    return page;
+  };
+  const look = (page) => [page.onHome('profile'), page.onHome('settings')];
+  const back = async (page) => { page.goBack(); page.atChat(); await new Promise((done) => setTimeout(done)); };
+  for (const paned of [false, true]) {
+    for (const home of ['profile', 'settings']) {
+      for (const id of [...page.HOME[home].flat().map((row) => row.id), ...(home === 'settings' ? ['theme'] : [])]) {
+        const page = await open(paned);
+        await page.openHome(home);
+        await page.openRow(id);
+        const own = [home === 'profile', home === 'settings'];
+        assert.equal(page.rowOf(), id);
+        assert.deepEqual(look(page), paned ? own : [false, false], `${id}: its page is beside it on a wide screen, and only that one`);
+        assert.equal(page.backHere(), !paned, `${id}: one way back`);
+        await back(page);
+        assert.equal(page.view, paned ? 'chat' : home, `${id}: back`);
+        if (!paned) await back(page);
+        assert.deepEqual([page.view, page.homeNow], ['chat', '']);
+      }
+    }
+    // Opened from the chat: a page by itself, that goes back to the chat at once.
+    for (const show of [(p) => p.openSection('playground'), (p) => p.openSection('stickers'), (p) => p.openSection('tasks'), (p) => p.openSettings(), (p) => { p.view = 'thread'; }]) {
+      const page = await open(paned);
+      await show(page);
+      assert.deepEqual([page.rowOf(), page.backHere(), ...look(page)], ['', true, false, false]);
+      await back(page);
+      assert.equal(page.view, 'chat', String(show));
+    }
+    // The threads' settings, and a thread from the list, go back to the list first.
+    for (const step of ['tasks', 'thread']) {
+      const page = await open(paned);
+      await page.openHome('settings');
+      await page.openRow('threads');
+      if (step === 'tasks') await page.openSection('tasks'); else page.view = 'thread';
+      assert.deepEqual([page.rowOf(), page.backHere()], ['threads', true]);
+      await back(page);
+      assert.equal(page.view, 'threads');
+    }
+  }
+  // Side by side, each page starts with the row that was open last on it.
+  const wide = await open(true);
+  const opened = [];
+  wide.openSection = async (id) => { opened.push(id); wide.view = 'config'; wide.configSection = id; };
+  wide.openSettings = async () => { opened.push('persona'); wide.view = 'persona'; };
+  await wide.openProfile();
+  await wide.openRow('voice');
+  await wide.openSettingsHome();
+  await wide.openRow('im');
+  await wide.openProfile();
+  await wide.openSettingsHome();
+  assert.deepEqual(opened, ['persona', 'voice', 'im', 'voice', 'im']);
+  assert.match(html, /x-effect="[^"]*atChat\(\)/, 'being in the chat again is noticed by the page itself');
+  // A persona written from the chat's own hint comes back to the chat when it is saved; left before that, nothing moves.
+  const hint = await open(false);
+  await hint.openSettings();
+  hint.api = async () => ({ text: '新的', versions: [] });
+  hint.personaDraft = '新的';
+  await hint.savePersona();
+  assert.equal(hint.view, 'chat');
+  await hint.openSettings();
+  hint.personaDraft = '新的';
+  const saving = hint.savePersona();
+  hint.view = 'file';
+  await saving;
+  assert.equal(hint.view, 'file');
+}
+console.log('PASS its page and settings have a row for each thing, once; the playground, a letter and a new window are behind the +');
 // What a row says on the right: only what is in the way, or the one thing worth a glance.
 page.aelios = true;
 page.model = { ...page.model, memoryOff: false };
@@ -170,6 +251,7 @@ console.log('PASS a switch, a list or a box by what a setting takes; the model\'
   const settings = vm.runInContext('testPage()', context);
   settings.api = async () => ({ fields: [{ key: 'AELIOS_URL', kind: 'text', value: '', fromWorker: '' }], residents: [], packs: [] });
   settings.scrollSoon = () => {};
+  settings.homeNow = 'profile';
   await settings.openSection('voice');
   assert.equal(settings.sectionTitle(), '语音');
   assert.equal(settings.hasMore(voiceGroup), false, 'nothing behind 更多 that this Worker does not have');

@@ -4,7 +4,7 @@
   var range = document.createRange();
   range.selectNode(marker);
   marker.replaceWith(range.createContextualFragment(String.raw`
-  <!-- ===== a section of settings (app/settings-fields.js), opened from its row on the resident's page: what is there
+  <!-- ===== a section of settings (app/settings-fields.js), opened from its row (HOME): what is there
        first, then what can be set ===== -->
   <header class="top plain" x-show="authed && view === 'config'">
     <button class="icon-btn" type="button" x-show="backHere()" @click="goBack()" aria-label="返回" title="返回">${VIEW_ICONS.back}</button>
@@ -23,11 +23,7 @@
         <p class="error" x-show="letter.write && letter.write.error" x-text="letter.write && letter.write.error"></p>
         <p class="error" x-show="letter.delivery.latest && letter.delivery.latest.lastError" x-text="letter.delivery.latest && letter.delivery.latest.lastError"></p>
         <p class="error" x-show="letterError" x-text="letterError"></p>
-        <div class="acts">
-          <button class="btn small" type="button" x-show="letterCanRetry()" :disabled="Boolean(letterBusy) || Boolean(configBusy)" @click="retryLetter()" x-text="letterBusy === 'retry' ? '正在发送…' : '重新发送'"></button>
-          <button class="btn small" type="button" @click="handoff()">立即整理</button>
-          <button class="btn small" type="button" @click="newWindow()">开始新对话</button>
-        </div>
+        <button class="btn small" type="button" x-show="letterCanRetry()" :disabled="Boolean(letterBusy) || Boolean(configBusy)" @click="retryLetter()" x-text="letterBusy === 'retry' ? '正在发送…' : '重新发送'"></button>
       </div>
     </template>
 
