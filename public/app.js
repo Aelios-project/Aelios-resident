@@ -107,6 +107,7 @@ function resident() {
     homeNow: '',
     lastRow: { profile: 'persona', settings: 'search' },
     toast: '',
+    toastAct: null,
     async start() {
       var self = this;
       this.applyTheme();
@@ -397,6 +398,7 @@ function resident() {
       if (known) this.residents.seen[id] = known.saidAt;
       remember('resident.seen', JSON.stringify(this.residents.seen));
       // Everything on the page was the last resident's.
+      this.toast = '';
       this.resetChatProjection();
       this.identity = known ? { name: known.name, avatar: known.avatar } : { name: '住户', avatar: null };
       this.lines = [];
@@ -598,10 +600,12 @@ function resident() {
       if (meta) meta.setAttribute('content', this.ground);
       this.syncTelegramTheme();
     },
-    notify(message) {
-      var self = this;
+    // `act`: the one thing to do about it, { label, run }, for as long as it is shown.
+    notify(message, act) {
       this.toast = message;
-      setTimeout(function () { if (self.toast === message) self.toast = ''; }, 2400);
+      this.toastAct = act || null;
+      clearTimeout(this.toastTimer);
+      this.toastTimer = setTimeout(() => { this.toast = ''; }, act ? 6000 : 2400);
     }
   },
     residentChatPage(getEpoch, POLL_MS),

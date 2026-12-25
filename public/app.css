@@ -424,6 +424,8 @@ a.pill { text-decoration: none; overflow: hidden; text-overflow: ellipsis; min-w
 .lightbox button { position: absolute; top: max(12px, env(safe-area-inset-top)); right: 12px; color: #fff; }
 .toast { position: fixed; left: 50%; bottom: 110px; transform: translateX(-50%); z-index: 50; max-width: calc(100% - 32px); padding: 8px 14px; border-radius: 12px; background: var(--panel-strong);
   border: 1px solid var(--line); font-size: 13px; color: var(--text-1); box-shadow: var(--shadow); }
+.toast button { margin: -8px -14px -8px 0; padding: 0 14px; min-height: 44px; border: 0; border-radius: 12px; background: none; font: inherit; font-weight: 600; color: var(--accent-text); white-space: nowrap; }
+.toast:has(button) { display: flex; align-items: center; width: max-content; }
 .answer { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; line-height: 1.7; color: var(--text-2); }
 
 /* ---- pages: profile, settings, threads, usage ---- */

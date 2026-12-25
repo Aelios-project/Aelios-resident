@@ -14,8 +14,9 @@ export type Sitting = {
   work: string;
   /** What happened in the work after this belongs to it. 0: nobody sits at it now. */
   began: number;
-  /** When the note is written unless something happens before: at once after it is put away, else after the quiet time. */
+  /** When the note is written unless something happens before: soon after it is put away, else after the quiet time. */
   due: number;
+  /** 0: the page is open. 1: put away. 2: put away, and they asked for the note. */
   away: number;
   tries: number;
   ended: number;
@@ -23,6 +24,8 @@ export type Sitting = {
 
 /** A page left without being closed (the phone put down) is put away after this long. */
 export const QUIET_MS = 30 * 60_000;
+/** Once put away, they have this long to say that they want no note of it, or that they do. */
+export const AWAY_MS = 10_000;
 const AGAIN_MS = 10 * 60_000;
 export const TRIES = 3;
 const LETTER_CHARS = 6000;
@@ -82,15 +85,27 @@ export class Sittings {
     this.sql`UPDATE playground_sittings SET due = ${Date.now() + QUIET_MS} WHERE work = ${work} AND began > 0 AND away = 0`;
   }
 
-  /** The page was closed. False when nobody sat at it. */
-  putAway(work: string): boolean {
-    this.sql`UPDATE playground_sittings SET due = ${Date.now()}, away = 1 WHERE work = ${work} AND began > 0`;
-    return this.began(work) > 0;
+  /** The page was closed, or they asked for the note after that (`wanted`). Null when nobody sat at it. */
+  async putAway(work: string, wanted: boolean): Promise<Sitting | null> {
+    const wait = wanted ? 0 : AWAY_MS;
+    this.sql`UPDATE playground_sittings SET due = ${Date.now() + wait}, away = ${wanted ? 2 : 1} WHERE work = ${work} AND began > 0`;
+    const row = this.row(work);
+    if (!row?.began) return null;
+    await this.host.wake(Math.max(1, wait / 1000));
+    return row;
   }
 
-  /** The work put away last whose note is not in the chat yet. */
-  waiting(): string | null {
-    return this.sql<{ work: string }>`SELECT work FROM playground_sittings WHERE began > 0 AND away = 1 ORDER BY due DESC LIMIT 1`[0]?.work ?? null;
+  /** They want no note of what was put away. False when it is too late for that, or there was none to come. */
+  drop(work: string): boolean {
+    const known = this.row(work);
+    if (!known?.began || !known.away) return false;
+    this.sql`UPDATE playground_sittings SET began = 0, ended = ${Date.now()}, away = 0, tries = 0 WHERE work = ${work}`;
+    return true;
+  }
+
+  /** The one put away last whose note is not in the chat yet. */
+  waiting(): Sitting | null {
+    return this.sql<Sitting>`SELECT * FROM playground_sittings WHERE began > 0 AND away > 0 ORDER BY due DESC LIMIT 1`[0] ?? null;
   }
 
   due(): Sitting[] {

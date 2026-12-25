@@ -199,14 +199,32 @@ console.log('PASS the window follows where the page is and what happens to its w
 // Closed: the resident is asked for its note only when it may play.
 const closes = [];
 kept.length = 0;
-page.api = async (path, options) => { closes.push([path, copy(options.body)]); return { writing: true }; };
-for (const play of ['off', 'on']) {
-  page.game = { id: 'w_000000000001', mode: 'split', play };
-  await page.closeGame();
-  assert.equal(page.game, null);
-}
+const answers = [{ writing: true }];
+page.api = async (path, options) => { closes.push([path, copy(options.body)]); return answers.shift(); };
+let act;
+page.notify = (text, offered) => { kept.push(text); act = offered; };
+const close = async (play = 'on') => { page.game = { id: 'w_000000000001', mode: 'split', play }; await page.closeGame(); assert.equal(page.game, null); };
+for (const play of ['off', 'on']) await close(play);
 assert.deepEqual(closes, [['/web/works/close', { id: 'w_000000000001' }]]);
-assert.deepEqual(kept, ['小满正在整理这一局的记录']);
+assert.deepEqual([kept, act.label], [['小满正在写这一局的小结'], '取消']);
+// Whichever the server took it for, a game or a look, the other is one tap away; nothing is offered after that.
+for (const [answer, label, then, note, said] of [
+  [{ writing: true }, '取消', { writing: false, dropped: true }, false, '已取消'],
+  [{ writing: true }, '取消', { writing: false, dropped: false }, false, '小结已写入聊天'],
+  [{ writing: false, short: true }, '写小结', { writing: true }, true, '小满正在写这一局的小结'],
+  [{ writing: false, short: true }, '写小结', { writing: false }, true, '无法写小结']
+]) {
+  answers.push(answer, then);
+  await close();
+  assert.equal(act.label, label);
+  await act.run();
+  assert.deepEqual(closes.at(-1), ['/web/works/close', { id: 'w_000000000001', note }]);
+  assert.deepEqual([kept.at(-1), act ?? null], [said, null]);
+}
+kept.length = 0;
+answers.push({ writing: false });
+await close();
+assert.deepEqual(kept, [], 'nothing happened in it: nothing is said');
 const hadLines = page.lines;
 const at = new Date(2026, 11, 24, 20, 33).getTime();
 page.lines = [
