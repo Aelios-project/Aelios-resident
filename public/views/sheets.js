@@ -149,6 +149,6 @@
     <button class="icon-btn" type="button" aria-label="关闭" title="关闭"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg></button>
   </div>
 
-  <div class="toast" x-show="toast" x-text="toast" x-transition.opacity role="status"></div>
+  <div class="toast" x-show="toast" x-transition.opacity><span x-text="toast" role="status"></span><template x-if="toastAct"><button type="button" @click="toast = ''; toastAct.run()" x-text="toastAct.label"></button></template></div>
 `));
 })();

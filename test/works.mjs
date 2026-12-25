@@ -64,7 +64,7 @@ function service({ answers = [], cfg = {}, chat = [], beside = null } = {}) {
     persona: () => "PERSONA", messages: () => chat, cacheUsed: () => { state.cacheUsed += 1; },
     // The chat's own request with one message more (turn-lifecycle-service.ts), or null: a box with a session of its own.
     beside: async (said, warm) => state.warm.push(warm) && beside && { model, instructions: "THE CHAT", messages: [...chat.map(({ role, parts }) => ({ role, content: parts[0].text })), { role: "user", content: said }], tools: beside },
-    tell: async (messages) => { told.push(...messages); chat.push(...messages); }, wake: async (seconds) => { wakes.push(seconds); await state.waking?.(); },
+    tell: async (messages) => { await state.telling?.(); told.push(...messages); chat.push(...messages); }, wake: async (seconds) => { wakes.push(seconds); await state.waking?.(); },
     model: () => model, recordUsage: (step, label) => usage.push(label), turn: () => state.turn
   });
   return { db, works, notes, told, wakes, calls, usage, state, files, tool: (input) => worksTools(works).playground.execute(input, { toolCallId: "c", messages: [] }) };
@@ -309,19 +309,24 @@ await test("a model that cannot be sent the chat gets the persona, the letter an
   assert.ok(system().content.endsWith("They: 你快点嘛"), "the chat as it is by now");
 });
 
-await test("put away, the sitting becomes one note in the chat; nothing is written of one only opened, or turned off for", async () => {
+await test("put away, the sitting becomes one note in the chat; nothing is written of one only opened, or turned off for", async (now = Date.now) => {
+  let at = now();
+  Date.now = () => at;
+  try {
   const { works, calls, told, wakes, usage, state } = service({ answers: ['{"move":"I8","say":"承让"}', '{"note":"赢了她一盘，\\n她说下回要我让三子。"}'], cfg: { PLAYGROUND_PLAYS: "1" } });
   const { id } = works.create({ source: page("", '<meta name="resident-window" content="icon=⚫">'), maker: "user" }).work;
   works.open(id);
   await works.event(id, { text: "第 1 局开始" });
   assert.deepEqual(await works.putAway(id), { writing: false }, "only opened");
+  at += 3 * 60_000;
   assert.equal((await works.play(id, "1", { instruction: "x", reply: { move: "I8" } })).answer.move, "I8");
   await works.event(id, { text: "白棋赢了", state: { winner: "white" } });
   assert.equal(works.noteFor(undefined), "", "still open: only the page that has it says so");
   assert.deepEqual(await works.putAway(id), { writing: true });
-  assert.equal(wakes.at(-1), 1);
+  assert.equal(wakes.at(-1), 10, "not at once: they may say that they want none");
   assert.match(works.noteFor(undefined), /just put away 「五子棋」[\s\S]*白棋赢了/, "a message sent before the note is there knows of it");
   assert.equal(works.noteFor(undefined), "");
+  at += 10_000;
   await works.wrapUp();
   assert.equal(calls.length, 2, "past the day's limit: the last call of the sitting is its note");
   assert.deepEqual(state.warm, [false, true], "the note, which comes by itself, never writes a chat gone cold into the cache");
@@ -342,8 +347,99 @@ await test("put away, the sitting becomes one note in the chat; nothing is writt
   other.works.allow(mine, { play: false });
   assert.deepEqual(await other.works.putAway(mine), { writing: false });
   assert.equal(other.works.noteFor(undefined), "");
+  at += 10_000;
   await other.works.wrapUp();
   assert.deepEqual([other.calls.length, other.told.length], [1, 0]);
+  } finally {
+    Date.now = now;
+  }
+});
+
+await test("a look at how a game turned out leaves no note, unless they ask for it; and they can do without one", async (now = Date.now) => {
+  let at = now();
+  Date.now = () => at;
+  try {
+    const later = async (service, ms = 10_000) => { at += ms; await service.works.wrapUp(); return [service.calls.length, service.told.length]; };
+    const sit = async (service, id, steps) => {
+      service.works.open(id);
+      for (const [ms, what] of steps) {
+        at += ms;
+        if (what === "play") await service.works.play(id, "1", { instruction: "x" });
+        else await service.works.event(id, what);
+      }
+      at += 5000;
+    };
+    // Opened, tapped at, one word out of the resident: closed again within the minute. A moment the page marks changes nothing.
+    const one = service({ answers: ['{"say":"来啦"}', '{"note":"她来看了一眼。"}', '{"note":"下了三步。"}', '{"say":"一"}', '{"say":"二"}', '{"say":"三"}', '{"note":"快棋。"}'] });
+    const { id } = one.works.create({ source: page(), maker: "resident" }).work;
+    const look = [[12_000, { text: "开局", moment: true }], [2000, "play"], [26_000, { text: "选了黑棋" }]];
+    await sit(one, id, look);
+    assert.deepEqual(await one.works.putAway(id), { writing: false, short: true });
+    assert.equal(one.works.noteFor(undefined), "", "nor does the chat hear that they have just played");
+    assert.deepEqual(await later(one), [1, 0]);
+    assert.deepEqual(await one.works.putAway(id), { writing: false }, "over with");
+    // The same, and they ask for it: at once.
+    one.works.open(id);
+    at += 40_000;
+    await one.works.event(id, { text: "看了看规则" });
+    assert.deepEqual(await one.works.putAway(id), { writing: false, short: true });
+    at += 4000;
+    assert.deepEqual(await one.works.putAway(id, true), { writing: true });
+    assert.equal(one.wakes.at(-1), 1);
+    assert.deepEqual(await later(one, 0), [2, 2]);
+    // Left open for an hour after the look, it is still one.
+    one.works.open(id);
+    at += 40_000;
+    await one.works.event(id, { text: "又看了看" });
+    assert.deepEqual(await later(one, 60 * 60_000), [2, 2]);
+    // Over two minutes of it is a game, and so is a quick one the resident had its part in.
+    await sit(one, id, [[40_000, { text: "第一步" }], [90_000, { text: "第三步" }]]);
+    assert.deepEqual(await one.works.putAway(id), { writing: true });
+    assert.deepEqual(await later(one), [3, 4]);
+    await sit(one, id, [[15_000, "play"], [15_000, "play"], [15_000, "play"]]);
+    assert.deepEqual(await one.works.putAway(id), { writing: true });
+    assert.deepEqual(await later(one), [7, 6]);
+
+    // Closed by a slip and opened again at once: they go on, and there is one note of all of it.
+    const slip = service({ answers: ['{"note":"一整局。"}'] });
+    const same = slip.works.create({ source: page(), maker: "resident" }).work.id;
+    await sit(slip, same, [[60_000, { text: "上半场" }], [90_000, { text: "中场" }]]);
+    assert.deepEqual(await slip.works.putAway(same), { writing: true });
+    at += 3000;
+    slip.works.open(same);
+    for (const note of [true, false]) assert.ok(!(await slip.works.putAway(same, note)).writing, "a tap that comes after that does nothing");
+    assert.deepEqual([slip.db.prepare("SELECT away FROM playground_sittings").get().away, slip.wakes.at(-1)], [0, 10]);
+    await sit(slip, same, [[2000, { text: "下半场" }]]);
+    assert.deepEqual(await later(slip), [0, 0]);
+    assert.deepEqual(await slip.works.putAway(same), { writing: true });
+    assert.deepEqual(await later(slip), [1, 2]);
+    assert.match(slip.calls[0].prompt.at(-1).content[0].text, /上半场[\s\S]*中场[\s\S]*下半场/);
+    await slip.works.wrapUp();
+
+    // Said in time, there is neither a note nor a call for one; while it is being written, it is let go; after that it is there.
+    let during;
+    const two = service({ answers: [async () => { await during(); return '{"note":"第二局。"}'; }, '{"note":"第三局。"}'] });
+    const mine = two.works.create({ source: page(), maker: "resident" }).work.id;
+    const game = [[60_000, { text: "开始" }], [90_000, { text: "赢了" }]];
+    await sit(two, mine, game);
+    assert.deepEqual(await two.works.putAway(mine), { writing: true });
+    assert.deepEqual(await two.works.putAway(mine, false), { writing: false, dropped: true });
+    assert.equal(two.works.noteFor(undefined), "");
+    assert.deepEqual(await later(two), [0, 0]);
+    await sit(two, mine, game);
+    await two.works.putAway(mine);
+    during = async () => assert.deepEqual(await two.works.putAway(mine, false), { writing: false, dropped: true });
+    assert.deepEqual(await later(two), [1, 0]);
+    assert.deepEqual(await later(two, 60 * 60_000), [1, 0], "and not tried again");
+    await sit(two, mine, game);
+    await two.works.putAway(mine);
+    two.state.telling = async () => assert.deepEqual(await two.works.putAway(mine, false), { writing: false, dropped: false }, "on its way into the chat");
+    assert.deepEqual(await later(two), [2, 2]);
+    assert.doesNotMatch(two.calls[1].prompt.at(-1).content[0].text, /开始[\s\S]*开始/, "what they wanted no note of is not in the next one");
+    assert.deepEqual(await two.works.putAway(mine, false), { writing: false, dropped: false }, "too late");
+  } finally {
+    Date.now = now;
+  }
 });
 
 await test("a game gets its note when the resident never got to answer, or was never asked", async (now = Date.now) => {
@@ -355,7 +451,7 @@ await test("a game gets its note when the resident never got to answer, or was n
     const { works, calls, told, wakes } = service({ answers: [hang, '{"note":"她赢了就跑，话都没让我说完。"}'] });
     const { id } = works.create({ source: page(), maker: "resident" }).work;
     works.open(id);
-    at += 60_000;
+    at += 180_000;
     await works.event(id, { state: { round: 1 } });
     assert.deepEqual(await works.putAway(id), { writing: false }, "how it stands is not something that happened");
     await works.event(id, { text: "第三回合，她领先" });
@@ -369,6 +465,7 @@ await test("a game gets its note when the resident never got to answer, or was n
     assert.equal((await last).code, "cancelled");
     // One still on its way when the window closed does not put the note off.
     await works.event(id, { text: "晚到的一句" });
+    at += 10_000;
     await works.wrapUp();
     assert.equal(calls.length, 2);
     assert.match(calls[1].prompt.at(-1).content[0].text, /第三回合，她领先[\s\S]*她赢了[\s\S]*晚到的一句/);
@@ -395,6 +492,7 @@ await test("a game gets its note when the resident never got to answer, or was n
     await pet.works.wrapUp();
     assert.deepEqual([pet.calls.length, pet.told.length], [1, 2]);
     assert.deepEqual(await pet.works.putAway(petId), { writing: true });
+    at += 10_000;
     await pet.works.wrapUp();
     assert.deepEqual([pet.calls.length, pet.told.length], [2, 4]);
     assert.match(pet.calls[1].prompt.at(-1).content[0].text, /饿了 1[\s\S]*饿了 3/);
@@ -404,14 +502,17 @@ await test("a game gets its note when the resident never got to answer, or was n
     const spent = service({ answers: ['{"say":"一"}', '{"note":"下过一步。"}'], cfg: { PLAYGROUND_PLAYS: "1" } });
     const [first, second] = ["甲", "乙"].map((name) => spent.works.create({ source: page(), name, maker: "resident", fresh: true }).work.id);
     spent.works.open(first);
+    at += 180_000;
     await spent.works.play(first, "1", { instruction: "x" });
     spent.works.open(second);
-    at += 60_000;
+    at += 180_000;
     await spent.works.event(second, { text: "她自己赢了" });
     assert.deepEqual(await spent.works.putAway(second), { writing: false }, "and the page does not say that one is coming");
+    at += 10_000;
     await spent.works.wrapUp();
     assert.deepEqual([spent.calls.length, spent.told.length], [1, 0]);
     await spent.works.putAway(first);
+    at += 10_000;
     await spent.works.wrapUp();
     assert.deepEqual([spent.calls.length, spent.told.length], [2, 2], "one it played at is told past it");
 
@@ -420,10 +521,11 @@ await test("a game gets its note when the resident never got to answer, or was n
       const mine = none.works.create({ source: page(), maker: "resident" }).work.id;
       none.works.open(mine);
       if (none.works.playsADay()) none.works.allow(mine, { play: false });
-      at += 60_000;
+      at += 180_000;
       await none.works.event(mine, { text: "赢了" });
       assert.ok(["limit", "denied"].includes((await none.works.play(mine, "1", { instruction: "x" })).code));
       assert.deepEqual(await none.works.putAway(mine), { writing: false });
+      at += 10_000;
       await none.works.wrapUp();
       assert.deepEqual([none.calls.length, none.wakes.length], [0, 0]);
     }
@@ -440,13 +542,14 @@ await test("a request still on its way when the window is closed neither puts th
     const sitting = () => db.prepare("SELECT * FROM playground_sittings").get();
     const { id } = works.create({ source: page(), maker: "resident" }).work;
     works.open(id);
-    at += 60_000;
+    at += 180_000;
     // The last thing it tells is held up; the window is closed and the note written before it goes on.
     const held = Promise.withResolvers();
     state.waking = () => held.promise;
     const late = works.event(id, { text: "她赢了", moment: true });
     state.waking = undefined;
     assert.deepEqual(await works.putAway(id), { writing: true });
+    at += 10_000;
     await works.wrapUp();
     assert.deepEqual([calls.length, told.length], [1, 2]);
     held.resolve();
@@ -457,7 +560,7 @@ await test("a request still on its way when the window is closed neither puts th
 
     // Asked for its part just as the window closes: the note is still due at once.
     works.open(id);
-    at += 60_000;
+    at += 180_000;
     await works.event(id, { text: "第二局" });
     await works.putAway(id);
     const due = sitting().due;
@@ -469,6 +572,7 @@ await test("a request still on its way when the window is closed neither puts th
     await works.play(id, "2", { instruction: "x" });
     assert.deepEqual([sitting().away, sitting().due], [0, at + 30 * 60_000]);
     await works.putAway(id);
+    at += 10_000;
     await works.wrapUp();
     assert.match(calls.at(-1).prompt.at(-1).content[0].text, /第二局[\s\S]*「再来」/);
     assert.equal(told.at(-1).parts[0].text, "又一局。");
@@ -487,7 +591,7 @@ await test("a page left open is put away after half an hour, a failed note is tr
     let at = now();
     Date.now = () => at;
     works.open(id);
-    at += 1000;
+    at += 180_000;
     await works.play(id, "1", { instruction: "x" });
     await works.wrapUp();
     assert.equal(calls.length, 1, "not yet");
@@ -503,7 +607,8 @@ await test("a page left open is put away after half an hour, a failed note is tr
     assert.deepEqual(told.map((message) => message.parts[0].text).filter((text) => text.startsWith("第")), ["第一段"]);
     assert.ok(sitting().began > 0, "they sat down again");
     at += 1000;
-    assert.equal((await works.putAway(id)).writing, true);
+    assert.equal((await works.putAway(id)).writing, true, "it went on after a note: no look");
+    at += 10_000;
     await works.wrapUp();
     assert.match(calls.at(-1).prompt.at(-1).content[0].text, /「二」/);
     assert.doesNotMatch(calls.at(-1).prompt.at(-1).content[0].text, /「一」/);
