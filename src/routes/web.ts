@@ -48,7 +48,7 @@ export async function handleWeb(request: Request, env: Env, url: URL, at: At): P
   if (url.pathname === "/web/works" || url.pathname.startsWith("/web/works/")) return handleWorks(request, url, agent);
   // A sticker pack's zip comes as it is, its file name in ?name=.
   if (url.pathname === "/web/stickers/import" && request.method === "POST" && !/json/.test(request.headers.get("content-type") ?? "")) {
-    if (tooLargeByHeader(request, MAX_ZIP_BYTES)) return Response.json({ error: `压缩包最多 ${MAX_ZIP_BYTES / 1024 / 1024} MB` }, { status: 413 });
+    if (tooLargeByHeader(request, MAX_ZIP_BYTES)) return Response.json({ error: `ZIP 文件最多 ${MAX_ZIP_BYTES / 1024 / 1024} MB` }, { status: 413 });
     const bytes = new Uint8Array(await request.arrayBuffer());
     const saved = await agent.webImportStickerZip(bytes, (url.searchParams.get("name") ?? "").replace(/\.zip$/i, ""));
     return Response.json(saved, { status: "error" in saved ? 400 : 200 });
@@ -56,13 +56,13 @@ export async function handleWeb(request: Request, env: Env, url: URL, at: At): P
   // The avatar comes as it is: a square the page has made small.
   if (url.pathname === "/web/avatar" && request.method === "POST") {
     const bytes = await readBoundedBytes(request, AVATAR_UPLOAD_MAX);
-    if (!bytes) return Response.json({ error: "头像太大了" }, { status: 413 });
+    if (!bytes) return Response.json({ error: "头像文件过大" }, { status: 413 });
     const saved = await agent.webSetAvatar(bytes);
     return Response.json(saved, { status: "error" in saved ? 400 : 200 });
   }
   // A message can carry pictures and a voice message, in base64: larger than the other calls, but not without end.
   if (tooLargeByHeader(request, url.pathname === "/web/say" || url.pathname === "/web/thread/say" ? SAY_MAX_BYTES : JSON_MAX_BYTES)) {
-    return Response.json({ error: "发的东西太大了" }, { status: 413 });
+    return Response.json({ error: "请求内容过大" }, { status: 413 });
   }
   const body =
     request.method === "POST"
@@ -172,7 +172,7 @@ export async function handleWeb(request: Request, env: Env, url: URL, at: At): P
     }
     case "POST /web/call/answer": {
       if (!body || typeof body !== "object" || Array.isArray(body)) {
-        return Response.json({ error: "请求格式不对" }, { status: 400, headers: NO_STORE });
+        return Response.json({ error: "请求格式错误" }, { status: 400, headers: NO_STORE });
       }
       await agent.noteOrigin(at.base);
       const answered = await agent.webAnswerProactiveCall({ id: body.id, residentId: body.residentId, clientId: body.clientId });
@@ -181,7 +181,7 @@ export async function handleWeb(request: Request, env: Env, url: URL, at: At): P
     }
     case "POST /web/call/decline": {
       if (!body || typeof body !== "object" || Array.isArray(body)) {
-        return Response.json({ error: "请求格式不对" }, { status: 400, headers: NO_STORE });
+        return Response.json({ error: "请求格式错误" }, { status: 400, headers: NO_STORE });
       }
       await agent.noteOrigin(at.base);
       const declined = await agent.webDeclineProactiveCall({ id: body.id, residentId: body.residentId, clientId: body.clientId });
@@ -434,7 +434,7 @@ export async function handleWeb(request: Request, env: Env, url: URL, at: At): P
       return Response.json(await agent.webThreads());
     case "GET /web/thread": {
       const id = url.searchParams.get("id") ?? "";
-      if (!THREAD_ID.test(id)) return Response.json({ error: "没有这条线程" }, { status: 404 });
+      if (!THREAD_ID.test(id)) return Response.json({ error: "线程不存在" }, { status: 404 });
       const thread = await agent.webThread(id);
       return Response.json(thread, { status: "error" in thread ? 404 : 200 });
     }
@@ -468,13 +468,13 @@ export async function handleWeb(request: Request, env: Env, url: URL, at: At): P
     }
     case "POST /web/thread/stop": {
       const id = String(body.id ?? "");
-      if (!THREAD_ID.test(id)) return Response.json({ error: "没有这条线程" }, { status: 404 });
+      if (!THREAD_ID.test(id)) return Response.json({ error: "线程不存在" }, { status: 404 });
       const stopped = await agent.webThreadStop(id);
       return Response.json(stopped, { status: "error" in stopped ? 400 : 200 });
     }
     case "POST /web/thread/say": {
       const id = String(body.id ?? "");
-      if (!THREAD_ID.test(id)) return Response.json({ error: "没有这条线程" }, { status: 404 });
+      if (!THREAD_ID.test(id)) return Response.json({ error: "线程不存在" }, { status: 404 });
       await agent.noteOrigin(at.base);
       const said = await agent.webThreadSay(id, String(body.text ?? ""), { pictures: body.pictures, files: body.files });
       return Response.json(said, { status: "error" in said ? 400 : 200 });

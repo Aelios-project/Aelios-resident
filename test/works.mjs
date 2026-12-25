@@ -41,7 +41,7 @@ function service({ answers = [], cfg = {}, chat = [], beside = null } = {}) {
   };
   const calls = [];
   const usage = [];
-  const state = { turn: undefined, cacheUsed: 0 };
+  const state = { turn: undefined, cacheUsed: 0, warm: [] };
   const notes = new PlaygroundNotes(sql, () => Date.now());
   const model = {
     specificationVersion: "v4", provider: "test", modelId: "test", supportedUrls: {},
@@ -63,7 +63,7 @@ function service({ answers = [], cfg = {}, chat = [], beside = null } = {}) {
     chatFile: (key) => files.key.get(key) ?? null, threadFile: async (id, path) => files.thread.get(`${id}/${path}`) ?? null,
     persona: () => "PERSONA", messages: () => chat, cacheUsed: () => { state.cacheUsed += 1; },
     // The chat's own request with one message more (turn-lifecycle-service.ts), or null: a box with a session of its own.
-    beside: async (said) => beside && { model, instructions: "THE CHAT", messages: [...chat.map(({ role, parts }) => ({ role, content: parts[0].text })), { role: "user", content: said }], tools: beside },
+    beside: async (said, warm) => state.warm.push(warm) && beside && { model, instructions: "THE CHAT", messages: [...chat.map(({ role, parts }) => ({ role, content: parts[0].text })), { role: "user", content: said }], tools: beside },
     tell: async (messages) => { told.push(...messages); chat.push(...messages); }, wake: async (seconds) => { wakes.push(seconds); },
     model: () => model, recordUsage: (step, label) => usage.push(label), turn: () => state.turn
   });
@@ -76,7 +76,7 @@ await test("a page's name, line, icon and window hints are read without running 
   assert.deepEqual(w.factsOf(page("", `<meta name="resident-window" content="ratio=0; min=9x9; open=popup; icon=<b>; x=1">`)).window, {});
   assert.equal(w.factsOf("<canvas></canvas>").title, "");
   assert.equal(w.nameOf("棋.html", page()), "棋");
-  assert.equal(w.nameOf("", "<p>hi</p>"), "没起名的玩法");
+  assert.equal(w.nameOf("", "<p>hi</p>"), "未命名玩法");
   assert.equal(w.factsOf("<title>a\n<b>x</title>").title, "a ‹b›x");
 });
 
@@ -84,7 +84,7 @@ await test("what is not a page, or is too big, is not kept", () => {
   assert.equal(w.sourceProblem(page()), null);
   assert.equal(w.sourceProblem("<svg></svg>"), null);
   assert.match(w.sourceProblem(" "), /空/);
-  assert.match(w.sourceProblem("hello"), /不像/);
+  assert.match(w.sourceProblem("hello"), /不是有效的网页/);
   assert.match(w.sourceProblem(page("x".repeat(1024 * 1024))), /1 MB/);
 });
 
@@ -134,7 +134,7 @@ await test("versions: saves stay through an update, going back can bring the old
   assert.deepEqual(works.open(work.id).saves, { a: "1" });
   works.restore(work.id, 3, true);
   assert.deepEqual(works.open(work.id).saves, { a: "2", b: "3" });
-  assert.match(works.restore(work.id, 99, false).error, /没有/);
+  assert.match(works.restore(work.id, 99, false).error, /不存在/);
   for (let i = 0; i < 15; i++) works.update(work.id, { source: page(`n${i}`), maker: "user" });
   const kept = works.versions(work.id);
   assert.equal(kept.length, 10);
@@ -285,7 +285,7 @@ await test("the page: one of the same name is asked about, and a removed work le
   assert.equal((await call("POST add", { html: page("2"), replace: same.id })).work.version, 2);
   assert.equal((await call("POST add", { html: page("2"), fresh: true })).works.length, 2);
   works.event(same.id, { text: "赢了", moment: true });
-  assert.match((await call("POST remove", { id: same.id, keep: [notes.recent(same.id, 1)[0].id] })).error, /没接 Aelios/);
+  assert.match((await call("POST remove", { id: same.id, keep: [notes.recent(same.id, 1)[0].id] })).error, /未连接 Aelios/);
   assert.equal((await call("POST remove", { id: same.id, keep: [] })).works.length, 1);
   for (const table of ["playground_versions WHERE work", "playground_saves WHERE work", "playground_notes WHERE package_id"]) assert.equal(db.prepare(`SELECT COUNT(*) AS n FROM ${table} = ?`).get(same.id).n, 0);
   assert.equal((await worksWeb(works, "GET open", { id: same.id })).status, 404);
@@ -310,7 +310,7 @@ await test("a model that cannot be sent the chat gets the persona, the letter an
 });
 
 await test("put away, the sitting becomes one note in the chat; nothing is written of one it had no part in, or was turned off for", async () => {
-  const { works, calls, told, wakes, usage } = service({ answers: ['{"move":"I8","say":"承让"}', '{"note":"赢了她一盘，\\n她说下回要我让三子。"}'], cfg: { PLAYGROUND_PLAYS: "1" } });
+  const { works, calls, told, wakes, usage, state } = service({ answers: ['{"move":"I8","say":"承让"}', '{"note":"赢了她一盘，\\n她说下回要我让三子。"}'], cfg: { PLAYGROUND_PLAYS: "1" } });
   const { id } = works.create({ source: page("", '<meta name="resident-window" content="icon=⚫">'), maker: "user" }).work;
   works.open(id);
   works.event(id, { text: "第 1 局开始" });
@@ -324,6 +324,7 @@ await test("put away, the sitting becomes one note in the chat; nothing is writt
   assert.equal(works.noteFor(undefined), "");
   await works.wrapUp();
   assert.equal(calls.length, 2, "past the day's limit: the last call of the sitting is its note");
+  assert.deepEqual(state.warm, [false, true], "the note, which comes by itself, never writes a chat gone cold into the cache");
   assert.match(calls[1].prompt.at(-1).content[0].text, /第 1 局开始[\s\S]*you: \{"move":"I8"\} 「承让」[\s\S]*白棋赢了[\s\S]*\{"winner":"white"\}/);
   assert.deepEqual(told.map(({ role }) => role), ["user", "assistant"]);
   assert.ok(w.isWrapLine(told[0].parts[0].text) && told[0].parts[0].text.startsWith("(Not from them"));

@@ -470,7 +470,7 @@ export class ResidentServices {
       messages: () => this.host.messages,
       tell: (messages) => this.host.runBetweenTurns(() => this.host.addMessages(messages)), wake: (seconds) => this.host.schedule(seconds, "wrapUpGames", {}),
       // A turn waits this long for the other servers' tools too (resident.ts): without them the request is another one.
-      beside: (said) => this.host.mcp.waitForConnections({ timeout: 5000 }).then(() => this.turnLifecycle().beside(said)), cacheUsed: () => this.cacheWindow().setWindow("used_at", Date.now()),
+      beside: (said, warm) => this.host.mcp.waitForConnections({ timeout: 5000 }).then(() => this.turnLifecycle().beside(said, warm)), cacheUsed: () => this.cacheWindow().setWindow("used_at", Date.now()),
       model: () => this.host.resolveModel(this.models().chatModel(this.savedModel() || this.defaultModel, { auxiliary: true, thinking: false })),
       recordUsage: (step, label) => this.models().recordUsage(step, label), turn: () => this.host.activeTurn?.requestId
     });

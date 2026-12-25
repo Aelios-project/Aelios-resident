@@ -91,7 +91,7 @@ export async function mcp() {
     const page = await fetch(back, { redirect: "manual" });
     const html = await page.text();
     assert.equal(page.status, 200, html.slice(0, 300));
-    assert.match(html, /接好了/);
+    assert.match(html, /已连接/);
     // Only the address reaches the resident: a WebSocket upgrade on the callback is not let through.
     const upgraded = await new Promise((resolve) => {
       const request = http.request(`${WORKER}/mcp/callback?state=x.oauth`, {
@@ -129,7 +129,7 @@ export async function mcp() {
 
   await step("/status lists them", async () => {
     const out = await say("/status");
-    assert.match(out, /别的 MCP：.*demo（2 个工具）/);
+    assert.match(out, /MCP 工具：.*demo（2 个工具）/);
   });
 
   await step("the model disconnects one when she asks, and the page removes one", async () => {

@@ -34,13 +34,13 @@ export async function residents() {
   });
 
   await step("a new resident needs a proper id, not default, and is listed with its name", async () => {
-    assert.match((await json("/web/residents", { id: "Zhi Lai" })).data.error, /小写英文字母/);
+    assert.match((await json("/web/residents", { id: "Zhi Lai" })).data.error, /小写字母/);
     assert.match((await json("/web/residents", { id: "default" })).data.error, /第一个住户/);
     assert.match((await json("/web/residents", { id: "mochi", name: "名".repeat(21) })).data.error, /20/);
     const added = await json("/web/residents", { id: "mochi", name: "麻薯" });
     assert.equal(added.status, 200);
     assert.deepEqual(added.data.residents.map((r) => [r.id, r.name]), [["default", "住户"], ["mochi", "麻薯"]]);
-    assert.match((await json("/web/residents", { id: "mochi" })).data.error, /已经有/);
+    assert.match((await json("/web/residents", { id: "mochi" })).data.error, /已存在|已被/);
     const check = await json("/r/mochi/web/check");
     assert.equal(check.status, 200);
     assert.equal(check.data.id, "mochi");
@@ -172,7 +172,7 @@ export async function residents() {
     try {
       const removing = json("/web/residents/remove", { id: "mochi" });
       await sleep(400);
-      assert.match((await json("/web/residents", { id: "mochi", name: "新的" })).data.error, /还在删/);
+      assert.match((await json("/web/residents", { id: "mochi", name: "新的" })).data.error, /正在删除/);
       assert.deepEqual(await ids(), ["default"], "off the list at once");
       assert.equal((await web("/r/mochi/web/check", KEY)).status, 404);
       assert.equal((await removing).status, 200);

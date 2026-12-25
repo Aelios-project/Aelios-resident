@@ -91,7 +91,7 @@ test("a model is copied once and then each resident keeps its own value", async 
   assert.equal(target.cfg[MODEL], "openai/gpt-4.1-mini", "no inheritance after the copy");
 
   const empty = open();
-  assert.match(empty.webConfigForApplyAll(MODEL).error, /还没有保存/);
+  assert.match(empty.webConfigForApplyAll(MODEL).error, /未保存/);
   assert.match(source.webConfigForApplyAll("TG_BOT_TOKEN").error, /不能应用/);
   assert.match((await source.webApplyConfigFrom("TG_BOT_TOKEN", "x")).error, /不能应用/);
 });
@@ -138,7 +138,7 @@ test("a target without a Xiaohongshu key gets one, and aliases without a cookie 
     { host: "www.rednote.com", headers: { "X-Keep": "yes", Cookie: "new=1" } }
   ], "every alias that had a cookie now has the copied one");
 
-  assert.match(fresh.webApplyXhsCookieFrom("example.com", "a=1").error, /只能应用小红书/);
+  assert.match(fresh.webApplyXhsCookieFrom("example.com", "a=1").error, /仅支持应用小红书/);
 });
 test("every recommended setting is opted in, and identity/channel settings are not", () => {
   const recommended = [
@@ -187,7 +187,7 @@ test("voice model and key copy only to a resident on the same provider", async (
   assert.deepEqual(model, { value: "eleven_v3", provider: "elevenlabs" });
   assert.deepEqual(await target.webApplyConfigFrom("VOICE_MODEL", model.value, false, model.provider), { overwritten: true });
   assert.equal(target.cfg.VOICE_MODEL, "eleven_v3");
-  assert.match((await other.webApplyConfigFrom("VOICE_MODEL", model.value, false, model.provider)).error, /语音供应商/);
+  assert.match((await other.webApplyConfigFrom("VOICE_MODEL", model.value, false, model.provider)).error, /语音服务/);
 
   const key = source.webConfigForApplyAll("VOICE_API_KEY");
   assert.deepEqual(key, { value: "eleven-secret", provider: "elevenlabs" });

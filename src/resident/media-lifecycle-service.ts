@@ -103,7 +103,7 @@ export class MediaLifecycleService {
     this.host.waitUntil(handed.sent.catch((error) => {
       const reason = String(error instanceof Error ? error.message : error).slice(0, 160);
       console.error("picture not sent to the chat", { error: reason });
-      notice(`画的图 ${handed.picture.name} 没能发到聊天里（${reason}），在网页上这条回复下面能看到`);
+      notice(`图片 ${handed.picture.name} 发送失败（${reason}），可在网页的此条回复中查看`);
     }));
   }
 

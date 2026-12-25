@@ -49,13 +49,13 @@ const extOf = (name: string) => name.slice(name.lastIndexOf(".") + 1).toLowerCas
 
 function decode(data: unknown): Uint8Array | { error: string } {
   const text = String(data ?? "");
-  if (text.length > Math.ceil((ATTACH_MAX_BYTES * 4) / 3) + 8) return { error: `文件太大了，最多 ${ATTACH_MAX_BYTES / 1024 / 1024} MB` };
+  if (text.length > Math.ceil((ATTACH_MAX_BYTES * 4) / 3) + 8) return { error: `文件过大，最多 ${ATTACH_MAX_BYTES / 1024 / 1024} MB` };
   try {
     const bytes = Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
-    if (!bytes.length) return { error: "空的文件" };
-    return bytes.length > ATTACH_MAX_BYTES ? { error: `文件太大了，最多 ${ATTACH_MAX_BYTES / 1024 / 1024} MB` } : bytes;
+    if (!bytes.length) return { error: "文件为空" };
+    return bytes.length > ATTACH_MAX_BYTES ? { error: `文件过大，最多 ${ATTACH_MAX_BYTES / 1024 / 1024} MB` } : bytes;
   } catch {
-    return { error: "文件没传完整，再发一次" };
+    return { error: "文件上传不完整，请重新发送" };
   }
 }
 
@@ -69,8 +69,8 @@ export function loadFile(input: AttachInput): Loaded | { error: string } {
 export function loadFileBytes(
   filename: unknown, bytes: Uint8Array, { maxBytes = ATTACH_MAX_BYTES, mediaType }: { maxBytes?: number; mediaType?: string } = {}
 ): Loaded | { error: string } {
-  if (!bytes.length) return { error: "空的文件" };
-  if (bytes.length > maxBytes) return { error: `文件太大，没收下（最多 ${maxBytes / 1024 / 1024} MB）` };
+  if (!bytes.length) return { error: "文件为空" };
+  if (bytes.length > maxBytes) return { error: `文件过大，未接收（最多 ${maxBytes / 1024 / 1024} MB）` };
   let name = safeName(filename);
   let ext = extOf(name);
   const pdfHeader = () => new TextDecoder("latin1").decode(bytes.subarray(0, 1024)).includes("%PDF-");
@@ -88,7 +88,7 @@ export function loadFileBytes(
   }
   const office = OFFICE_EXT[ext];
   if (office) {
-    return office.magic.every((byte, at) => bytes[at] === byte) ? { name, type: office.type, bytes, kind: "other" } : { error: `「${name}」的内容和它的类型对不上` };
+    return office.magic.every((byte, at) => bytes[at] === byte) ? { name, type: office.type, bytes, kind: "other" } : { error: `「${name}」的内容与文件类型不符` };
   }
   if (TEXT_EXT.includes(ext)) {
     try {
@@ -97,9 +97,9 @@ export function loadFileBytes(
     } catch {
       /* not UTF-8 text */
     }
-    return { error: `「${name}」读不出文字` };
+    return { error: `「${name}」无法提取文字` };
   }
-  return { error: `「${name}」这种文件暂时收不了（可以发 PDF、文本、代码、Word/Excel/PowerPoint）` };
+  return { error: `「${name}」不支持此格式（支持 PDF、文本、代码、Word、Excel、PowerPoint）` };
 }
 
 /** A picture for a thread: JPEG, PNG, WebP or GIF by its bytes. It gets a name of the server's own making. */
@@ -108,7 +108,7 @@ export function loadPicture(input: AttachInput, n: number): Loaded | { error: st
   if ("error" in bytes) return bytes;
   const type = sniff(bytes) ?? "";
   const ext = PICTURE_EXT[type];
-  return ext ? { name: `picture-${n + 1}.${ext}`, type, bytes, kind: "image" } : { error: "这不是一张能看的图片（要 JPEG、PNG、WebP 或 GIF）" };
+  return ext ? { name: `picture-${n + 1}.${ext}`, type, bytes, kind: "image" } : { error: "图片格式不受支持，请使用 JPEG、PNG、WebP 或 GIF" };
 }
 
 /** Keeps what was loaded in the media store. */

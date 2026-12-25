@@ -51,7 +51,7 @@ export async function stickers() {
     assert.equal(shut.status, 401, "not without the web key");
     const bad = await fetch(`${WORKER}/web/stickers/import?name=x.zip`, { method: "POST", headers: { "x-web-key": KEY, "content-type": "application/zip" }, body: "not a zip" });
     assert.equal(bad.status, 400);
-    assert.match((await bad.json()).error, /不是 zip/);
+    assert.match((await bad.json()).error, /不是有效的 ZIP/);
   });
 
   await step("a sticker's picture is served by its key alone", async () => {
@@ -79,11 +79,11 @@ export async function stickers() {
     assert.equal((await tgLog("getFile")).length, fetched, "kept after the first time");
     assert.deepEqual((await tgLog("getFile")).map((e) => e.body.file_id).sort(), ["tg-anim-thumb", "tg-video"]);
     for (const [url, error] of [
-      ["https://t.me/addstickers/Nope", /找不到/],
+      ["https://t.me/addstickers/Nope", /未找到/],
       ["https://t.me/addemoji/Abc", /表情符号包/],
-      ["hello", /认不出/],
+      ["hello", /链接无效/],
       ["http://example.com/a.zip", /https/],
-      ["https://127.0.0.1:9999/a.zip", /不能读/]
+      ["https://127.0.0.1:9999/a.zip", /无法访问/]
     ]) {
       const refused = await web("/web/stickers/import", KEY, { url });
       assert.equal(refused.status, 400, url);
@@ -127,7 +127,7 @@ export async function stickers() {
     const before = (await sent()).length;
     const stickers = (await tgLog("sendSticker")).length;
     await post("发没有的表情");
-    assert.deepEqual(await waitForSends(before, 1), ["（我好像没说出话来，再发一次？）"]);
+    assert.deepEqual(await waitForSends(before, 1), ["（回复为空，请重新发送）"]);
     assert.equal((await tgLog("sendSticker")).length, stickers);
   });
 

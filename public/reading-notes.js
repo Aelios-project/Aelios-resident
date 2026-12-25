@@ -37,7 +37,7 @@ function readingNotesPage() {
       start += quote.length - quote.trimStart().length;
       quote = quote.trim();
       reading.selection = quote ? { start: start, end: start + quote.length, quote: quote } : null;
-      reading.error = quote.length > 1200 ? '请选 1200 字以内的一段' : '';
+      reading.error = quote.length > 1200 ? '请选择 1200 字以内的内容' : '';
     },
 
     async saveReadingNote() {

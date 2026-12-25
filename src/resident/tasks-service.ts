@@ -217,7 +217,7 @@ export class TasksService {
   /** The place a job asked for in cloud_task goes to: local, or linux when it is set up. */
   private placeFor(asked: TaskExecution | undefined): TaskExecution | undefined | { error: string } {
     if (!asked || asked === "local" || this.taskRoutes()[asked]) return asked;
-    if (asked === "machine") return { error: "Not sent: no machine is paired with this resident (settings page → 后台帮忙). Tell them." };
+    if (asked === "machine") return { error: "Not sent: no machine is paired with this resident (settings page → 线程设置). Tell them." };
     return { error: `Not sent: ${asked} is not set up on their settings page; only local is. Send it to local if a thread without a shell can do it, or tell them.` };
   }
 
@@ -282,14 +282,14 @@ export class TasksService {
 
   /** Adds a task and either starts it on a thread here or on GitHub Actions; sets a quiet check too. */
   private async startTask(input: NewTask, follows: Task | null, files: Attachment[] = [], grant = ""): Promise<Task | { error: string }> {
-    if (!this.isOn()) return { error: "后台帮忙关着" };
+    if (!this.isOn()) return { error: "线程未启用" };
     const routes = this.taskRoutes();
     // A follow-up stays where its thread ran, while that is still set up.
     const stays = follows && (follows.runs === "local" || (follows.runs !== "retired" && routes[follows.runs])) ? follows.runs : null;
     const execution: TaskExecution = input.execution ?? stays ?? "local";
-    if (execution === "linux" && !routes.linux) return { error: "还没接 GitHub Actions：设置页里填一个 GitHub token" };
+    if (execution === "linux" && !routes.linux) return { error: "未连接 GitHub Actions，请填写 GitHub Token" };
     // A thread on the machine stays there: its session is there.
-    if (follows?.runs === "machine" && execution !== "machine") return { error: "这条线程在机器上，接着做也只能在机器上；要换地方就新派一单" };
+    if (follows?.runs === "machine" && execution !== "machine") return { error: "此线程在机器上运行，如需更换运行环境，请新建任务" };
     if (files.length && execution !== "machine") return { error: "Files and pictures only go to a thread on their machine; this one runs elsewhere." };
     const store = this.store();
     const added = store.add({ ...input, execution });
@@ -314,7 +314,7 @@ export class TasksService {
         await this.host.schedule(1, "runLocalTask", { id: added.task.id, code: added.code });
       } catch (error) {
         store.drop(added.task.id);
-        return { error: `线程没排上：${error instanceof Error ? error.message : String(error)}` };
+        return { error: `线程提交失败：${error instanceof Error ? error.message : String(error)}` };
       }
       await this.host.schedule(Math.min(this.quietMinutes(), LOCAL_QUIET_MINUTES) * 60, "taskQuiet", { id: added.task.id });
       await this.pruneTasks();
@@ -443,7 +443,7 @@ export class TasksService {
       await child.enqueue({ id: task.id, code: job.code, brief: localBrief(task, follows && follows.runs !== "local" ? follows : null) });
     } catch (error) {
       console.error("task: thread did not start", { error: String(error) });
-      await this.taskWorkerFinished(job.id, job.code, { status: "failed", summary: "线程没能开起来。" });
+      await this.taskWorkerFinished(job.id, job.code, { status: "failed", summary: "线程启动失败。" });
     }
   }
 
@@ -480,7 +480,7 @@ export class TasksService {
         ? null
         : this.host.threads.has(pending.root)
           ? await (await this.host.threads.get(pending.root)).finishedReport(submissionOf(pending.id, wait)).catch(() => null)
-          : { status: "failed", summary: "线程没开起来。" };
+          : { status: "failed", summary: "线程启动失败。" };
       if (report) {
         await this.taskWorkerFinished(pending.id, code, report);
         return;
@@ -559,10 +559,10 @@ export class TasksService {
   async webTestTask(origin: string, place?: TaskExecution): Promise<Awaited<ReturnType<TasksService["webTasks"]>> | { error: string }> {
     await this.host.noteOrigin(origin);
     const job =
-      'This is a test from the resident\'s settings page, to see that a thread starts and can report back. Do nothing else: send the progress line "收到了", then report the result with status done and the summary "接通了".';
+      'This is a test from the resident\'s settings page, to see that a thread starts and can report back. Do nothing else: send the progress line "已收到", then report the result with status done and the summary "连接成功".';
     const routes = this.taskRoutes();
     const execution: TaskExecution = place ?? (routes.linux ? "linux" : "local");
-    const task = await this.startTask({ title: "接通测试", job, test: true, execution }, null);
+    const task = await this.startTask({ title: "连接测试", job, test: true, execution }, null);
     return "error" in task ? task : this.webTasks();
   }
 
@@ -575,16 +575,16 @@ export class TasksService {
    * `grant` is set only by her 允许 on an approval card (webChoose): the machine allows that one action once.
    */
   async webThreadSay(root: string, text: string, attached: { pictures?: unknown; files?: unknown } = {}, grant = ""): Promise<WebThread | { error: string }> {
-    if (!this.isOn()) return { error: "后台帮忙关着" };
+    if (!this.isOn()) return { error: "线程未启用" };
     const tasks = this.store().thread(root);
     const latest = tasks.at(-1);
-    if (!latest) return { error: "没有这条线程，可能太旧被清掉了" };
-    if (latest.runs !== "local" && latest.runs !== "machine") return { error: "这条线程不在住户这里，去它自己的会话里说" };
+    if (!latest) return { error: "线程不存在或已被清理" };
+    if (latest.runs !== "local" && latest.runs !== "machine") return { error: "此线程不在住户中运行，请在其会话中继续" };
     const loaded = loadAll(attached.pictures, attached.files);
     if ("error" in loaded) return loaded;
-    if (loaded.length && latest.runs !== "machine") return { error: "图片和文件只能发给在机器上跑的线程" };
+    if (loaded.length && latest.runs !== "machine") return { error: "仅在机器上运行的线程支持图片和文件" };
     let job = text.trim();
-    if (!job && !loaded.length) return { error: "写点什么再发" };
+    if (!job && !loaded.length) return { error: "请输入内容" };
     if (loaded.length) job = `${job}${job ? "\n\n" : ""}[attached: ${loaded.map((item) => item.name).join(", ")}]`;
     const files = loaded.length ? keep(this.host.media(), loaded) : [];
     if ("error" in files) return files;
@@ -601,7 +601,7 @@ export class TasksService {
     const task = store.get(taskId);
     // A machine ask can still be open when its task is no longer the thread's newest, or when it lists no options.
     const open = task?.runs === "machine" && this.host.machine().asked(task.root, taskId);
-    if (!task || (!store.choose(taskId, choice) && !open)) return { error: "这张卡已经不等你选了" };
+    if (!task || (!store.choose(taskId, choice) && !open)) return { error: "此任务已不需要选择" };
     // 允许 on an approval that ran out of time: the machine allows that same action once, without asking again.
     const grant = open && choice === "允许" ? this.host.machine().grantFor(task.root, taskId) : "";
     if (task.runs === "local" || task.runs === "machine") {
@@ -617,6 +617,6 @@ export class TasksService {
   webSettle(taskId: string): { ok: true } | { error: string } {
     const task = this.store().get(taskId);
     const cleared = task?.runs === "machine" && this.host.machine().answered(task.root, taskId);
-    return this.store().settle(taskId) || cleared ? { ok: true } : { error: "这张卡已经不等你了" };
+    return this.store().settle(taskId) || cleared ? { ok: true } : { error: "此任务已不需要处理" };
   }
 }

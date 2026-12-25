@@ -38,11 +38,11 @@ await test("a site is its https host, typed bare or as any address on it", () =>
   assert.deepEqual(k.siteHost("Example.com"), { host: "example.com" });
   assert.deepEqual(k.siteHost(" https://Docs.Example.com/a/b?c=1 "), { host: "docs.example.com" });
   assert.deepEqual(k.siteHost("example.com:8443"), { host: "example.com:8443" });
-  assert.match(k.siteHost("").error, /要填网站/);
-  assert.match(k.siteHost("http://example.com").error, /只给 https/);
-  assert.match(k.siteHost("https://user:pw@example.com").error, /用户名密码/);
+  assert.match(k.siteHost("").error, /请填写网站/);
+  assert.match(k.siteHost("http://example.com").error, /仅支持 https/);
+  assert.match(k.siteHost("https://user:pw@example.com").error, /用户名和密码/);
   assert.match(k.siteHost("team.cloudflareaccess.com").error, /登录页/);
-  for (const local of ["localhost", "127.0.0.1", "10.0.0.2", "https://192.168.1.1/", "[::1]"]) assert.match(k.siteHost(local).error ?? "", /不能读|认不出/, local);
+  for (const local of ["localhost", "127.0.0.1", "10.0.0.2", "https://192.168.1.1/", "[::1]"]) assert.match(k.siteHost(local).error ?? "", /无法访问|网站地址无效/, local);
 });
 
 await test("a key: one bare token goes as a bearer token, lines of name: value as those headers", () => {
@@ -58,16 +58,16 @@ await test("a key: one bare token goes as a bearer token, lines of name: value a
   assert.deepEqual(k.keyHeaders("Accept: application/vnd.github.raw\nAuthorization: Bearer t"), {
     headers: { Accept: "application/vnd.github.raw", Authorization: "Bearer t" }
   });
-  assert.match(k.keyHeaders("  ").error, /要填钥匙/);
-  assert.match(k.keyHeaders("a: 1\njust words").error, /名字: 值/);
-  assert.match(k.keyHeaders("Host: evil.example").error, /Host 不能/);
-  assert.match(k.keyHeaders("Cookie: a=1\ncookie: b=2").error, /写了两遍/);
+  assert.match(k.keyHeaders("  ").error, /请填写密钥/);
+  assert.match(k.keyHeaders("a: 1\njust words").error, /名称: 值/);
+  assert.match(k.keyHeaders("Host: evil.example").error, /不能使用请求头 Host/);
+  assert.match(k.keyHeaders("Cookie: a=1\ncookie: b=2").error, /重复/);
   assert.match(k.keyHeaders(Array.from({ length: 7 }, (_, i) => `X-${i}: v`).join("\n")).error, /最多 6 行/);
-  assert.match(k.keyHeaders("x".repeat(5000)).error, /太长/);
+  assert.match(k.keyHeaders("x".repeat(5000)).error, /过长/);
   assert.deepEqual(k.keyHeaders("ghp_abc\u3000"), { headers: { Authorization: "Bearer ghp_abc" } }, "a full-width space pasted along is trimmed");
-  assert.match(k.keyHeaders("ghp_\u3000abc").error, /发不出去/);
-  assert.match(k.keyHeaders("CF-Access-Client-Id: 钥匙").error, /CF-Access-Client-Id 里有发不出去的字/);
-  assert.match(k.keyHeaders("ghp_a\tb").error, /发不出去/);
+  assert.match(k.keyHeaders("ghp_\u3000abc").error, /包含无效字符/);
+  assert.match(k.keyHeaders("CF-Access-Client-Id: 钥匙").error, /CF-Access-Client-Id 包含无效字符/);
+  assert.match(k.keyHeaders("ghp_a\tb").error, /包含无效字符/);
 });
 
 await test("an address gets its own site's key over https only, by exact host", () => {
@@ -90,8 +90,8 @@ await test("the list: saved and replaced by site, shown without the values, at m
   assert.ok(!JSON.stringify(sites.list()).includes('"s"') && !JSON.stringify(sites.list()).includes(": s"), "no values in the list");
   sites.put("gated.example", "new-token");
   assert.deepEqual(sites.all(), [{ host: "gated.example", headers: { Authorization: "Bearer new-token" } }]);
-  assert.match(sites.put("localhost", "t").error, /不能读/);
-  assert.match(sites.put("example.com", "").error, /要填钥匙/);
+  assert.match(sites.put("localhost", "t").error, /无法访问/);
+  assert.match(sites.put("example.com", "").error, /请填写密钥/);
   for (let i = 1; i < 10; i += 1) assert.ok(!sites.put(`s${i}.example`, "t").error);
   assert.match(sites.put("eleven.example", "t").error, /最多 10 个网站/);
   assert.ok(!sites.put("gated.example", "again").error, "replacing one is fine at the limit");

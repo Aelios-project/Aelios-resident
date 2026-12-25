@@ -73,10 +73,10 @@ export function readerFor(env: Env, compressor: Compressor | null, cache?: PageC
 
 /** How pages are read, for /status. */
 export function webFetchVia(reader: Reader): string {
-  const browser = reader.browser ? "JS 页面用浏览器" : "没有浏览器绑定";
-  const compress = reader.compressor ? `长页用 ${reader.compressor.name} 压` : "长页不压";
-  const xai = reader.xai ? "，X 链接用 Grok" : "";
-  return `自己读（${browser}，${compress}${xai}${reader.xhs ? "，读小红书" : ""}）`;
+  const browser = reader.browser ? "支持浏览器渲染" : "未绑定浏览器";
+  const compress = reader.compressor ? `长网页由 ${reader.compressor.name} 压缩` : "长网页不压缩";
+  const xai = reader.xai ? "，X 链接使用 Grok" : "";
+  return `开（${browser}，${compress}${xai}${reader.xhs ? "，支持小红书" : ""}）`;
 }
 
 export function webFetchTool(reader: Reader) {

@@ -29,8 +29,8 @@ export type WorksHost = {
   tell(messages: UIMessage[]): Promise<void>;
   /** Calls wrapUp after so many seconds, also when this object has gone in between. */
   wake(seconds: number): Promise<unknown>;
-  /** The chat with one more message after it, read from its cache and kept out of it; null when its model cannot take that. */
-  beside(said: string): Promise<BesideRequest | null>;
+  /** The chat with one more message after it, read from its cache and kept out of it; null when its model cannot take that, or when `warm` is asked for and the cache has run out. */
+  beside(said: string, warm?: boolean): Promise<BesideRequest | null>;
   /** The chat's model for a call that stands by itself: nothing is recalled, recorded or added to it. */
   model(): LanguageModel;
   /** A call read the chat from its cache, which lasts from then on. */
@@ -160,7 +160,7 @@ export class WorksService {
   async fileSource(from: { key?: unknown; thread?: unknown; path?: unknown }): Promise<{ source: string; name: string; origin: string } | Failure> {
     const byKey = typeof from.key === "string" && /^[0-9a-f]{32}$/.test(from.key);
     const bytes = byKey ? this.host.chatFile(from.key as string) : await this.host.threadFile(String(from.thread ?? ""), String(from.path ?? ""));
-    if (!bytes) return failed("找不到这个文件了");
+    if (!bytes) return failed("文件不存在");
     try {
       return {
         source: new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(bytes),
@@ -168,7 +168,7 @@ export class WorksService {
         origin: byKey ? `file:${from.key}` : `thread:${from.thread}:${from.path}`
       };
     } catch {
-      return failed("这个文件不是 UTF-8 文本");
+      return failed("文件不是 UTF-8 文本");
     }
   }
 
@@ -180,8 +180,8 @@ export class WorksService {
 
   create(draft: Draft): { work: WorkView } | Failure {
     const problem = sourceProblem(draft.source);
-    if (problem) return failed(`这个页面${problem}`);
-    if (this.sql<{ n: number }>`SELECT COUNT(*) AS n FROM playground_works`[0].n >= MAX_WORKS) return failed(`游乐园最多放 ${MAX_WORKS} 个，先删掉几个不玩的`);
+    if (problem) return failed(`网页${problem}`);
+    if (this.sql<{ n: number }>`SELECT COUNT(*) AS n FROM playground_works`[0].n >= MAX_WORKS) return failed(`最多保存 ${MAX_WORKS} 个玩法，请先删除一部分`);
     const id = newWorkId();
     const now = Date.now();
     const given = plain(draft.name, 40);
@@ -198,9 +198,9 @@ export class WorksService {
    */
   update(id: unknown, draft: Draft, again = false): { work: WorkView } | Failure {
     const row = this.row(id);
-    if (!row) return failed("没有这个玩法");
+    if (!row) return failed("玩法不存在");
     const problem = sourceProblem(draft.source);
-    if (problem) return failed(`这个页面${problem}`);
+    if (problem) return failed(`网页${problem}`);
     const before = this.version(row.id, row.version)!;
     if (before.source === draft.source && !again) return { work: this.view(row) };
     const now = Date.now();
@@ -244,12 +244,12 @@ export class WorksService {
   restore(id: unknown, n: number, withSaves: boolean): { work: WorkView } | Failure {
     const row = this.row(id);
     const old = row && this.version(row.id, n);
-    if (!row || !old) return failed("没有这个版本了");
-    if (n === row.version) return failed("现在就是这一版");
+    if (!row || !old) return failed("版本不存在");
+    if (n === row.version) return failed("当前已是此版本");
     const [kept] = this.sql<{ saves: string }>`SELECT saves FROM playground_kept_saves WHERE work = ${row.id} AND n = ${n}`;
-    if (withSaves && !kept) return failed("那一版没有留下存档");
+    if (withSaves && !kept) return failed("此版本没有存档");
     // With the saves going back too, the ones it has now are kept with the version it leaves, even when the page is the same.
-    const back = this.update(row.id, { source: old.source, note: `退回第 ${n} 版`, maker: old.maker as Maker, origin: old.origin }, withSaves);
+    const back = this.update(row.id, { source: old.source, note: `恢复到第 ${n} 版`, maker: old.maker as Maker, origin: old.origin }, withSaves);
     if ("error" in back || !withSaves) return back;
     this.replaceSaves(row.id, Object.entries(JSON.parse(kept.saves) as Record<string, string>));
     return { work: this.one(row.id)! };
@@ -258,8 +258,8 @@ export class WorksService {
   rename(id: unknown, name: unknown): { work: WorkView } | Failure {
     const row = this.row(id);
     const given = plain(name, 40);
-    if (!row) return failed("没有这个玩法");
-    if (!given) return failed("名字不能空着");
+    if (!row) return failed("玩法不存在");
+    if (!given) return failed("名称不能为空");
     this.sql`UPDATE playground_works SET name = ${given}, named = 1 WHERE id = ${row.id}`;
     return { work: this.one(row.id)! };
   }
@@ -272,7 +272,7 @@ export class WorksService {
   /** Gone with its versions and saves; the chosen moments go to Aelios first. */
   async remove(id: unknown, keep: readonly string[]): Promise<{ removed: true; kept: number } | Failure> {
     const row = this.row(id);
-    if (!row) return failed("没有这个玩法");
+    if (!row) return failed("玩法不存在");
     const aelios = this.host.aelios();
     const chosen = this.host.notes().chosen(row.id, keep, aelios);
     if ("error" in chosen) return chosen;
@@ -291,7 +291,7 @@ export class WorksService {
   /** Everything the page needs to run it. */
   open(id: unknown): { work: WorkView; source: string; saves: Record<string, string>; rev: number } | Failure {
     const row = this.row(id);
-    if (!row) return failed("没有这个玩法了");
+    if (!row) return failed("玩法不存在");
     this.sql`UPDATE playground_works SET opened_at = ${Date.now()} WHERE id = ${row.id}`;
     return { work: this.one(row.id)!, source: this.version(row.id, row.version)!.source, saves: this.saves(row.id), rev: row.saves_rev };
   }
@@ -309,14 +309,14 @@ export class WorksService {
   save(id: unknown, rev: unknown, changes: unknown, all: boolean): { rev: number } | (Failure & { code: "full" | "moved" | "bad" }) {
     const row = this.row(id);
     const given = savesIn(changes);
-    if (!row || !given) return { ...failed("这份存档存不了"), code: "bad" };
-    if (!all && rev !== row.saves_rev) return { ...failed("这一局在别的设备上有新的进度"), code: "moved" };
+    if (!row || !given) return { ...failed("无法保存此存档"), code: "bad" };
+    if (!all && rev !== row.saves_rev) return { ...failed("其他设备上有更新的进度"), code: "moved" };
     const next = new Map(all ? [] : Object.entries(this.saves(row.id)));
     for (const key of given.drop) next.delete(key);
     for (const [key, value] of given.set) next.set(key, value);
     let bytes = 0;
     for (const [key, value] of next) bytes += bytesOf(key) + bytesOf(value);
-    if (next.size > SAVE_KEYS_MAX || bytes > SAVE_TOTAL_BYTES) return { ...failed(`存档满了：最多 ${SAVE_TOTAL_BYTES / 1024} KB、${SAVE_KEYS_MAX} 个键`), code: "full" };
+    if (next.size > SAVE_KEYS_MAX || bytes > SAVE_TOTAL_BYTES) return { ...failed(`存档空间已满：最多 ${SAVE_TOTAL_BYTES / 1024} KB、${SAVE_KEYS_MAX} 个键`), code: "full" };
     if (all) this.replaceSaves(row.id, [...next]);
     else {
       for (const key of given.drop) this.sql`DELETE FROM playground_saves WHERE work = ${row.id} AND key = ${key}`;
@@ -329,13 +329,13 @@ export class WorksService {
   /** What the user lets it do: have the resident play along, load from one outside site. */
   allow(id: unknown, what: { play?: unknown; host?: unknown; on?: unknown }): { work: WorkView } | Failure {
     const row = this.row(id);
-    if (!row) return failed("没有这个玩法");
+    if (!row) return failed("玩法不存在");
     if (what.host !== undefined) {
       const site = outsideHost(what.host);
       const hosts = listOf(row.hosts).filter((host) => host !== site);
       if (what.on === true) {
-        if (!site) return failed("只能放行 https 的公开网站");
-        if (hosts.length >= HOSTS_MAX) return failed(`一个玩法最多放行 ${HOSTS_MAX} 个网站`);
+        if (!site) return failed("仅允许访问 https 的公开网站");
+        if (hosts.length >= HOSTS_MAX) return failed(`每个玩法最多允许访问 ${HOSTS_MAX} 个网站`);
         hosts.push(site);
       }
       this.sql`UPDATE playground_works SET hosts = ${JSON.stringify(hosts)} WHERE id = ${row.id}`;
@@ -407,8 +407,8 @@ export class WorksService {
 
   private overLimit(): PlayFailure | null {
     const limit = this.playsADay();
-    if (this.playsUsed() >= limit) return { code: "limit", error: limit ? `一天最多陪玩 ${limit} 次，已经用完了` : "陪玩次数设成了 0" };
-    if (this.playsUsed(Date.now() - 60_000) >= PLAYS_A_MINUTE) return { code: "busy", error: "问得太快了，歇一会儿再来" };
+    if (this.playsUsed() >= limit) return { code: "limit", error: limit ? `今日陪玩次数已达上限（${limit} 次）` : "陪玩次数设成了 0" };
+    if (this.playsUsed(Date.now() - 60_000) >= PLAYS_A_MINUTE) return { code: "busy", error: "请求过于频繁，请稍后再试" };
     return null;
   }
 
@@ -423,8 +423,8 @@ export class WorksService {
    */
   async play(id: unknown, call: unknown, raw: unknown): Promise<{ answer: Record<string, unknown> } | PlayFailure> {
     const row = this.row(id);
-    if (!row || row.play < 0) return { code: "denied", error: "没让它陪玩" };
-    if (this.#playing) return { code: "busy", error: "上一步还没想好" };
+    if (!row || row.play < 0) return { code: "denied", error: "陪玩已关闭" };
+    if (this.#playing) return { code: "busy", error: "上一步尚未完成" };
     const ask = playAsk(raw);
     if ("error" in ask) return { code: "failed", error: ask.error };
     const abort = new AbortController();
@@ -441,9 +441,9 @@ export class WorksService {
       this.#sittings.stir(row.id);
       return read;
     } catch (error) {
-      if (abort.signal.aborted) return { code: "cancelled", error: "取消了" };
-      if (error instanceof Error && error.name === "TimeoutError") return { code: "timeout", error: "它想太久了" };
-      return { code: "failed", error: `没问到：${hideUrls(error instanceof Error ? error.message : String(error)).slice(0, 160)}` };
+      if (abort.signal.aborted) return { code: "cancelled", error: "已取消" };
+      if (error instanceof Error && error.name === "TimeoutError") return { code: "timeout", error: "响应超时" };
+      return { code: "failed", error: `请求失败：${hideUrls(error instanceof Error ? error.message : String(error)).slice(0, 160)}` };
     } finally {
       if (this.#playing === mine) this.#playing = null;
     }
@@ -453,11 +453,12 @@ export class WorksService {
    * What the model is sent. The chat itself, and the question after it: the resident is asked in the middle of what
    * the two of them are saying, and all but the question is read from the cache. A model that cannot take that gets the
    * persona and the end of the chat as text. A page let through to a site could pass on what it is told: that one is
-   * played with the persona alone.
+   * played with the persona alone. A step they wait for may write a chat gone cold into the cache, as their next
+   * message would; the note at the end, which comes by itself, may not (`warm`).
    */
-  private async request(row: WorkRow, input: (afterChat: boolean) => string): Promise<Request> {
+  private async request(row: WorkRow, input: (afterChat: boolean) => string, warm: boolean): Promise<Request> {
     const alone = listOf(row.hosts).length > 0;
-    const beside = alone ? null : await this.host.beside(input(true));
+    const beside = alone ? null : await this.host.beside(input(true), warm);
     if (beside) return beside;
     const chat = alone ? "" : chatAsText(chatSoFar(this.host.messages(), CHAT_LINES));
     const content = [this.host.persona(), PLAY_RULES, chat].filter(Boolean).join("\n\n");
@@ -474,7 +475,7 @@ export class WorksService {
     for (let tries = 0; ; tries++) {
       const over = limited && this.overLimit();
       if (over) return over;
-      request ??= await this.request(row, input);
+      request ??= await this.request(row, input, !limited);
       const { tools } = request;
       count();
       const text = await this.said({
@@ -492,7 +493,7 @@ export class WorksService {
       });
       const read = playAnswer(text, keys);
       if ("answer" in read) return read;
-      if (tries) return { code: "format", error: "它答得不像样，再问一次试试" };
+      if (tries) return { code: "format", error: "回复格式无效，请重试" };
       more.push(
         { role: "assistant", content: text.trim().slice(0, 2000) || "…" },
         { role: "user", content: `The page could not read that: ${read.problem}. Answer again with only the JSON object.` }

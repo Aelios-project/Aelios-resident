@@ -104,7 +104,7 @@ export function plainBlocks(role: "user" | "assistant", content: unknown): Block
 }
 
 /** Why a turn cannot go to the box: none is connected for Claude. */
-export const NO_BOX = "没有盒子连着 Claude：照 docs/claude-box.md 装好盒子并配对";
+export const NO_BOX = "Claude 盒子未连接，请按 docs/claude-box.md 安装并配对";
 
 /**
  * Her turn as the box gets it: text, pictures and documents as they are, without cache marks; the results of the
@@ -296,25 +296,25 @@ export async function* lines(body: ReadableStream<Uint8Array>, stop: AbortSignal
 
 /** Why the box turned a turn down, in her words where it can be said simply. */
 export function boxError(message: string): { status: number; message: string } {
-  const text = message.trim() || "Claude 订阅这一轮没回";
+  const text = message.trim() || "未返回内容";
   if (/not logged in|\/login|invalid api key|oauth|authenticat|401/i.test(text)) {
-    return { status: 401, message: `Claude 订阅没登录上：盒子那台机器上的 setup token 不对或过期了，在电脑上跑 claude setup-token 重新拿一个，放到盒子上（${text}）` };
+    return { status: 401, message: `Claude 订阅登录失败：盒子机器上的 setup token 无效或已过期，请运行 claude setup-token 重新获取（${text}）` };
   }
-  if (/usage limit|rate limit|429|limit reached/i.test(text)) return { status: 400, message: `Claude 订阅的额度用完了：${text}` };
-  return { status: 400, message: `Claude 订阅这一轮出错：${text}` };
+  if (/usage limit|rate limit|429|limit reached/i.test(text)) return { status: 400, message: `Claude 订阅额度已用完：${text}` };
+  return { status: 400, message: `Claude 订阅请求失败：${text}` };
 }
 
 /** The fetch the Anthropic provider uses: every request becomes a turn in the box. */
 export function boxFetch(turn: ClaudeCodeTurn, thinking?: Thinking): typeof fetch {
   return async (_input, init) => {
-    if (typeof init?.body !== "string") return refusal(400, "Claude 订阅只接对话");
+    if (typeof init?.body !== "string") return refusal(400, "Claude 订阅仅支持对话");
     const body = JSON.parse(init.body) as Record<string, unknown>;
     const model = String(body.model ?? "");
     const messages = Array.isArray(body.messages) ? (body.messages as Message[]) : [];
     // Her turn is what follows the last reply: the AI SDK sends it as one user message.
     const cut = messages.findLastIndex((message) => message.role === "assistant") + 1;
     const fresh = messages.slice(cut);
-    if (!fresh.length || fresh.some((message) => message.role !== "user")) return refusal(400, "Claude 订阅这一轮没有新的话可回");
+    if (!fresh.length || fresh.some((message) => message.role !== "user")) return refusal(400, "没有需要回复的新消息");
     const content = fresh.flatMap((message) => promptBlocks(message.content));
     // The results of the calls the reply before stopped at: the same turn of hers goes on.
     const goesOn = content.every((block) => block.type === "tool_result");
@@ -348,7 +348,7 @@ export function boxFetch(turn: ClaudeCodeTurn, thinking?: Thinking): typeof fetc
       response = await turn.send(JSON.stringify(request), init.signal ?? undefined);
     } catch (error) {
       if (init.signal?.aborted) abandon();
-      return refusal(503, `Claude 盒子没连上：${error instanceof Error ? error.message : String(error)}`);
+      return refusal(503, `Claude 盒子连接失败：${error instanceof Error ? error.message : String(error)}`);
     }
     if (!response.ok || !response.body) {
       const text = await response.text().catch(() => "");
@@ -359,7 +359,7 @@ export function boxFetch(turn: ClaudeCodeTurn, thinking?: Thinking): typeof fetc
         // Not JSON: the text as it is.
       }
       // No box connected is a 503 from the hub; the turn normally falls back before it gets here (resident.ts).
-      return refusal(response.status >= 500 ? 503 : 400, `Claude 盒子没接这一轮（${response.status}）：${reason.slice(0, 300)}`);
+      return refusal(response.status >= 500 ? 503 : 400, `Claude 盒子拒绝了请求（${response.status}）：${reason.slice(0, 300)}`);
     }
     // Stops reading the box's answer: the call was aborted, or what was streamed is no longer read.
     const stop = new AbortController();
@@ -372,13 +372,13 @@ export function boxFetch(turn: ClaudeCodeTurn, thinking?: Thinking): typeof fetc
       first = await stream.next();
     } catch (error) {
       if (init.signal?.aborted) abandon();
-      return refusal(503, `Claude 盒子断了：${String(error)}`);
+      return refusal(503, `Claude 盒子连接中断：${String(error)}`);
     }
     if (init.signal?.aborted) {
       await stream.return(undefined);
       abandon();
     }
-    if (first.done) return refusal(503, "Claude 盒子什么都没回");
+    if (first.done) return refusal(503, "Claude 盒子未返回内容");
     if (typeof first.value.error === "string") {
       const { status, message } = boxError(first.value.error);
       return refusal(status, message);
@@ -387,7 +387,7 @@ export function boxFetch(turn: ClaudeCodeTurn, thinking?: Thinking): typeof fetc
     const events: StreamEvent[] = [];
     // The box ends every turn it finished with a done line; an answer that stops without one was cut off.
     let finished = false;
-    const CUT_OFF = "Claude 盒子半路断了，这一轮没回完";
+    const CUT_OFF = "Claude 盒子连接中断，回复不完整";
     /** One line of the box's answer: the event to pass on, or the error that ends it; the turn kept when done. */
     const take = async (line: Record<string, unknown>): Promise<{ event?: StreamEvent; error?: string }> => {
       const event = line.e as StreamEvent | undefined;
@@ -427,7 +427,7 @@ export function boxFetch(turn: ClaudeCodeTurn, thinking?: Thinking): typeof fetc
           if (finished) break;
         }
       } catch (error) {
-        if (!init.signal?.aborted) return refusal(503, `Claude 盒子断了：${String(error)}`);
+        if (!init.signal?.aborted) return refusal(503, `Claude 盒子连接中断：${String(error)}`);
       } finally {
         await stream.return(undefined);
       }
@@ -455,7 +455,7 @@ export function boxFetch(turn: ClaudeCodeTurn, thinking?: Thinking): typeof fetc
             }
             if (!finished && !failed && !stop.signal.aborted) fail(CUT_OFF);
           } catch (error) {
-            if (!stop.signal.aborted) fail(`Claude 盒子断了：${String(error)}`);
+            if (!stop.signal.aborted) fail(`Claude 盒子连接中断：${String(error)}`);
           }
           await stream.return(undefined);
           try {

@@ -136,7 +136,7 @@ await step("two boxes offer kiro: the newest serves, and the owner can pick the 
   });
   const [first, second] = boxes;
   assert.deepEqual(second.serves, ["kiro"], "the most recently connected");
-  await web("/web/say", { text: "再来" });
+  await web("/web/say", { text: "再试" });
   assert.match(await lastReply(), /来自盒子乙/);
   assert.equal((await json("/web/boxes/serve", { plug: "kiro", id: first.id })).ok, true);
   await web("/web/say", { text: "再来一次" });
@@ -162,7 +162,7 @@ await step("with no box online the turn runs on the default model and the chat s
   const after = await json("/web/messages");
   assert.ok(after.data.length > before);
   assert.doesNotMatch(await lastReply(), /来自盒子/);
-  assert.match(JSON.stringify(after), /盒子不在线/);
+  assert.match(JSON.stringify(after), /盒子离线/);
 });
 
 await step("an agy/ model routes attachments and chat or call effort to the agy plug", async () => {

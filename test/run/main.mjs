@@ -119,16 +119,16 @@ export async function main() {
     const [out] = await waitForSends(before, 1);
     assert.match(out, /^模型：fake\n/);
     assert.match(out, /\n对话：\d+ 条/);
-    assert.match(out, /交接信：0 封/);
-    assert.match(out, /人设：还没填/);
-    assert.match(out, /\n上一次调用模型：输入 \d+ token，其中缓存读 \d+/);
-    assert.match(out, /主动找你：关/);
+    assert.match(out, /交接信数量：0 封/);
+    assert.match(out, /人设：未设置/);
+    assert.match(out, /\n最近一次调用：输入 \d+ token，其中缓存读 \d+/);
+    assert.match(out, /定时联系：关/);
   });
 
   await step("/letter before any letter", async () => {
     const before = (await sent()).length;
     await post("/letter");
-    assert.deepEqual(await waitForSends(before, 1), ["还没写过交接信。"]);
+    assert.deepEqual(await waitForSends(before, 1), ["尚未写过交接信。"]);
   });
 
   await step("/handoff writes a letter below the automatic threshold, and the conversation carries it", async () => {
@@ -136,7 +136,7 @@ export async function main() {
     let before = (await sent()).length;
     await post("/handoff");
     const [out] = await waitForSends(before, 1, 30000);
-    assert.match(out, /^交接信写好了，旧的聊天收起来了：\n\n亲爱的下一个我/);
+    assert.match(out, /^较早的聊天已整理成交接信：\n\n亲爱的下一个我/);
     assert.ok(out.includes("（前文和上一轮一字不差）"), `the letter turn must repeat the chat's request, to be read from cache: ${out}`);
     assert.ok(out.includes("（缓存标记在上一轮那句）"), `the letter turn reads the cache and writes none: the marker stays where the turn before put it: ${out}`);
     before = (await sent()).length;
@@ -151,7 +151,7 @@ export async function main() {
     const before = (await sent()).length;
     await post("/letter");
     const [out] = await waitForSends(before, 1);
-    assert.match(out, /写的：\n\n亲爱的下一个我/);
+    assert.match(out, /的交接信：\n\n亲爱的下一个我/);
   });
 
   await step("the web door is shut without WEB_KEY", async () => {
@@ -202,7 +202,7 @@ export async function main() {
     const before = (await sent()).length;
     await post("/handoff");
     const [letter] = await waitForSends(before, 1, 30000);
-    assert.match(letter, /^交接信写好了/);
+    assert.match(letter, /^较早的聊天已整理成交接信/);
     const fresh = await carried();
     assert.ok(fresh > first, `the letter folded the chat, so the next turn takes a fresh packet: ${first} then ${fresh}`);
     assert.equal(await carried(), fresh);
@@ -272,7 +272,7 @@ export async function main() {
     // The fake model answers 403 permission_error for as long as a picture sent with 拒收 is in the chat.
     await post("拒收这张", { photo: "photo-2" });
     const [notice] = await waitForSends(before, 1);
-    assert.match(notice, /退回了（403 permission_error）/);
+    assert.match(notice, /未能处理图片（403 permission_error）/);
     const { data } = await (await web("/web/messages", "test-web-key")).json();
     assert.equal(data.findLast((l) => l.role === "user").text, "拒收这张\n[图片被退回]");
     const after = (await sent()).length;
@@ -304,7 +304,7 @@ export async function main() {
     // Aelios turns down a name without its provider, so the trial call fails and nothing is saved.
     let response = await web("/web/model", "test-web-key", { text: "gpt" });
     assert.equal(response.status, 400);
-    assert.match((await response.json()).error, /^这个模型用不了：.*provider prefix/);
+    assert.match((await response.json()).error, /^模型测试失败：.*provider prefix/);
     model = await (await web("/web/model", "test-web-key")).json();
     assert.equal(model.model, "");
     response = await web("/web/model", "test-web-key", { text: " fake " });
@@ -382,7 +382,7 @@ export async function main() {
     const before = (await sent()).length;
     await post("/handoff");
     const [out] = await waitForSends(before, 1, 30000);
-    assert.match(out, /^交接信写好了/);
+    assert.match(out, /^较早的聊天已整理成交接信/);
     const letter = (await log()).filter((e) => e.kind === "aelios.messages").at(-1);
     assert.equal(letter.purpose, "auxiliary");
     assert.match(JSON.stringify(letter.body.messages.at(-1)), /time to write a handoff letter/);
@@ -400,7 +400,7 @@ export async function main() {
   await step("a model Aelios keeps no memory for is not picked; a Workers AI id goes under workers-ai/", async () => {
     let response = await web("/web/model", "test-web-key", { text: "anthropic/plain-model" });
     assert.equal(response.status, 400);
-    assert.match((await response.json()).error, /不是这个身份的主模型/);
+    assert.match((await response.json()).error, /不在 Aelios 身份的主模型列表中/);
     response = await web("/web/model", "test-web-key", { text: "@cf/test/glm" });
     assert.equal(response.status, 200);
     const before = (await sent()).length;
@@ -423,7 +423,7 @@ export async function main() {
     before = (await sent()).length;
     await post("/status");
     const [out] = await waitForSends(before, 1);
-    assert.match(out, /长期记忆 Aelios：接着，但这个模型不在 Aelios 那个身份的主模型里/);
+    assert.match(out, /长期记忆 Aelios：已连接，但当前模型不在此身份的主模型列表中/);
     response = await web("/web/model", "test-web-key", { text: "@cf/test/glm" });
     assert.equal((await response.json()).memoryOff, false, "only for the model it was said about");
   });
@@ -588,12 +588,12 @@ export async function main() {
       ["LETTER_TOKEN_THRESHOLD", "1e309", /大于 8000 的整数/],
       ["LETTER_TOKEN_THRESHOLD", "8000", /大于 8000 的整数/],
       ["LETTER_TOKEN_THRESHOLD", "9000.5", /大于 8000 的整数/],
-      ["KEEP_RECENT_TOKENS", "10", /没有这个设置/],
+      ["KEEP_RECENT_TOKENS", "10", /设置不存在/],
       ["LETTER_IDLE_MINUTES", "Infinity", /分钟数/],
-      ["CACHE_TTL", "2h", /只能填/],
+      ["CACHE_TTL", "2h", /可选值/],
       ["AELIOS_URL", "ftp://x", /https/],
-      ["NOT_A_SETTING", "x", /没有这个设置/],
-      ["CHECKIN_SCHEDULE", "whenever you like", /排不上/]
+      ["NOT_A_SETTING", "x", /设置不存在/],
+      ["CHECKIN_SCHEDULE", "whenever you like", /无法设置/]
     ]) {
       const response = await web("/web/config", "test-web-key", { key, text });
       assert.equal(response.status, 400, key);
@@ -661,7 +661,7 @@ export async function main() {
       await post("/status");
       return waitForSends(mark, 1);
     })();
-    assert.match(status, /人设：网页上填的，20 字/);
+    assert.match(status, /人设：已自定义，20 字/);
   });
 
   await step("earlier personas can be brought back, and saving empty goes back to the default", async () => {
@@ -701,7 +701,7 @@ export async function main() {
     assert.match(await say("人设加一句：我住在 Claude Code 里。"), /Not changed: Some Claude API keys/);
     assert.match(await say(`人设改成：${fallback}\n\n你叫团子。=>`), /Not changed: That would leave your persona empty/);
     assert.equal((await persona()).text, `${fallback}\n\n你叫团子。`, "nothing refused was saved");
-    const notices = async () => ((await (await web("/web/messages", "test-web-key")).json()).data.filter((line) => line.kind === "notice" && line.text === "它自己改了人设")).length;
+    const notices = async () => ((await (await web("/web/messages", "test-web-key")).json()).data.filter((line) => line.kind === "notice" && line.text === "住户修改了人设")).length;
     assert.equal(await notices(), 2, "a line in the chat for each change");
     // Cleared back to the default line, then changed from there: the default line stays recoverable as well.
     await web("/web/persona", "test-web-key", { text: "" });

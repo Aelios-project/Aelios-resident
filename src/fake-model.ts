@@ -186,9 +186,9 @@ function decide(options: LanguageModelV4CallOptions, mockOrigin: string): { text
       if (rounds === 0) return { tool: "http_request", input: { url: user.match(/http-request-test (\S+)/)?.[1] ?? "" } };
       return { text: `调完了：${textOf(last.content)}` };
     }
-    if (user.includes("title: 接通测试")) {
-      if (rounds === 0) return { tool: "report_progress", input: { line: "收到了" } };
-      return { tool: "report_result", input: { status: "done", summary: "接通了" } };
+    if (user.includes("title: 连接测试")) {
+      if (rounds === 0) return { tool: "report_progress", input: { line: "已收到" } };
+      return { tool: "report_result", input: { status: "done", summary: "连接成功" } };
     }
     if (rounds === 0) return { tool: "memory_notebook", input: { action: "read", name: "经济师进度" } };
     return { text: `后台做好了：${textOf(last.content)} https://example.com/note` };

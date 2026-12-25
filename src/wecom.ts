@@ -339,14 +339,14 @@ export class WecomError extends Error {
 export function wecomProblem(error: unknown): string {
   if (!(error instanceof WecomError)) return (error instanceof Error ? error.message : String(error)).slice(0, 300);
   const hints: Record<number, string> = {
-    60020: "企业微信不认这台转发机的 IP：把转发机的出口 IP 填进应用的「企业可信 IP」",
-    40013: "企业 ID（CorpID）不对",
-    40001: "应用 Secret 不对",
-    40056: "AgentId 不对",
-    301002: "AgentId 和 Secret 不是同一个应用的",
-    81013: "这个账号不在应用的可见范围里",
-    45009: "调用太频繁，企业微信限流了",
-    45033: "调用太频繁，企业微信限流了"
+    60020: "转发机的 IP 未授权，请将其出口 IP 添加到应用的「企业可信 IP」",
+    40013: "企业 ID（CorpID）错误",
+    40001: "应用 Secret 错误",
+    40056: "AgentId 错误",
+    301002: "AgentId 与 Secret 不属于同一个应用",
+    81013: "此成员不在应用的可见范围内",
+    45009: "调用过于频繁，企业微信已限流",
+    45033: "调用过于频繁，企业微信已限流"
   };
   return `${hints[error.code] ?? error.message}（${error.code}）`.slice(0, 300);
 }
@@ -384,7 +384,7 @@ export class WecomApi {
 
   private need(): WecomConfig {
     const config = this.config();
-    if (!canSend(config)) throw new Error("企业微信还没接好：设置页里还有没填的");
+    if (!canSend(config)) throw new Error("企业微信未完成设置");
     return config;
   }
 
@@ -394,13 +394,13 @@ export class WecomApi {
     const headers = new Headers(init.headers);
     headers.set("x-relay-key", config.relayKey);
     const response = await fetch(`${config.relay}${path}`, { ...init, headers, signal: AbortSignal.timeout(API_TIMEOUT_MS) });
-    if (response.status === 403) throw new Error("转发机不认这把钥匙：设置页的「转发钥匙」跟转发机上的不一样");
+    if (response.status === 403) throw new Error("转发密钥与转发机不一致");
     return response;
   }
 
   private async answer(response: Response): Promise<Answer> {
     const body = (await response.json().catch(() => null)) as Answer | null;
-    if (!body) throw new Error(`转发机回了 HTTP ${response.status}，不是企业微信的回答`);
+    if (!body) throw new Error(`转发机返回 HTTP ${response.status}，不是企业微信的响应`);
     if (body.errcode) throw new WecomError(body.errcode, body.errmsg ?? "WeCom error");
     return body;
   }
@@ -415,7 +415,7 @@ export class WecomApi {
     const query = new URLSearchParams({ corpid: config.corpId, corpsecret: config.secret });
     const body = await this.answer(await this.relay(`/cgi-bin/gettoken?${query}`));
     const token = String(body.access_token ?? "");
-    if (!token) throw new Error("企业微信没给 access_token");
+    if (!token) throw new Error("企业微信未返回 access_token");
     const seconds = Number(body.expires_in) || 7200;
     await this.store.put(TOKEN_KEY, { token, until: Date.now() + Math.max(60, seconds - 300) * 1000, owner });
     return token;
@@ -471,7 +471,7 @@ export class WecomApi {
         })
       );
       const id = String(answer.media_id ?? "");
-      if (!id) throw new Error("企业微信没给 media_id");
+      if (!id) throw new Error("企业微信未返回 media_id");
       return id;
     });
   }
@@ -484,11 +484,11 @@ export class WecomApi {
       // An error comes back as JSON (or text) instead of the file.
       if (/json|text\/plain/i.test(type)) {
         await this.answer(response);
-        throw new Error("企业微信没给文件");
+        throw new Error("企业微信未返回文件");
       }
-      if (!response.ok) throw new Error(`转发机回了 HTTP ${response.status}`);
+      if (!response.ok) throw new Error(`转发机返回 HTTP ${response.status}`);
       const bytes = new Uint8Array(await response.arrayBuffer());
-      if (bytes.length > DOWNLOAD_MAX_BYTES) throw new Error("文件太大");
+      if (bytes.length > DOWNLOAD_MAX_BYTES) throw new Error("文件过大");
       return bytes;
     }));
   }
@@ -531,7 +531,7 @@ export class WecomApi {
     const response = await this.relay(`/media/${to}`, { method: "POST", headers: { "content-type": "application/octet-stream" }, body: bytes });
     if (!response.ok) {
       const body = (await response.json().catch(() => null)) as { error?: string } | null;
-      throw new Error(`转发机没能转成 ${to}：${body?.error ?? `HTTP ${response.status}`}`);
+      throw new Error(`转发机转换为 ${to} 失败：${body?.error ?? `HTTP ${response.status}`}`);
     }
     return new Uint8Array(await response.arrayBuffer());
   }

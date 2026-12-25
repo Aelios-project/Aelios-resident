@@ -29,7 +29,7 @@ const textOf = (value: unknown): string =>
   typeof value === "string" ? value : value && typeof value === "object" && typeof (value as Failure).message === "string" ? (value as { message: string }).message : "";
 
 /**
- * Why the turn got no answer, in a few words ("Aelios 网关回了 503"), or null when the error says nothing a person
+ * Why the turn got no answer, in a few words ("Aelios 网关返回 503"), or null when the error says nothing a person
  * could act on. `aelios`: the turn's model goes through Aelios' gateway rather than straight to a model.
  */
 export function failureReason(error: unknown, aelios: boolean): string | null {
@@ -43,16 +43,16 @@ export function failureReason(error: unknown, aelios: boolean): string | null {
     // A 2xx is a failure only while its answer was read: the connection lost on the way (the AI SDK's "Failed to
     // process successful response", the cause saying why) is a reply broken off. "Invalid JSON response" and the
     // like are not, and are not worth guessing at.
-    return CONNECTION.test(cause) ? `${end}的回复传到一半断了` : null;
+    return CONNECTION.test(cause) ? `${end}的回复中断` : null;
   }
   if (status !== null) {
     // Error 1102 is Cloudflare cutting a Worker off; through Aelios that Worker is Aelios.
-    if (aelios && CLOUDFLARE_LIMIT.test(body)) return `${end}回了 ${status}，Aelios 那个 Worker 超了 Cloudflare 的资源限额（Error 1102）`;
+    if (aelios && CLOUDFLARE_LIMIT.test(body)) return `${end}返回 ${status}，Aelios 的 Worker 超出 Cloudflare 资源限额（Error 1102）`;
     const type = errorType(body);
-    return `${end}回了 ${status}${type ? ` ${type}` : ""}`;
+    return `${end}返回 ${status}${type ? ` ${type}` : ""}`;
   }
-  if (CONNECTION.test(message) || CONNECTION.test(cause)) return `和${aelios ? " " : ""}${end}的连接断了`;
-  if (failure.name === "TimeoutError" || TIMEOUT.test(message)) return `${end}等太久没回`;
+  if (CONNECTION.test(message) || CONNECTION.test(cause)) return `与${aelios ? " " : ""}${end}的连接中断`;
+  if (failure.name === "TimeoutError" || TIMEOUT.test(message)) return `${end}响应超时`;
   return null;
 }
 
@@ -69,8 +69,8 @@ export function brokenOff(result: { status: string; message: { parts: readonly {
 
 /** On Telegram and WeCom: the door's own error line, with the reason when there is one. */
 export const doorFailureText = (reason: string | null) =>
-  reason ? `我这边出错了，没能回你：${reason}。再发一次试试？` : "我这边出错了，没能回你。再发一次试试？";
+  reason ? `回复失败：${reason}。请重新发送。` : "回复失败，请重新发送。";
 
 /** On the web page, a notice after her message (not part of the conversation the model reads). */
 export const webFailureNotice = (reason: string | null) =>
-  reason ? `这一轮没回出来：${reason}。再发一次试试` : "这一轮没回出来，再发一次试试";
+  reason ? `回复失败：${reason}。请重新发送` : "回复失败，请重新发送";

@@ -51,7 +51,7 @@ if (phase === "main") {
   await step("letter status and retry are authenticated, and short chat is empty rather than failed", async () => {
     assert.equal((await fetch(`${WORKER}/web/letter`)).status, 401);
     assert.equal((await fetch(`${WORKER}/web/letter/retry`, { method: "POST" })).status, 401);
-    assert.match(await ask("/handoff"), /没什么要收起来/);
+    assert.match(await ask("/handoff"), /暂无需要整理/);
     assert.equal((await view()).write.state, "empty");
   });
   await fill();
@@ -60,18 +60,18 @@ if (phase === "main") {
   await step("model errors are not misreported as short chat, and original messages survive", async () => {
     await faults({ letterModel: "error" });
     const answer = await ask("/handoff");
-    assert.match(answer, /交接信没写成/);
-    assert.doesNotMatch(answer, /没什么要收起来|PRIVATE_UPSTREAM/);
+    assert.match(answer, /交接信整理失败/);
+    assert.doesNotMatch(answer, /暂无需要整理|PRIVATE_UPSTREAM/);
     const state = await view();
     assert.equal(state.write.state, "failed");
     assert.doesNotMatch(JSON.stringify(state), /PRIVATE_UPSTREAM/);
     assert.deepEqual((await history()).map((line) => line.id), original);
-    assert.match(await ask("/status"), /写信状态：写信失败/);
+    assert.match(await ask("/status"), /整理状态：整理失败/);
     assert.equal((await ingests()).length, 0);
   });
   await step("an empty model letter is also a generation failure, with no compaction or ingest", async () => {
     await faults({ letterModel: "empty" });
-    assert.match(await ask("/handoff"), /交接信没写成/);
+    assert.match(await ask("/handoff"), /交接信整理失败/);
     assert.equal((await view()).write.state, "failed");
     assert.deepEqual((await history()).map((line) => line.id), original);
     assert.equal((await ingests()).length, 0);
@@ -84,14 +84,14 @@ if (phase === "main") {
     await until(view, (state) => state.write?.state === "writing");
     await post("/handoff");
     const answers = (await until(sent, (rows) => rows.length >= sentBefore + 2, 30000)).slice(sentBefore);
-    assert.ok(answers.some((text) => text.includes("正在写或恢复中")), JSON.stringify(answers));
-    assert.ok(answers.some((text) => text.startsWith("交接信写好了")), JSON.stringify(answers));
+    assert.ok(answers.some((text) => text.includes("正在整理")), JSON.stringify(answers));
+    assert.ok(answers.some((text) => text.startsWith("较早的聊天已整理成交接信")), JSON.stringify(answers));
     assert.equal((await letterCalls()).length, callsBefore + 1);
     const state = await until(view, (v) => v.write?.state === "written" && v.delivery.pending === 1 && v.delivery.latest?.lastError);
     deliveryId = state.delivery.latest.id;
     assert.match(state.delivery.latest.lastError, /HTTP 503/);
     assert.doesNotMatch(JSON.stringify(state), /PRIVATE_UPSTREAM|交接信测试材料|test-key|127\.0\.0\.1/);
-    assert.match(await ask("/status"), /写信状态：已写好[\s\S]*交接信同步：1 封待送达/);
+    assert.match(await ask("/status"), /整理状态：已完成[\s\S]*同步状态：1 封待送达/);
   });
   await step("the persistent outbox retries after 30 seconds without another model generation", async () => {
     const callsBefore = (await letterCalls()).length;
@@ -107,7 +107,7 @@ if (phase === "main") {
   await step("changing namespace pauses old delivery, manual retry cannot send it to the new namespace, restoring config resumes", async () => {
     await faults({ letterModel: "ok", ingestFailures: 1 });
     await fill();
-    assert.match(await ask("/handoff"), /^交接信写好了/);
+    assert.match(await ask("/handoff"), /^较早的聊天已整理成交接信/);
     const pending = await until(view, (v) => v.delivery.pending === 1 && v.delivery.latest?.lastError);
     await set("AELIOS_NAMESPACE", "different-space");
     await until(view, (v) => v.delivery.blocked === 1, 45000);
@@ -129,7 +129,7 @@ if (phase === "restart-1") {
   await model();
   await faults({ ingestFailures: 1 });
   await step("a failed send leaves a durable pending letter before Worker restart", async () => {
-    assert.match(await ask("/handoff"), /^交接信写好了/);
+    assert.match(await ask("/handoff"), /^较早的聊天已整理成交接信/);
     const state = await until(view, (v) => v.delivery.pending === 1 && v.delivery.latest?.lastError);
     assert.equal(state.write.state, "written");
     assert.equal(state.delivery.latest.attempts, 1);

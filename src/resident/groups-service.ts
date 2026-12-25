@@ -75,7 +75,7 @@ export class GroupService {
   }
 
   async webGroupCreate(body: Record<string, unknown>): Promise<{ group: Group } | { error: string }> {
-    if (this.groupStore().list().length >= GROUPS_MAX) return { error: `最多 ${GROUPS_MAX} 个群` };
+    if (this.groupStore().list().length >= GROUPS_MAX) return { error: `最多 ${GROUPS_MAX} 个群聊` };
     const checked = groupConfigFrom(body, this.everyResident());
     if ("error" in checked) return checked;
     return { group: this.groupStore().create(named(checked.config, await this.groupPeople())) };
@@ -105,16 +105,16 @@ export class GroupService {
     const asked = input.sticker as { from?: unknown; key?: unknown } | undefined;
     if (asked) {
       const from = String(asked.from ?? "");
-      if (!this.everyResident().includes(from)) return { error: "这张表情包不在开着的包里了" };
+      if (!this.everyResident().includes(from)) return { error: "此表情所在的表情包未启用" };
       const key = String(asked.key ?? "");
       sticker = from === this.host.residentId ? this.host.groupSticker(key) : await (await this.host.residentStub(from)).groupSticker(key);
-      if (!sticker) return { error: "这张表情包不在开着的包里了" };
+      if (!sticker) return { error: "此表情所在的表情包未启用" };
     }
-    if (!said && !pictures.length && !sticker) return { error: "要说什么？" };
+    if (!said && !pictures.length && !sticker) return { error: "请输入消息" };
     const everyone = await this.groupPeople();
     const store = this.groupStore();
     const group = store.get(id);
-    if (!group) return { error: "没有这个群" };
+    if (!group) return { error: "群聊不存在" };
     const keys: string[] = [];
     for (const picture of pictures) {
       const kept = this.host.media().put("picture", picture.type, picture.bytes);
@@ -146,7 +146,7 @@ export class GroupService {
   }
 
   async webGroupConfig(id: string, body: Record<string, unknown>): Promise<Record<string, unknown>> {
-    if (!this.groupStore().get(id)) return { error: "没有这个群" };
+    if (!this.groupStore().get(id)) return { error: "群聊不存在" };
     const checked = groupConfigFrom(body, this.everyResident());
     if ("error" in checked) return checked;
     this.groupStore().update(id, named(checked.config, await this.groupPeople()));
@@ -155,9 +155,9 @@ export class GroupService {
 
   /** A group's icon from the web page: a square picture, made small there first, like the avatar. */
   webGroupIcon(id: string, bytes: Uint8Array): GroupsView | { error: string } {
-    if (!this.groupStore().get(id)) return { error: "没有这个群" };
+    if (!this.groupStore().get(id)) return { error: "群聊不存在" };
     const type = sniff(bytes);
-    if (type !== "image/png" && type !== "image/jpeg" && type !== "image/webp") return { error: "图标要 PNG、JPEG 或 WebP" };
+    if (type !== "image/png" && type !== "image/jpeg" && type !== "image/webp") return { error: "图标仅支持 PNG、JPEG 或 WebP" };
     if (bytes.length > this.host.avatarMaxBytes) return { error: `图标最多 ${this.host.avatarMaxBytes / 1024} KB` };
     const saved = this.host.media().put("avatar", type, bytes);
     if ("error" in saved) return saved;
@@ -205,7 +205,7 @@ export class GroupService {
       try {
         const hearing = speaker === this.host.residentId ? this.groupHear(heard) : (await this.host.residentStub(speaker)).groupHear(heard);
         const late = new Promise<{ error: string }>((resolve) => {
-          timer = setTimeout(() => resolve({ error: `等了 ${GROUP_WAIT_MS / 60_000} 分钟没等到，它回了会留在它自己的聊天里` }), GROUP_WAIT_MS);
+          timer = setTimeout(() => resolve({ error: `超过 ${GROUP_WAIT_MS / 60_000} 分钟未回复，之后的回复会显示在它的私聊中` }), GROUP_WAIT_MS);
         });
         reply = await Promise.race([hearing, late]);
       } catch (error) {
@@ -217,7 +217,7 @@ export class GroupService {
     const now = store.get(id);
     if (!now) return;
     const said = "text" in reply && Boolean(reply.text || reply.stickers?.length);
-    if ("error" in reply) store.add(id, speaker, `${names[speaker] ?? speaker} 没回上来：${reply.error}`, "note");
+    if ("error" in reply) store.add(id, speaker, `${names[speaker] ?? speaker} 回复失败：${reply.error}`, "note");
     else if (said) store.add(id, speaker, reply.text, "say", { stickers: reply.stickers });
     // A round started again meanwhile (this one had stopped moving) is the new turn's to move on.
     if (now.round.epoch !== start.epoch) return;
@@ -248,7 +248,7 @@ export class GroupService {
       ...(heard.pictures ?? []).map((picture) => ({ type: "file", mediaType: picture.type, url: `data:${picture.type};base64,${base64(picture.bytes)}` }))
     ];
     const { status } = await this.host.saveMessages(async () => [await this.host.prepareIncoming({ id, role: "user", parts, metadata: { at, group: heard.group } } as UIMessage)]);
-    if (status !== "completed") return { error: `这一轮没走完（${status}）` };
+    if (status !== "completed") return { error: `回复未完成（${status}）` };
     const messages = this.host.messages();
     const asked = messages.findIndex((message) => message.id === id);
     const answer = asked < 0 ? undefined : messages.slice(asked + 1).find((message) => message.role === "assistant");

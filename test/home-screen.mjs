@@ -155,7 +155,7 @@ function browser({ ua = "Mozilla/5.0 (Linux; Android 14) Chrome/150", standalone
   assert.equal(offline.status, 503);
   assert.match(offline.headers.get("content-type"), /text\/html/);
   const text = await offline.text();
-  assert.match(text, /连不上网/);
+  assert.match(text, /网络已断开/);
   assert.match(text, /addEventListener\('online'/, "it opens again by itself");
   const page = new Response("the page");
   handlers.fetch({ request: { mode: "navigate", url: "/" }, preloadResponse: Promise.resolve(page), respondWith: (r) => { answered = r; } });

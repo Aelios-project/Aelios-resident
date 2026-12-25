@@ -97,17 +97,17 @@ try {
 
   await test("what can go wrong is said plainly: a bad token, a public repository, missing scopes, no connection", async () => {
     fakeGitHub();
-    assert.match((await h.setUpHands("ghp_bad")).error, /不认这个 token/);
+    assert.match((await h.setUpHands("ghp_bad")).error, /Token 无效/);
     fakeGitHub({ repos: { "octo/resident-hands": { private: false } } });
-    assert.match((await h.setUpHands("ghp_good")).error, /是公开的/);
+    assert.match((await h.setUpHands("ghp_good")).error, /是公开仓库/);
     fakeGitHub({ scopes: ["workflow"] });
-    assert.match((await h.setUpHands("ghp_good")).error, /建不了仓库.*repo 和 workflow/);
+    assert.match((await h.setUpHands("ghp_good")).error, /无权创建仓库.*repo 和 workflow/);
     fakeGitHub({ scopes: ["repo"] });
-    assert.match((await h.setUpHands("ghp_good")).error, /写不了工作流文件.*workflow/);
+    assert.match((await h.setUpHands("ghp_good")).error, /无权写入工作流文件.*workflow/);
     globalThis.fetch = async () => {
       throw new Error("offline");
     };
-    assert.match((await h.setUpHands("ghp_good")).error, /连不上 GitHub/);
+    assert.match((await h.setUpHands("ghp_good")).error, /无法连接 GitHub/);
   });
 
   await test("a run starts on the repository's branch with the job and the resident's address, and links to that run", async () => {

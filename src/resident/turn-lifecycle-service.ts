@@ -402,8 +402,8 @@ export class TurnLifecycleService {
   }
 
   /** What every request of the conversation begins with: the fixed instructions, then the history as this cache window shows it. */
-  private async context(system: string, history: ModelMessage[], cache: { chat: CacheControl } | { letter: CacheControl | null }, swapped: CacheControl | null) {
-    const messages = await this.host.mediaLifecycle().markBeforeSwapped(withoutOpenedPictures(this.host.cache().windowHistory(history)).messages, swapped);
+  private async context(system: string, history: ModelMessage[], cache: { chat: CacheControl } | { letter: CacheControl | null }, swapped: CacheControl | null, beside = false) {
+    const messages = await this.host.mediaLifecycle().markBeforeSwapped(withoutOpenedPictures(this.host.cache().windowHistory(history, beside)).messages, swapped);
     const boot = await this.host.cache().boot();
     return buildContext({ stableInstructions: [withoutThinkBlock(system), this.host.stickers().promptList(), boot && `[长期记忆开机包]\n${boot}`], messages, cache });
   }
@@ -412,11 +412,12 @@ export class TurnLifecycleService {
    * A call that goes on from the conversation without being in it (a playground page asks for the resident's part,
    * works-service.ts): the same tools, instructions and messages as a turn has, so it is read from the cache the chat
    * keeps, then `said`. Where the marker sits is as for a letter: nothing would ever read what `said` wrote. Null for
-   * a box that holds the conversation in a live session of its own, which has no place for one more beside it.
+   * a box that holds the conversation in a live session of its own, which has no place for one more beside it; and,
+   * asked only while it is `warm`, once the cache has run out: the whole chat would be written again for one call.
    */
-  async beside(said: string): Promise<BesideRequest | null> {
+  async beside(said: string, warm = false): Promise<BesideRequest | null> {
     const model = this.host.models().besideModel();
-    if (!model) return null;
+    if (!model || (warm && !this.host.cache().letterCache())) return null;
     const tools = this.host.getTools();
     const all = this.host.messages();
     // Up to the last reply. What they wrote after it is being answered in the chat at this moment.
@@ -424,7 +425,7 @@ export class TurnLifecycleService {
     const told = all.slice(0, Math.max(0, end)).map((message) => (message.role === "system" ? { ...message, role: "user" as const } : message));
     const history = await convertToModelMessages(told, { tools, ignoreIncompleteToolCalls: true });
     const cache = promptCache(this.host.cfg()).anthropic.cacheControl;
-    const { instructions, messages } = await this.context(this.host.getSystemPrompt().trimEnd(), [...history, { role: "user", content: said }], { letter: cache }, cache);
+    const { instructions, messages } = await this.context(this.host.getSystemPrompt().trimEnd(), [...history, { role: "user", content: said }], { letter: cache }, cache, true);
     return { model, instructions, messages, tools: toolsAsListed(tools) };
   }
 

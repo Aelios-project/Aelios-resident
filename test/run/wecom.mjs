@@ -76,7 +76,7 @@ export async function wecom() {
 
   await step("bad values are not saved", async () => {
     for (const [key, text, error] of [
-      ["WECOM_CORP_ID", "corp", /ww 开头/],
+      ["WECOM_CORP_ID", "corp", /以 ww 或 wx 开头/],
       ["WECOM_AGENT_ID", "12a", /数字/],
       ["WECOM_AES_KEY", "short", /43 位/],
       ["WECOM_RELAY_KEY", "short", /32 位/],
@@ -169,7 +169,7 @@ export async function wecom() {
     const before = (await texts()).length;
     await push({ MsgType: "text", Content: "/status" });
     const [status] = await waitFor(texts, before, 1);
-    assert.match(status, /企业微信：放行 heruser；转发机能转语音/);
+    assert.match(status, /企业微信：允许 heruser；支持语音/);
   });
 
   await step("a picture she sends comes down through the relay and reaches the model as a picture (PNG, as it is)", async () => {
@@ -319,7 +319,7 @@ export async function wecom() {
     await sleep(3000);
     const now = await state();
     assert.equal(now.relay, null);
-    assert.match(now.error?.reason ?? "", /钥匙/);
+    assert.match(now.error?.reason ?? "", /转发密钥/);
     assert.ok((await ofKind("wecom.refused")).length > 0);
     await set({ WECOM_RELAY_KEY: RELAY_KEY });
     assert.equal((await state()).error, null, "cleared once the setting changes");
@@ -348,11 +348,11 @@ export async function wecom() {
     try {
       const before = (await texts()).length;
       await push({ MsgType: "text", Content: "模型挂了" });
-      assert.deepEqual(await waitFor(texts, before, 1), ["我这边出错了，没能回你：Aelios 网关回了 503 overloaded_error。再发一次试试？"]);
+      assert.deepEqual(await waitFor(texts, before, 1), ["回复失败：Aelios 网关返回 503 overloaded_error。请重新发送。"]);
       // Broken off after words: the door's own line, as on Telegram (words streamed cannot be taken back).
       await fetch(`${MOCK}/__faults`, { method: "POST", body: JSON.stringify({ gateway: "midstream" }) });
       await push({ MsgType: "text", Content: "说一半就断" });
-      assert.deepEqual(await waitFor(texts, before + 1, 1), ["我这边出错了，没能回你。再发一次试试？"]);
+      assert.deepEqual(await waitFor(texts, before + 1, 1), ["回复失败，请重新发送。"]);
     } finally {
       await fetch(`${MOCK}/__faults`, { method: "POST", body: JSON.stringify({ gateway: null }) });
       assert.equal((await web("/web/model", KEY, { text: "fake" })).status, 200);

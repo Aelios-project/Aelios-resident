@@ -55,7 +55,7 @@ assert.equal(talk.outbox.length, 0);
 answer = { status: 'interrupted' };
 talk.draft = '喂';
 await talk.sendDraft();
-assert.match(talk.outbox[0].error, /没回出来（interrupted）/, 'a reply that did not finish says so');
+assert.match(talk.outbox[0].error, /回复失败（interrupted）/, 'a reply that did not finish says so');
 // A file she attaches shows as a card at once, and on the server's copy of her line (never under its replies).
 answer = { status: 'completed' };
 talk.docs = [{ name: '交接文档.md', size: 2048, data: 'BBBB' }];

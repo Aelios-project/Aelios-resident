@@ -3,9 +3,9 @@ function residentChatPage(getEpoch, pollMs) {
   var CALL_FAST_MS = 250;
   // A tool call in a few words (its name when it is none of these).
   var TOOL_WORDS = {
-    memory_recall: '翻了记忆', memory_remember: '记下了', memory_notebook: '翻了小本本', memory_forget: '忘掉了', memory_keep_moment: '存了一刻',
-    web_search: '搜了网', web_fetch: '读了网页', make_sticker: '画了表情包', send_sticker: '发了表情包', send_voice: '发了语音', cloud_task: '交给线程',
-    call_web: '发起了来电', playground: '去了游乐园', set_alarm: '定了闹钟', list_alarms: '看了闹钟', cancel_alarm: '取消了闹钟', mcp_connect: '接了工具', edit_persona: '改了人设'
+    memory_recall: '检索记忆', memory_remember: '保存记忆', memory_notebook: '查看小本本', memory_forget: '删除记忆', memory_keep_moment: '保存珍藏',
+    web_search: '联网搜索', web_fetch: '读取网页', make_sticker: '绘制表情包', send_sticker: '发送表情包', send_voice: '发送语音', cloud_task: '交给线程',
+    call_web: '发起来电', playground: '使用游乐园', set_alarm: '设置闹钟', list_alarms: '查看闹钟', cancel_alarm: '取消闹钟', mcp_connect: '连接工具', edit_persona: '修改人设'
   };
   // The same rule as Telegram: a blank line starts a new bubble, except inside a fenced code block.
   function bubbleTexts(text) {
@@ -100,7 +100,7 @@ function residentChatPage(getEpoch, pollMs) {
         if (line.kind === 'letter') { out.push({ key: line.id, type: 'letter', line: line }); lastVia = null; return; }
         // A message it wrote without being asked says so once, above it.
         if (line.role === 'assistant' && (line.via === 'checkin' || line.via === 'task') && lastVia !== line.via) {
-          out.push({ key: 'why_' + line.id, type: 'why', text: (line.via === 'task' ? '线程交回' : '主动找你') + (line.at ? ' · ' + self.clock(line.at) : '') });
+          out.push({ key: 'why_' + line.id, type: 'why', text: (line.via === 'task' ? '线程结果' : '主动联系') + (line.at ? ' · ' + self.clock(line.at) : '') });
         }
         lastVia = line.role === 'user' ? null : line.via;
         var cards = (line.tasks || []).filter(function (task) { return newest[task.id] === line.id; });
@@ -133,7 +133,7 @@ function residentChatPage(getEpoch, pollMs) {
       return line.via !== 'checkin' && line.via !== 'task';
     },
     async takeBack(line, again) {
-      if (!again && !confirm('删掉这条？')) return;
+      if (!again && !confirm('删除此消息？')) return;
       this.takingBack = true;
       if (again) {
         // The reply goes at once, and the dots show until the new one starts.
@@ -144,7 +144,7 @@ function residentChatPage(getEpoch, pollMs) {
       }
       try {
         var result = await this.api('/web/take-back', { method: 'POST', body: { id: line.id, again: again } });
-        if (again && result.status !== 'completed' && result.status !== 'aborted') throw new Error('没回出来（' + result.status + '），再点一次试试');
+        if (again && result.status !== 'completed' && result.status !== 'aborted') throw new Error('生成失败（' + result.status + '），请重试');
       } catch (error) {
         this.notify(error.message);
       } finally {
@@ -165,15 +165,15 @@ function residentChatPage(getEpoch, pollMs) {
       var tools = activity.filter(function (item) { return item.type === 'tool'; });
       if (!thoughts.length && !tools.length) return null;
       var bits = [];
-      if (thoughts.length) bits.push(line.pending && !tools.length ? '正在想…' : '想了一下');
-      if (tools.length) bits.push('忙活了 ' + tools.length + ' 回' + (line.pending ? ' · 还在继续' : ''));
+      if (thoughts.length) bits.push(line.pending && !tools.length ? '正在思考…' : '思考过程');
+      if (tools.length) bits.push('使用工具 ' + tools.length + ' 次' + (line.pending ? ' · 进行中' : ''));
       var items = [];
-      thoughts.forEach(function (item, index) { items.push({ key: 'r' + index, what: '想了一下', detail: item.text.replace(/\s+/g, ' ').slice(0, 80), state: '', body: [{ label: '', text: item.text }] }); });
+      thoughts.forEach(function (item, index) { items.push({ key: 'r' + index, what: '思考过程', detail: item.text.replace(/\s+/g, ' ').slice(0, 80), state: '', body: [{ label: '', text: item.text }] }); });
       tools.forEach(function (item) {
         var input = parsed(item.input);
         var detail = input && typeof input === 'object' ? String(input.query || input.url || input.note || input.title || (item.name === 'playground' && input.action) || input.sticker || input.name || input.text || '') : String(item.input || '');
-        var state = { 'output-available': '', 'output-error': '出错了', 'output-denied': '没执行', 'input-streaming': '准备中' }[item.state];
-        var what = TOOL_WORDS[item.name] || (item.name.indexOf('mcp_') === 0 ? '用了工具 ' + item.name.slice(4) : item.name);
+        var state = { 'output-available': '', 'output-error': '失败', 'output-denied': '未执行', 'input-streaming': '准备中' }[item.state];
+        var what = TOOL_WORDS[item.name] || (item.name.indexOf('mcp_') === 0 ? '使用工具 ' + item.name.slice(4) : item.name);
         items.push({ key: 't' + item.id, what: what, detail: detail.replace(/\s+/g, ' ').slice(0, 80), state: state === undefined ? '进行中' : state,
           body: [{ label: '参数', text: item.input || '（无）' }].concat(item.output !== undefined ? [{ label: '结果', text: item.output }] : []) });
       });
@@ -433,7 +433,7 @@ function residentChatPage(getEpoch, pollMs) {
       try {
         var result = await this.api('/web/say', { method: 'POST', body: payload });
         if (result.status === 'empty' || result.status === 'aborted' || result.status === 'echo_dropped') this.dropLocal(item.tid);
-        else if (result.status !== 'completed') throw new Error('这句没回出来（' + result.status + '），再发一次试试');
+        else if (result.status !== 'completed') throw new Error('回复失败（' + result.status + '），请重新发送');
         if (result.status === 'echo_dropped' && item.voice?.url) URL.revokeObjectURL(item.voice.url);
         return result;
       } catch (error) {
@@ -514,10 +514,10 @@ function residentChatPage(getEpoch, pollMs) {
           var bytes = new Uint8Array(await blob.arrayBuffer());
           this.pics.push({ url: URL.createObjectURL(blob), data: base64Of(bytes) });
         } catch (error) {
-          this.notify('这张图读不了');
+          this.notify('无法读取此图片');
         }
       }
-      if (files.length > 4) this.notify('一次最多 4 张');
+      if (files.length > 4) this.notify('一次最多发送 4 张图片');
     },
     removePic(index) {
       this.pics.splice(index, 1);
@@ -583,7 +583,7 @@ function residentChatPage(getEpoch, pollMs) {
     async copyFromMenu() {
       var text = this.menu.text;
       this.closeMenu();
-      try { await navigator.clipboard.writeText(text); this.notify('复制好了'); } catch (e) { this.notify('复制不了'); }
+      try { await navigator.clipboard.writeText(text); this.notify('已复制'); } catch (e) { this.notify('复制失败'); }
     },
     async pinFromMenu() {
       var id = this.menu.id;
@@ -592,11 +592,11 @@ function residentChatPage(getEpoch, pollMs) {
       if (!id || this.pinned[id]) return;
       try {
         var result = await this.api('/web/pin', { method: 'POST', body: { text: text } });
-        if (!result.ok) throw new Error('没存上');
+        if (!result.ok) throw new Error('保存失败');
         var next = Object.assign({}, this.pinned);
         next[id] = true;
         this.pinned = next;
-        this.notify('已存进珍贵');
+        this.notify('已珍藏');
       } catch (error) {
         this.notify(error.message);
       }

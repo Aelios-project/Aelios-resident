@@ -3,7 +3,7 @@ import vm from 'node:vm';
 import { html, context } from './harness.mjs';
 import { SAY } from '../../acp-box/quota.mjs';
 
-// Helper quota (帮手额度): its own page, opened from a row on the profile page under 用量. The row uses the readings
+// What the helpers of the boxes have left, on the boxes' own page. Their row on the resident's page uses the readings
 // the resident has (no box asked); only the page asks the boxes.
 const MIN = 60_000;
 const quotaList = () => [
@@ -23,15 +23,7 @@ const quotaList = () => [
   { boxId: 'b2', boxName: 'Cloud', plug: 'kiro', report: { at: Date.now(), meters: [], error: SAY.kiroAuth } }
 ];
 
-// ---- the profile row ----
-const usageRow = '<button class="li" type="button" @click="openUsage()"><span class="name">用量</span>';
-const rowAt = html.indexOf(usageRow);
-const nextRow = html.indexOf('<button class="li"', rowAt + usageRow.length);
-assert.ok(rowAt > 0 && nextRow > rowAt);
-const quotaRowMarkup = html.slice(nextRow, html.indexOf('</button>', nextRow));
-assert.match(quotaRowMarkup, /^<button class="li" type="button" x-show="quotaRow\(\)" @click="openQuota\(\)"><span class="name">帮手额度<\/span>/, 'the row sits right under 用量, a real button');
-assert.match(quotaRowMarkup, /x-text="quotaSummary\(\)\.text"/);
-
+// ---- its row on the resident's page: the boxes, which say something only when a helper is running out ----
 const profile = vm.runInContext('testPage()', context);
 const asked = [];
 profile.api = async (path) => {
@@ -41,51 +33,37 @@ profile.api = async (path) => {
   if (path === '/web/config') return { fields: [] };
   throw new Error('not here: ' + path);
 };
-assert.equal(profile.quotaRow(), false, 'no reading yet: no row');
+assert.equal(profile.rowText('boxes'), '');
 await profile.openProfile();
 await new Promise((resolve) => setTimeout(resolve, 0));
 const quotaAsks = asked.filter((path) => path.startsWith('/web/boxes/quota'));
 assert.deepEqual(quotaAsks, ['/web/boxes/quota?ask=0'], 'the profile page reads the stored readings and asks no box');
 assert.equal(profile.view, 'profile');
-assert.equal(profile.quotaRow(), true);
-assert.deepEqual({ ...profile.quotaSummary() }, { text: 'Antigravity 5h 剩 3%', level: 'out' }, 'the tightest meter of all; a window already reset does not count');
+assert.deepEqual({ ...profile.quotaSummary() }, { text: 'Antigravity 5h 剩余 3%', level: 'out' }, 'the tightest meter of all; a window already reset does not count');
 profile.boxQuota.list = quotaList().filter((item) => item.plug === 'claude');
-assert.deepEqual({ ...profile.quotaSummary() }, { text: 'Claude 7d 剩 14%', level: 'low' });
+assert.deepEqual({ ...profile.quotaSummary() }, { text: 'Claude 7d 剩余 14%', level: 'low' });
+assert.equal(profile.rowText('boxes'), 'Claude 7d 剩余 14%');
+assert.ok(profile.sectionNeeds('boxes'));
 profile.boxQuota.list = quotaList().slice(0, 1);
-assert.deepEqual({ ...profile.quotaSummary() }, { text: 'Kiro Credits 剩 40%', level: '' });
-profile.boxQuota = { loaded: true, list: [], asking: true };
-assert.equal(profile.quotaRow(), true, 'a box being asked shows the row too');
-assert.equal(profile.quotaSummary().text, '正在问盒子…');
+assert.deepEqual({ ...profile.quotaSummary() }, { text: 'Kiro Credits 剩余 40%', level: '' });
+assert.equal(profile.rowText('boxes'), '', 'plenty left: nothing to say');
 profile.boxQuota = { loaded: true, list: quotaList().slice(3), asking: false };
-assert.equal(profile.quotaSummary().text, '看看', 'readings with no number');
-profile.boxQuota = { loaded: true, list: [], asking: false, online: 1 };
-assert.equal(profile.quotaRow(), true, 'a box is connected and was never asked: the row is the way to the page');
-assert.equal(profile.quotaSummary().text, '看看');
-profile.boxQuota = { loaded: true, list: [], asking: false, online: 0 };
-assert.equal(profile.quotaRow(), false, 'a resident with no box sees no row');
-console.log('PASS the profile row under 用量 shows the tightest meter from the stored readings, asks no box, and is not there without readings');
+assert.equal(profile.rowText('boxes'), '', 'readings with no number');
+console.log('PASS the row of the boxes speaks up when a helper is running out, from the stored readings, and asks no box');
 
 // ---- the page ----
-const pageAt = html.indexOf('<!-- ===== helper quota');
-const page = html.slice(pageAt, html.indexOf('<!-- =====', pageAt + 10));
-assert.match(page, /<header class="top plain" x-show="authed && view === 'quota'">/);
-assert.match(page, /<button class="icon-btn" type="button" @click="goBack\(\)" aria-label="回去"/);
-assert.match(page, /<h1 class="title">帮手额度<\/h1>/);
-assert.match(page, /<section class="page quota-page" x-show="authed && view === 'quota'">/);
-assert.match(page, /15 分钟/, 'it says how often boxes read, so a number that does not move is not a surprise');
-assert.match(page, /正在问盒子…/);
-assert.match(page, /x-text="quotaChecked\(item\)"/);
+const page = html.slice(html.indexOf(`x-if="configSection === 'boxes'"`), html.indexOf(`x-if="configSection === 'im'"`));
+assert.match(page, /正在读取额度…/);
+assert.match(page, /x-text="quotaChecked\(item\)"/, 'when it was read, so a number that does not move is not a surprise');
 assert.match(page, /class="qbar" aria-hidden="true"/, 'the bar is decoration: the number is in the text');
 assert.doesNotMatch(page, /刷新|refresh/i, 'no refresh button: the box keeps a reading 15 minutes');
 
 const quota = vm.runInContext('testPage()', context);
 quota.view = 'profile';
 const quotaAsked = [];
-quota.api = async (path) => (quotaAsked.push(path), { quotas: quotaList(), asking: false });
-await quota.openQuota();
-assert.equal(quota.view, 'quota');
-assert.deepEqual(quotaAsked, ['/web/boxes/quota'], 'only the quota page asks the boxes');
-assert.equal(quota.backText(), '回去');
+quota.api = async (path) => (quotaAsked.push(path), path === '/web/boxes' ? { boxes: [] } : path === '/web/config' ? { fields: [] } : { quotas: quotaList(), asking: false });
+await quota.openSection('boxes');
+assert.deepEqual(quotaAsked, ['/web/boxes', '/web/boxes/quota', '/web/config'], 'only the page of the boxes asks them');
 assert.deepEqual(Array.from(quota.quotaCards().map((item) => item.boxName + ' ' + item.plug)),
   ['Mac claude', 'Mac kiro', 'Mac agy', 'Cloud claude', 'Cloud kiro', 'Cloud agy'], 'by box, then Claude, Kiro, agy');
 quota.goBack();
@@ -93,11 +71,11 @@ assert.equal(quota.view, 'profile', 'back to the profile it was opened from');
 
 const [kiro, agy, claude, noted, off, failed] = quotaList();
 assert.equal(quota.plugTitle('agy'), 'Antigravity');
-assert.equal(quota.meterLeft(kiro.report.meters[0]), '剩 40%');
-assert.equal(quota.meterLeft(kiro.report.meters[1]), '剩 84%');
-assert.equal(quota.meterLeft({ name: 'x', left: 4.24 }), '剩 4.2%', 'a small number keeps its tenth');
-assert.equal(quota.meterLeft({ name: 'x', left: 0 }), '剩 0%');
-assert.equal(quota.meterLeft({ name: 'x', left: null }), '不知道');
+assert.equal(quota.meterLeft(kiro.report.meters[0]), '剩余 40%');
+assert.equal(quota.meterLeft(kiro.report.meters[1]), '剩余 84%');
+assert.equal(quota.meterLeft({ name: 'x', left: 4.24 }), '剩余 4.2%', 'a small number keeps its tenth');
+assert.equal(quota.meterLeft({ name: 'x', left: 0 }), '剩余 0%');
+assert.equal(quota.meterLeft({ name: 'x', left: null }), '未知');
 assert.equal(quota.meterLeft({ name: 'x', left: null, resetsAt: Date.now() - 1000 }), '已重置', 'a window whose reset has passed');
 assert.equal(quota.meterLeft({ name: 'x', left: 12, resetsAt: Date.now() - 1000 }), '已重置', 'its old percent is not shown');
 assert.equal(quota.meterNumber({ name: 'x', left: 62 }), '62%');
@@ -109,11 +87,11 @@ assert.equal(quota.meterLevel({ name: 'x', left: null }), '');
 assert.equal(quota.meterWidth({ name: 'x', left: 40 }), '40%');
 assert.equal(quota.meterWidth({ name: 'x', left: 0.2 }), '1.5%', 'a sliver still shows');
 assert.equal(quota.meterWidth({ name: 'x', left: null }), '0%');
-assert.match(quota.meterDetail(kiro.report.meters[0]), /^用了 600 \/ 1000 credits · .+ 重置$/);
-assert.match(quota.meterDetail(kiro.report.meters[1]), /^用了 1616.25 \/ 10000 credits · 约 \d+-\d+ 过期$/, 'Kiro counts whole days: the date is rough');
-assert.equal(quota.meterDetail({ name: '5h', left: null, resetsAt: Date.now() - 1000 }), '读过之后重置了', 'a reset already passed is not shown as coming');
+assert.match(quota.meterDetail(kiro.report.meters[0]), /^已用 600 \/ 1000 credits · .+ 重置$/);
+assert.match(quota.meterDetail(kiro.report.meters[1]), /^已用 1616.25 \/ 10000 credits · 约 \d+-\d+ 过期$/, 'Kiro counts whole days: the date is rough');
+assert.equal(quota.meterDetail({ name: '5h', left: null, resetsAt: Date.now() - 1000 }), '已重置', 'a reset already passed is not shown as coming');
 assert.equal(quota.meterDetail({ name: '5h', left: 40 }), '');
-assert.match(quota.quotaChecked(claude), /^读于 \d\d:\d\d$/);
+assert.match(quota.quotaChecked(claude), /^更新于 \d\d:\d\d$/);
 console.log('PASS the quota page: one card per helper per box, left in large type, low and nearly empty marked, details and when it was read');
 
 // agy's meters in groups, 5h before 7d; any other name stays a flat list in the order sent.
@@ -134,14 +112,14 @@ assert.deepEqual(Array.from(odd.map((group) => group.title)), ['constructor', '_
 console.log('PASS agy\'s meters are grouped by model group with 5h and 7d side by side; other names stay a flat list');
 
 // What a card says besides its numbers, in Chinese.
-assert.deepEqual({ ...quota.quotaState(off) }, { text: '盒子上关掉了读额度，什么都不读', cls: 'off' });
-assert.deepEqual({ ...quota.quotaState(failed) }, { text: 'Kiro 不认登录：看看盒子那台机器上的 KIRO_API_KEY', cls: 'error' });
-assert.deepEqual({ ...quota.quotaState(noted) }, { text: '盒子启动后还没跑过 Claude，跑过一轮才看得到额度', cls: 'note' });
-assert.deepEqual({ ...quota.quotaState(claude) }, { text: '来自这台盒子上 Claude 的上一轮', cls: 'note' });
+assert.deepEqual({ ...quota.quotaState(off) }, { text: '盒子已关闭额度读取', cls: 'off' });
+assert.deepEqual({ ...quota.quotaState(failed) }, { text: 'Kiro 登录无效，请检查盒子机器上的 KIRO_API_KEY', cls: 'error' });
+assert.deepEqual({ ...quota.quotaState(noted) }, { text: '盒子启动后尚未使用 Claude，使用一次后显示额度', cls: 'note' });
+assert.deepEqual({ ...quota.quotaState(claude) }, { text: '数据来自最近一次 Claude 回复', cls: 'note' });
 assert.equal(quota.quotaState(kiro), null);
-assert.deepEqual({ ...quota.quotaState({ report: { at: 1, meters: [] } }) }, { text: '还没读到', cls: 'note' });
+assert.deepEqual({ ...quota.quotaState({ report: { at: 1, meters: [] } }) }, { text: '暂无数据', cls: 'note' });
 quota.boxQuota.asking = true;
-assert.equal(quota.quotaState({ report: { at: 1, meters: [] } }).text, '正在问盒子…');
+assert.equal(quota.quotaState({ report: { at: 1, meters: [] } }).text, '正在读取…');
 quota.boxQuota.asking = false;
 assert.equal(quota.quotaState({ report: { at: 1, meters: [], error: 'Something new from a newer box' } }).text, 'Something new from a newer box', 'a sentence the page does not know is shown as it came');
 // The table covers every fixed sentence the box can send, word for word, and only those.
@@ -160,7 +138,8 @@ console.log('PASS the box\'s English sentences show in Chinese; one the page doe
 // Asking: look again every 5 seconds while the boxes are asked, up to 12 times, and stop when the page is left.
 const asking = vm.runInContext('testPage()', context);
 let quotaCalls = 0;
-asking.view = 'quota';
+asking.view = 'config';
+asking.configSection = 'boxes';
 asking.api = async () => (quotaCalls += 1, { quotas: [], asking: true });
 const timers = [];
 context.setTimeout = (fn, ms) => timers.push([fn, ms]);

@@ -136,7 +136,7 @@ curl -s <住户地址>/web/check -H "x-web-key: <网页钥匙>"
 ## 4. 接上 Telegram（不要 Telegram 就跳过）
 
 1. **用户建 bot**：请用户在 Telegram 里找 @BotFather，发 `/newbot`，照提示起名字和用户名，最后它会给一串 token。告诉用户：**这串 token 别发给你**。
-2. **用户在设置页填 token**：请用户打开 `<住户地址>`（就用这个地址，住户会把 bot 指到设置页所在的网址），填网页钥匙进门，点右上角的「···」（设置）→「聊天渠道」→「接 Telegram」→「bot token」，粘贴 token，保存。住户会先找 Telegram 核对，再自己接好：webhook 和它的暗号、三个命令，还有 bot 左下角打开网页门的菜单按钮。接好了 Telegram 那张卡上写着 bot 的用户名；等「谁能在 Telegram 上跟它说话」也填好，卡上写「已连」。
+2. **用户在设置页填 token**：请用户打开 `<住户地址>`（就用这个地址，住户会把 bot 指到设置页所在的网址），填网页钥匙进门，点左上角的头像 →「聊天渠道」→「Telegram」→「Bot Token」，粘贴 token，保存。住户会先找 Telegram 核对，再自己接好：webhook 和它的暗号、三个命令，还有 bot 左下角打开网页门的菜单按钮。接好了 Telegram 那张卡上写着 bot 的用户名；等「允许的用户」也填好，卡上写「已连」。
 3. **你确认接好了**（只看状态，看不到 token）：
 
    ```bash
@@ -157,7 +157,7 @@ curl -s <住户地址>/web/check -H "x-web-key: <网页钥匙>"
 
 ## 5. 填设置
 
-设置都存在住户自己身上，跟网页设置页（右上角的「···」）是同一份，用户以后在网页上能看到、能改。一次填一项：
+设置都存在住户自己身上，跟网页上（点左上角的头像）是同一份，用户以后在网页上能看到、能改。一次填一项：
 
 ```bash
 curl -sS -X POST <住户地址>/web/config -H "x-web-key: <网页钥匙>" -H "content-type: application/json" \
@@ -216,7 +216,7 @@ curl -sS -X PATCH <Aelios 地址>/api/gateway/config \
 | `key` | `text` |
 |---|---|
 | `AELIOS_URL` | `<Aelios 地址>`，不带末尾的斜杠 |
-| `AELIOS_API_KEY` | `<Aelios 钥匙>`。用户不愿意给你的话，请用户打开网页门 →「···」→「长期记忆」自己填 |
+| `AELIOS_API_KEY` | `<Aelios 钥匙>`。用户不愿意给你的话，请用户打开网页门 → 点头像 →「长期记忆」自己填 |
 | `AELIOS_IDENTITY` | 上面那个身份的 `slug` |
 
 `AELIOS_NAMESPACE` 不用填，默认就是 `default`。
@@ -275,8 +275,8 @@ node -e 'process.stdout.write(JSON.stringify({text:require("fs").readFileSync(pr
 打不开或者一片空白：
 
 - 跑 `npx wrangler tail aelios-resident`，请用户再点一次按钮。日志里有 `web: Mini App user not in TG_ALLOWED` 的话，后面是这个人的 `id` 和 `username`，照第 5 步把它加进 `TG_ALLOWED`。
-- 按钮还是旧的，或者没有按钮：跑一次第 4 步第 3 小步里「重新接一次」那条命令。Mini App 只认 https 的地址。
-- 用户以后给住户绑了自己的域名：从新域名再跑一次那条「重新接一次」（把命令里的 `<住户地址>` 换成新域名），或者请用户从新域名打开设置页，在「聊天渠道」的 Telegram 卡上点「重新接一次」，按钮就指到新域名。
+- 按钮还是旧的，或者没有按钮：跑一次第 4 步第 3 小步里「重新连接」那条命令。Mini App 只认 https 的地址。
+- 用户以后给住户绑了自己的域名：从新域名再跑一次那条「重新连接」（把命令里的 `<住户地址>` 换成新域名），或者请用户从新域名打开设置页，在「聊天渠道」的 Telegram 卡上点「重新连接」，按钮就指到新域名。
 
 ## 10. 别的功能：一项一项问
 
@@ -298,7 +298,7 @@ node -e 'process.stdout.write(JSON.stringify({text:require("fs").readFileSync(pr
     | grep -o '"error":"[^"]*"' || echo 已存
   ```
 
-- 你手上没有：请用户打开网页门 →「···」，在对应那一栏自己填。别让用户把 key 发给你。
+- 你手上没有：请用户打开网页门 → 点头像，在对应那一项里自己填。别让用户把 key 发给你。
 
 填完的 key 设置页上只显示「已填」，看不到值。
 
@@ -315,7 +315,7 @@ node -e 'process.stdout.write(JSON.stringify({text:require("fs").readFileSync(pr
 默认开着，不用 key。长网页先用一个便宜的模型压短再给它看，默认是 Workers AI 的 `@cf/zai-org/glm-4.7-flash`，免费档的每日额度里就能用。压不成功时只给模型看页面开头几千字和一行说明，不会把整页塞进对话。
 
 - 一般不用改。用户想换成别的模型压（比如自己有 key 的某个便宜模型），`WEB_FETCH_MODEL` 填那个模型名，第 7 步能填的名字这里都能填；填 `off` 就不压、只截断。
-- 要它读 Cloudflare Access 挡着的网站、GitHub 私库的文件：设置页「搜网和读网页」→「带钥匙的网站」，请用户自己填，README.zh-CN.md「搜网和读网页」有步骤。
+- 要它读 Cloudflare Access 挡着的网站、GitHub 私库的文件：设置页「联网」→「网站密钥」，请用户自己填，README.zh-CN.md「联网」有步骤。
 - 不想让它读网页：`WEB_FETCH` 填 `off`。
 
 ### 语音条
@@ -328,7 +328,7 @@ node -e 'process.stdout.write(JSON.stringify({text:require("fs").readFileSync(pr
 | `cartesia` | `VOICE_ID`（在 Cartesia 的声音库里复制） |
 | `openrouter` | `VOICE_MODEL`（比如 `minimax/speech-2.8-hd`），`VOICE_ID` 填声音名字，不填用模型自己的 |
 
-- key：最省事的是请用户把那家的 key 存进住户用的 AI Gateway（设置里「AI Gateway 的名字」，留空就是 `default`）→ **Provider Keys**，别名 `default`，跟第 7 步一样，这样设置页不用填。或者 `VOICE_API_KEY` 照上面「要填 key 时」的办法填。
+- key：最省事的是请用户把那家的 key 存进住户用的 AI Gateway（「联网」→「更多」→「AI Gateway 名称」，留空就是 `default`）→ **Provider Keys**，别名 `default`，跟第 7 步一样，这样设置页不用填。或者 `VOICE_API_KEY` 照上面「要填 key 时」的办法填。
 - 什么时候发（`VOICE_REPLY`）：`mirror` 用户发语音才回语音（默认），`always` 每条都发，`tool` 它想发才发。
 - 填完请用户在 Telegram 上发一条语音试试。发不出去时 `/status` 的语音那一行写着为什么；报 401、说没收到 key 的，多半是 key 存在了别的 Gateway 里（README.zh-CN.md「遇到问题」）。
 
@@ -343,7 +343,7 @@ curl -sS -X POST <住户地址>/web/stickers/import -H "x-web-key: <网页钥匙
 
 zip 包贴网址也行（同一个接口，`url` 填 zip 的 https 网址）；本地的 zip 请用户在设置页「表情包」里传。
 
-Telegram 包导进来时每张只有 emoji，它不知道什么时候发。导完给常用的几张写上「什么时候用」：
+Telegram 包导进来时每张只有 emoji，它不知道什么时候发。导完给常用的几张写上「使用场景」：
 
 1. 列出来：`curl -s <住户地址>/web/stickers -H "x-web-key: <网页钥匙>"`，每张有 `key`、`emoji`、`when`。
 2. 看图：`curl -s <住户地址>/stickers/<key> -o <key>.img`，你看得了图就自己看着写；看不了就问用户。视频贴纸（`"video":true`）看不了就跳过。
@@ -361,7 +361,7 @@ Telegram 包导进来时每张只有 emoji，它不知道什么时候发。导�
 没有 Claude 订阅也能用，要跑命令、开 PR 时用；默认关着。问用户要不要；要的话：
 
 1. `CLOUD_TASKS` 填 `on`（照上面的命令）。
-2. **token 请用户自己填**：网页门 →「···」→「后台帮忙」→ 点「去 GitHub 生成 token」（`repo` 和 `workflow` 已经勾好），拉到底点 Generate token，复制粘到「GitHub token」。别让用户把 token 发给你。
+2. **token 请用户自己填**：网页门 → 点头像 →「线程」→ 右上角的线程设置 → 点「生成 Token」（`repo` 和 `workflow` 已经勾好），拉到底点 Generate token，复制粘到「GitHub Token」。别让用户把 token 发给你。
 3. 存好以后住户自己在用户的 GitHub 账号下建私有仓库 `resident-hands`、放进工作流，设置页会显示这个仓库，或者写着 token 缺什么权限。GitHub 那边不用再设任何 Secret。
 4. 试一下：
 
@@ -388,14 +388,14 @@ Telegram 包导进来时每张只有 emoji，它不知道什么时候发。导�
 
 ### 接别的 MCP
 
-不用现在配。告诉用户：设置页「别的工具（MCP）」填服务地址就能接；也可以在聊天里说「接上 https://…」，它自己接。带 key 的地址别在聊天里发，只在设置页接。
+不用现在配。告诉用户：设置页「MCP 工具」填服务地址就能接；也可以在聊天里说「接上 https://…」，它自己接。带 key 的地址别在聊天里发，只在设置页接。
 
 ### 别的
 
 - 想让它主动找你（第 0 步问过的）没填的，现在照第 5 步填 `CHECKIN_SCHEDULE`。
 - 心跳默认开着。用户一阵子没说话（默认 55 分钟），当前携带聊天还没达到写信门槛，或没有旧内容可收，就按原来的心跳逻辑问它要不要找用户，一段沉默最多问 3 次。用户嫌打扰就把 `HEARTBEAT` 填 `0`；想多几次就填次数，最多 `10`。夜里默认 0 点到 8 点不问（`QUIET_HOURS`，按用户时区），用户作息不一样就改成 `23:00-07:00` 这样，夜里也想被问就填 `off`。
 - 闹钟默认关着。问用户要不要让它自己定闹钟（提醒用户的事、晚点再来找用户），告诉用户闹钟要是在一小时以上没说话之后响，比平时一条贵不少。要的话 `ALARMS` 填 `on`。
-- 住户自己改人设默认关着。用户想让它自己改的，`PERSONA_EDIT` 填 `on`（人设页「让它自己改」也是这个）；改了以后网页上「之前的版本」能放回去。
+- 住户自己改人设默认关着。用户想让它自己改的，`PERSONA_EDIT` 填 `on`（人设页「允许住户修改人设」也是这个）；改了以后网页上「历史版本」能放回去。
 - 交接信自动写要同时满足当前携带聊天估算达到门槛、没人说话达到闲置时间，默认是 `LETTER_TOKEN_THRESHOLD=30000` 和 `LETTER_IDLE_MINUTES=55`。连续聊天超过门槛也不立即写。门槛按当前携带聊天算，包含旧交接信、工具调用和结果、图片，不含人设、工具定义和历史思考。
 - 用户要改写信门槛时，照第 5 步填 `LETTER_TOKEN_THRESHOLD`，只接受大于 `8000` 的整数，比如 `30000` 或 `50000`。写后固定保留最近约 8000 token 原始聊天，整轮问答可能略超，交接信、人设、工具定义另算，保留量不能调。旧 `KEEP_RECENT_TOKENS` 的存值和环境变量都忽略，不迁移成门槛，别再填它。手动 `/handoff` 不受门槛限制，但仍要有旧内容可收。
 - 别的设置（Claude 想多久、缓存多久这些）都有默认值，一般不用动，README.zh-CN.md「设置一览」有全部的。
@@ -414,7 +414,7 @@ Telegram：@<bot 的用户名>，私聊它就行（接了才写）
 再补几句：
 
 - 网页门和 Telegram、企业微信是同一段对话。接了 Telegram 的：在 Telegram 里点 bot 左下角的「打开网页」，就是 Mini App，不用再填钥匙。
-- 换模型点网页门顶上名字下面那一行；点左上角它的头像，能换头像、名字，改人设；别的设置点右上角的「···」。改完下一句就生效。
+- 换模型点网页门顶上名字下面那一行；点左上角它的头像，能换头像、名字，改人设；别的设置都在它的页面里。改完下一句就生效。
 - 想装成手机 App、收通知：把网页门加到主屏幕（iPhone 上用 Safari「分享 → 添加到主屏幕」），从主屏幕打开，再在聊天里那张卡或设置页「通知」里打开。
 - 第 10 步配了什么、没配什么，一句话说清楚；没配的以后在设置页里开，README 有说明。
 - 网页钥匙怀疑漏了：照第 3 步再生成一把，旧的就作废了。

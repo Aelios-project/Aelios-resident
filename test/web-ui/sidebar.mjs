@@ -7,20 +7,20 @@ import { html, code, context } from "./harness.mjs";
 // sidebar, the sidebar folded away and back, and the resident's own card. Below that width it stays the phone's drawer.
 const css = readFileSync('public/app.css', 'utf8');
 assert.ok(css.includes('@media (min-width: 920px)') && code.includes("var WIDE_SCREEN = '(min-width: 920px)'"), 'the script and the style sheet change layout at the same width');
-for (const part of ['class="rail-head"', 'class="rail-current"', '@click="showChat()"', '@click="foldRail()"', '@click="openRail()"', 'class="ident"', 'class="top-tools"', 'x-text="residentSub(r)"', 'x-text="groupSub(g)"']) {
+for (const part of ['class="rail-head"', 'class="rail-current"', '@click="showChat()"', '@click="foldRail()"', '@click="openRail()"', 'class="ident"', 'x-text="residentSub(r)"', 'x-text="groupSub(g)"']) {
   assert.ok(html.includes(part), `the page has ${part}`);
 }
-assert.match(css, /\.rail-head, \.rail-current, \.rail-foot, \.rail-item \.sub \{ display: none; \}/, 'the sidebar\'s extras are hidden on a phone');
-assert.match(css, /\.ident, \.top-tools \{ display: contents; \}/, 'the phone\'s top bar keeps its one row');
+assert.match(css, /\.rail-head, \.rail-current, \.rail-item \.sub \{ display: none; \}/, 'the sidebar\'s extras are hidden on a phone');
+assert.match(css, /\.ident \{ display: contents; \}/, 'the phone\'s top bar keeps its one row');
 const wide = vm.runInContext('testPage()', context);
 wide.scrollSoon = () => {};
 wide.resident = 'default';
 wide.residents.list = [{ id: 'default', name: '住户', avatar: null, saidAt: 5 }, { id: 'b', name: 'B', avatar: null, saidAt: 9 }, { id: 'c', name: 'C', avatar: null, saidAt: 0 }];
 wide.residents.seen = { default: 5, b: 1, c: 0 };
 assert.equal(wide.residentSub(wide.residents.list[1]), '有新消息');
-assert.equal(wide.residentSub(wide.residents.list[2]), '还没说过话');
+assert.equal(wide.residentSub(wide.residents.list[2]), '暂无消息');
 wide.residents.seen.b = 9;
-assert.match(wide.residentSub(wide.residents.list[1]), /^上次说话 \d/);
+assert.match(wide.residentSub(wide.residents.list[1]), /^最近消息 \d/);
 assert.equal(wide.groupSub({ members: ['default', 'b'] }), '2 个住户的群聊');
 assert.equal(wide.groupSub({}), '群聊');
 context.matchMedia = () => ({ matches: false });

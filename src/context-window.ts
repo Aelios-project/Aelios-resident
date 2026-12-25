@@ -3,7 +3,7 @@ import type { Sql } from "./sticker-store";
 export type ContextWindow = { id: number; at: number; afterMessageId: string; afterSeq: number };
 
 export const NEW_WINDOW_CONFIRM_MS = 60_000;
-export const NEW_WINDOW_DIVIDER_TEXT = "已开新窗口 · 以上内容不再带入上下文";
+export const NEW_WINDOW_DIVIDER_TEXT = "新对话 · 以上内容不再带入上下文";
 
 /** The durable cut points of the resident's conversation. The transcript stays in Sessions. */
 export class ContextWindowStore {

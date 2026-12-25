@@ -130,12 +130,12 @@ async function download(fetcher: typeof fetch, url: string, max: number, what: s
   try {
     response = await fetcher(url, { signal: AbortSignal.timeout(90_000) });
   } catch {
-    throw new UpdateError(`下载${what}失败，稍后再试`);
+    throw new UpdateError(`下载${what}失败，请稍后重试`);
   }
-  if (!response.ok) throw new UpdateError(`下载${what}失败（${response.status}），稍后再试`);
-  if (Number(response.headers.get("content-length") ?? 0) > max) throw new UpdateError(`${what}太大了，没有装`);
+  if (!response.ok) throw new UpdateError(`下载${what}失败（${response.status}），请稍后重试`);
+  if (Number(response.headers.get("content-length") ?? 0) > max) throw new UpdateError(`${what}过大，未安装`);
   const bytes = new Uint8Array(await response.arrayBuffer());
-  if (bytes.length > max) throw new UpdateError(`${what}太大了，没有装`);
+  if (bytes.length > max) throw new UpdateError(`${what}过大，未安装`);
   return bytes;
 }
 
@@ -156,7 +156,7 @@ function checkManifest(value: unknown, tag: unknown): Manifest {
     m.modules.every((mod) => typeof mod.name === "string" && typeof mod.type === "string" && slice(mod)) &&
     m.modules.some((mod) => mod.name === m.metadata.main_module) &&
     m.assets.every((a) => typeof a.path === "string" && /^[0-9a-f]{32}$/.test(a.hash) && typeof a.type === "string" && slice(a) && a.size === a.length);
-  if (!ok) throw new UpdateError("新版本的发布文件格式不对，没有装");
+  if (!ok) throw new UpdateError("新版本的发布文件格式无效，未安装");
   return m;
 }
 
@@ -172,15 +172,15 @@ export async function latestRelease(source: Source = {}): Promise<Release> {
       signal: AbortSignal.timeout(20_000)
     });
   } catch {
-    throw new UpdateError(`连不上 ${base.host}，稍后再试`);
+    throw new UpdateError(`无法连接 ${base.host}，稍后再试`);
   }
-  if (response.status === 404) throw new UpdateError("还没有发布过可以一键更新的版本");
-  if (!response.ok) throw new UpdateError(`连不上 ${base.host}（${response.status}），稍后再试`);
+  if (response.status === 404) throw new UpdateError("暂无可更新的版本");
+  if (!response.ok) throw new UpdateError(`无法连接 ${base.host}（${response.status}），请稍后重试`);
   const release = (await response.json().catch(() => ({}))) as { tag_name?: unknown; assets?: unknown };
   const assets = Array.isArray(release.assets) ? (release.assets as { name?: unknown; browser_download_url?: unknown }[]) : [];
   const urlOf = (name: string) => {
     const href = assets.find((a) => a?.name === name)?.browser_download_url;
-    if (typeof href !== "string" || !href.startsWith(`${base.origin}/`)) throw new UpdateError("最新版本缺文件，等发布的人补上");
+    if (typeof href !== "string" || !href.startsWith(`${base.origin}/`)) throw new UpdateError("最新版本文件不完整，请稍后重试");
     return href;
   };
   const [manifestBytes, signature] = await Promise.all([
@@ -188,13 +188,13 @@ export async function latestRelease(source: Source = {}): Promise<Release> {
     download(fetcher, urlOf(RELEASE_FILES.signature), 1024, "签名")
   ]);
   if (!(await signedByRelease(manifestBytes, new TextDecoder().decode(signature), source.keys))) {
-    throw new UpdateError("签名对不上：这个版本不是 Aelios 发布的，没有装");
+    throw new UpdateError("签名校验失败，此版本并非 Aelios 发布，未安装");
   }
   let parsed: unknown;
   try {
     parsed = JSON.parse(new TextDecoder().decode(manifestBytes));
   } catch {
-    throw new UpdateError("新版本的发布文件格式不对，没有装");
+    throw new UpdateError("新版本的发布文件格式无效，未安装");
   }
   return { manifest: checkManifest(parsed, release.tag_name), payloadUrl: urlOf(RELEASE_FILES.payload) };
 }
@@ -204,10 +204,10 @@ export async function payloadOf(release: Release, fetcher: typeof fetch = fetch)
   const { payload } = release.manifest;
   const packed = await download(fetcher, release.payloadUrl, PAYLOAD_MAX, "新版本");
   if (packed.length !== payload.size || (await sha256Hex(packed)) !== payload.sha256) {
-    throw new UpdateError("下载的新版本和签过名的不一样，没有装");
+    throw new UpdateError("文件与签名不符，未安装");
   }
   const raw = new Uint8Array(await new Response(new Blob([packed]).stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer());
-  if (raw.length !== payload.raw) throw new UpdateError("新版本解不开，没有装");
+  if (raw.length !== payload.raw) throw new UpdateError("新版本解压失败，未安装");
   return raw;
 }
 
@@ -224,7 +224,7 @@ async function cf<T>(c: Cloudflare, path: string, init: RequestInit = {}, bearer
       signal: AbortSignal.timeout(120_000)
     });
   } catch {
-    throw new CloudflareError(0, "连不上 Cloudflare");
+    throw new CloudflareError(0, "无法连接 Cloudflare");
   }
   const data = (await response.json().catch(() => null)) as { success?: boolean; result?: T; errors?: { message?: string }[] } | null;
   if (!response.ok || !data?.success) {
@@ -238,11 +238,11 @@ async function cf<T>(c: Cloudflare, path: string, init: RequestInit = {}, bearer
 export function said(error: unknown): string {
   if (error instanceof UpdateError) return error.message;
   if (error instanceof CloudflareError) {
-    if (error.status === 401 || error.status === 403) return "这把 Cloudflare 钥匙不能改 Worker：点「去 Cloudflare 拿钥匙」重新建一把";
-    if (error.status === 0) return "连不上 Cloudflare，稍后再试";
-    return `Cloudflare 没接受：${error.message}`;
+    if (error.status === 401 || error.status === 403) return "Cloudflare Token 没有修改 Worker 的权限，请重新获取";
+    if (error.status === 0) return "无法连接 Cloudflare，请稍后重试";
+    return `Cloudflare 拒绝了请求：${error.message}`;
   }
-  return "更新出错了，稍后再试";
+  return "更新失败，请稍后重试";
 }
 
 async function runsVersion(c: Cloudflare, account: string, script: string, versionId: string): Promise<boolean> {
@@ -278,7 +278,7 @@ export function migrationsFor(all: Manifest["migrations"], current: string | nul
   const last = all[all.length - 1].tag;
   if (!current) return { new_tag: last, steps: steps(all) };
   const at = all.findIndex((step) => step.tag === current);
-  if (at === -1) throw new UpdateError(`线上的存储版本 ${current} 在新版本里找不到，没有装`);
+  if (at === -1) throw new UpdateError(`新版本不包含当前的存储版本 ${current}，未安装`);
   if (at === all.length - 1) return undefined;
   return { old_tag: current, new_tag: last, steps: steps(all.slice(at + 1)) };
 }
@@ -301,13 +301,13 @@ export async function install(c: Cloudflare, target: Target, release: Release, p
     const form = new FormData();
     for (const hash of bucket) {
       const file = manifest.assets.find((a) => a.hash === hash);
-      if (!file) throw new UpdateError("Cloudflare 要了一个新版本里没有的文件，没有装");
+      if (!file) throw new UpdateError("新版本缺少 Cloudflare 所需的文件，未安装");
       form.append(hash, new File([toBase64(bytes(file))], hash, { type: file.type }));
     }
     const uploaded = await cf<{ jwt?: string }>(c, `/accounts/${target.account}/workers/assets/upload?base64=true`, { method: "POST", body: form }, session.jwt);
     if (uploaded.jwt) assetsJwt = uploaded.jwt;
   }
-  if (!assetsJwt) throw new UpdateError("Cloudflare 没给网页文件的凭据，稍后再试");
+  if (!assetsJwt) throw new UpdateError("Cloudflare 未返回上传凭据，请稍后重试");
 
   await step("检查存储");
   const service = await cf<{ default_environment?: { script?: { migration_tag?: string } } }>(
@@ -316,7 +316,7 @@ export async function install(c: Cloudflare, target: Target, release: Release, p
   );
   const migrations = migrationsFor(manifest.migrations, service.default_environment?.script?.migration_tag);
 
-  await step("换上新版本");
+  await step("切换到新版本");
   const assets = (manifest.metadata.assets ?? {}) as Record<string, unknown>;
   const metadata = {
     ...manifest.metadata,
@@ -396,7 +396,7 @@ export async function updateView(store: Store, running: Running, fresh = false, 
     state,
     step: state === "running" ? saved?.step ?? null : null,
     goal: saved?.goal ?? null,
-    error: state === "failed" ? saved?.error ?? "上次更新没有做完，再点一次" : null,
+    error: state === "failed" ? saved?.error ?? "上次更新未完成，请重试" : null,
     checkError: newest.error ?? null,
     tokenPage: TOKEN_PAGE,
     canUpdate: Boolean(running.id) && newer && state !== "running" && Boolean((saved?.token && saved.target) || source.token)
@@ -406,15 +406,15 @@ export async function updateView(store: Store, running: Running, fresh = false, 
 /** Keep a Cloudflare token after making sure it can see and replace this very Worker. */
 export async function updateConnect(store: Store, running: Running, token: string, fetcher: typeof fetch = fetch): Promise<{ error?: string; script?: string }> {
   const clean = token.trim();
-  if (!/^[\w-]{30,200}$/.test(clean)) return { error: "这不像 Cloudflare 的钥匙：建好后点「复制」，整串粘进来" };
-  if (!running.id) return { error: "这一版还不能一键更新，先按老办法手动更新一次" };
+  if (!/^[\w-]{30,200}$/.test(clean)) return { error: "Token 格式无效，请复制完整的 Token" };
+  if (!running.id) return { error: "当前版本不支持一键更新，请先手动更新一次" };
   let target: Target | null;
   try {
     target = await findSelf({ token: clean, fetcher }, running.id);
   } catch (error) {
     return { error: said(error) };
   }
-  if (!target) return { error: "这把钥匙看不到这个住户：建钥匙时选住户所在的那个账号" };
+  if (!target) return { error: "Token 无法访问此住户，请在住户所在的账号中创建" };
   const saved = (await store.get<Saved>(KEY)) ?? {};
   await store.put(KEY, { ...saved, token: clean, target, state: undefined, error: undefined });
   return { script: target.script };
@@ -439,13 +439,13 @@ export async function updateStart(
   const saved = (await store.get<Saved>(KEY)) ?? {};
   const pasted = Boolean(saved.token && saved.target);
   const token = pasted ? saved.token : source.token;
-  if (!token) return { error: "先放一把 Cloudflare 钥匙" };
+  if (!token) return { error: "请先填写 Cloudflare Token" };
   const preferred = pasted ? saved.target!.script : DEFAULT_SCRIPT;
-  if (!running.id) return { error: "这一版还不能一键更新，先按老办法手动更新一次" };
-  if (saved.state === "running" && Date.now() - (saved.at ?? 0) < RUN_STALE_MS) return { error: "正在更新，等它做完" };
+  if (!running.id) return { error: "当前版本不支持一键更新，请先手动更新一次" };
+  if (saved.state === "running" && Date.now() - (saved.at ?? 0) < RUN_STALE_MS) return { error: "正在更新，请稍候" };
   const c: Cloudflare = { token, fetcher };
   const mark = (patch: Partial<Saved>) => store.put(KEY, { ...saved, ...patch, at: Date.now() });
-  await mark({ state: "running", step: "找最新版本", error: undefined, goal: undefined });
+  await mark({ state: "running", step: "检查最新版本", error: undefined, goal: undefined });
   const work = (async () => {
     try {
       const release = await latestRelease(source);
@@ -456,9 +456,9 @@ export async function updateStart(
       }
       await mark({ state: "running", step: "下载新版本", goal });
       const payload = await payloadOf(release, fetcher);
-      await mark({ state: "running", step: "确认是这个住户", goal });
+      await mark({ state: "running", step: "验证权限", goal });
       const target = await findSelf(c, running.id!, preferred);
-      if (!target) throw new UpdateError("钥匙看不到这个住户了：重新放一把钥匙");
+      if (!target) throw new UpdateError("Token 已无法访问此住户，请重新填写");
       await install(c, target, release, payload, (step) => mark({ state: "running", step, goal, target }));
       await mark({ state: "done", step: undefined, goal, target });
       await store.put(LATEST_KEY, { version: goal, at: Date.now() });

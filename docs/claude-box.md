@@ -1,6 +1,6 @@
 # 盒子：在自己的机器上用 Claude 订阅和 Kiro 额度（`claude-code/…`、`kiro/…`）
 
-**English summary**: A box is a small program (`acp-box/`) you run on a machine of your own. It dials out to the resident over one WebSocket (no tunnel, no box address, no domain, no open port) and serves `claude` (the official Claude Agent SDK on your own Claude Pro or Max plan, for `claude-code/…` models) `kiro` (`kiro-cli acp` on your own Kiro credits, for `kiro/…` models), `agy` (Google Antigravity CLI, for `agy/…` models), and `codex` (the Codex CLI signed in with your own ChatGPT plan, for `codex/…` models). You pair it once with a one-time code from the settings page. The helper quota page (「帮手额度」, a row under 「用量」 on the resident's page) shows what each helper has left, read on the box without spending any. The helpers' keys (`CLAUDE_CODE_OAUTH_TOKEN`, `KIRO_API_KEY`) live only on the box machine. The resident connection works over IPv6 only, and so does the Claude plug; the Kiro plug needs IPv4 egress, because Kiro's endpoints have no IPv6 address.
+**English summary**: A box is a small program (`acp-box/`) you run on a machine of your own. It dials out to the resident over one WebSocket (no tunnel, no box address, no domain, no open port) and serves `claude` (the official Claude Agent SDK on your own Claude Pro or Max plan, for `claude-code/…` models) `kiro` (`kiro-cli acp` on your own Kiro credits, for `kiro/…` models), `agy` (Google Antigravity CLI, for `agy/…` models), and `codex` (the Codex CLI signed in with your own ChatGPT plan, for `codex/…` models). You pair it once with a one-time code from the settings page. The helper quota page (「盒子」, a row under 「用量」 on the resident's page) shows what each helper has left, read on the box without spending any. The helpers' keys (`CLAUDE_CODE_OAUTH_TOKEN`, `KIRO_API_KEY`) live only on the box machine. The resident connection works over IPv6 only, and so does the Claude plug; the Kiro plug needs IPv4 egress, because Kiro's endpoints have no IPv6 address.
 
 ---
 
@@ -22,9 +22,9 @@
 | `claude` | 连得上 `api.anthropic.com`（大陆和香港的机器不行）。**只有 IPv6 的机器也能用。** |
 | `kiro` | 连得上 Kiro 的服务。**Kiro 的服务地址没有 IPv6，机器要能出 IPv4**：家里的电脑，或者只有 IPv6 的云主机加 Cloudflare WARP（或别的 IPv4 出口）。 |
 
-带 codex 插头的盒子启动和每次重连时用 `codex --version` 和 `codex login status`（只读本机已有的登录，不起一轮、不问账号）看装没装、登没登录；没登上就报「用不了」，原因写在设置页，登录好后重启盒子即可。复查不重跑这两个命令。
+带 codex 插头的盒子启动和每次重连时用 `codex --version` 和 `codex login status`（只读本机已有的登录，不起一轮、不问账号）看装没装、登没登录；没登上就报「不可用」，原因写在设置页，登录好后重启盒子即可。复查不重跑这两个命令。
 
-带 kiro 插头的盒子启动时会试连 Kiro 的地址（不带钥匙）。连不上，它就把这个插头报成「用不了」，附一句原因；设置页上看得到，不会每一轮都失败。之后只在插头还是「用不了」时每隔几分钟再试；机器后来能出 IPv4 了，几分钟内盒子自己重连，插头就变回可用。
+带 kiro 插头的盒子启动时会试连 Kiro 的地址（不带钥匙）。连不上，它就把这个插头报成「不可用」，附一句原因；设置页上看得到，不会每一轮都失败。之后只在插头还是「不可用」时每隔几分钟再试；机器后来能出 IPv4 了，几分钟内盒子自己重连，插头就变回可用。
 
 盒子启动和每次重连时看一次各插头还能不能用：钥匙在不在，`kiro-cli --version` 和 `agy --version` 能不能跑（每个最多等 10 秒，到点连同它起的进程一起杀掉）。之后每隔几分钟的复查不起任何帮手进程，只用上次看到的结果；上一次复查没跑完就不开下一次。
 
@@ -32,7 +32,7 @@
 
 - 上次说能用（已登录）：启动或重连时离上次满 6 小时才再查；平时只有一轮因为登录出了问题（登录、认证、凭据、401、Google 要验证账号这类报错）失败了，才再查一次，而且离上次至少 1 小时。光一个 403 这种它查不出来的失败不会引来检查。
 - 上次说用不了（没登录，或者 Google 要验证这个账号）：它自己也是满 6 小时才再查一次，复查和重连都算在里面，所以不重启盒子最迟 6 小时恢复。登录好以后重启盒子，马上再查（离上次至少 5 分钟，反复重启也最多 5 分钟一次）。
-- Google 要验证账号时，插头报「用不了」，原因写的就是这个，不会当成没登录。
+- Google 要验证账号时，插头报「不可用」，原因写的就是这个，不会当成没登录。
 - 一轮顺利跑完就记成能用，什么都不去问。
 - 不想让盒子查 agy 的账号，写 `AGY_ACCOUNT_CHECK=off`：从不跑 `agy models`，装了 agy 就算能用（没登录时要等聊天失败才看得出来）。
 
@@ -50,7 +50,7 @@ Kiro 的试连不带钥匙，启动和重连时试，复查里只在连不上时
 
 ## 1. 在设置页拿配对码
 
-设置页 →「供应商」→「盒子」那行右边的链接按钮。它给一个一次性的配对码（10 分钟，用一次作废）和要在盒子上运行的命令。
+点头像进住户的页面 →「盒子」→ 右上角的「＋」。它给一个一次性的配对码（10 分钟，用一次作废）和要在盒子上运行的命令。
 
 ## 2. 装盒子，配对
 
@@ -84,17 +84,17 @@ KIRO_API_KEY=ksk_… CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat… sudo -E ./install.sh 
 
 ### 只有 IPv6 的云主机
 
-连住户没问题，`claude` 插头直接能用。要用 `kiro` 的话，先让机器能出 IPv4（比如装 Cloudflare WARP），否则盒子会把 `kiro` 报成「用不了」。
+连住户没问题，`claude` 插头直接能用。要用 `kiro` 的话，先让机器能出 IPv4（比如装 Cloudflare WARP），否则盒子会把 `kiro` 报成「不可用」。
 
 ## 3. 在设置页看
 
-配好后几秒内，设置页「盒子」那行下面出现这台盒子：名字（机器的名字）、它有的插头、在不在线、上次见到的时间。做不了的插头会写原因。可以配好几台；两台有同一个插头时，设置页让你选哪台来管，不选就是最近连上的那台。「撤销」会让这台马上断开，它的 token 作废。
+配好后几秒内，「盒子」那一页出现这台盒子：名字（机器的名字）、它有的插头、在不在线、上次见到的时间。做不了的插头会写原因。可以配好几台；两台有同一个插头时，设置页让你选哪台来管，不选就是最近连上的那台。「撤销」会让这台马上断开，它的 token 作废。
 
 模型可以填 `claude-code/claude-opus-5-5`、`kiro/auto`、`agy/default` 或 `codex/default`。要指定模型，就查 `agy models`，填 ACP 会话可用的模型 ID，比如 `agy/gemini-4-carbon-low`。`agy/default` 和 `agy/gemini-4-neon` 这类基础模型名会按聊天或通话的思考强度选档，带后缀的完整 ID（如 `agy/gemini-4-neon-high`）固定在指定档位。选的模型没有盒子连着时，这一轮用默认模型回，聊天里留一行说盒子不在线。
 
-## 4. 在「帮手额度」页看还剩多少
+## 4. 在「盒子」页看还剩多少
 
-它的页面里「用量」下面那一行「帮手额度」，右边写所有帮手里最紧的一项（比如 `Claude 5h 剩 62%`）；有盒子报过额度才有这一行。点进去，每台盒子上每个插头一张卡片：套餐名、每一项还剩百分之几（不到 20% 换警示色，5% 以下换红色）、用了多少 / 一共多少、什么时候重置或过期、什么时候读的。agy 按模型分组，5 小时和每周并排。盒子的原因句子是英文的固定句子，页面上翻成中文；不认识的照原样显示。都在盒子那台机器上读，不花额度，钥匙不离开盒子：
+它的页面里「盒子」那一行，右边写所有帮手里最紧的一项（比如 `Claude 5h 剩 62%`）。点进去，每台盒子上每个插头一张卡片：套餐名、每一项还剩百分之几（不到 20% 换警示色，5% 以下换红色）、用了多少 / 一共多少、什么时候重置或过期、什么时候读的。agy 按模型分组，5 小时和每周并排。盒子的原因句子是英文的固定句子，页面上翻成中文；不认识的照原样显示。都在盒子那台机器上读，不花额度，钥匙不离开盒子：
 
 | 插头 | 从哪读 | 有什么 |
 | --- | --- | --- |
@@ -103,7 +103,7 @@ KIRO_API_KEY=ksk_… CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat… sudo -E ./install.sh 
 | `agy` | 以盒子的系统用户跑 `agy -p /usage --output-format json`，它不走模型（`num_turns` 是 0） | 每组模型（Gemini、Claude 和 GPT）的 5 小时和每周额度还剩多少、什么时候重置 |
 | `codex` | 以盒子用户的登录起 `codex app-server --stdio`，问 `account/rateLimits/read`，不发一轮话 | 套餐、5 小时和每周窗口还剩多少、什么时候重置（窗口长度在回答里，盒子按时长标 `5h` / `7d`） |
 
-打开「帮手额度」页时，住户给每台在线的盒子发 `{ t: "quota" }` 问一下（同一台一分钟最多问一次）。打开它的页面时那一行只取住户已经存着的读数（`GET /web/boxes/quota?ask=0`），不问盒子：读 agy 会碰到 Google 账号，只在你点进去的时候才读。盒子连上时用请求头 `x-aelios-box-features: quota` 说自己会读；这个头只用来决定等多久，中间的代理（比如 CloudFront）把它丢了也照问，不认识这一帧的旧盒子会直接忽略，页面只等它十几秒。盒子一个插头一个插头地读，读好一个就用 `{ t: "quota", plugs }` 送回一个，最后送一个空的 `plugs` 表示读完了。住户只留每台盒子每个插头最新的一份；页面每 5 秒再取一次，直到盒子说读完了（最多一分钟），离开页面就停。盒子读一次留 15 分钟，所以页面上不放刷新按钮。盒子从不主动发这个帧，所以旧版住户收不到；旧版盒子不带那个请求头，住户不问它，页面上就没有它这一块。
+打开「盒子」页时，住户给每台在线的盒子发 `{ t: "quota" }` 问一下（同一台一分钟最多问一次）。打开它的页面时那一行只取住户已经存着的读数（`GET /web/boxes/quota?ask=0`），不问盒子：读 agy 会碰到 Google 账号，只在你点进去的时候才读。盒子连上时用请求头 `x-aelios-box-features: quota` 说自己会读；这个头只用来决定等多久，中间的代理（比如 CloudFront）把它丢了也照问，不认识这一帧的旧盒子会直接忽略，页面只等它十几秒。盒子一个插头一个插头地读，读好一个就用 `{ t: "quota", plugs }` 送回一个，最后送一个空的 `plugs` 表示读完了。住户只留每台盒子每个插头最新的一份；页面每 5 秒再取一次，直到盒子说读完了（最多一分钟），离开页面就停。盒子读一次留 15 分钟，所以页面上不放刷新按钮。盒子从不主动发这个帧，所以旧版住户收不到；旧版盒子不带那个请求头，住户不问它，页面上就没有它这一块。
 
 读一次帮手的额度也会碰到它在服务商那边的账号，所以盒子读得很省：
 
@@ -114,7 +114,7 @@ KIRO_API_KEY=ksk_… CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat… sudo -E ./install.sh 
 
 查不到时写原因，不猜数字。原因都是盒子里写好的固定句子，帮手自己说的话（可能带邮箱、路径、钥匙）只进盒子自己的日志，而且先抹掉邮箱、家目录和像钥匙的长串。
 
-不想让盒子读额度，在盒子的环境变量里（systemd 装的写在 `/etc/aelios-box/env`）写 `BOX_QUOTA=off` 全关，或者 `CLAUDE_QUOTA=off`、`KIRO_QUOTA=off`、`AGY_QUOTA=off`、`CODEX_QUOTA=off` 只关一个，然后重启盒子。关掉的插头什么都不跑，「帮手额度」页上写盒子上关掉了读额度。这几个只管读额度；要连 agy 的账号检查（`agy models`）也关掉，再写 `AGY_ACCOUNT_CHECK=off`（见上面「帮手能不能连上它的服务商」一节）。盒子停下（SIGTERM、Ctrl-C）时，还在读额度或做检查的帮手进程连同它起的进程一起杀掉。
+不想让盒子读额度，在盒子的环境变量里（systemd 装的写在 `/etc/aelios-box/env`）写 `BOX_QUOTA=off` 全关，或者 `CLAUDE_QUOTA=off`、`KIRO_QUOTA=off`、`AGY_QUOTA=off`、`CODEX_QUOTA=off` 只关一个，然后重启盒子。关掉的插头什么都不跑，「盒子」页上写盒子上关掉了读额度。这几个只管读额度；要连 agy 的账号检查（`agy models`）也关掉，再写 `AGY_ACCOUNT_CHECK=off`（见上面「帮手能不能连上它的服务商」一节）。盒子停下（SIGTERM、Ctrl-C）时，还在读额度或做检查的帮手进程连同它起的进程一起杀掉。
 
 ## 还没验证的和现状（`codex`）
 
@@ -146,6 +146,6 @@ KIRO_API_KEY=ksk_… CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat… sudo -E ./install.sh 
 - **配对码不对或过期了**：在设置页重新拿一个。试错太多次（10 分钟内 10 次）会被拦一阵。
 - **盒子显示不在线**：看盒子的输出或日志；机器断网、盒子没起、或者被撤销了都会这样。被撤销的盒子会打印出来并停下，重新拿配对码配一次。
 - **盒子反复重连**：在盒子上运行 `journalctl -u aelios-box -f` 即可观察空闲连接。每条 `disconnected` 记录含关闭码、原因及当时进行中的回合数。`localClose` 是盒子主动请求关闭的理由，`lastPingAgoMs` 和 `lastPongAgoMs` 是距最近一次发送心跳、收到心跳回复的毫秒数，尚无记录时为 `null`。关闭码 1006 表示未收到关闭帧；盒子主动关闭后 5 秒内没等到回应，也按 1006 记下并重连。`openMs` 为 `null` 表示这次没连上（断网、被拒或升级失败），盒子会按退避一直重试。排查原因时，一起看同一时刻的 `WebSocket error` 和进程级 `WebSocket transport error`。
-- **插头写着「用不了」**：照写的原因处理（没放钥匙、没装 `kiro-cli`、连不上 Kiro 要 IPv4、没装 Claude 的 SDK 要在 `acp-box` 里 `npm ci`、没装 `codex` 或没在盒子机器上 `codex login`）。
-- **「帮手额度」页上 Claude 写「盒子启动后还没跑过 Claude」**：盒子重启后还没跑过 Claude。用 `claude-code/…` 说一句，再打开这一页。
+- **插头写着「不可用」**：照写的原因处理（没放钥匙、没装 `kiro-cli`、连不上 Kiro 要 IPv4、没装 Claude 的 SDK 要在 `acp-box` 里 `npm ci`、没装 `codex` 或没在盒子机器上 `codex login`）。
+- **「盒子」页上 Claude 写「盒子启动后还没跑过 Claude」**：盒子重启后还没跑过 Claude。用 `claude-code/…` 说一句，再打开这一页。
 - **Claude 订阅没登录上**：setup token 不对或过期了，重新 `claude setup-token`，放到盒子那台机器上，重启盒子。

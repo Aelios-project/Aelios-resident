@@ -18,7 +18,7 @@ export async function worksWeb(works: WorksService, action: string, input: Works
     case "GET open": return reply({ ...works.open(id), plays: plays() }, 404);
     case "GET source": {
       const found = works.source(id, input.version === undefined ? undefined : Number(input.version));
-      return found ? { status: 200, text: found.source } : reply({ error: "没有这个版本了" }, 404);
+      return found ? { status: 200, text: found.source } : reply({ error: "版本不存在" }, 404);
     }
     case "GET versions": return reply({ versions: works.versions(id) });
     case "GET notes": return reply({ notes: works.mementos(id) });
@@ -35,7 +35,7 @@ export async function worksWeb(works: WorksService, action: string, input: Works
     case "POST stop": works.stop(id, input.call); return reply({ ok: true });
     case "POST play": return reply(await works.play(id, input.call, input.request));
     case "POST close": return reply(await works.putAway(id));
-    default: return reply({ error: "没有这个操作" }, 404);
+    default: return reply({ error: "操作不存在" }, 404);
   }
 }
 

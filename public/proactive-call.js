@@ -103,7 +103,7 @@ function proactiveCallPage() {
       return ((this.identity && this.identity.name) || '住户') + ' 来电';
     },
     incomingCallSubtitle() {
-      return (this.incomingCall && this.incomingCall.topic) || '有事想和你语音聊聊';
+      return (this.incomingCall && this.incomingCall.topic) || '邀请你语音通话';
     },
     async answerIncomingCall() {
       if (!this.incomingCall || this.incomingCallBusy || this.calling || this.recording) return;
@@ -112,7 +112,7 @@ function proactiveCallPage() {
         return;
       }
       if (typeof navigator === 'undefined' || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-        this.notify('这个浏览器录不了音');
+        this.notify('此浏览器不支持录音');
         return;
       }
       var epoch = this.callEpoch();
@@ -121,7 +121,7 @@ function proactiveCallPage() {
       var known = new Set(this.lines.map(function (line) { return line.id; }));
       var audio = this.prepareCallAudio();
       if (!audio) {
-        this.notify('这个浏览器录不了音');
+        this.notify('此浏览器不支持录音');
         return;
       }
       this.incomingCallBusy = true;
@@ -150,7 +150,7 @@ function proactiveCallPage() {
           resolve(this, callId, targetResident);
           this.notify(error.message);
           await this.refresh(true).catch(function () {});
-        } else this.notify('接听失败，请再试一次');
+        } else this.notify('接听失败，请重试');
       } finally {
         if (audio) audio.close().catch(function () {});
         if (epoch === this.callEpoch()) this.incomingCallBusy = false;
@@ -183,7 +183,7 @@ function proactiveCallPage() {
           resolve(this, callId, targetResident);
           this.notify(error.message);
           await this.refresh(true).catch(function () {});
-        } else this.notify('拒接失败，请再试一次');
+        } else this.notify('拒接失败，请重试');
       } finally {
         if (epoch === this.callEpoch()) this.incomingCallBusy = false;
       }

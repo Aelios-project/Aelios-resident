@@ -192,14 +192,14 @@ export async function saveArtifacts({ files, workdir, task, deliver = null, outp
   const handed = [];
   const left = [];
   for (const file of selected) {
-    let why = lstatSync(file.source).size > HANDED_FILE_MAX ? `超过 ${HANDED_FILE_MAX / 1024 / 1024} MB` : deliver ? "" : "没连着住户";
+    let why = lstatSync(file.source).size > HANDED_FILE_MAX ? `超过 ${HANDED_FILE_MAX / 1024 / 1024} MB` : deliver ? "" : "未连接住户";
     if (!why) {
       try { await deliver(file.relative, readFileSync(file.source)); handed.push(file.relative); continue; }
       catch (error) { why = string(error?.message).slice(0, 160); }
     }
     left.push({ ...file, why });
   }
-  const notes = handed.length ? [`做出来的文件交回住户了：${handed.join("、")}。在这条线程里点文件名就能打开、下载。`] : [];
+  const notes = handed.length ? [`已生成文件：${handed.join("、")}，点击文件名即可打开或下载。`] : [];
   const kept = [];
   if (left.length && outputDir) {
     const root = resolve(outputDir);
@@ -212,11 +212,11 @@ export async function saveArtifacts({ files, workdir, task, deliver = null, outp
     // Only names checked above, into the run's own directory: nothing the model wrote picks where they go.
     copyFiles(left, destination);
     kept.push(...left);
-    notes.push(`${left.map((file) => `${file.relative}（${file.why}）`).join("、")}没交回住户，在这次运行页面底下的 Artifacts 里，保留 ${retentionDays} 天。`);
+    notes.push(`${left.map((file) => `${file.relative}（${file.why}）`).join("、")}未传回住户，可在此次运行页面的 Artifacts 中下载，保留 ${retentionDays} 天。`);
   }
   const lost = left.filter((file) => !kept.includes(file));
   if (!handed.length && !kept.length) throw new Error(`No file was handed back: ${lost.map((file) => `${file.relative} (${file.why})`).join(", ")}`);
-  if (lost.length) notes.push(`${lost.map((file) => `${file.relative}（${file.why}）`).join("、")}没交回来。`);
+  if (lost.length) notes.push(`${lost.map((file) => `${file.relative}（${file.why}）`).join("、")}未能传回。`);
   return { handed, onRunPage: kept.map((file) => file.relative), notHanded: lost.map((file) => file.relative), links: kept.length && /^https:\/\/github\.com\//.test(runUrl) ? [runUrl] : [], note: notes.join("") };
 }
 
@@ -286,9 +286,9 @@ function extractLinks(text) {
   return [...new Set(string(text).match(/https:\/\/[^\s<>()[\]"'”’。，！？；：、）】》]+/g) || [])].map((url) => url.replace(/[.,;:!?]+$/, "")).slice(0, 8);
 }
 function progress(name, args) {
-  if (name === "read_file") return `正在读文件：${string(args.path).slice(0, 80)}`;
-  if (name === "write_file") return `正在写文件：${string(args.path).slice(0, 80)}`;
-  if (name === "edit_file") return `正在改文件：${string(args.path).slice(0, 80)}`;
+  if (name === "read_file") return `正在读取文件：${string(args.path).slice(0, 80)}`;
+  if (name === "write_file") return `正在写入文件：${string(args.path).slice(0, 80)}`;
+  if (name === "edit_file") return `正在修改文件：${string(args.path).slice(0, 80)}`;
   return { bash: "正在执行命令", search_files: "正在搜索文件", publish_files: "正在提交公开作品", save_artifacts: "正在保存交付文件" }[name];
 }
 
@@ -296,11 +296,11 @@ function progress(name, args) {
 async function tokenFromResident(origin, parsed) {
   let response;
   try { response = await fetch(`${origin}/tasks/${parsed.task}/hands`, { method: "POST", headers: { "x-task-code": parsed.code }, signal: AbortSignal.timeout(30_000) }); }
-  catch { throw new Error("住户那边连不上，拿不到 GitHub token"); }
+  catch { throw new Error("无法连接住户，未获取到 GitHub Token"); }
   const body = await response.json().catch(() => null);
   // GitHub's "Re-run" brings the same task: one that failed is taken up again, one that is done stays done.
-  if (body?.finished === true) throw Object.assign(new Error("这一单住户那边已经有结果了（做完了，或在等你拿主意），GitHub 上「重新运行」跑的还是这一单，所以没再做。要再做一遍，跟住户说一声，让它新派一单。"), { finished: true });
-  if (!response.ok || typeof body?.github_token !== "string" || !body.github_token) throw new Error(`住户没给 GitHub token（HTTP ${response.status}）${typeof body?.error === "string" ? `：${body.error.slice(0, 200)}` : ""}`);
+  if (body?.finished === true) throw Object.assign(new Error("此任务已有结果（已完成或等待确认）。在 GitHub 上「重新运行」执行的仍是同一个任务，因此未再执行。如需再次执行，请让住户重新提交任务。"), { finished: true });
+  if (!response.ok || typeof body?.github_token !== "string" || !body.github_token) throw new Error(`住户未提供 GitHub Token（HTTP ${response.status}）${typeof body?.error === "string" ? `：${body.error.slice(0, 200)}` : ""}`);
   return body.github_token;
 }
 
@@ -331,17 +331,17 @@ export async function runHands({ residentUrl, modelBaseUrl = "", modelApiKey = "
   const deliver = async (path, bytes) => {
     let response;
     try { response = await fetch(`${origin}/tasks/${parsed.task}/files?path=${encodeURIComponent(path)}`, { method: "POST", headers: { "x-task-code": parsed.code, "content-type": "application/octet-stream" }, body: bytes, signal: AbortSignal.timeout(120_000) }); }
-    catch { throw new Error("住户那边连不上"); }
+    catch { throw new Error("无法连接住户"); }
     if (response.ok) return;
     const said = await response.json().then((body) => (typeof body?.error === "string" ? body.error : ""), () => "");
-    throw new Error(`住户没收下，HTTP ${response.status}${said ? `：${said.slice(0, 120)}` : ""}`);
+    throw new Error(`住户未接收，HTTP ${response.status}${said ? `：${said.slice(0, 120)}` : ""}`);
   };
   const links = new Set();
   const deliveryNotes = new Set();
   const finish = async (body) => {
     const merged = [...new Set([...links, ...extractLinks(body.summary), ...(Array.isArray(body.links) ? body.links : []).filter((url) => typeof url === "string" && /^https:\/\//.test(url))])].slice(0, 8);
     const result = { status: body.status, summary: redact([string(body.summary), ...deliveryNotes].join("\n")).slice(0, 4000), links: merged.map(redact) };
-    log(`${{ done: "做完了", failed: "没做完", needs_you: "要你拿主意" }[result.status] || result.status}：${result.summary}`);
+    log(`${{ done: "已完成", failed: "未完成", needs_you: "等待确认" }[result.status] || result.status}：${result.summary}`);
     // Answers to pick from, only for a decision; the resident checks them again.
     if (body.status === "needs_you" && Array.isArray(body.choices)) result.choices = body.choices.filter((choice) => typeof choice === "string").slice(0, 4).map((choice) => redact(choice).slice(0, 40));
     await postReport("result", result);
@@ -350,19 +350,19 @@ export async function runHands({ residentUrl, modelBaseUrl = "", modelApiKey = "
     return result;
   };
   try {
-    if (parsed.title === "接通测试" && parsed.job.includes("This is a test from the resident's settings page")) {
-      await postReport("progress", { line: "收到了" });
-      return await finish({ status: "done", summary: "接通了" });
+    if (parsed.title === "连接测试" && parsed.job.includes("This is a test from the resident's settings page")) {
+      await postReport("progress", { line: "已收到" });
+      return await finish({ status: "done", summary: "连接成功" });
     }
     // The model goes through the resident, which picks it; a model endpoint of one's own is for running this by hand.
     const own = string(modelBaseUrl).trim().replace(/\/+$/, "");
     const base = own || `${origin}/tasks/${parsed.task}/model`;
     const key = own ? modelApiKey : parsed.code;
     const named = string(parsed.model || model).trim() || (own ? "" : "resident");
-    if (!key || !named) return await finish({ status: "failed", summary: "自己接模型时，MODEL_BASE_URL、MODEL_API_KEY 和 MODEL_NAME 要一起给。" });
-    say(`单子：${parsed.title}；模型：${own ? `${named}（自己接的）` : "住户选的"}`);
+    if (!key || !named) return await finish({ status: "failed", summary: "使用自己的模型时，需同时设置 MODEL_BASE_URL、MODEL_API_KEY 和 MODEL_NAME。" });
+    say(`任务：${parsed.title}；模型：${own ? `${named}（自定义）` : "由住户指定"}`);
     if (askToken) {
-      say("向住户借 GitHub token");
+      say("向住户获取 GitHub Token");
       const token = await tokenFromResident(origin, parsed);
       if (onActions) console.log(`::add-mask::${token}`);
       secrets.push(token);
@@ -371,7 +371,7 @@ export async function runHands({ residentUrl, modelBaseUrl = "", modelApiKey = "
       process.env.GITHUB_TOKEN = token;
       if (!publishToken) publishToken = token;
     }
-    if (prepare) say(`准备工作区：${parsed.repository || "这个仓库"}`);
+    if (prepare) say(`准备工作区：${parsed.repository || "当前仓库"}`);
     if (prepare) workdir = await prepareWorkspace({ repository: parsed.repository, task: parsed.task, workdir, exec });
     // Public pages only where they set a repository for them up; otherwise the tool is not offered at all.
     const tools = publishRepo ? TOOLS : TOOLS.filter((item) => item.function.name !== "publish_files");
@@ -383,14 +383,14 @@ export async function runHands({ residentUrl, modelBaseUrl = "", modelApiKey = "
       // A call that times out or meets a server error (5xx) is tried once more before the task fails.
       let response;
       for (let attempt = 0; ; attempt++) {
-        const again = attempt === 0 ? "" : "，重试过一次";
+        const again = attempt === 0 ? "" : "，已重试一次";
         try { response = await fetch(`${base}/chat/completions`, { method: "POST", headers: { authorization: `Bearer ${key}`, "x-aelios-purpose": "auxiliary", "content-type": "application/json" }, body: JSON.stringify({ model: named, messages, tools }), signal: AbortSignal.timeout(MODEL_WAIT_MS) }); }
         catch {
-          if (!again) { say("模型连接失败或超时，过一会儿再试一次"); await new Promise((resolve) => setTimeout(resolve, modelRetryMs)); continue; }
+          if (!again) { say("模型连接失败或超时，稍后重试"); await new Promise((resolve) => setTimeout(resolve, modelRetryMs)); continue; }
           throw new Error(`模型连接失败或超时（${again.slice(1)}）`);
         }
         if (response.ok) break;
-        if (response.status >= 500 && !again) { say(`模型调用失败（HTTP ${response.status}），过一会儿再试一次`); await new Promise((resolve) => setTimeout(resolve, modelRetryMs)); continue; }
+        if (response.status >= 500 && !again) { say(`模型调用失败（HTTP ${response.status}），稍后重试`); await new Promise((resolve) => setTimeout(resolve, modelRetryMs)); continue; }
         const said = await response.json().then((body) => (typeof body?.error?.message === "string" ? body.error.message : ""), () => "");
         throw new Error(`模型调用失败（HTTP ${response.status}${response.status >= 500 ? again : ""}）${said ? `：${said.slice(0, 200)}` : ""}`);
       }
@@ -399,7 +399,7 @@ export async function runHands({ residentUrl, modelBaseUrl = "", modelApiKey = "
       if (!message) throw new Error("模型没有返回消息");
       messages.push(message);
       const calls = Array.isArray(message.tool_calls) ? message.tool_calls : [];
-      if (!calls.length) return await finish({ status: message.content?.trim() ? "done" : "failed", summary: typeof message.content === "string" && message.content.trim() || "后台没有产出总结。" });
+      if (!calls.length) return await finish({ status: message.content?.trim() ? "done" : "failed", summary: typeof message.content === "string" && message.content.trim() || "未返回结果。" });
       let sent = false;
       for (const call of calls) {
         const name = call?.function?.name;
@@ -437,7 +437,7 @@ export async function runHands({ residentUrl, modelBaseUrl = "", modelApiKey = "
     }
     // What went wrong, with secrets taken out: a failed command says which one and what it printed.
     const reason = redact(string(error?.message || error)).split("\n").map((line) => line.trim()).filter(Boolean).slice(0, 6).join("\n").slice(0, 800);
-    const summary = /^(模型|住户|Report delivery failed)/.test(reason) ? reason : `后台执行失败：${reason}`;
+    const summary = /^(模型|住户|无法连接住户|Report delivery failed)/.test(reason) ? reason : `后台执行失败：${reason}`;
     try { return await finish({ status: "failed", summary }); }
     catch { throw new Error("Task failed and its report could not be delivered; inspect the workflow run"); }
   }
@@ -452,7 +452,7 @@ export async function reportStopped({ residentUrl, jobText, reportedFile = "", r
   const response = await fetch(`${origin}/tasks/${parsed.task}/result`, {
     method: "POST",
     headers: { "x-task-code": parsed.code, "content-type": "application/json" },
-    body: JSON.stringify({ status: "failed", summary: "GitHub Actions 那边超时或出错停下了，没做完。运行日志里有原因。", links: /^https:\/\/github\.com\//.test(runUrl) ? [runUrl] : [] }),
+    body: JSON.stringify({ status: "failed", summary: "GitHub Actions 运行超时或出错，任务未完成，原因见运行日志。", links: /^https:\/\/github\.com\//.test(runUrl) ? [runUrl] : [] }),
     signal: AbortSignal.timeout(30_000)
   });
   return response.ok;
@@ -477,7 +477,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] || "").href) {
     runHands({ ...common, modelBaseUrl: env.MODEL_BASE_URL, modelApiKey: env.MODEL_API_KEY, model: env.MODEL_NAME, prepare: onActions, askToken: onActions && !env.GH_TOKEN, retentionDays: Number(env.HANDS_RETENTION_DAYS) || 7, log: (line) => console.log(line) })
       .then((result) => {
         if (result.status !== "failed") return;
-        if (onActions) console.log(`::error title=${result.finished ? "没再做" : "没做完"}::${annotation(result.summary)}`);
+        if (onActions) console.log(`::error title=${result.finished ? "未重复执行" : "未完成"}::${annotation(result.summary)}`);
         process.exitCode = 1;
       })
       .catch((error) => { console.error(`Resident hands failed; result delivery may also have failed: ${string(error?.message).slice(0, 300)}`); process.exitCode = 1; });

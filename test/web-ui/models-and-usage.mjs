@@ -38,44 +38,44 @@ assert.equal(plain.same('', ''), false);
 console.log('PASS an id is only the same id when it is the same string');
 
 assert.equal(plain.pickerMode(), 'catalog');
-assert.match(plain.pickerNote(), /没连 Aelios.*没有模型可用.*AELIOS_URL 和 AELIOS_API_KEY.*盒子/, 'without Aelios the picker says the chat has no model');
-assert.deepEqual(titles(plain), ['正在用', '常用', 'Anthropic', 'OpenAI', 'Workers AI · Meta']);
+assert.match(plain.pickerNote(), /未连接 Aelios.*「长期记忆」.*盒子/, 'without Aelios the picker says the chat has no model');
+assert.deepEqual(titles(plain), ['当前使用', '常用', 'Anthropic', 'OpenAI', 'Workers AI · Meta']);
 assert.equal(plain.entry('anthropic/claude-opus-5-5').desc, 'Opus.', 'the catalog still describes a model spelled the other way');
 assert.equal(plain.entry('anthropic/claude-opus-5-5').id, 'anthropic/claude-opus-5-5', 'and the spelling it was given is kept');
 console.log('PASS without Aelios the picker browses the shipped catalog as before');
 
 const waiting = pickerPage({ aelios: true });
 assert.equal(waiting.pickerMode(), 'loading');
-assert.match(waiting.pickerNote(), /正在取 Aelios/);
-assert.deepEqual(titles(waiting), ['正在用'], 'no catalog flashes up while Aelios is being asked');
+assert.match(waiting.pickerNote(), /正在加载模型列表/);
+assert.deepEqual(titles(waiting), ['当前使用'], 'no catalog flashes up while Aelios is being asked');
 console.log('PASS while Aelios is being asked the picker shows what is in use, not the catalog');
 
 const curated = pickerPage({ aelios: true, aeliosModels: aeliosList(listed), model: { ...plain.model, model: 'chatgpt/gpt-5', recent: ['openai/gpt-5'] } });
 assert.equal(curated.pickerMode(), 'aelios');
-assert.deepEqual(titles(curated), ['正在用', '最近用过', '常用', 'openrouter'], 'the model in use and the favourite are not listed a second time under their own provider');
+assert.deepEqual(titles(curated), ['当前使用', '最近使用', '常用', 'openrouter'], 'the model in use and the favourite are not listed a second time under their own provider');
 assert.deepEqual(ids(curated, '常用'), ['anthropic/claude-opus-5-5'], 'a favourite Aelios lists is shown under the id Aelios lists it by');
 assert.equal(curated.pickerGroups().find((group) => group.title === '常用').items[0].main, true);
 assert.deepEqual(ids(curated, 'openrouter'), ['openrouter/openai/gpt-6.1-sol:floor']);
 assert.equal(curated.pickerGroups().find((group) => group.title === 'openrouter').items[0].main, false, 'a model that would not remember is marked');
 assert.ok(!titles(curated).some((title) => /^(Anthropic|OpenAI|Workers AI)/.test(title)), 'the shipped catalog is not browsed');
-assert.match(curated.pickerNote(), /你在 Aelios 里存的模型清单/);
+assert.equal(curated.pickerNote(), '');
 assert.equal(curated.entry('anthropic/claude-opus-5-5').desc, 'Opus.', 'the catalog still describes a listed model');
 assert.equal(curated.entry('anthropic/claude-opus-5-5').main, true);
 console.log('PASS with Aelios connected the picker browses its model list, once per model, marks the ones that would not remember');
 
 const searching = pickerPage({ aelios: true, aeliosModels: aeliosList(listed) });
 searching.picker.q = '5.5';
-assert.deepEqual(ids(searching, '搜到的'), ['anthropic/claude-opus-5-5'], 'a search with dots finds a dashed version');
+assert.deepEqual(ids(searching, '搜索结果'), ['anthropic/claude-opus-5-5'], 'a search with dots finds a dashed version');
 searching.picker.q = 'sol:floor';
-assert.deepEqual(ids(searching, '搜到的'), ['openrouter/openai/gpt-6.1-sol:floor']);
+assert.deepEqual(ids(searching, '搜索结果'), ['openrouter/openai/gpt-6.1-sol:floor']);
 searching.picker.q = 'custom-mine/tiny';
-assert.deepEqual(titles(searching), ['目录里没有'], 'an id nobody lists can still be typed in');
-assert.deepEqual(ids(searching, '目录里没有'), ['custom-mine/tiny']);
+assert.deepEqual(titles(searching), ['自定义'], 'an id nobody lists can still be typed in');
+assert.deepEqual(ids(searching, '自定义'), ['custom-mine/tiny']);
 searching.picker.q = 'anthropic/claude-opus-5.5';
 assert.equal(searching.flatPicker()[0].id, 'anthropic/claude-opus-5.5', 'a typed id comes first, exactly as typed, even when Aelios lists another spelling');
-assert.deepEqual(ids(searching, '搜到的'), ['anthropic/claude-opus-5-5'], 'and the listed spelling is still there to pick');
+assert.deepEqual(ids(searching, '搜索结果'), ['anthropic/claude-opus-5-5'], 'and the listed spelling is still there to pick');
 searching.picker.q = 'anthropic/claude-opus-5-5';
-assert.ok(!titles(searching).includes('目录里没有'), 'an id Aelios lists exactly is not "not listed"');
+assert.ok(!titles(searching).includes('自定义'), 'an id Aelios lists exactly is not "not listed"');
 assert.equal(searching.flatPicker()[0].id, 'anthropic/claude-opus-5-5');
 console.log('PASS search runs over Aelios\' list (dots or dashes), and a typed id comes first as typed');
 
@@ -94,10 +94,10 @@ console.log('PASS in Cloudflare\'s catalog a search picks the plain id, not …-
 
 const everything = Array.from({ length: 200 }, (_, i) => ({ id: `openrouter/vendor/model-${i}`, owner: 'openrouter' }));
 const huge = pickerPage({ aelios: true, aeliosModels: aeliosList(everything, false) });
-assert.deepEqual(titles(huge), ['正在用'], 'an uncurated catalog is searched, not browsed');
-assert.match(huge.pickerNote(), /一共 200 个模型/);
+assert.deepEqual(titles(huge), ['当前使用'], 'an uncurated catalog is searched, not browsed');
+assert.match(huge.pickerNote(), /共 200 个模型/);
 huge.picker.q = 'model-1';
-assert.equal(ids(huge, '搜到的').length, 60, 'and search shows at most 60');
+assert.equal(ids(huge, '搜索结果').length, 60, 'and search shows at most 60');
 const small = pickerPage({ aelios: true, aeliosModels: aeliosList(everything.slice(0, 40), false) });
 assert.ok(titles(small).includes('openrouter'), 'a short list is browsed even when nobody curated it');
 assert.equal(small.pickerNote(), '');
@@ -105,7 +105,7 @@ console.log('PASS an uncurated catalog of hundreds is searched rather than drawn
 
 const down = pickerPage({ aelios: true, aeliosModels: aeliosList([], false, 'Aelios answered 401') });
 assert.equal(down.pickerMode(), 'catalog');
-assert.match(down.pickerNote(), /没取到（Aelios answered 401）.*自带的目录/);
+assert.match(down.pickerNote(), /加载失败（Aelios answered 401）.*内置列表/);
 assert.ok(titles(down).includes('Anthropic'));
 const empty = pickerPage({ aelios: true, aeliosModels: aeliosList([], false) });
 assert.equal(empty.pickerMode(), 'catalog');
@@ -137,7 +137,7 @@ await same.chooseModel('anthropic/claude-opus-5.5');
 assert.equal(same.picker.open, false);
 const other = pickerPage({ model: { ...plain.model, model: 'anthropic/claude-opus-5.5' } });
 const posted = [];
-other.api = async (path, init) => { posted.push([path, init?.body?.text]); return { ...plain.model, model: init.body.text }; };
+other.api = async (path, init) => { if (!init) return { fields: [] }; posted.push([path, init.body.text]); return { ...plain.model, model: init.body.text }; };
 other.refresh = async () => {};
 other.notify = () => {};
 other.picker.open = true;
@@ -147,8 +147,8 @@ console.log('PASS choosing the model in use just closes the picker; another spel
 
 // A slow trial: the picker can be closed meanwhile, and either end is said on the page.
 for (const [answer, said, model] of [
-  [{ ...plain.model, model: 'custom-kc/slow' }, /^换好了/, 'custom-kc/slow'],
-  [{ error: '这个模型用不了：等了 90 秒还没回话，过一会儿再试' }, /等了 90 秒/, 'anthropic/claude-opus-5.5']
+  [{ ...plain.model, model: 'custom-kc/slow' }, /^已切换到/, 'custom-kc/slow'],
+  [{ error: '模型测试失败：90 秒内未响应，请稍后再试' }, /90 秒内未响应/, 'anthropic/claude-opus-5.5']
 ]) {
   const waiting = pickerPage({ model: { ...plain.model, model: 'anthropic/claude-opus-5.5' } });
   const notices = [];
@@ -186,8 +186,7 @@ assert.deepEqual([moved.picker.busy, moved.picker.error], ['', '没额度']);
 console.log('PASS a slow trial can be left alone: the picker closes and the page says how it ended');
 
 
-// The usage timeline: a row on the profile page opens it; three sums on top, then one row per call.
-assert.ok(html.includes('<button class="li" type="button" @click="openUsage()"><span class="name">用量</span><span class="val" x-text="usageToday()"></span>'));
+// The usage timeline: a row on the resident's page opens it; three sums on top, then one row per call.
 assert.ok(html.includes("view === 'usage'"));
 const timeline = vm.runInContext('testPage()', context);
 const usageAsked = [];
@@ -207,16 +206,16 @@ assert.equal(timeline.view, 'usage');
 assert.equal(timeline.usage.rows.length, 2);
 assert.equal(timeline.totalCost(timeline.usage.totals.today), '$0.012');
 assert.equal(timeline.totalCalls(timeline.usage.totals.week), '9 次');
-assert.equal(timeline.unpricedText(timeline.usage.totals.week), '3 次没价格');
+assert.equal(timeline.unpricedText(timeline.usage.totals.week), '3 次未定价');
 assert.equal(timeline.unpricedText(timeline.usage.totals.today), '');
 assert.equal(timeline.unpricedText(timeline.usage.totals.month), '', 'all unpriced is said by the cost line');
-assert.equal(timeline.totalCost(timeline.usage.totals.month), '没有价格');
+assert.equal(timeline.totalCost(timeline.usage.totals.month), '未定价');
 assert.equal(timeline.hitText(timeline.usage.totals.today), '90%');
 assert.equal(timeline.hitText({ input: 0, cacheRead: 0, cacheWrite: 0 }), '—');
 assert.equal(timeline.totalTokens(timeline.usage.totals.today), 'in 10k · out 500');
 assert.equal(timeline.kindText(firstRows[0]), '聊天 · Telegram');
-assert.equal(timeline.kindText({ ...firstRows[0], via: '', kind: 'heartbeat', step: 1 }), '心跳 · 工具后');
-assert.equal(timeline.kindText(firstRows[1]), '压缩网页');
+assert.equal(timeline.kindText({ ...firstRows[0], via: '', kind: 'heartbeat', step: 1 }), '主动联系 · 工具调用后');
+assert.equal(timeline.kindText(firstRows[1]), '网页摘要');
 assert.equal(timeline.rowNums(firstRows[0]), 'new 12 · read 30,000 · write 400 (1h) · out 250 (think 80)');
 assert.equal(timeline.rowNums({ ...firstRows[0], cacheWrite1h: 0 }), 'new 12 · read 30,000 · write 400 (5m) · out 250 (think 80)');
 assert.equal(timeline.rowNums({ ...firstRows[0], cacheWrite1h: 100 }), 'new 12 · read 30,000 · write 400 (1h 100) · out 250 (think 80)');
@@ -229,12 +228,11 @@ await timeline.moreUsage();
 assert.deepEqual(usageAsked, ['/web/usage', '/web/usage?before=2'], 'the usage page asks no box for its quota: that is its own page');
 assert.equal(timeline.usage.rows.length, 3);
 assert.equal(timeline.usage.more, false);
-assert.equal(timeline.backText(), '回去');
 timeline.goBack();
 assert.equal(timeline.view, 'profile', 'back to the profile it was opened from');
 console.log('PASS the usage timeline opens from the profile, sums today, 7 and 30 days, lists each call and pages back');
 
-// Helper quota (帮手额度) is its own page now (test/web-ui/helper-quota.mjs): nothing of it on the usage page.
+// What the helpers have left is with the boxes (test/web-ui/helper-quota.mjs): nothing of it on the usage page.
 const usageMarkup = html.slice(html.indexOf("<section class=\"page\" x-show=\"authed && view === 'usage'\""), html.indexOf('<!-- ===== kept voices'));
 assert.ok(usageMarkup.length > 100);
 assert.doesNotMatch(usageMarkup, /帮手额度|boxQuota|meterLeft/, 'the usage page lists model calls only');

@@ -13,7 +13,7 @@ const bad = (error: string, status = 400) => Response.json({ error }, { status }
  * residents' Durable Objects.
  */
 export async function handleApplyAll(request: Request, env: Env, url: URL, who: WebCaller, at: At): Promise<Response> {
-  if (who.via !== "web") return bad("用网页钥匙进门才能应用到全部住户", 403);
+  if (who.via !== "web") return bad("请使用网页密钥登录后操作", 403);
   if (request.method !== "GET" && request.method !== "POST") return new Response("method not allowed", { status: 405 });
 
   let key = "";
@@ -22,12 +22,12 @@ export async function handleApplyAll(request: Request, env: Env, url: URL, who: 
     key = (url.searchParams.get("key") ?? "").trim();
     host = (url.searchParams.get("host") ?? "").trim();
   } else {
-    if (tooLargeByHeader(request, JSON_MAX_BYTES)) return bad("发的东西太大了", 413);
+    if (tooLargeByHeader(request, JSON_MAX_BYTES)) return bad("请求内容过大", 413);
     const body = (await request.json().catch(() => ({}))) as { key?: unknown; host?: unknown };
     key = String(body.key ?? "").trim();
     host = String(body.host ?? "").trim();
   }
-  if (Boolean(key) === Boolean(host)) return bad("要选一项设置");
+  if (Boolean(key) === Boolean(host)) return bad("请选择一项设置");
 
   const source = await getAgentByName(env.RESIDENT, at.id);
   let copy: (residentId: string, dryRun: boolean) => Promise<{ overwritten: boolean } | { error: string }>;

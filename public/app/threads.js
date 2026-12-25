@@ -8,7 +8,7 @@ function emptyFileView() {
 function residentThreadsPage(FAVORITES, pollMs) {
   // How a cloud task stands, in words (cloud-tasks.ts TaskStatus).
   // chosen and settled: a task that waited for her and no longer does (stateOf).
-  var TASK_STATUS = { sent: '派出去了', working: '在干活', queued: '排队中', done: '做完了', failed: '没做成', needs_you: '等你拍板', quiet: '没回音', stopped: '已停下', chosen: '拍板了', settled: '处理过了' };
+  var TASK_STATUS = { sent: '已提交', working: '进行中', queued: '排队中', done: '已完成', failed: '失败', needs_you: '等待确认', quiet: '无响应', stopped: '已停止', chosen: '已确认', settled: '已处理' };
   var threadTimer = 0;
   // A thread's files the page shows as pictures, sounds and videos; anything else that reads as text shows as text.
   var IMAGE_TYPES = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', svg: 'image/svg+xml' };
@@ -43,7 +43,7 @@ function residentThreadsPage(FAVORITES, pollMs) {
         this.sending += 1;
         this.poll(true);
         await done;
-        this.notify('告诉它了');
+        this.notify('已回复');
       } catch (error) {
         task.chosen = null;
         task.waiting = true;
@@ -68,7 +68,7 @@ function residentThreadsPage(FAVORITES, pollMs) {
       mark(false);
       try {
         await this.api('/web/task/settle', { method: 'POST', body: { id: task.id } });
-        this.notify('不再等你了');
+        this.notify('已忽略');
       } catch (error) {
         mark(true);
         this.notify(error.message);
@@ -92,10 +92,10 @@ function residentThreadsPage(FAVORITES, pollMs) {
     },
     // A follow-up carries its thread's title: its number says it is not the same task sent twice.
     taskTitle(task) {
-      return task.nth > 1 ? task.title + ' · 第 ' + task.nth + ' 单' : task.title;
+      return task.nth > 1 ? task.title + '（第 ' + task.nth + ' 次）' : task.title;
     },
     taskNote(task) {
-      if (task.status === 'sent' || task.status === 'working') return task.progress || '派出去了，等它开工';
+      if (task.status === 'sent' || task.status === 'working') return task.progress || '已提交，等待开始';
       return task.summary || task.progress || '';
     },
     // What a thread's card in the chat says: one or two lines, without the report's marks. The thread has it all.
@@ -106,7 +106,7 @@ function residentThreadsPage(FAVORITES, pollMs) {
     taskLinks(task) {
       var self = this;
       var https = function (url) { return /^https:\/\//.test(url || ''); };
-      return (https(task.sessionUrl) ? [{ url: task.sessionUrl, text: '打开会话' }] : [])
+      return (https(task.sessionUrl) ? [{ url: task.sessionUrl, text: '查看会话' }] : [])
         .concat((task.links || []).filter(https).map(function (url) { return { url: url, text: self.linkText(url) }; }));
     },
     // Threads at work or waiting for her, counted as 线程 lists them.
@@ -163,7 +163,7 @@ function residentThreadsPage(FAVORITES, pollMs) {
       return this.threads.threads.filter(function (t) { return group === 'open' ? open(t) : !open(t); });
     },
     runsText(runs) {
-      return { local: '在住户这里干', linux: '在 GitHub Actions 上干', machine: '在机器上干', retired: '旧线路，已停用' }[runs] || '';
+      return { local: 'Cloudflare', linux: 'GitHub Actions', machine: '你的机器', retired: '已停用' }[runs] || '';
     },
     threadSub() {
       var latest = (this.thread.tasks || []).at(-1);
@@ -311,7 +311,7 @@ function residentThreadsPage(FAVORITES, pollMs) {
       this.cloudError = '';
       try {
         this.cloud = await this.api('/web/tasks/test', { method: 'POST', body: execution ? { execution: execution } : {} });
-        this.notify('派出去了，几分钟后回来看');
+        this.notify('测试任务已提交，请稍后查看结果');
       } catch (error) {
         this.cloudError = error.message;
       } finally {
@@ -348,7 +348,7 @@ function residentThreadsPage(FAVORITES, pollMs) {
       this.roleEdit = { fresh: !role, name: role ? role.name : '', template: role ? role.template : '', pick: listed ? model : '…', own: listed ? '' : model, machineModel: role ? role.machineModel || '' : '', family: role ? role.family || '' : '' };
     },
     roleModelText(role) {
-      return role.model ? this.shortName(role.model) : '线程的模型';
+      return role.model ? this.shortName(role.model) : '线程模型';
     },
     async saveRole() {
       var edit = this.roleEdit;
@@ -367,7 +367,7 @@ function residentThreadsPage(FAVORITES, pollMs) {
       }
     },
     async removeRole(role) {
-      if (this.roleBusy || !confirm('删掉 ' + role.name + '？派活时就不能再用它了。')) return;
+      if (this.roleBusy || !confirm('删除 ' + role.name + '？')) return;
       this.roleBusy = true;
       try {
         this.cloud.roles = (await this.api('/web/tasks/roles/remove', { method: 'POST', body: { name: role.name } })).roles;

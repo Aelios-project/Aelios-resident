@@ -45,7 +45,7 @@
 .game-note p > b:not(:first-child) { color: var(--text-1); }
 .game-note .acts { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 .game-note .check { font-size: 13px; padding: 4px 0; align-items: flex-start; }
-.park-list > .game-note, .park-more .game-note { width: 100%; box-shadow: none; background: var(--panel); }
+.park-more .game-note { width: 100%; box-shadow: none; background: var(--panel); }
 
 .game-menu { position: absolute; z-index: 4; top: 6px; right: 6px; width: min(264px, calc(100% - 12px)); max-height: calc(100% - 12px); overflow: auto; padding: 6px; border: 1px solid var(--line); border-radius: 16px; background: var(--sheet-bg); box-shadow: 0 12px 30px rgba(2, 5, 18, .45); }
 .game-menu > button { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; min-height: 40px; padding: 6px 10px; border: 0; border-radius: 10px; background: none; text-align: left; font-size: 14px; }
@@ -80,18 +80,10 @@
 .played-card .head b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .played-card .head .icon-btn { align-self: center; margin: -6px -6px -6px 0; color: var(--text-3); }
 
-/* What is in the playground. */
-.park-list { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 8px; padding: 4px 16px 12px; }
-.park-list .empty { display: grid; justify-items: center; gap: 12px; padding: 24px 8px; }
-.park-list .empty p { margin: 0; max-width: 30em; }
-.park-list .acts { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
-.park-new { display: grid; gap: 8px; padding: 12px; border: 1px solid var(--line); border-radius: 16px; background: var(--panel); }
-.park-new p { margin: 0; font-size: 13px; line-height: 1.6; color: var(--text-2); }
-.park-new b { display: block; font-size: 14px; color: var(--text-1); }
-.park-take + p { margin-top: 4px; }
-.park-take { display: flex; align-items: center; gap: 4px; }
-.park-new textarea { flex: 1; min-width: 0; padding: 9px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--input-bg); outline: 0; resize: none; font-size: 16px; line-height: 1.5; }
-.park-new textarea:focus { border-color: var(--accent); }
+/* What is in the playground (views/settings.js). */
+.park-new { display: grid; gap: 10px; }
+.park-new .line + textarea { margin-top: -4px; }
+.park-new textarea + .line { margin-top: 6px; }
 .park-item { border: 1px solid var(--line); border-radius: 16px; background: var(--panel); }
 .park-row { display: flex; align-items: center; padding-right: 6px; }
 .park-open { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; padding: 10px 4px 10px 12px; border: 0; background: none; text-align: left; }
@@ -102,8 +94,6 @@
 .park-more { display: grid; gap: 8px; padding: 0 12px 12px; }
 .park-more .inline input { flex: 1; min-width: 0; }
 .park-more .version .when { font-size: 12px; }
-.sheet.park { max-height: min(720px, calc(100dvh - 60px)); }
-.sheet.park .sheet-foot { display: flex; align-items: center; }
 
 .i-full { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M14 5h5v5M10 19H5v-5M19 5l-6 6M5 19l6-6'/%3E%3C/svg%3E"); }
 .i-halves { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='4' y='4' width='16' height='16' rx='3'/%3E%3Cpath d='M4 12h16'/%3E%3C/svg%3E"); }

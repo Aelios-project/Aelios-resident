@@ -51,7 +51,7 @@ export async function webSuite() {
     const before = (await lines()).length;
     const bad = await json("/web/say", { text: "x", pictures: [{ data: Buffer.from("<svg></svg>").toString("base64") }] });
     assert.equal(bad.status, 400);
-    assert.match(bad.data.error, /不是一张能看的图片/);
+    assert.match(bad.data.error, /图片格式不受支持/);
     assert.equal((await json("/web/say", { text: "x", pictures: [{ data: "%%%" }] })).status, 400);
     assert.deepEqual(await say({ text: "   " }), { status: "empty" });
     assert.equal((await lines()).length, before);
@@ -157,7 +157,7 @@ export async function webSuite() {
     await set({ VOICE_PROVIDER: "", VOICE_ID: "", VOICE_API_KEY: "", VOICE_BASE_URL: "", VOICE_REPLY: "" });
     assert.equal((await json("/web/speak", { id: earlier.id })).data.key, read.data.key, "a voice already made still plays");
     const unspoken = (await lines()).find((line) => line.role === "assistant" && !line.voice);
-    assert.match((await json("/web/speak", { id: unspoken.id })).data.error ?? "", /还没设置声音/);
+    assert.match((await json("/web/speak", { id: unspoken.id })).data.error ?? "", /尚未设置语音/);
   });
 
   await step("语音收藏: her voice and a call's reply are kept (no R2 bound here), listed, downloadable, and let go again; the words go to Aelios", async () => {
@@ -197,7 +197,7 @@ export async function webSuite() {
     assert.equal(download.status, 200);
     assert.match(download.headers.get("content-disposition"), new RegExp(`attachment; filename="voice-${hers.voice.key}\\.wav"`));
 
-    assert.match((await json("/web/voice/keep", { id: all.find((line) => line.role === "user" && !line.voice).id })).data.error, /没有能收藏的语音/);
+    assert.match((await json("/web/voice/keep", { id: all.find((line) => line.role === "user" && !line.voice).id })).data.error, /没有可收藏的语音/);
     assert.equal((await json("/web/voice/keep", { id: "no-such-message" })).status, 400);
 
     assert.deepEqual((await json("/web/voice/keep", { id: its.id, on: false })).data, { kept: false });
@@ -546,7 +546,7 @@ export async function webSuite() {
     assert.match(status.data.text, /模型/);
     assert.equal((await json("/web/command", { name: "letter" })).status, 200);
     const other = await json("/web/command", { name: "rm" });
-    assert.deepEqual([other.status, other.data.error], [400, "没有这个命令"]);
+    assert.deepEqual([other.status, other.data.error], [400, "命令不存在"]);
   });
 
   await step("a model change shows as a line in the chat, at the time it happened", async () => {
@@ -617,8 +617,8 @@ export async function webSuite() {
     const onceMoved = await json("/web/alarms/edit", { id: once.id, when: `${day} 21:15` });
     assert.equal(onceMoved.status, 200, JSON.stringify(onceMoved.data));
     assert.deepEqual(Object.values((({ date, time }) => ({ date, time }))(onceMoved.data.alarms.find((alarm) => alarm.id === once.id))), [day, "21:15"]);
-    assert.match((await json("/web/alarms/edit", { id: once.id, when: "2001-01-01 09:00" })).data.error, /至少一分钟以后/);
-    assert.match((await json("/web/alarms/edit", { id: daily.id, when: "七点" })).data.error, /填一个钟点/);
+    assert.match((await json("/web/alarms/edit", { id: once.id, when: "2001-01-01 09:00" })).data.error, /需在 1 分钟之后/);
+    assert.match((await json("/web/alarms/edit", { id: daily.id, when: "七点" })).data.error, /请填写时间/);
     assert.equal((await json("/web/alarms/edit", { id: "a_nope", when: "07:30" })).status, 400);
     const card = (await lines()).find((line) => line.role === "assistant" && (line.activity ?? []).some((item) => item.name === "set_alarm"));
     assert.ok(card, "the reply that set it carries the set_alarm call its card is drawn from");
@@ -706,7 +706,7 @@ export async function webSuite() {
     assert.deepEqual(await waiting(), { card: false, recent: false, thread: false, page: false });
     assert.equal((await json("/web/tasks")).data.open, 0, "nothing left on the threads button");
     assert.equal((await lines()).length, before, "the resident is not told");
-    assert.match((await json("/web/task/settle", { id })).data.error, /不等你了/, "once");
+    assert.match((await json("/web/task/settle", { id })).data.error, /已不需要处理/, "once");
     assert.equal((await web("/web/task/settle", "wrong", { id })).status, 401);
   });
 
@@ -732,7 +732,7 @@ export async function webSuite() {
     }
     const empty = await find("   ");
     assert.equal(empty.status, 400);
-    assert.equal(empty.data.error, "要搜什么？");
+    assert.equal(empty.data.error, "请输入搜索内容");
     assert.equal((await find("长".repeat(51))).status, 400);
     assert.deepEqual((await find("没人说过的一句话")).data, { results: [], next: null });
     assert.equal((await web("/web/search?q=x", "wrong")).status, 401);
@@ -767,8 +767,8 @@ export async function webSuite() {
     const first = all.at(-1);
     assert.equal(first.text, "第 1 回");
     assert.equal(all.at(-3).role, "assistant");
-    assert.deepEqual(await take(all.at(-3).id), { status: 400, data: { error: "只能收回最后一条" } }, "not an earlier reply");
-    assert.deepEqual(await take(all.at(-2).id), { status: 400, data: { error: "这条已经不在了" } }, "not her message");
+    assert.deepEqual(await take(all.at(-3).id), { status: 400, data: { error: "只能删除最后一条消息" } }, "not an earlier reply");
+    assert.deepEqual(await take(all.at(-2).id), { status: 400, data: { error: "消息不存在" } }, "not her message");
     assert.deepEqual(await take(first.id, true), { status: 200, data: { status: "completed" } });
     all = await lines();
     assert.deepEqual(all.slice(-2).map((line) => [line.role, line.text]), [["user", "重来测试"], ["assistant", "第 2 回"]], "answered again");
@@ -781,7 +781,7 @@ export async function webSuite() {
     assert.match(all.at(-1).text, /^上一句：收到：.*先说一句/s, "the model no longer sees what was taken back");
     const slow = say({ text: "慢慢说" });
     await sleep(800);
-    assert.deepEqual(await take(all.at(-1).id), { status: 400, data: { error: "它还在说，等它说完" } });
+    assert.deepEqual(await take(all.at(-1).id), { status: 400, data: { error: "正在回复，请稍后再试" } });
     await slow;
     assert.equal((await web("/web/take-back", "wrong", { id: "x" })).status, 401);
   });

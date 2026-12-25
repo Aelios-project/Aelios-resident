@@ -98,7 +98,7 @@ export class TaskWorker extends Think<Env> {
     const summary = message?.parts.filter((p) => p.type === "text").map((p) => (p as { text: string }).text).join("\n").trim() ?? "";
     return submission.status === "completed" && summary
       ? { status: "done", summary, links: extractHttpsLinks(summary) }
-      : { status: "failed", summary: submission.status === "completed" ? "线程做完了，但没写出结果。" : "线程中途停了，没做完。" };
+      : { status: "failed", summary: submission.status === "completed" ? "线程已完成，但没有返回结果。" : "线程中断，任务未完成。" };
   }
 
   protected override async onSubmissionStatus(submission: ThinkSubmissionInspection): Promise<void> {
@@ -115,7 +115,7 @@ export class TaskWorker extends Think<Env> {
    */
   async finishedReport(submissionId: string): Promise<{ status: string; summary: string; links?: string[] } | null> {
     const submission = await this.inspectSubmission(submissionId);
-    if (!submission) return { status: "failed", summary: "线程里找不到这一单。" };
+    if (!submission) return { status: "failed", summary: "未找到此任务。" };
     return FINISHED.includes(submission.status) ? this.reportOf(submission) : null;
   }
 

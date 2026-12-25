@@ -182,7 +182,7 @@ export class ConfigService {
         // so the page's "bring it back" has something to bring back (the panel promises it).
         if (!(this.personas(1)[0]?.text ?? "").trim()) this.savePersona(DEFAULT_PERSONA);
         this.savePersona(text);
-        this.host.addNotice("它自己改了人设");
+        this.host.addNotice("住户修改了人设");
       },
       blocked: () => (this.host.writingLetter() ? "Not changed: not while writing a letter." : null)
     });
@@ -219,12 +219,12 @@ export class ConfigService {
   /** The source resident's own saved value. Worker/default values are not copied as if they were its own. */
   webConfigForApplyAll(key: string): { value: string; provider?: string } | { error: string } {
     const field = fieldOf(key);
-    if (!field?.applyAll) return { error: "这一项不能应用到全部住户" };
+    if (!field?.applyAll) return { error: "此设置不能应用到其他住户" };
     const { saved, active } = this.resolvedConfig();
     const value = saved[key];
-    if (!value) return { error: "当前住户还没有保存这一项" };
+    if (!value) return { error: "当前住户未保存此设置" };
     if (isVoiceProfileKey(key)) {
-      if (!active) return { error: "当前住户还没选语音供应商" };
+      if (!active) return { error: "当前住户未选择语音服务" };
       return { value, provider: active };
     }
     return { value };
@@ -236,16 +236,16 @@ export class ConfigService {
    */
   async webApplyConfigFrom(key: string, value: string, dryRun = false, provider?: string): Promise<{ overwritten: boolean } | { error: string }> {
     const field = fieldOf(key);
-    if (!field?.applyAll) return { error: "这一项不能应用到全部住户" };
+    if (!field?.applyAll) return { error: "此设置不能应用到其他住户" };
     const result = cleaned(field, value);
     if ("error" in result) return result;
-    if (!result.value) return { error: "当前住户这一项是空的" };
+    if (!result.value) return { error: "当前住户的此设置为空" };
     let overwritten: boolean;
     if (isVoiceProfileKey(key)) {
       const { active } = this.resolvedConfig();
-      if (!provider) return { error: "来源住户还没选语音供应商" };
-      if (!active) return { error: "目标住户还没选语音供应商" };
-      if (active !== provider) return { error: `目标住户的语音供应商是 ${active}，先应用语音供应商` };
+      if (!provider) return { error: "来源住户未选择语音服务" };
+      if (!active) return { error: "目标住户未选择语音服务" };
+      if (active !== provider) return { error: `目标住户的语音服务是 ${active}，请先应用语音服务` };
       overwritten = this.settings(voiceProfileSettingKey(active, key)) !== undefined;
     } else {
       overwritten = this.settings(`env:${key}`) !== undefined;
@@ -260,10 +260,10 @@ export class ConfigService {
 
   /** The source resident's Xiaohongshu cookie. Only the route sees it, to hand to the target residents. */
   webXhsCookieForApplyAll(host: string): { host: string; cookie: string } | { error: string } {
-    if (!isXhsCookieHost(host)) return { error: "只能应用小红书的 Cookie" };
+    if (!isXhsCookieHost(host)) return { error: "仅支持应用小红书 Cookie" };
     const key = this.siteStore().get(host);
     const cookie = key ? cookieOf(key.headers) : undefined;
-    if (!key || cookie === undefined) return { error: "当前住户这个网站没有 Cookie" };
+    if (!key || cookie === undefined) return { error: "当前住户未保存此网站的 Cookie" };
     return { host: key.host, cookie };
   }
 
@@ -312,7 +312,7 @@ export class ConfigService {
   /** A new avatar from the web page: a square picture, made small there first. */
   webSetAvatar(bytes: Uint8Array): { name: string; avatar: string | null } | { error: string } {
     const type = sniff(bytes);
-    if (type !== "image/png" && type !== "image/jpeg" && type !== "image/webp") return { error: "头像要 PNG、JPEG 或 WebP" };
+    if (type !== "image/png" && type !== "image/jpeg" && type !== "image/webp") return { error: "头像仅支持 PNG、JPEG 或 WebP" };
     if (bytes.length > this.host.avatarMaxBytes) return { error: `头像最多 ${this.host.avatarMaxBytes / 1024} KB` };
     const saved = this.host.media().put("avatar", type, bytes);
     if ("error" in saved) return saved;
@@ -389,15 +389,15 @@ export class ConfigService {
    */
   async webSetModel(id: string): Promise<WebModel | { error: string }> {
     const model = id.trim();
-    if (isRemovedModel(model)) return { error: "自己的供应商（custom/…）已经不支持了：从 Aelios 的清单里选一个模型，或者用 Claude 盒子、Kiro 盒子的模型。" };
+    if (isRemovedModel(model)) return { error: "自定义供应商（custom/…）已不受支持，请选择 Aelios 或盒子中的模型。" };
     if (model) {
       try {
         if (!(await this.host.tryModel(model))) {
-          return { error: "这个模型能调通，但在 Aelios 里不是这个身份的主模型：从它那儿过不会想起旧事，也不会记下来。先在 Aelios 后台把它加进主模型，再换。" };
+          return { error: "此模型可以使用，但不在 Aelios 身份的主模型列表中，长期记忆不可用。请先在 Aelios 中添加到主模型。" };
         }
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error);
-        return { error: `这个模型用不了：${reason.slice(0, 300)}` };
+        return { error: `模型测试失败：${reason.slice(0, 300)}` };
       }
     }
     const before = this.savedModel();
@@ -406,7 +406,7 @@ export class ConfigService {
       const recent = [model, ...this.recentModels().filter((id) => id !== model)].slice(0, RECENT_MODELS);
       this.saveSetting("recent_models", JSON.stringify(recent));
     }
-    if (model !== before) this.host.addNotice(model ? `换成了 ${model}` : `换回了默认的 ${this.defaultModel}`);
+    if (model !== before) this.host.addNotice(model ? `已切换到 ${model}` : `已切换到默认模型 ${this.defaultModel}`);
     return this.webModel();
   }
 
@@ -465,13 +465,13 @@ export class ConfigService {
    */
   async webSetConfig(key: string, raw: string, expectedProvider?: string): Promise<Awaited<ReturnType<ConfigService["webConfig"]>> | { error: string }> {
     const field = fieldOf(key);
-    if (!field) return { error: "没有这个设置" };
+    if (!field) return { error: "设置不存在" };
     const result = cleaned(field, raw);
     if ("error" in result) return result;
     if (isVoiceProfileKey(key) && expectedProvider !== undefined) {
       const { active } = this.resolvedConfig();
       if (!active || active !== parseVoiceOwner(expectedProvider)) {
-        return { error: "发语音用哪家已经在别处改过了，刷新设置页再保存" };
+        return { error: "语音服务已在其他位置修改，请刷新后保存" };
       }
     }
     const before = key === "CHECKIN_SCHEDULE" || key === "TIME_ZONE" ? this.settings(`env:${key}`)?.value : undefined;
@@ -484,7 +484,7 @@ export class ConfigService {
       } catch (error) {
         this.storeConfig(key, before ?? "");
         await this.host.reconcileSchedules().catch(() => undefined);
-        return { error: `排不上：${error instanceof Error ? error.message : String(error)}` };
+        return { error: `设置失败：${error instanceof Error ? error.message : String(error)}` };
       }
     }
     if (key === "TIME_ZONE") await this.host.rearmAlarms();

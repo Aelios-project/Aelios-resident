@@ -1,11 +1,9 @@
-// The playground (游乐园) on the page: the works the resident and the user keep there (src/resident/works-service.ts),
-// and the window one runs in beside the chat. The frame is made once per run and never moved in the document, which
+// A work of the playground (游乐园) running on the page (app/park.js keeps the list): the window beside the chat. The frame is made once per run and never moved in the document, which
 // would load it again: split, filling the page and put away are only styles on the shell (playground.css). What a page
 // asks comes through one port and is checked here; only this page holds the key and talks to /web/works.
 /* eslint-disable no-var */
 function playgroundPage(getEpoch) {
   var SPLIT = 'resident.game.split';
-  var ACTIVITY = 'playground';
   // A page's own calls to the model without a touch from the user in between, before it has to ask to go on.
   var UNATTENDED = 3;
   var EVENTS_A_MINUTE = 30;
@@ -24,10 +22,8 @@ function playgroundPage(getEpoch) {
   var closed = null;
   var runs = 0;
   var measured = null;
-  var seen = '';
   var sayTimer = 0;
   var restarts = [];
-  var guide = '';
 
   // Not Alpine's $refs and $root: they look from the button that was clicked, which may be off the page once an answer is back.
   function onPage(name) { return document.querySelector(name); }
@@ -36,261 +32,14 @@ function playgroundPage(getEpoch) {
     mine.pace = { left: Math.min(SAVES.most, mine.pace.left + (now - mine.pace.at) / SAVES.each), at: now };
     return mine.pace;
   }
-  var freshSheet = function () { return { open: false, busy: '', error: '', more: '', versions: [], notes: null, keep: {}, same: null, adding: false, idea: '', prompt: '', guided: Boolean(guide) }; };
   function split() { try { return JSON.parse(localStorage.getItem(SPLIT) || '{}') || {}; } catch (e) { return {}; } }
-  function isPage(name) { return /\.x?html?$/i.test(name || ''); }
-  // A fenced code block that holds a whole page, as a model without tools hands one over.
-  var FENCE = /(^|\n)[ \t]*(`{3,}|~{3,})[ \t]*(?:html?|xhtml)?[ \t]*\n([\s\S]*?)(?:\n[ \t]*\2[ \t]*(?=\n|$)|$)/gi;
-  function pagesIn(text) {
-    var found = [];
-    var rest = String(text || '').replace(FENCE, function (all, before, fence, code) {
-      if (!/<!doctype\s+html|<html[\s>]/i.test(code.slice(0, 400))) return all;
-      found.push({ source: code, whole: /<\/html>\s*$/i.test(code) || new RegExp('\\n[ \\t]*' + fence.charAt(0) + '{' + fence.length + ',}[ \\t]*$').test(all) });
-      return before;
-    });
-    return { pages: found, rest: rest };
-  }
-  function titleIn(source) {
-    var title = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(source.slice(0, 20000));
-    return title ? title[1].replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/\s+/g, ' ').trim().slice(0, 40) : '';
-  }
-
-  // The page in what was copied from another AI: the code alone, or its whole reply. '' without one, null when its end is missing.
-  function pageCopied(text) {
-    var whole = pagesIn(text).pages.filter(function (page) { return /<\/html>\s*$/i.test(page.source); });
-    if (whole.length) return whole[whole.length - 1].source;
-    var from = text.search(/<!doctype\s+html|<html[\s>]/i);
-    var to = text.toLowerCase().lastIndexOf('</html>');
-    return from < 0 ? '' : to < from ? null : text.slice(from, to + 7);
-  }
-  // What another AI is given to write one. It knows nothing of the resident, and only the user can hand its page over.
-  function outsidePrompt(idea) {
-    return '请帮我写一个单文件 HTML 玩法。\n\n'
-      + (idea.trim() ? '我想玩的：' + idea.trim() : '我还没说想玩什么。先问我两三句，弄清楚了再写。')
-      + '\n\n跟我一起玩的是我家的住户，那是另一个 AI，不是你。轮到它、或值得它说一句的地方，照下面指南的第三节用 `resident.play` 请它来；我说了只想自己玩的除外。'
-      + '\n\n写好给我完整的一份 HTML：能发文件就发一个 .html 文件，不能就整份放进一个代码块，从 `<!doctype html>` 到 `</html>`，不省略，不分段。以后我说要改，也给我改好的整份。'
-      + '\n\n下面是作者指南，照它写。\n\n---\n\n' + guide;
-  }
-
   return {
-    works: [],
-    worksLoaded: false,
-    plays: { used: 0, limit: 0 },
-    park: freshSheet(),
     game: null,
-
-    // ---- the works ----
-    async loadWorks() {
-      var data = await this.api('/web/works');
-      this.tookWorks(data);
-    },
-    tookWorks(data) {
-      if (data.works) { this.works = data.works; this.worksLoaded = true; }
-      if (data.plays) this.plays = data.plays;
-      if (data.work) this.works = this.works.map(function (work) { return work.id === data.work.id ? data.work : work; });
-      var game = this.game;
-      // The list may not have been read yet: the answer about this very work counts by itself.
-      var now = game && (data.work && data.work.id === game.id ? data.work : this.works.find(function (work) { return work.id === game.id; }));
-      if (!game) return;
-      if (!now) { if (this.worksLoaded) this.closeGame(); return; }
-      game.newer = now.version !== game.version;
-      Object.assign(game, { name: now.name, icon: now.icon, hosts: now.hosts, play: now.play });
-    },
-    // The chat's lines changed: when the resident did something in its playground, the list is read again.
-    watchWorks(lines) {
-      var now = '';
-      var cards = false;
-      for (var line of lines.slice(-30)) {
-        for (var item of line.activity || []) if (item.type === 'tool' && item.name === ACTIVITY && item.state === 'output-available') now += item.id + ' ';
-        if (!cards && line.role === 'assistant') cards = (line.files || []).some(function (file) { return isPage(file.name); }) || /<!doctype\s+html|<html[\s>]/i.test(line.text || '');
-      }
-      if (now === seen && (this.worksLoaded || !cards)) return;
-      seen = now;
-      if (now || cards) this.loadWorks().catch(function () {});
-    },
-    openPark() {
-      this.panel = '';
-      this.park = freshSheet();
-      this.park.open = true;
-      this.loadWorks().catch((error) => { this.park.error = error.message; });
-    },
-    workSub(work) {
-      return [work.about, (work.maker === 'resident' ? this.identity.name + '做的' : '你放的') + ' · 第 ' + work.version + ' 版' + (work.saved ? ' · 有存档' : '')].filter(Boolean).join(' · ');
-    },
-    workIcon(work) { return work.icon || this.initialOf(work.name); },
-    async parkCall(busy, call) {
-      if (this.park.busy) return null;
-      this.park.busy = busy;
-      this.park.error = '';
-      try {
-        var data = await call();
-        this.tookWorks(data);
-        return data;
-      } catch (error) {
-        if (!error.moved) { this.park.error = error.message; if (!this.park.open) this.notify(error.message); }
-        return null;
-      } finally {
-        this.park.busy = '';
-      }
-    },
-    // Keeps a page: `send` puts it to /web/works/add with what the user decided about one of the same name.
-    async keepPage(send) {
-      var data = await this.parkCall('add', function () { return send({}); });
-      if (!data) return;
-      if (data.same) {
-        this.park.same = { name: data.same.name, replace: data.same.id, send: send };
-        this.park.open = true;
-        return this.loadWorks().catch(function () {});
-      }
-      this.keptPage(data);
-    },
-    async keepSame(replace) {
-      var same = this.park.same;
-      var data = await this.parkCall('add', function () { return same.send(replace ? { replace: same.replace } : { fresh: true }); });
-      if (!data) return;
-      this.park.same = null;
-      this.keptPage(data);
-    },
-    keptPage(data) {
-      this.notify('放进游乐园了');
-      this.park.open = false;
-      // Its new version was just asked for: the open window does not ask again.
-      var old = this.game && this.game.id === data.work.id && this.game.version !== data.work.version;
-      this.openGame(data.work.id);
-      if (old) this.runGame(data.work.id);
-    },
-    addPageFile(event) {
-      var input = event.target;
-      var file = input.files && input.files[0];
-      input.value = '';
-      if (!file) return;
-      if (file.size > 1024 * 1024) { this.park.error = '一个玩法最多 1 MB'; return; }
-      return this.keepPage((how) => this.sendPage(file, { name: file.name }, how));
-    },
-    // Another AI writes it: the user takes the prompt there, and brings back what it wrote.
-    addToPark() {
-      this.park.adding = !this.park.adding;
-      this.park.error = '';
-      if (!this.park.adding || guide) return;
-      return this.api('/web/works/guide').then((data) => { guide = data.guide; this.park.guided = true; }).catch((error) => { this.park.error = error.message; });
-    },
-    async copyPrompt() {
-      var prompt = outsidePrompt(this.park.idea);
-      try { await navigator.clipboard.writeText(prompt); this.park.prompt = ''; this.notify('复制好了，拿去贴给外面的 AI'); } catch (e) { this.park.prompt = prompt; }
-    },
-    pastePage(event) {
-      var text = event.target.value;
-      // Too short for a page: somebody is typing.
-      if (text.length < 60) return;
-      event.target.value = '';
-      var page = pageCopied(text);
-      if (!page) { this.park.error = page === null ? '没贴全，结尾的 </html> 不见了。让它把整份再发一次。' : '这里面没看到网页代码，要从 <!doctype html> 一直复制到 </html>。'; return; }
-      var raw = new Blob([page], { type: 'text/html' });
-      if (raw.size > 1024 * 1024) { this.park.error = '一个玩法最多 1 MB'; return; }
-      return this.keepPage((how) => this.sendPage(raw, {}, how));
-    },
-    sendPage(raw, about, how) {
-      var query = new URLSearchParams(Object.assign({}, about, how.replace ? { replace: how.replace } : {}, how.fresh ? { fresh: '1' } : {}));
-      return this.api('/web/works/add?' + query, { method: 'POST', raw: raw, type: 'text/html' });
-    },
-    // The file on the page (a reply's, or a thread's).
-    keepFile(file) {
-      var from = file.key ? { key: file.key, name: file.path } : { thread: this.thread.id, path: file.path };
-      return this.keepPage((how) => this.api('/web/works/add', { method: 'POST', body: Object.assign({}, from, how) }));
-    },
-    keptFrom(origin) { return this.works.find(function (work) { return work.origins.indexOf(origin) >= 0; }); },
-
-    // ---- pages in the chat ----
-    /** A reply's words without the whole pages in it: those are cards. */
-    wordsOf(line) { return line.role === 'assistant' && /```|~~~/.test(line.text || '') ? pagesIn(line.text).rest : line.text; },
-    /** What a reply has for the playground: a work it made or changed, a page as a file, a page written into the chat. */
-    playCards(line) {
-      var self = this;
-      if (line.role !== 'assistant') return [];
-      var cards = [];
-      (line.activity || []).forEach(function (item) {
-        if (item.type !== 'tool' || item.name !== ACTIVITY || item.state !== 'output-available') return;
-        var made = null;
-        try { made = JSON.parse(item.output); } catch (e) {}
-        if (!made || !made.id || !made.version || cards.some(function (card) { return card.work === made.id; })) return;
-        var work = self.works.find(function (one) { return one.id === made.id; });
-        if (self.worksLoaded && !work) return;
-        cards.push({ key: 'w' + made.id, name: work ? work.name : made.name, icon: work ? self.workIcon(work) : '✦', sub: made.version > 1 ? '改到第 ' + made.version + ' 版了' : '新玩法', work: made.id });
-      });
-      (line.files || []).filter(function (file) { return isPage(file.name); }).forEach(function (file) {
-        var work = self.keptFrom('file:' + file.key);
-        cards.push({ key: 'f' + file.key, name: work ? work.name : file.name, icon: work ? self.workIcon(work) : '✦', sub: work ? '在游乐园里' : '可以放进游乐园', work: work && work.id, file: { key: file.key, path: file.name } });
-      });
-      if (/```|~~~/.test(line.text || '')) pagesIn(line.text).pages.forEach(function (page, index) {
-        var origin = 'chat:' + line.id + ':' + index;
-        var work = self.keptFrom(origin);
-        var writing = Boolean(line.pending) && !page.whole;
-        cards.push({ key: 'c' + index, name: work ? work.name : titleIn(page.source) || '一个页面', icon: work ? self.workIcon(work) : '✦', sub: writing ? '在写… ' + self.sizeText(page.source.length) : work ? '在游乐园里' : '可以放进游乐园',
-          work: work && work.id, writing: writing, page: page.source, origin: origin });
-      });
-      return cards;
-    },
-    async copyPage(card) {
-      try { await navigator.clipboard.writeText(card.page); this.notify('代码复制了'); } catch (e) { this.notify('没复制上'); }
-    },
-    hostOf(link) { try { return new URL(link).host; } catch (e) { return ''; } },
-    playCard(card) {
-      if (card.work) return this.openGame(card.work);
-      if (card.file) return this.keepFile(card.file);
-      return this.keepPage((how) => this.sendPage(new Blob([card.page], { type: 'text/html' }), { origin: card.origin }, how));
-    },
-
-    // ---- looking after them ----
-    async moreOf(work) {
-      if (this.park.more === work.id) { this.park.more = ''; return; }
-      Object.assign(this.park, { more: work.id, versions: [], notes: null, keep: {}, error: '' });
-      try {
-        var data = await this.api('/web/works/versions?id=' + work.id);
-        if (this.park.more === work.id) this.park.versions = data.versions;
-      } catch (error) { this.park.error = error.message; }
-    },
-    renameWork(work, name) {
-      if (!name.trim() || name.trim() === work.name) return;
-      return this.parkCall('rename', () => this.api('/web/works/rename', { method: 'POST', body: { id: work.id, name: name } }));
-    },
-    async backTo(work, version) {
-      var saves = version.saved && confirm('存档也一起回到那时候吗？\n「确定」连存档一起，「取消」只换页面，存档留着现在的。');
-      var data = await this.parkCall('back', () => this.api('/web/works/restore', { method: 'POST', body: { id: work.id, version: version.n, saves: Boolean(saves) } }));
-      if (!data) return;
-      this.notify('回到第 ' + version.n + ' 版了');
-      this.park.more = '';
-      if (this.game && this.game.id === work.id) this.runGame(work.id);
-    },
-    allowWork(id, what) { return this.parkCall('allow', () => this.api('/web/works/allow', { method: 'POST', body: Object.assign({ id: id }, what) })); },
-    async exportWork(work) {
-      try {
-        var bytes = await this.api('/web/works/source?id=' + work.id, { bytes: true });
-        var url = URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' }));
-        var link = Object.assign(document.createElement('a'), { href: url, download: work.name.replace(/[\\/:*?"<>|]/g, ' ') + '.html' });
-        document.body.appendChild(link);
-        link.click();
-        link.remove();
-        setTimeout(function () { URL.revokeObjectURL(url); }, 10000);
-      } catch (error) { this.notify(error.message); }
-    },
-    async askRemove(work) {
-      this.park.keep = {};
-      try { this.park.notes = (await this.api('/web/works/notes?id=' + work.id)).notes; } catch (error) { this.park.error = error.message; }
-    },
-    async removeWork(work) {
-      var keep = Object.keys(this.park.keep).filter((id) => this.park.keep[id]);
-      var data = await this.parkCall('remove', () => this.api('/web/works/remove', { method: 'POST', body: { id: work.id, keep: keep } }));
-      if (!data) return;
-      this.park.more = '';
-      this.park.notes = null;
-      this.notify('删掉了' + (data.kept ? '，' + data.kept + ' 件事留进了长期记忆' : ''));
-    },
 
     // ---- the window ----
     async openGame(id) {
-      if (this.view === 'persona' && this.personaDirty && !confirm('改的还没保存，不要了吗？')) return;
-      this.park.open = false;
-      if (this.view !== 'chat') { this.closeFile(); this.view = 'chat'; }
+      if (!this.leaveView()) return;
+      if (this.view !== 'chat') this.view = 'chat';
       if (this.game && this.game.id === id) { this.gameMode(this.game.mode === 'mini' ? this.game.back : this.game.mode); return; }
       this.closeGame();
       this.game = { id: id, name: '', icon: '', version: 0, hosts: [], play: 'on', mode: 'split', back: 'split', chat: false, loading: true, error: '', newer: false, moved: false, blocked: [], broke: null, link: '',
@@ -360,7 +109,7 @@ function playgroundPage(getEpoch) {
         this.fitGame();
         this.pauseGame();
         // Loaded again: a page that restarted itself says hello and is started over; one that went elsewhere was stopped by the browser.
-        if (loads++) setTimeout(() => { if (run === mine && this.game) this.game.error = '它想跳到别的网页，拦住了'; }, 600);
+        if (loads++) setTimeout(() => { if (run === mine && this.game) this.game.error = '已阻止此玩法跳转到其他网页'; }, 600);
       });
       stage.replaceChildren(frame);
       this.fitGame();
@@ -388,19 +137,14 @@ function playgroundPage(getEpoch) {
       if (!game || game.play !== 'on') return saved;
       var name = this.identity.name;
       return Promise.all([saved, this.api('/web/works/close', { method: 'POST', body: { id: game.id } }).then((data) => {
-        if (data.writing) this.notify('收起来了，' + name + '在记这一局');
+        if (data.writing) this.notify(name + '正在整理这一局的记录');
       }).catch(function () {})]);
     },
     /** When the two of them were at it: "20:10 – 20:33", or the minute when it was over within one. */
     playedWhen(line) {
       var from = this.clock(line.played.from);
       var to = this.clock(line.played.to);
-      return '一起玩的 · ' + from + (from === to ? '' : ' – ' + to);
-    },
-    /** The page goes to another resident, or out: nothing of this one's playground stays. */
-    closePark() {
-      Object.assign(this, { works: [], worksLoaded: false, plays: { used: 0, limit: 0 }, park: freshSheet() });
-      seen = '';
+      return from + (from === to ? '' : ' – ' + to);
     },
     // The first word from a frame: its port. A second one from the same run is a page that loaded itself again
     // (location.reload()): it holds the saves it began with, so it is started over from the ones now.
@@ -414,7 +158,7 @@ function playgroundPage(getEpoch) {
         if (restarts.push(now) <= RESTARTS) return void this.runGame(run.id, true);
         run.port.close();
         run.frame.remove();
-        this.game.error = '它一直在重新打开自己，先停下了';
+        this.game.error = '此玩法反复重新加载，已停止运行';
         return;
       }
       run.port = event.ports[0];
@@ -427,6 +171,7 @@ function playgroundPage(getEpoch) {
       var game = this.game;
       var data = message.data;
       if (message.kind === 'size') return this.measuredGame(data);
+      if (message.kind === 'typing') return this.typeInGame(Boolean(data), data && { top: Number(data.top) || 0, bottom: Number(data.bottom) || 0 });
       if (message.kind === 'blocked') {
         // Each site once: one the user said no to is not asked about again.
         var host = String(data && data.host || '');
@@ -440,7 +185,7 @@ function playgroundPage(getEpoch) {
       var answer;
       try {
         var act = { save: this.gameSave, profile: this.gameProfile, event: this.gameEvent, play: this.gamePlay }[message.kind];
-        answer = act ? await act.call(this, data, message.id) : { code: 'failed', error: '没有这个功能' };
+        answer = act ? await act.call(this, data, message.id) : { code: 'failed', error: '不支持此功能' };
       } catch (error) {
         answer = { code: error.code || 'failed', error: error.message };
       }
@@ -451,7 +196,7 @@ function playgroundPage(getEpoch) {
     gameSave(change) {
       var mine = run;
       var entries = change && typeof change === 'object' ? { set: Object.entries(change.set || {}), drop: Array.isArray(change.drop) ? change.drop : [] } : null;
-      if (!entries || entries.set.some(function (pair) { return typeof pair[1] !== 'string'; })) return { code: 'failed', error: '这份存档存不了' };
+      if (!entries || entries.set.some(function (pair) { return typeof pair[1] !== 'string'; })) return { code: 'failed', error: '无法保存此存档' };
       // What is there already is not saved again.
       if (!mine.busy && !mine.moved) entries = {
         set: entries.set.filter(function (pair) { return pair[0] in mine.set || pair[0] in mine.drop || !Object.hasOwn(mine.kept, pair[0]) || mine.kept[pair[0]] !== pair[1]; }),
@@ -481,7 +226,7 @@ function playgroundPage(getEpoch) {
       mine.waiting = [];
       if (!drop.length && !Object.keys(set).length) return answer({ value: true });
       // The user has not said yet which side goes on: what is saved here stays here until then.
-      if (mine.moved) return answer({ code: 'failed', error: '别的设备上有新的进度' });
+      if (mine.moved) return answer({ code: 'failed', error: '其他设备上有更新的进度' });
       var values = drop.length + Object.keys(set).length;
       paceOf(mine).left -= values;
       Object.assign(mine, { set: {}, drop: {}, since: 0 });
@@ -510,8 +255,8 @@ function playgroundPage(getEpoch) {
         back();
         mine.failed = (mine.failed || 0) + 1;
         // The window may be closed by now: what it had is still sent for a while.
-        if (run !== mine && mine.failed > 5) return this.notify('刚才那局最后几步没存上');
-        if (mine.failed === 1) this.notify('存档没存上，一会儿再试');
+        if (run !== mine && mine.failed > 5) return this.notify('上一局的最后几步未能保存');
+        if (mine.failed === 1) this.notify('存档保存失败，稍后自动重试');
         mine.timer = setTimeout(() => this.flushSaves(false, mine), Math.min(60000, 4000 * mine.failed));
       }).finally(function () { mine.busy = null; });
       await mine.busy;
@@ -561,8 +306,8 @@ function playgroundPage(getEpoch) {
     async gamePlay(request, call) {
       var mine = run;
       var game = this.game;
-      if (game.play === 'off') return { code: 'denied', error: '没让它陪玩' };
-      if (mine.plays.size) return { code: 'busy', error: '上一步还没想好' };
+      if (game.play === 'off') return { code: 'denied', error: '陪玩已关闭' };
+      if (mine.plays.size) return { code: 'busy', error: '上一步尚未完成' };
       clearTimeout(sayTimer);
       var cancelled = false;
       var settle = null;
@@ -582,18 +327,18 @@ function playgroundPage(getEpoch) {
           var on = await new Promise(function (resolve) { settle = mine.answer = resolve; });
           settle = null;
           game.ask = false;
-          if (!on) return { code: cancelled ? 'cancelled' : 'denied', error: '先停在这儿' };
+          if (!on) return { code: cancelled ? 'cancelled' : 'denied', error: '已停止' };
           mine.alone = 0;
         }
         game.thinking = true;
         game.say = '';
         if (mine.last) await mine.last.catch(function () {});
-        if (cancelled) return { code: 'cancelled', error: '取消了' };
+        if (cancelled) return { code: 'cancelled', error: '已取消' };
         mine.last = this.api('/web/works/play', { method: 'POST', body: { id: mine.id, call: String(call), request: request } });
         var data = await mine.last;
-        if (cancelled) return { code: 'cancelled', error: '取消了' };
+        if (cancelled) return { code: 'cancelled', error: '已取消' };
         // Stopped, and not by the page: the user took back that it may ask.
-        if (data.code === 'cancelled') return { code: 'denied', error: '不让它陪玩了' };
+        if (data.code === 'cancelled') return { code: 'denied', error: '陪玩已关闭' };
         if (data.code || data.error) return { code: data.code || 'failed', error: data.error };
         this.plays.used += 1;
         if (run === mine) this.gameSaid(String(data.answer.say || ''), request && request.quiet === true);
@@ -630,7 +375,9 @@ function playgroundPage(getEpoch) {
       if (this.game.mode === 'fill') this.game.chat = true;
     },
     makeGame() {
-      this.park.open = false;
+      if (!this.leaveView()) return;
+      this.view = 'chat';
+      this.scrollSoon(true);
       this.prefill('我们来玩点什么吧。给我做一个');
     },
 
@@ -644,6 +391,8 @@ function playgroundPage(getEpoch) {
     gameMode(mode) {
       var game = this.game;
       game.menu = false;
+      // Another size was asked for: the keyboard goes, and the page is laid out for it.
+      if (this.typingNow()) { run.typing = null; document.activeElement.blur(); }
       if (mode === 'mini' && game.mode !== 'mini') game.back = game.mode;
       if (mode !== 'mini') game.news = false;
       game.mode = mode;
@@ -655,6 +404,18 @@ function playgroundPage(getEpoch) {
       var shell = onPage('.shell');
       if (!shell || !shell.style) return;
       if (!this.gameShown()) { this.fitGame(); return; }
+      var typing = this.typingNow();
+      if (typing) {
+        // Only the part of the page above the keyboard can shrink: the chat gives way first, down to its last line.
+        if (!this.gameSide && this.game.mode !== 'fill') {
+          var talk = onPage('.compose');
+          var below = (talk ? talk.offsetHeight : 0) + (typing.field ? 0 : 72);
+          var up = shell.clientHeight < typing.height - 100;
+          shell.style.setProperty('--game-size', (up ? Math.max(130, Math.min(typing.size, shell.clientHeight - below)) : typing.size) + 'px');
+        }
+        requestAnimationFrame(() => this.fitGame());
+        return;
+      }
       var rail = shell.classList.contains('has-rail') && !shell.classList.contains('rail-folded') && this.wideScreen() ? 268 : 0;
       var width = document.documentElement.clientWidth - rail;
       var height = shell.clientHeight || window.innerHeight;
@@ -674,8 +435,8 @@ function playgroundPage(getEpoch) {
     },
     /**
      * The frame is as big as the page needs and drawn as big as there is room for: below what the page asked for, or
-     * what it turned out to be wide, all of it is drawn smaller. While the line is dragged or the keyboard is up it
-     * keeps its size and only the drawing changes, so the page is not laid out again at every step.
+     * what it turned out to be wide, all of it is drawn smaller. While the line is dragged it keeps its size and only
+     * the drawing changes, so the page is not laid out again at every step; while a keyboard is up both stay.
      */
     fitGame() {
       var stage = onPage('.game-frame');
@@ -684,6 +445,13 @@ function playgroundPage(getEpoch) {
       var height = stage.clientHeight;
       if (!width || !height) return;
       var style = run.frame.style;
+      if (this.typingNow()) {
+        // The field being typed in is brought above the keyboard; the page itself stays as it was.
+        var field = run.typing.field;
+        stage.scrollTop = field ? Math.min(field.top * run.scale - 8, field.bottom * run.scale + 16 - height) : 0;
+        return;
+      }
+      stage.scrollTop = 0;
       if (run.held) {
         var small = Math.min(width / run.held[0], height / run.held[1]);
         style.transform = 'translate(' + Math.max(0, (width - run.held[0] * small) / 2) + 'px, 0) scale(' + small + ')';
@@ -693,6 +461,7 @@ function playgroundPage(getEpoch) {
       var zoom = this.game.zoom;
       var needs = zoom === 'plain' ? [0, 0] : zoom === 'whole' && measured ? [measured.width, measured.height] : [Math.max(hints.minWidth || 0, measured && measured.over || 0), hints.minHeight || 0];
       var scale = Math.max(0.2, Math.min(1, needs[0] ? width / needs[0] : 1, needs[1] ? height / needs[1] : 1));
+      run.scale = scale;
       style.width = Math.round(width / scale) + 'px';
       style.height = Math.round(height / scale) + 'px';
       style.transform = scale === 1 ? 'none' : 'scale(' + scale + ')';
@@ -714,7 +483,34 @@ function playgroundPage(getEpoch) {
       run.held = on ? [run.frame.offsetWidth, run.frame.offsetHeight] : null;
       this.fitGame();
     },
+    /**
+     * Typing on a touch screen: its keyboard takes half the window. `field` is where the field is when it is one of the
+     * page's own, null for the chat. The page keeps its size and scale until the keyboard is gone again.
+     */
+    typeInGame(on, field) {
+      var mine = run;
+      if (!mine || !mine.frame) return;
+      clearTimeout(mine.rest);
+      if (!on) {
+        // The next field may get the word at once, and the keyboard takes a moment to go.
+        mine.rest = setTimeout(() => { if (run === mine && mine.typing) { mine.typing = null; this.sizeGame(); } }, 400);
+        return;
+      }
+      if (!mine.typing) {
+        var shell = onPage('.shell');
+        if (!this.gameShown() || !matchMedia('(any-pointer: coarse)').matches) return;
+        mine.typing = { width: document.documentElement.clientWidth, height: shell.clientHeight, size: parseFloat(shell.style.getPropertyValue('--game-size')), field: null };
+      }
+      mine.typing.field = field || null;
+      this.sizeGame();
+    },
+    // A window that got wider or narrower was turned or resized: that is no keyboard.
+    typingNow() {
+      if (run && run.typing && Math.abs(run.typing.width - document.documentElement.clientWidth) > 1) run.typing = null;
+      return run && run.typing;
+    },
     dragGame(event) {
+      if (run) run.typing = null;
       var handle = event.currentTarget;
       var shell = onPage('.shell');
       var side = this.gameSide;
@@ -767,10 +563,8 @@ function playgroundPage(getEpoch) {
       window.addEventListener('resize', () => { if (this.game) this.sizeGame(); });
       document.addEventListener('visibilitychange', () => { this.pauseGame(); if (document.hidden) this.flushSaves(true); });
       window.addEventListener('pagehide', () => { this.flushSaves(true); });
-      // While typing under a game the keyboard takes half the screen: the game is drawn smaller, not laid out again.
-      var typing = (event) => event.target && event.target.tagName === 'TEXTAREA' && this.gameShown() && !this.gameSide;
-      document.addEventListener('focusin', (event) => { if (typing(event)) this.holdGame(true); });
-      document.addEventListener('focusout', () => { setTimeout(() => { if (!/^(TEXTAREA|INPUT)$/.test(document.activeElement && document.activeElement.tagName)) this.holdGame(false); }, 250); });
+      document.addEventListener('focusin', (event) => { if (/^(TEXTAREA|INPUT)$/.test(event.target.tagName)) this.typeInGame(true, null); });
+      document.addEventListener('focusout', () => this.typeInGame(false));
       var view = window.visualViewport;
       // Safari lays its keyboard over the page instead of making the page shorter: do it here while a game is open.
       if (view) view.addEventListener('resize', () => {

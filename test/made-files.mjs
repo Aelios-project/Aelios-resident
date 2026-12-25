@@ -221,7 +221,7 @@ await test("a picture Telegram turns down goes as a file; a lost answer is not s
   assert.deepEqual([refused.calls, refused.notices], [["sendPhoto", "sendDocument"], []]);
   const lost = await handOver("telegram:42", { telegram: () => { throw new Error("network lost"); } });
   assert.deepEqual(lost.calls, ["sendPhoto"]);
-  assert.match(lost.notices.join(), /cat\.png 没能发到聊天里/);
+  assert.match(lost.notices.join(), /cat\.png 发送失败/);
   const both = await handOver("telegram:42", { telegram: () => ({ ok: false, description: "Forbidden: bot was blocked" }) });
   assert.deepEqual(both.calls, ["sendPhoto", "sendDocument"]);
   assert.match(both.notices.join(), /bot was blocked/);

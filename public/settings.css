@@ -1,0 +1,128 @@
+/* The resident's page and the settings opened from it (views/hub.js, views/settings.js, views/fields.js). */
+
+/* ---- a list of settings: the name on the left, on the right what it is set to ---- */
+.section { display: flex; flex-direction: column; gap: 12px; }
+.sets { padding: 0 16px; }
+.set { display: flex; flex-direction: column; gap: 8px; padding: 6px 0; min-height: 54px; justify-content: center; }
+.set + .set, .set + template + .set { border-top: 1px solid var(--line-soft); }
+.line { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 36px; }
+.line > b { flex: 1; min-width: 0; font-size: 15px; font-weight: 600; }
+.line > .group-title { margin: 0; }
+.set-name { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; font-size: 15px; line-height: 1.4; text-align: left; overflow-wrap: anywhere; }
+.set-name button { padding: 6px 0; margin: -6px 0; border: 0; background: none; font: inherit; color: inherit; text-align: left; }
+/* A name that says more when it is tapped. */
+.set-name button::after { content: ""; display: inline-block; width: 13px; height: 13px; margin-left: 5px; vertical-align: -1px; background: var(--text-4); -webkit-mask: var(--i-info) center / contain no-repeat; mask: var(--i-info) center / contain no-repeat; }
+.set-name button[aria-expanded="true"]::after { background: var(--accent-text); }
+.set-name small { font-size: 12px; line-height: 1.45; color: var(--text-3); }
+small.needs, .hint.needs { color: var(--accent-text); }
+button.set-name { padding: 0; border: 0; background: none; color: var(--text-1); }
+.help { margin: 0 0 4px; font-size: 13px; line-height: 1.65; color: var(--text-3); white-space: pre-wrap; overflow-wrap: anywhere; }
+.hint.end { align-self: flex-end; margin-top: -8px; font-size: 12px; font-variant-numeric: tabular-nums; }
+.set .error, .set .hint { margin: 0 0 4px; }
+
+.switch { flex: none; position: relative; width: 46px; height: 28px; padding: 0; border: 0; border-radius: 999px; background: var(--line-dash); transition: background .15s; }
+.switch::after { content: ""; position: absolute; top: 3px; left: 3px; width: 22px; height: 22px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0, 0, 0, .3); transition: transform .15s; }
+.switch[aria-checked="true"] { background: var(--accent); }
+.switch[aria-checked="true"]::after { transform: translateX(18px); }
+.switch:disabled { opacity: .55; }
+
+.pick { flex: 0 1 auto; min-width: 0; display: inline-flex; align-items: center; gap: 6px; position: relative; color: var(--text-3); font-size: 14px; }
+.pick select { min-width: 0; max-width: 100%; height: 36px; padding: 0 20px 0 8px; border: 0; border-radius: 10px; background: transparent; color: var(--text-3); font-size: 15px; text-align: right; text-align-last: right; text-overflow: ellipsis; outline: 0; appearance: none; -webkit-appearance: none; }
+.pick select option { color: var(--text-1); background: var(--sheet-bg); }
+.pick::after { content: ""; position: absolute; right: 2px; top: 50%; width: 14px; height: 14px; margin-top: -7px; background: var(--text-4); -webkit-mask: var(--i-updown) center / contain no-repeat; mask: var(--i-updown) center / contain no-repeat; pointer-events: none; }
+.pick select:hover, .pick select:focus-visible { background: var(--line-soft); color: var(--text-1); }
+.hours { gap: 16px; }
+.type { flex: 1 1 0; min-width: 0; display: flex; align-items: center; justify-content: flex-end; gap: 4px; }
+.type input { flex: 1; min-width: 0; height: 36px; padding: 0 8px; border: 1px solid transparent; border-radius: 10px; background: transparent; color: var(--text-1); font-size: 15px; text-align: right; text-overflow: ellipsis; outline: 0; }
+.type input::placeholder { color: var(--text-4); }
+.type input:hover { background: var(--line-soft); }
+.type input:focus { border-color: var(--accent); background: var(--input-bg); text-align: left; }
+.line:has(.type) .set-name { flex: 0 1 auto; max-width: 66%; }
+.more { align-self: stretch; display: flex; align-items: center; justify-content: center; gap: 6px; width: 100%; min-height: 44px; border: 0; border-top: 1px solid var(--line-soft); background: none; color: var(--text-3); font-size: 13px; }
+.more svg { width: 12px; height: 12px; transition: transform .15s; }
+.more[aria-expanded="true"] svg { transform: rotate(180deg); }
+
+/* ---- forms and rows shared by the sections ---- */
+.inline { display: flex; gap: 8px; align-items: center; }
+.inline input, .inline select, .card textarea, .role-edit input, .role-edit select, .role-edit textarea { flex: 1; min-width: 0; height: 42px; padding: 0 12px; border-radius: 12px; border: 1px solid var(--line); background: var(--input-bg); outline: 0; font-size: 15px; }
+.inline select { flex: none; padding: 0 8px; }
+.card textarea, .role-edit textarea { width: 100%; height: auto; padding: 10px 12px; line-height: 1.5; resize: vertical; }
+.inline input:focus, .inline select:focus, .card textarea:focus, .role-edit :focus { border-color: var(--accent); }
+.inline .btn { flex: none; }
+.card > .acts, .section > .acts, .set > .acts, .role-edit > .acts, .sheet-body > .acts { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.card .lead { margin: 0; font-size: 15px; line-height: 1.6; }
+.check { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+.status-line { margin: 0; padding: 10px 14px; border-radius: 14px; background: var(--line-soft); font-size: 13px; line-height: 1.6; color: var(--text-2); }
+.status-line.needs { color: var(--accent-text); background: var(--accent-soft); }
+.btn .i, label.btn .i { width: 16px; height: 16px; }
+label.btn { position: relative; cursor: pointer; }
+.page > .empty, .section > .empty { display: flex; flex-direction: column; align-items: center; gap: 12px; margin: 0; padding: 28px 16px; line-height: 1.6; }
+.empty p { margin: 0; max-width: 26em; }
+input.secret { -webkit-text-security: disc; font-family: var(--mono); }
+.header-line input:first-child { flex: 1.4; font-size: 13px; }
+.line-btn { flex: none; width: 34px; height: 34px; padding: 0; border-radius: 10px; border: 1px solid var(--line); background: transparent; color: var(--text-3); font-size: 16px; }
+.role-edit { display: flex; flex-direction: column; gap: 8px; padding: 12px; }
+.role-edit input, .role-edit select { flex: none; width: 100%; }
+.list > div > .help { padding: 0 12px 12px; }
+.model-sets { margin: 0 0 6px; padding: 0 12px 0 58px; }
+.model-sets .set-name { font-size: 14px; }
+
+.sticker-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 8px; }
+.sticker-cell { display: flex; flex-direction: column; gap: 4px; padding: 6px; border-radius: 12px; background: var(--input-bg); }
+.sticker-cell .pic { position: relative; display: grid; place-items: center; height: 76px; }
+.sticker-cell img, .sticker-cell video { max-width: 72px; max-height: 72px; image-rendering: pixelated; }
+.sticker-cell .pic button { position: absolute; top: -4px; right: -4px; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 8px; background: transparent; color: var(--text-4); }
+.sticker-cell input { width: 100%; height: 30px; padding: 0 6px; border: 0; border-radius: 8px; background: var(--panel); outline: 0; font-size: 12px; text-align: center; }
+
+/* The steps of a chat door. */
+.door { display: flex; flex-direction: column; gap: 10px; }
+.door > .line .set-name { font-weight: 600; }
+.door > .line .set-name small { font-weight: 400; }
+.steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; border-top: 1px solid var(--line-soft); }
+.step + .step { border-top: 1px solid var(--line-soft); }
+.step-head { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 48px; padding: 0; border: 0; background: none; text-align: left; color: var(--text-1); }
+.step-head:disabled { cursor: default; }
+.step-head b { flex: none; font-size: 14px; font-weight: 500; }
+.step-head .val { flex: 1; min-width: 0; font-size: 13px; color: var(--text-3); text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.step.later .step-head { color: var(--text-3); }
+.step .num { flex: none; width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; border: 1.5px solid var(--line-dash); font-size: 11px; font-weight: 600; color: var(--text-3); }
+.step.done .num { border: 0; background: var(--ok-soft); color: var(--ok-text); }
+.step.done .num svg { width: 12px; height: 12px; }
+.step.now .num { border-color: var(--accent); color: var(--accent-text); }
+.step .sets { padding: 0 0 8px 32px; }
+
+/* ---- the resident's page ---- */
+.li .val { line-height: 22px; }
+.li.on { background: var(--accent-soft); }
+.li .set-name + .spacer { flex: 0 0 0; }
+.li > .icon-btn { margin: -4px -4px -4px 0; }
+.li > .icon-btn + .icon-btn { margin-left: -8px; }
+.li-more { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; padding: 4px 12px 14px; border-top: 0 !important; }
+.li-more > *, .li-more .inline { max-width: 100%; }
+.li-more > .section, .li-more > .copy { align-self: stretch; }
+.quiet { align-self: center; min-height: 40px; padding: 0 12px; border: 0; background: none; color: var(--text-3); font-size: 13px; }
+.quiet:hover { color: var(--text-1); }
+.quiet-row { display: flex; justify-content: center; gap: 12px; }
+.li-more .quiet { align-self: flex-start; padding: 0; }
+
+/* Wide enough: the list on the left stays, what is opened from it is on the right (Material's list-detail). The call
+   that comes in goes across the top. */
+.shell.two-pane { display: grid; grid-template-columns: minmax(280px, 340px) minmax(0, 1fr); grid-template-rows: auto auto minmax(0, 1fr); max-width: none; }
+.shell.two-pane > .incoming-call-wrap { grid-area: 1 / 1 / 2 / 3; }
+.shell.two-pane > .top.plain { grid-area: 2 / 2; padding: 12px max(20px, calc((100% - 660px) / 2)) 10px; }
+.shell.two-pane > .page { grid-area: 3 / 2; min-height: 0; padding-left: max(20px, calc((100% - 660px) / 2)); padding-right: max(20px, calc((100% - 660px) / 2)); }
+.shell.two-pane > .top.hub { grid-area: 2 / 1; padding: 12px 8px 10px; }
+.shell.two-pane > .page.hub { grid-area: 3 / 1; padding-left: 16px; padding-right: 16px; }
+.shell.two-pane > .hub { border-right: 1px solid var(--line-soft); }
+.shell.two-pane .hub .hero .avatar { width: 72px; height: 72px; }
+.shell.two-pane .hub .hero h1 { font-size: 22px; }
+
+/* Safari zooms the page into a field whose letters are smaller than this. */
+@media (pointer: coarse) { .type input, .pick select, .inline input, .inline select, .card textarea, .role-edit input, .role-edit select, .role-edit textarea { font-size: 16px; } }
+
+:root {
+  --i-info: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='M12 11v5M12 8h.01'/%3E%3C/svg%3E");
+  --i-updown: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M8 9.5l4-4 4 4M8 14.5l4 4 4-4'/%3E%3C/svg%3E");
+}
+.i-upload { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 15V4M7.5 8.5L12 4l4.5 4.5'/%3E%3Cpath d='M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4'/%3E%3C/svg%3E"); }
+.i-tune { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='M4 8h9M19 8h1M4 16h1M11 16h9'/%3E%3Ccircle cx='16' cy='8' r='2.6'/%3E%3Ccircle cx='8' cy='16' r='2.6'/%3E%3C/svg%3E"); }

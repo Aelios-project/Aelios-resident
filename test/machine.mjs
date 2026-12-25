@@ -80,7 +80,7 @@ await test("offline: sending is refused at once, nothing is queued", async () =>
   try {
     Date.now = () => now() + 5 * 60_000;
     const added = f.tasks.add({ title: "x", job: "y", execution: "machine" });
-    assert.throws(() => f.store.enqueue(added.task, "job", "y"), (error) => error.code === "MACHINE_OFFLINE" && /不在线/.test(error.message));
+    assert.throws(() => f.store.enqueue(added.task, "job", "y"), (error) => error.code === "MACHINE_OFFLINE" && /离线/.test(error.message));
     assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM res_machine_work").get().n, 0);
   } finally { Date.now = now; }
   const none = fixture();
@@ -401,7 +401,7 @@ await test("the heartbeat keeps the helper and engine, answers what this residen
   for (const ahead of [0, 100, 1.5, "2"]) await assert.rejects(f.store.receipt(f.token, queued({ ahead })), code(400, "INVALID_RECEIPT"), String(ahead));
   await assert.rejects(f.store.receipt(f.token, final(work, { ahead: 1 })), code(400, "INVALID_RECEIPT"), "not on a final");
   await f.store.receipt(f.token, queued({ ahead: 2 }));
-  assert.equal(f.tasks.get(behind.id).progress, "排着队：前面还有 2 个");
+  assert.equal(f.tasks.get(behind.id).progress, "排队中，前面还有 2 个任务");
   await f.store.receipt(f.token, final(work, { status: "failed", summary: "The helper refused.", reason: "refused" }));
   assert.equal(f.tasks.get(first.id).reason, "refused");
   for (const reason of ["token_limit", "no_result"]) assert.ok(machine.FAIL_REASONS.includes(reason), reason);

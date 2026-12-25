@@ -42,8 +42,8 @@ const manifestSchema = z.object({
   // null means the work has no license: it may be installed for local testing, never listed in commu.
   license: z.string().trim().max(60).nullable().default(null),
   source: z.object({
-    repo: z.string().trim().url().max(300).refine((url) => url.startsWith("https://"), "来源仓库要是 https:// 地址"),
-    commit: z.string().trim().regex(/^[0-9a-fA-F]{7,64}$/, "锁定版本要是 commit sha")
+    repo: z.string().trim().url().max(300).refine((url) => url.startsWith("https://"), "来源仓库需为 https:// 地址"),
+    commit: z.string().trim().regex(/^[0-9a-fA-F]{7,64}$/, "锁定版本需为 Commit SHA")
   }),
   mcp: z.object({
     url: z.string().trim().min(1).max(500),
@@ -68,11 +68,11 @@ export function parseManifest(raw: unknown): { manifest: PlaygroundManifest } | 
   if (!parsed.success) {
     const issue = parsed.error.issues[0];
     const where = issue?.path?.join(".");
-    return { error: `清单不对${where ? `（${where}）` : ""}：${issue?.message ?? "格式错误"}` };
+    return { error: `清单无效${where ? `（${where}）` : ""}：${issue?.message ?? "格式错误"}` };
   }
   const manifest = parsed.data;
   const checked = checkServerUrl(manifest.mcp.url);
-  if ("error" in checked) return { error: `MCP 地址不对：${checked.error}` };
+  if ("error" in checked) return { error: `MCP 地址无效：${checked.error}` };
   if (new Set(manifest.tools).size !== manifest.tools.length) return { error: "工具白名单里有重复的" };
   if (manifest.cleanup && !manifest.tools.includes(manifest.cleanup.tool)) {
     return { error: "清理工具要也在工具白名单里" };
@@ -116,11 +116,11 @@ export function parseGitHubRepo(raw: string): { owner: string; repo: string; url
   try {
     url = new URL(text);
   } catch {
-    return { error: "仓库地址不对，要 https://github.com/owner/name" };
+    return { error: "仓库地址无效，格式为 https://github.com/owner/name" };
   }
-  if (url.protocol !== "https:" || url.hostname !== "github.com") return { error: "目前只认 GitHub 仓库地址" };
+  if (url.protocol !== "https:" || url.hostname !== "github.com") return { error: "仅支持 GitHub 仓库" };
   const parts = url.pathname.replace(/^\/+|\/+$/g, "").split("/");
-  if (parts.length !== 2 || !parts[0] || !parts[1]) return { error: "仓库地址要是 https://github.com/owner/name" };
+  if (parts.length !== 2 || !parts[0] || !parts[1]) return { error: "仓库地址格式为 https://github.com/owner/name" };
   const repo = parts[1].replace(/\.git$/, "");
   return { owner: parts[0], repo, url: `https://github.com/${parts[0]}/${repo}` };
 }

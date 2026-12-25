@@ -23,18 +23,18 @@ export type SiteKey = { host: string; headers: Record<string, string> };
 /** A site's host from what was typed: a bare host, or any https address on it. */
 export function siteHost(value: string): { host: string } | { error: string } {
   const text = value.trim().toLowerCase();
-  if (!text) return { error: "要填网站，比如 example.com" };
+  if (!text) return { error: "请填写网站，如 example.com" };
   let url: URL;
   try {
     url = new URL(/^[a-z][a-z0-9+.-]*:\/\//.test(text) ? text : `https://${text}`);
   } catch {
-    return { error: "认不出这个网站" };
+    return { error: "网站地址无效" };
   }
-  if (url.protocol !== "https:") return { error: "只给 https 的网站带钥匙" };
-  if (url.username || url.password) return { error: "网站里别带用户名密码，填进钥匙里" };
-  if (isAccessSignIn(`https://${url.host}/`)) return { error: "这是 Cloudflare Access 的登录页，钥匙要给被它挡住的那个网站" };
+  if (url.protocol !== "https:") return { error: "仅支持 https 网站" };
+  if (url.username || url.password) return { error: "网站地址中不能包含用户名和密码，请在密钥中填写" };
+  if (isAccessSignIn(`https://${url.host}/`)) return { error: "这是 Cloudflare Access 的登录页，请填写受保护的网站" };
   const check = validateUrl(`https://${url.host}/`);
-  if (!check.valid) return { error: `这个网站不能读：${check.error}` };
+  if (!check.valid) return { error: `无法访问此网站：${check.error}` };
   return { host: url.host };
 }
 
@@ -44,25 +44,25 @@ export function keyHeaders(text: string): { headers: Record<string, string> } | 
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter(Boolean);
-  if (!lines.length) return { error: "要填钥匙" };
+  if (!lines.length) return { error: "请填写密钥" };
   // `Name: value`, with or without spaces around the colon, which may be a full-width one.
   const named = lines.map((line) => line.match(/^([A-Za-z][A-Za-z0-9-]*)\s*[:：]\s*(\S.*)$/));
   if (lines.length === 1 && (!named[0] || named[0][1].toLowerCase() === "bearer")) {
     // A bare token, `Bearer <token>`, or `Bearer: <token>`.
     const value = (named[0] ? named[0][2] : lines[0]).replace(/^bearer\s+/i, "").trim();
-    if (value.length > MAX_VALUE) return { error: "钥匙太长了" };
-    if (!SENDABLE.test(value)) return { error: "钥匙里有发不出去的字，比如中文、全角符号或制表符，看看是不是多粘了东西" };
+    if (value.length > MAX_VALUE) return { error: "密钥过长" };
+    if (!SENDABLE.test(value)) return { error: "密钥包含无效字符，如中文、全角符号或制表符，请检查" };
     return { headers: { Authorization: `Bearer ${value}` } };
   }
-  if (named.some((match) => !match)) return { error: "好几行时，每行写成「名字: 值」" };
+  if (named.some((match) => !match)) return { error: "多行时，每行格式为「名称: 值」" };
   if (lines.length > MAX_HEADERS) return { error: `最多 ${MAX_HEADERS} 行` };
   const headers: Record<string, string> = {};
   for (const match of named as RegExpMatchArray[]) {
     const [, name, value] = match;
-    if (RESERVED.test(name)) return { error: `${name} 不能放进钥匙` };
-    if (value.length > MAX_VALUE) return { error: `${name} 太长了` };
-    if (!SENDABLE.test(value.trim())) return { error: `${name} 里有发不出去的字，比如中文、全角符号或制表符，看看是不是多粘了东西` };
-    if (Object.keys(headers).some((have) => have.toLowerCase() === name.toLowerCase())) return { error: `${name} 写了两遍` };
+    if (RESERVED.test(name)) return { error: `不能使用请求头 ${name}` };
+    if (value.length > MAX_VALUE) return { error: `${name} 过长` };
+    if (!SENDABLE.test(value.trim())) return { error: `${name} 包含无效字符，如中文、全角符号或制表符，请检查` };
+    if (Object.keys(headers).some((have) => have.toLowerCase() === name.toLowerCase())) return { error: `${name} 重复` };
     headers[name] = value.trim();
   }
   return { headers };
@@ -121,11 +121,11 @@ export class SiteKeyStore {
    */
   applyXhsCookie(sourceHost: string, cookie: string, dryRun = false): { overwritten: boolean } | { error: string } {
     const host = sourceHost.trim().toLowerCase();
-    if (!isXhsCookieHost(host)) return { error: "只能应用小红书的 Cookie" };
+    if (!isXhsCookieHost(host)) return { error: "仅支持应用小红书 Cookie" };
     const checked = keyHeaders(`Cookie: ${cookie}`);
     if ("error" in checked) return { error: checked.error };
     const value = checked.headers.Cookie;
-    if (value === undefined || Object.keys(checked.headers).length !== 1) return { error: "Cookie 里有发不出去的字" };
+    if (value === undefined || Object.keys(checked.headers).length !== 1) return { error: "Cookie 包含无效字符" };
 
     const keys = this.all();
     const aliases = keys.filter((key) => isXhsCookieHost(key.host));

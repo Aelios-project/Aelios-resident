@@ -59,7 +59,7 @@ step("the settings page refuses what it cannot read and keeps what it can", () =
   assert.deepEqual(cleaned(field, "off"), { value: "off" });
   assert.deepEqual(cleaned(field, ""), { value: "" });
   assert.match(cleaned(field, "晚上").error, /00:00-08:00/);
-  assert.match(cleaned(field, "08:00-08:00").error, /同一个时间/);
+  assert.match(cleaned(field, "08:00-08:00").error, /不能相同/);
   assert.equal(quietHoursProblem("00:00-08:00"), null);
 });
 

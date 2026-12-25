@@ -63,6 +63,7 @@ export async function openChrome() {
       await send("Page.navigate", { url }, sessionId);
       return {
         size,
+        touch: (enabled) => send("Emulation.setTouchEmulationEnabled", { enabled, maxTouchPoints: enabled ? 5 : 1 }, sessionId),
         eval: (expression) => evaluate(sessionId, expression),
         /** In the frame an element of the page shows. */
         async frame(selector, expression) {

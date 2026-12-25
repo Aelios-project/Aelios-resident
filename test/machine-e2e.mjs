@@ -90,7 +90,7 @@ try {
     // Offline: the resident is told at once, nothing waits in a queue.
     assert.equal((await web("/web/say", { text: "机器派活 不该排队" })).status, 200);
     const said = (await web("/web/messages")).data.data.filter((line) => line.role === "assistant").at(-1).text;
-    assert.match(said, /不在线/);
+    assert.match(said, /离线/);
     assert.ok(!(await web("/web/threads")).data.threads.some((t) => t.runs === "machine"));
     runner = spawn(process.execPath, [RUNNER, "start"], { env, stdio: ["ignore", "ignore", "pipe"] });
     await until(async () => (await web("/web/runner")).data.machine?.online, "the machine online");

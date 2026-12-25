@@ -85,15 +85,15 @@ export function factsOf(source: string): WorkFacts {
   return { title: plain(decode(title), NAME_CHARS), about: plain(metaContent(head, "description"), ABOUT_CHARS), icon, window };
 }
 
-export const nameOf = (raw: unknown, source: string, fallback = "没起名的玩法") =>
+export const nameOf = (raw: unknown, source: string, fallback = "未命名玩法") =>
   plain(raw, NAME_CHARS).replace(/\.(?:html?|xhtml)$/i, "") || factsOf(source).title || fallback;
 
 /** Why a text cannot be kept as a work, or null when it can. */
 export function sourceProblem(source: unknown): string | null {
-  if (typeof source !== "string" || !source.trim()) return "是空的";
-  if (source.includes("\u0000")) return "不是文本";
-  if (!/<(?:!doctype\s+html|html|head|body|script|style|canvas|svg|main|section|div|button|p|h[1-6])\b/i.test(source)) return "不像一个网页";
-  if (bytesOf(source) > WORK_MAX_BYTES) return `超过 ${WORK_MAX_BYTES / 1024 / 1024} MB 了`;
+  if (typeof source !== "string" || !source.trim()) return "内容为空";
+  if (source.includes("\u0000")) return "不是文本文件";
+  if (!/<(?:!doctype\s+html|html|head|body|script|style|canvas|svg|main|section|div|button|p|h[1-6])\b/i.test(source)) return "不是有效的网页";
+  if (bytesOf(source) > WORK_MAX_BYTES) return `超过 ${WORK_MAX_BYTES / 1024 / 1024} MB`;
   return null;
 }
 
@@ -186,13 +186,13 @@ export type PlayAsk = { text: string; keys: string[]; state: string };
 
 /** What a page asks, as the model reads it; or why it cannot be asked, for whoever wrote the page. */
 export function playAsk(raw: unknown): PlayAsk | { error: string } {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { error: "play 要一个对象：{ instruction, state, reply }" };
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { error: "play 需要一个对象：{ instruction, state, reply }" };
   const { quiet: _quiet, ...ask } = raw as Record<string, unknown>;
-  if (typeof ask.instruction !== "string" || !ask.instruction.trim()) return { error: "play 要写 instruction：请它做什么" };
+  if (typeof ask.instruction !== "string" || !ask.instruction.trim()) return { error: "play 缺少 instruction：需要住户做什么" };
   if (ask.instruction.length > INSTRUCTION_CHARS) return { error: `instruction 最多 ${INSTRUCTION_CHARS} 字符` };
-  if (ask.reply !== undefined && (!ask.reply || typeof ask.reply !== "object" || Array.isArray(ask.reply))) return { error: "reply 要是一个对象，写出想要的回答长什么样" };
+  if (ask.reply !== undefined && (!ask.reply || typeof ask.reply !== "object" || Array.isArray(ask.reply))) return { error: "reply 需要是一个对象，描述回答的格式" };
   const text = JSON.stringify(ask);
-  if (text.length > ASK_CHARS) return { error: `一次最多发 ${ASK_CHARS} 字符，state 里只留它决定这一步要用的` };
+  if (text.length > ASK_CHARS) return { error: `一次最多发 ${ASK_CHARS} 字符，state 中只保留决策所需的内容` };
   return { text, keys: Object.keys(ask.reply ?? {}).filter((key) => key !== "say").slice(0, 20), state: stateText(ask.state) };
 }
 

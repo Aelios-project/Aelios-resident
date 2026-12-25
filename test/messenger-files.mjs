@@ -103,7 +103,7 @@ await test("the hosted Telegram size limit is explicit before and after trying a
   });
   assert.deepEqual(downloaded, ["refused", "body"]);
   assert.doesNotMatch(result.parts[0].text, /Attachments:/);
-  for (const part of result.parts.slice(1)) assert.match(part.text, /文件太大，没收下（超过 Telegram 20 MB 下载上限）/);
+  for (const part of result.parts.slice(1)) assert.match(part.text, /文件过大，未接收（超过 Telegram 20 MB 下载上限）/);
 });
 
 await test("a normal Telegram photo stays inline, and an image document also leaves an immediately openable key", async (t) => {
@@ -166,5 +166,5 @@ await test("a missing photo leaves a useful failure in the model's message", asy
   });
   assert.equal(attempts, 1);
   assert.doesNotMatch(result.parts[0].text, /Attachments:/);
-  assert.match(result.parts[1].text, /未收下：附件下载失败/);
+  assert.match(result.parts[1].text, /未接收：附件下载失败/);
 });

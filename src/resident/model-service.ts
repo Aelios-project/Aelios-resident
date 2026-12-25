@@ -462,7 +462,7 @@ export class ModelService {
       abortSignal: patience,
       onStepEnd: (step) => this.recordUsage(step, { kind: "trial", via: "" })
     }).catch((error) => {
-      throw patience.aborted ? new Error(`等了 ${TRIAL_TIMEOUT_MS / 1000} 秒还没回话，过一会儿再试`) : error;
+      throw patience.aborted ? new Error(`${TRIAL_TIMEOUT_MS / 1000} 秒内未响应，请稍后再试`) : error;
     });
     return result.response.headers?.[MEMORY_HEADER] !== "off";
   }

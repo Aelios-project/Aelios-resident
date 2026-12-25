@@ -119,9 +119,9 @@ export class MediaStore {
 
   /** Keeps a file and returns its key (32 hex characters), or why it was not kept. */
   put(kind: MediaKind, type: string, bytes: Uint8Array, seconds: number | null = null, fixedKey?: string): { key: string } | { error: string } {
-    if (!bytes.length) return { error: "空的文件" };
+    if (!bytes.length) return { error: "文件为空" };
     const limit = kind === "file" || kind === "picture" ? FILE_MAX_BYTES : MEDIA_MAX_BYTES;
-    if (bytes.length > limit) return { error: `文件太大了，最多 ${limit / 1024 / 1024} MB` };
+    if (bytes.length > limit) return { error: `文件过大，最多 ${limit / 1024 / 1024} MB` };
     if (fixedKey !== undefined && (!/^[0-9a-f]{32}$/.test(fixedKey) || this.kindOf(fixedKey))) return { error: "文件编号不可用" };
     const key = fixedKey ?? newKey();
     const now = Date.now();

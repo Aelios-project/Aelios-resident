@@ -27,33 +27,33 @@ after(() => mock.restoreAll());
 const apiError = (statusCode, responseBody, extra = {}) => Object.assign(new Error("API error"), { statusCode, responseBody, ...extra });
 const retried = (last) => Object.assign(new Error(`Failed after 3 attempts. Last error: ${last.message}`), { name: "AI_RetryError", lastError: last });
 const CF_PAGE = "<!DOCTYPE html><html><head><title>Worker exceeded resource limits | https://aelios.example/secret?key=K</title></head><body><h1>Error 1102</h1></body></html>";
-const LIMIT = "Aelios 网关回了 503，Aelios 那个 Worker 超了 Cloudflare 的资源限额（Error 1102）";
+const LIMIT = "Aelios 网关返回 503，Aelios 的 Worker 超出 Cloudflare 资源限额（Error 1102）";
 
 test("failureReason: status, the provider's error type, Cloudflare's 1102, connections, and nothing it cannot tell", () => {
   const cases = [
-    [apiError(401, JSON.stringify({ error: { type: "authentication_error", message: "bad key sk-PRIVATE" } })), true, "Aelios 网关回了 401 authentication_error"],
-    [apiError(429, JSON.stringify({ error: { code: "rate_limit_exceeded" } })), true, "Aelios 网关回了 429 rate_limit_exceeded"],
-    [apiError(503, "Service Unavailable"), true, "Aelios 网关回了 503"],
+    [apiError(401, JSON.stringify({ error: { type: "authentication_error", message: "bad key sk-PRIVATE" } })), true, "Aelios 网关返回 401 authentication_error"],
+    [apiError(429, JSON.stringify({ error: { code: "rate_limit_exceeded" } })), true, "Aelios 网关返回 429 rate_limit_exceeded"],
+    [apiError(503, "Service Unavailable"), true, "Aelios 网关返回 503"],
     [apiError(503, CF_PAGE), true, LIMIT],
     [apiError(503, "error code: 1102"), true, LIMIT],
     [apiError(503, "Worker exceeded CPU time limit."), true, LIMIT],
     // Not through Aelios, 1102 is somebody else's Worker: the status only.
-    [apiError(503, "error code: 1102"), false, "模型回了 503"],
+    [apiError(503, "error code: 1102"), false, "模型返回 503"],
     [retried(retried(apiError(503, "error code: 1102"))), true, LIMIT],
-    [retried(apiError(500, JSON.stringify({ error: { type: "api_error" } }))), false, "模型回了 500 api_error"],
+    [retried(apiError(500, JSON.stringify({ error: { type: "api_error" } }))), false, "模型返回 500 api_error"],
     // A type outside the allowed characters or too long is left out.
-    [apiError(503, JSON.stringify({ error: { type: "<script>alert(1)</script>" } })), true, "Aelios 网关回了 503"],
-    [apiError(503, JSON.stringify({ error: { type: "x".repeat(41) } })), true, "Aelios 网关回了 503"],
+    [apiError(503, JSON.stringify({ error: { type: "<script>alert(1)</script>" } })), true, "Aelios 网关返回 503"],
+    [apiError(503, JSON.stringify({ error: { type: "x".repeat(41) } })), true, "Aelios 网关返回 503"],
     // 2xx: only a connection lost while the answer was read is a reply broken off.
-    [apiError(200, undefined, { message: "Failed to process successful response", cause: new Error("Network connection lost.") }), true, "Aelios 网关的回复传到一半断了"],
+    [apiError(200, undefined, { message: "Failed to process successful response", cause: new Error("Network connection lost.") }), true, "Aelios 网关的回复中断"],
     [apiError(200, "not json", { message: "Invalid JSON response", cause: new Error("Unexpected token") }), true, null],
     [apiError(200, undefined, { message: "Failed to process successful response", cause: new Error("Type validation failed") }), true, null],
-    [new Error("Network connection lost."), true, "和 Aelios 网关的连接断了"],
-    [new TypeError("fetch failed", { cause: Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" }) }), false, "和模型的连接断了"],
-    ["Network connection lost.", true, "和 Aelios 网关的连接断了"],
+    [new Error("Network connection lost."), true, "与 Aelios 网关的连接中断"],
+    [new TypeError("fetch failed", { cause: Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" }) }), false, "与模型的连接中断"],
+    ["Network connection lost.", true, "与 Aelios 网关的连接中断"],
     // The AI SDK's own wrapping of a failed fetch (handleFetchError): no status, the cause's words in the message.
-    [Object.assign(new Error("Cannot connect to API: other side closed"), { name: "AI_APICallError", isRetryable: true }), true, "和 Aelios 网关的连接断了"],
-    [Object.assign(new Error("The operation was aborted due to timeout"), { name: "TimeoutError" }), true, "Aelios 网关等太久没回"],
+    [Object.assign(new Error("Cannot connect to API: other side closed"), { name: "AI_APICallError", isRetryable: true }), true, "与 Aelios 网关的连接中断"],
+    [Object.assign(new Error("The operation was aborted due to timeout"), { name: "TimeoutError" }), true, "Aelios 网关响应超时"],
     // Words a timeout or an abort can use are not taken for a dropped connection.
     [new Error("terminated"), true, null],
     [Object.assign(new Error("This operation was aborted"), { name: "AbortError" }), true, null],
@@ -143,10 +143,10 @@ test("answerAtDoor: a failure before any words becomes the door's error line, st
   // The door's TextSegmentJoiner reads text-delta's `delta`; text-start and text-end only mark the bounds.
   assert.deepEqual(got.chunks, ["text-start", "text-delta", "text-end"]);
   assert.deepEqual(failureReply("x").map((json) => JSON.parse(json).type), ["text-start", "text-delta", "text-end"]);
-  assert.equal(got.text, `我这边出错了，没能回你：${LIMIT}。再发一次试试？`);
+  assert.equal(got.text, `回复失败：${LIMIT}。请重新发送。`);
   assert.equal(got.done, true);
   assert.equal(got.error, null);
-  assert.deepEqual(seen.notices, [`这一轮没回出来：${LIMIT}。再发一次试试`]);
+  assert.deepEqual(seen.notices, [`回复失败：${LIMIT}。请重新发送`]);
 });
 
 test("answerAtDoor: after words, the door's own error goes as before; the page still gets the reason", async () => {
@@ -161,7 +161,7 @@ test("answerAtDoor: after words, the door's own error goes as before; the page s
   assert.equal(got.text, "说到一半");
   assert.equal(got.error, "Network connection lost.");
   assert.equal(got.done, false);
-  assert.deepEqual(seen.notices, ["这一轮没回出来：Aelios 网关的回复传到一半断了。再发一次试试"]);
+  assert.deepEqual(seen.notices, ["回复失败：Aelios 网关的回复中断。请重新发送"]);
 });
 
 test("a failure Think reports without a request id is the active turn's (chat()'s turn stage); with none, the plain line", async () => {
@@ -174,7 +174,7 @@ test("a failure Think reports without a request id is the active turn's (chat()'
     state.activeTurn = undefined;
     await wrapped.onError("Network connection lost.");
   });
-  assert.equal(got.text, "我这边出错了，没能回你：和 Aelios 网关的连接断了。再发一次试试？");
+  assert.equal(got.text, "回复失败：与 Aelios 网关的连接中断。请重新发送。");
   // Outside any turn nothing is kept, so a later failure cannot pick it up.
   turn.noteFailure(new Error("Network connection lost."));
   ({ callback, got } = door());
@@ -182,7 +182,7 @@ test("a failure Think reports without a request id is the active turn's (chat()'
     await wrapped.onStart({ requestId: "r4" });
     await wrapped.onError("boom");
   });
-  assert.equal(got.text, "我这边出错了，没能回你。再发一次试试？");
+  assert.equal(got.text, "回复失败，请重新发送。");
 });
 
 test("a reason kept past two minutes, or of a turn that ended with nobody to take it, is not used", async () => {
@@ -190,12 +190,12 @@ test("a reason kept past two minutes, or of a turn that ended with nobody to tak
   turn.noteFailure(gateway503, "old");
   now += 121_000;
   await turn.noticeIfFailed(Promise.resolve({ requestId: "old", status: "error" }));
-  assert.deepEqual(seen.notices, ["这一轮没回出来，再发一次试试"]);
+  assert.deepEqual(seen.notices, ["回复失败，请重新发送"]);
   // A check-in that failed with words: onChatResponse drops its record, as no door will take it.
   turn.noteFailure(gateway503, "checkin");
   await turn.onChatResponse({ requestId: "checkin", status: "error", message: { id: "a1", role: "assistant", parts: [{ type: "text", text: "半" }] } });
   await turn.noticeIfFailed(Promise.resolve({ requestId: "checkin", status: "error" }));
-  assert.equal(seen.notices.at(-1), "这一轮没回出来，再发一次试试");
+  assert.equal(seen.notices.at(-1), "回复失败，请重新发送");
   // A refused picture is told about on its own: the door and the page say nothing more.
   turn.noteFailure(apiError(403, JSON.stringify({ error: { type: "permission_error" } })), "pic");
   const before = seen.notices.length;
@@ -213,7 +213,7 @@ test("answerAtDoor: if chat() throws, the error goes on to the door as before an
   }), /could not admit the turn/);
   assert.deepEqual(got.chunks, [], "nothing made up: the door posts its plain error line itself");
   await turn.noticeIfFailed(Promise.resolve({ requestId: "r5", status: "error" }));
-  assert.deepEqual(seen.notices, ["这一轮没回出来，再发一次试试"], "the reason was cleared with the throw");
+  assert.deepEqual(seen.notices, ["回复失败，请重新发送"], "the reason was cleared with the throw");
 });
 
 test("onChatResponse: a failed reply of only words is deleted and cleaned up like a stopped one; one with a tool is kept", async () => {

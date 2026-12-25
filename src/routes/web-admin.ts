@@ -21,9 +21,9 @@ export async function residentList(env: Env): Promise<{ residents: { id: string;
  * The list is the default resident's, whichever resident's page asks.
  */
 export async function handleResidents(request: Request, env: Env, url: URL, who: WebCaller): Promise<Response> {
-  if (who.via !== "web") return Response.json({ error: "用网页钥匙进门才能管住户" }, { status: 403 });
+  if (who.via !== "web") return Response.json({ error: "请使用网页密钥登录后管理住户" }, { status: 403 });
   if (request.method === "POST") {
-    if (tooLargeByHeader(request, JSON_MAX_BYTES)) return Response.json({ error: "发的东西太大了" }, { status: 413 });
+    if (tooLargeByHeader(request, JSON_MAX_BYTES)) return Response.json({ error: "请求内容过大" }, { status: 413 });
     const body = (await request.json().catch(() => ({}))) as { id?: unknown; name?: unknown };
     const id = String(body.id ?? "").trim();
     const first = await getAgentByName(env.RESIDENT, AGENT_NAME);
@@ -32,7 +32,7 @@ export async function handleResidents(request: Request, env: Env, url: URL, who:
       if ("error" in removed) return Response.json({ error: removed.error }, { status: removed.status });
     } else if (url.pathname === "/web/residents") {
       const name = String(body.name ?? "").trim();
-      if (name.length > 20) return Response.json({ error: "名字最多 20 个字" }, { status: 400 });
+      if (name.length > 20) return Response.json({ error: "名称最多 20 个字" }, { status: 400 });
       const added = await first.residentAdd(id);
       if ("error" in added) return Response.json(added, { status: 400 });
       if (name) await (await getAgentByName(env.RESIDENT, id)).webSetConfig("RESIDENT_NAME", name);
@@ -62,12 +62,12 @@ export async function handleGroup(request: Request, env: Env, url: URL): Promise
   // The icon comes as it is, like the avatar: a square the page has made small.
   if (url.pathname === "/web/group/icon") {
     const bytes = await readBoundedBytes(request, AVATAR_UPLOAD_MAX);
-    if (!bytes) return Response.json({ error: "图标太大了" }, { status: 413 });
+    if (!bytes) return Response.json({ error: "图标文件过大" }, { status: 413 });
     return answer(await room.webGroupIcon(id, bytes));
   }
   // A message can carry pictures, as in the chat.
   if (tooLargeByHeader(request, url.pathname === "/web/group/say" ? SAY_MAX_BYTES : JSON_MAX_BYTES)) {
-    return Response.json({ error: "发的东西太大了" }, { status: 413 });
+    return Response.json({ error: "请求内容过大" }, { status: 413 });
   }
   const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
   if (url.pathname === "/web/groups") return answer(await room.webGroupCreate(body));
@@ -88,14 +88,14 @@ export async function handleGroup(request: Request, env: Env, url: URL): Promise
  *   POST /web/update/forget   drop the token
  */
 export async function handleUpdate(request: Request, env: Env, url: URL, who: WebCaller): Promise<Response> {
-  if (who.via !== "web") return Response.json({ error: "用网页钥匙进门才能更新" }, { status: 403 });
+  if (who.via !== "web") return Response.json({ error: "请使用网页密钥登录后更新" }, { status: 403 });
   const first = await getAgentByName(env.RESIDENT, AGENT_NAME);
   const running = runningOf(env);
   if (request.method === "GET" && url.pathname === "/web/update") {
     return Response.json(await first.updateInfo(running, url.searchParams.get("fresh") === "1"), { headers: NO_STORE });
   }
   if (request.method !== "POST") return new Response("method not allowed", { status: 405 });
-  if (tooLargeByHeader(request, JSON_MAX_BYTES)) return Response.json({ error: "发的东西太大了" }, { status: 413 });
+  if (tooLargeByHeader(request, JSON_MAX_BYTES)) return Response.json({ error: "请求内容过大" }, { status: 413 });
   const body = (await request.json().catch(() => ({}))) as { token?: unknown };
   let done: { error?: string } = {};
   if (url.pathname === "/web/update/connect") done = await first.updateConnect(running, String(body.token ?? ""));

@@ -93,14 +93,14 @@ import { html, context } from "./harness.mjs";
   const ring2 = { id: 'c_stale', residentId: 'default', topic: '重复接听', createdAt: Date.now(), expiresAt: Date.now() + 30000 };
   incomingPage.took({ same: true, rev: 'r3', incomingCall: ring2 });
   incomingPage.api = async (path) => {
-    if (path === '/web/call/answer') throw Object.assign(new Error('这通来电已经在别处接听了'), { status: 409 });
+    if (path === '/web/call/answer') throw Object.assign(new Error('此来电已在其他设备接听'), { status: 409 });
     throw new Error('unexpected api ' + path);
   };
   await incomingPage.answerIncomingCall();
   assert.equal(micOpens, 0, 'stale 409 answer never opens the microphone');
   assert.equal(incomingPage.incomingCall, null);
   assert.equal(incomingPage.calling, null);
-  assert.equal(notices.at(-1), '这通来电已经在别处接听了');
+  assert.equal(notices.at(-1), '此来电已在其他设备接听');
   incomingPage.took({ same: true, incomingCall: null }, 2);
   incomingPage.took({ same: true, incomingCall: { ...ring2, id: 'late_old_poll' } }, 1);
   assert.equal(incomingPage.incomingCall, null, 'an old poll arriving after a new one cannot restore a stale ring');

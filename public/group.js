@@ -37,6 +37,7 @@ function groupPage() {
     },
     openGroup(id) {
       this.residents.open = false;
+      if (this.view !== 'group' && !this.leaveView()) return;
       this.view = 'group';
       this.group = freshGroup(id);
       this.group.draft = this.loadTextDraft('group', '', id);
@@ -192,7 +193,7 @@ function groupPage() {
     },
     groupStatus() {
       var group = this.group;
-      if (group.speaking) return this.groupMember(group.speaking).name + ' 正在想…';
+      if (group.speaking) return this.groupMember(group.speaking).name + ' 正在思考…';
       return group.members.length + ' 个住户和你';
     },
     newGroup() {
@@ -258,7 +259,7 @@ function groupPage() {
     },
     async removeGroup() {
       var edit = this.groupEdit;
-      if (!confirm('删掉「' + edit.name + '」？群里的话会删掉，各自私聊里听到的还在。')) return;
+      if (!confirm('删除「' + edit.name + '」？群聊记录将被删除，各住户私聊中的内容不受影响。')) return;
       edit.busy = true;
       try {
         var data = await this.api('/web/group/remove?g=' + encodeURIComponent(edit.id), { method: 'POST', body: {} });

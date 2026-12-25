@@ -117,8 +117,8 @@ export class ReadingNotes {
     if (pending) return pending;
     const saved = Promise.resolve().then(async () => {
       const note = (await write()).trim();
-      if (!note) throw new Error("模型没有写出批注");
-      if (note.length > 2000) throw new Error("批注太长了，请再试一次");
+      if (!note) throw new Error("模型未生成批注");
+      if (note.length > 2000) throw new Error("批注过长，请重试");
       const at = Date.now();
       this.sql`INSERT INTO res_reading_notes (document, revision, start, end, quote, note, at)
         VALUES (${id}, ${revision}, ${start}, ${end}, ${quote}, ${note}, ${at})

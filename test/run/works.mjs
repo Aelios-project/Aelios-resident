@@ -143,6 +143,6 @@ export async function works() {
     const other = JSON.parse(line.activity.find((item) => item.name === "playground").output).id;
     assert.equal((await act("remove", { id: other, keep: [] })).removed, true);
     assert.equal((await web(`/web/works/open?id=${other}`, KEY)).status, 404);
-    assert.equal((await act("add", { key: "0".repeat(32) })).error, "找不到这个文件了");
+    assert.equal((await act("add", { key: "0".repeat(32) })).error, "文件不存在");
   });
 }

@@ -29,7 +29,7 @@ function residentPushPage(recall, remember) {
       this.push.native = Boolean(window.Capacitor?.isNativePlatform?.());
       if (this.push.native) {
         this.push.supported = Boolean(window.Capacitor.Plugins?.PushNotifications);
-        if (!this.push.supported) this.push.error = '这个 App 未提供原生通知，请更新 App';
+        if (!this.push.supported) this.push.error = '此 App 不支持原生通知，请更新 App';
         else this.listenNativePush();
         return;
       }
@@ -90,7 +90,7 @@ function residentPushPage(recall, remember) {
       if (!this.authed) return;
       if (ask && permission.receive !== 'granted') permission = await plugin.requestPermissions();
       if (!this.authed) return;
-      if (permission.receive !== 'granted') throw new Error('没给通知权限：请在系统设置里允许这个 App 发通知');
+      if (permission.receive !== 'granted') throw new Error('未获得通知权限，请在系统设置中允许');
       if (ask) remember('resident.push.native.enabled', 'yes');
       if (!nativeEnabled()) return;
       this.push.pending = true;
@@ -107,7 +107,7 @@ function residentPushPage(recall, remember) {
         if (this.push.native && this.push.supported && data.native === false) {
           this.push.supported = false;
           this.push.on = false;
-          this.push.error = '服务器还没配安卓通知（FCM_SERVICE_ACCOUNT）';
+          this.push.error = '服务器未配置 Android 通知（FCM_SERVICE_ACCOUNT）';
         }
       } catch (e) {}
       if (!this.push.supported) return;
@@ -144,7 +144,7 @@ function residentPushPage(recall, remember) {
           return;
         }
         var permission = await Notification.requestPermission();
-        if (permission !== 'granted') throw new Error('没给通知权限：在浏览器设置里允许这个网页发通知');
+        if (permission !== 'granted') throw new Error('未获得通知权限，请在浏览器设置中允许');
         var registration = await navigator.serviceWorker.register('/sw.js');
         await navigator.serviceWorker.ready;
         var key = (await this.api('/web/push')).publicKey;
@@ -154,7 +154,7 @@ function residentPushPage(recall, remember) {
         this.push.devices = data.devices;
         this.push.on = true;
         this.dismissPush();
-        this.notify('通知开好了');
+        this.notify('通知已开启');
       } catch (error) {
         if (this.push.native) this.nativePushError(error.message);
         else this.push.error = error.message;
@@ -183,7 +183,7 @@ function residentPushPage(recall, remember) {
           if (data) this.push.devices = data.devices;
           this.push.on = false;
           this.push.pending = false;
-          this.notify('这台设备不收通知了');
+          this.notify('通知已关闭');
           return;
         }
         var registration = await navigator.serviceWorker.getRegistration('/');
@@ -194,9 +194,9 @@ function residentPushPage(recall, remember) {
           await subscription.unsubscribe();
         }
         this.push.on = false;
-        this.notify('这台设备不收通知了');
+        this.notify('通知已关闭');
       } catch (error) {
-        this.push.error = this.push.native ? '关闭通知同步失败，请重试' : error.message;
+        this.push.error = this.push.native ? '通知关闭失败，请重试' : error.message;
         this.notify(this.push.error);
       } finally {
         this.push.busy = false;
@@ -205,7 +205,7 @@ function residentPushPage(recall, remember) {
     async testPush() {
       try {
         var result = await this.api('/web/push/test', { method: 'POST', body: {} });
-        this.notify(result.sent ? '发出去了，看看通知栏' : result.failed.length ? '没发出去：' + result.failed[0] : '还没有设备开通知');
+        this.notify(result.sent ? '测试通知已发送' : result.failed.length ? '发送失败：' + result.failed[0] : '没有已开启通知的设备');
       } catch (error) {
         this.notify(error.message);
       }

@@ -99,8 +99,8 @@ export class CacheWindowService {
   }
 
   private windowBusy(reset: ContextResetHost): WindowBusy | null {
-    if (reset.lettersBusy()) return { status: "busy", error: "交接信正在写或恢复中，等写完再开新窗口。" };
-    if (reset.turnBusy() || this.#openingWindow) return { status: "busy", error: "它还在说，等它说完再开新窗口。" };
+    if (reset.lettersBusy()) return { status: "busy", error: "交接信正在整理，请稍后再开始新对话。" };
+    if (reset.turnBusy() || this.#openingWindow) return { status: "busy", error: "正在回复，请稍后再开始新对话。" };
     return null;
   }
 
@@ -108,8 +108,8 @@ export class CacheWindowService {
     const session = this.host.session();
     const { leafId, messageIds } = await this.historyControl(session).plan();
     const result = reset.transaction<NewWindowResult>(() => {
-      if (reset.lettersBusy()) return { status: "busy", error: "交接信正在写或恢复中，等写完再开新窗口。" };
-      if (reset.turnBusy()) return { status: "busy", error: "它还在说，等它说完再开新窗口。" };
+      if (reset.lettersBusy()) return { status: "busy", error: "交接信正在整理，请稍后再开始新对话。" };
+      if (reset.turnBusy()) return { status: "busy", error: "正在回复，请稍后再开始新对话。" };
       const seq = leafId && messageIds.length ? rowSeq(this.host.sql, session.sessionId, leafId) : null;
       if (seq === null || !leafId) return { status: "empty" };
       if (confirmation) {
@@ -136,8 +136,12 @@ export class CacheWindowService {
     return result;
   }
 
-  /** Persist only the view boundary, not another copy of private messages or media. Restarts keep the same view. */
-  windowHistory(messages: ModelMessage[]): ModelMessage[] {
+  /**
+   * Persist only the view boundary, not another copy of private messages or media. Restarts keep the same view.
+   * `beside` is a call that is not the conversation's own: should it see another history than the turns do, the
+   * boundary they hold in this window stays theirs.
+   */
+  windowHistory(messages: ModelMessage[], beside = false): ModelMessage[] {
     this.ensureHistoryTable();
     const [saved] = this.host.sql<{ opened_at: number; cutoff: number; anchor: string }>`SELECT opened_at, cutoff, anchor FROM res_cache_history WHERE id = 1`;
     // A letter reads the preceding turn's view, including when the cache has expired. Fold only AFTER writing it.
@@ -145,7 +149,7 @@ export class CacheWindowService {
     // Model-message indices are not Sessions IDs. A branch/deletion/byte-budget slide invalidates the coordinate.
     const reusable = saved?.opened_at === openedAt && saved.cutoff <= messages.length && saved.anchor === historyAnchor(messages, saved.cutoff);
     const cutoff = reusable ? saved.cutoff : historyCutoff(messages);
-    if (!reusable) {
+    if (!reusable && !(beside && saved?.opened_at === openedAt)) {
       this.host.sql`INSERT OR REPLACE INTO res_cache_history VALUES (1, ${openedAt}, ${cutoff}, ${historyAnchor(messages, cutoff)})`;
     }
     return historyForWindow(messages, cutoff);

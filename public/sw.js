@@ -12,7 +12,7 @@ self.addEventListener('activate', (event) => {
 });
 
 const OFFLINE = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><title>连不上</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><title>无法连接</title>
 <style>:root{color-scheme:dark;--bg:#070a16;--fg:#eef0ff;--dim:#9aa0c8}
 :root[data-theme=light]{color-scheme:light;--bg:#F8F5EF;--fg:#232437;--dim:#5a5d82}
 body{margin:0;min-height:100vh;display:grid;place-items:center;background:var(--bg);color:var(--fg);font:15px/1.6 system-ui,sans-serif;text-align:center}
@@ -22,8 +22,8 @@ svg{width:20px;height:20px;vertical-align:middle}</style>
 <script>var t=null;try{t=localStorage.getItem('resident.theme')}catch(e){}
 document.documentElement.dataset.theme=t==='light'||(t!=='dark'&&matchMedia('(prefers-color-scheme: light)').matches)?'light':'dark';
 addEventListener('online',function(){location.reload()});</script></head>
-<body><main><p>连不上网</p><p>网络回来了会自己打开</p>
-<button type="button" onclick="location.reload()" title="再试一次" aria-label="再试一次"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12a8 8 0 1 1-2.3-5.7"/><path d="M20 4v5h-5"/></svg></button>
+<body><main><p>网络已断开</p><p>网络恢复后自动打开</p>
+<button type="button" onclick="location.reload()" title="重试" aria-label="重试"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12a8 8 0 1 1-2.3-5.7"/><path d="M20 4v5h-5"/></svg></button>
 </main></body></html>`;
 
 // Only the page itself; everything else goes to the network as if there were no worker.

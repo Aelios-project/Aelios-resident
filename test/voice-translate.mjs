@@ -89,9 +89,9 @@ try {
 
   await test("a reply that ran out of room while thinking says so instead of coming back empty", async () => {
     globalThis.fetch = async () => chat("", "length");
-    await assert.rejects(translateText(modelOf("openai/gpt-5.2"), "長い話"), /到了输出上限还没写出译文/);
+    await assert.rejects(translateText(modelOf("openai/gpt-5.2"), "長い話"), /达到输出上限，未生成译文/);
     globalThis.fetch = async () => chat("<think>まだ考え中</think>");
-    await assert.rejects(translateText(modelOf("openai/gpt-5.2"), "長い話"), /模型没有返回译文/);
+    await assert.rejects(translateText(modelOf("openai/gpt-5.2"), "長い話"), /模型未返回译文/);
   });
 
   await test("a model that takes too long gives a timeout the page can show", async () => {
@@ -101,7 +101,7 @@ try {
     // AbortSignal.timeout's timer does not keep Node running by itself.
     const awake = setTimeout(() => {}, 5_000);
     try {
-      await assert.rejects(translateText(modelOf("openai/gpt-5.2"), "長い話", { timeoutMs: 50 }), { message: "模型 1 秒内没有译完，请再试一次" });
+      await assert.rejects(translateText(modelOf("openai/gpt-5.2"), "長い話", { timeoutMs: 50 }), { message: "模型 1 秒内未完成翻译，请重试" });
     } finally {
       clearTimeout(awake);
     }
@@ -113,7 +113,7 @@ try {
     });
     const awake = setTimeout(() => {}, 5_000);
     try {
-      await assert.rejects(translateText(modelOf("openai/gpt-5.2"), "長い話", { timeoutMs: 50 }), { message: "模型 1 秒内没有译完，请再试一次" });
+      await assert.rejects(translateText(modelOf("openai/gpt-5.2"), "長い話", { timeoutMs: 50 }), { message: "模型 1 秒内未完成翻译，请重试" });
     } finally {
       clearTimeout(awake);
     }

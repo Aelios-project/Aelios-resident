@@ -32,7 +32,7 @@ grouper.callInGroup('default');
 assert.equal(grouper.group.draft, '你好 @旦九 ');
 assert.equal(grouper.groupStatus(), '2 个住户和你');
 grouper.group.speaking = 'mochi';
-assert.equal(grouper.groupStatus(), '麻薯 正在想…');
+assert.equal(grouper.groupStatus(), '麻薯 正在思考…');
 assert.equal(grouper.groupMember('gone').name, 'gone', 'a resident deleted since is shown by its id');
 groupAnswer = { line: { seq: 7, author: '', text: '你好 @旦九', at: 1, kind: 'say' } };
 grouper.group.draft = '  你好 @旦九 ';

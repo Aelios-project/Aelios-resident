@@ -109,9 +109,9 @@ const work = store.create({ name: "work", members: ["mochi", "kiki"], reply: "on
 store.add(weekend.id, HER, "今晚吃什么");
 store.add(work.id, HER, "开会");
 store.add(weekend.id, "default", "火锅");
-store.add(weekend.id, HER, "你让大家先停一下。", "note");
+store.add(weekend.id, HER, "已停止回复。", "note");
 assert.deepEqual(store.list().map((g) => g.name), ["周末", "work"]);
-assert.deepEqual(store.page(weekend.id, null).lines.map((l) => l.text), ["今晚吃什么", "火锅", "你让大家先停一下。"], "each group its own lines");
+assert.deepEqual(store.page(weekend.id, null).lines.map((l) => l.text), ["今晚吃什么", "火锅", "已停止回复。"], "each group its own lines");
 let unheard = store.unheard(weekend.id, "mochi", 0);
 assert.deepEqual([unheard.lines.map((l) => l.text), unheard.cut, unheard.last], [["今晚吃什么", "火锅"], false, 4], "not the notes, not another group's");
 assert.deepEqual(store.unheard(weekend.id, "default", 0).lines.map((l) => l.text), ["今晚吃什么"], "not its own");

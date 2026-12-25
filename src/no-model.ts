@@ -4,7 +4,7 @@
 import type { LanguageModelV4 } from "@ai-sdk/provider";
 
 // Shown to the owner in the chat, so it is in the page's language.
-export const NO_MODEL = "还没有可用的模型：去设置页接上 Aelios，或者配一个 Claude 盒子、Kiro 盒子。";
+export const NO_MODEL = "暂无可用的模型，请先连接 Aelios，或配对 Claude、Kiro 等盒子。";
 
 /** Ids of the removed `custom/…` provider: a saved choice like this is ignored, not deleted. */
 export function isRemovedModel(id: string): boolean {

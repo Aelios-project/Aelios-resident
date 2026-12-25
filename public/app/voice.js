@@ -89,12 +89,12 @@ function residentVoicePage() {
     keeping: '',
     async startRecord() {
       if (this.recording) return;
-      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { this.notify('这个浏览器录不了音'); return; }
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { this.notify('此浏览器不支持录音'); return; }
       var stream;
       try {
         stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
       } catch (error) {
-        this.notify('没拿到麦克风：在浏览器设置里允许这个网页用麦克风');
+        this.notify('无法使用麦克风，请在浏览器设置中允许访问');
         return;
       }
       var Context = window.AudioContext || window.webkitAudioContext;
@@ -126,7 +126,7 @@ function residentVoicePage() {
       r.context.close().catch(function () {});
       this.recording = null;
       if (!send) return;
-      if (seconds < 0.8 || !r.chunks.length) { this.notify('太短了，按住多说一会儿'); return; }
+      if (seconds < 0.8 || !r.chunks.length) { this.notify('录音时间过短'); return; }
       var wav = encodeWav(r.chunks, rate, 16000);
       var url = URL.createObjectURL(new Blob([wav], { type: 'audio/wav' }));
       var payload = { voice: { data: base64Of(wav) } };
@@ -334,7 +334,7 @@ function residentVoicePage() {
           callPlaybackListener?.onBlocked?.();
         } else {
           this.stopPlaying();
-          this.notify('放不出来，' + error.message);
+          this.notify('播放失败，' + error.message);
         }
       } finally {
         if (current()) this.audioBusy = '';
@@ -371,13 +371,13 @@ function residentVoicePage() {
       try {
         var result = await this.api('/web/voice/translate', { method: 'POST', body: { id: line.id, key: key } });
         var translation = result && typeof result.translation === 'string' ? result.translation.trim() : '';
-        if (!translation) throw new Error('没有拿到译文，请再试一次');
+        if (!translation) throw new Error('未获取到译文，请重试');
         // Kept by key as well as on the voice: the voice may be an object a refresh has since replaced.
         this.translations = Object.assign({}, this.translations, { [key]: translation });
         voice.translation = translation;
         this.resettle();
       } catch (error) {
-        if (!error.moved) this.notify(error.message || '翻译失败，请再试一次');
+        if (!error.moved) this.notify(error.message || '翻译失败，请重试');
       } finally {
         var next = Object.assign({}, this.translating);
         delete next[key];
@@ -437,7 +437,7 @@ function residentVoicePage() {
         if (!result) return;
         setVoiceKept(line, target.key, on);
         this.keptVoices.loaded = false;
-        this.notify(on ? (result.memory ? '收藏好了，说的话也记进了 Aelios' : '收藏好了') : '取消收藏了');
+        this.notify(on ? (result.memory ? '已收藏，内容已存入长期记忆' : '已收藏') : '已取消收藏');
         this.refresh().catch(function () {});
       } catch (error) {
         this.notify(error.message);
@@ -466,7 +466,7 @@ function residentVoicePage() {
       }
     },
     async unkeepVoice(item) {
-      if (this.keeping || !confirm('取消收藏这段语音？之后它会和别的语音一样，存满了会被清掉。')) return;
+      if (this.keeping || !confirm('取消收藏此语音？存储空间不足时，未收藏的语音会被清理。')) return;
       var turn = keptTurn;
       this.keeping = item.id;
       try {

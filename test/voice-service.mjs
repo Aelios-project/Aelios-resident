@@ -74,7 +74,7 @@ for (const removed of ["message", "binding", "audio", "user audio"]) {
     translated.resolve("译文");
     // Her pruned recording still gets its words translated, but nothing is cached for a removed key.
     if (removed === "user audio") assert.deepEqual(await pending, { translation: "译文" });
-    else assert.match((await pending).error, /找不到|已经不在/);
+    else assert.match((await pending).error, /找不到|不存在/);
     assert.deepEqual(f.media.voiceText(key), previous);
     if (removed !== "message") assert.equal(previous, null);
     assert.equal(f.changes(), 0);
@@ -93,7 +93,7 @@ test("her recording whose audio was pruned still translates its words, without c
   assert.equal(f.changes(), 0);
   assert.equal(calls, 2, "not cached, so asked again");
   const other = f.put("voice");
-  assert.match((await f.service.webTranslateVoice("hers", other)).error, /不在这条消息里/, "only her own message's key");
+  assert.match((await f.service.webTranslateVoice("hers", other)).error, /不属于此消息/, "only her own message's key");
 });
 
 test("translation of a current voice is cached and does not call the model twice", async t => {
@@ -117,7 +117,7 @@ test("precious voice records use the selected audio text and legacy read-outs ca
     { id: "readout", text: "要念的内容", words: ["要念的内容"], expected: ["要念的内容"] },
     { id: "old-readout", text: "旧朗读", words: [undefined], expected: ["旧朗读"] },
     { id: "old-tool", text: "不能当作原文", parts: [{ type: "dynamic-tool", toolName: "send_voice" }],
-      words: [undefined], expected: ["（没听清）"] }
+      words: [undefined], expected: ["（未识别）"] }
   ];
   for (const { id, text, parts, words, expected } of scenarios) {
     f.reply(id, text, parts);

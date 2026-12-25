@@ -16,8 +16,8 @@ type VoiceDesign = {
 export type WebVoiceDesign = Omit<VoiceDesign, "configHash">;
 export const VOICE_DESIGN_PREFIX = "voice_design_";
 const VOICE_DESIGN_SETTINGS = ["VOICE_PROVIDER", "VOICE_API_KEY", "VOICE_BASE_URL", "VOICE_ID", "VOICE_MODEL", "AI_GATEWAY_ID"] as const;
-const VOICE_SETTINGS_CHANGED = "语音设置在生成期间改过了，请用现在的设置再试一次。";
-const VOICE_SAVE_UNCERTAIN = "ElevenLabs 可能已经保存了音色，请到声音库确认后再试。";
+const VOICE_SETTINGS_CHANGED = "语音设置已在生成期间修改，请重试。";
+const VOICE_SAVE_UNCERTAIN = "ElevenLabs 可能已经保存了音色，请在音色库中确认。";
 
 type DesignHost = {
   cfg(): Env;
@@ -94,9 +94,9 @@ export class VoiceDesignService {
     if ((previous?.id ?? "") !== previousId || (previous && previous.stage !== "done" && previous.stage !== "failed")) {
       return { voiceDesign: this.view() };
     }
-    if (providerOf(this.host.cfg()) !== "elevenlabs") return { error: "请先在语音设置里选 ElevenLabs。" };
+    if (providerOf(this.host.cfg()) !== "elevenlabs") return { error: "请先将语音服务设置为 ElevenLabs。" };
     if (!/^[\x21-\x7e]+$/.test(this.host.cfg().VOICE_API_KEY?.trim() ?? "")) {
-      return { error: "请在语音设置里填一把有声音生成权限的 ElevenLabs API Key。" };
+      return { error: "请填写有音色生成权限的 ElevenLabs API Key。" };
     }
     const at = Date.now();
     const id = `${VOICE_DESIGN_PREFIX}${crypto.randomUUID()}`;
@@ -110,7 +110,7 @@ export class VoiceDesignService {
       if (!submission || submission.status === "pending") {
         if (submission) await this.host.cancelSubmission(id).catch(() => undefined);
         const design = this.voiceDesign();
-        if (design?.id === id && design.stage === "writing") this.failVoiceDesign(design, "捏音色的消息没发出去，请再试一次。");
+        if (design?.id === id && design.stage === "writing") this.failVoiceDesign(design, "请求发送失败，请重试。");
       }
     });
     return { voiceDesign: this.view() };
@@ -129,7 +129,7 @@ export class VoiceDesignService {
       ? withoutStickerMarks(this.host.textOf(message)).replace(/\s+/g, " ").trim()
       : "";
     if (description.length < 20 || description.length > 500) {
-      this.failVoiceDesign(current, "捏音色失败，住户没写出可用的描述。");
+      this.failVoiceDesign(current, "音色设计失败，未生成可用的描述。");
       return;
     }
     if (current.configHash !== this.voiceSettingsHash()) {
@@ -145,9 +145,9 @@ export class VoiceDesignService {
     if (design?.stage === "writing") {
       const submission = await this.host.inspectSubmission(design.id);
       if (submission) await this.onSubmissionStatus(submission);
-      else this.failVoiceDesign(design, "捏音色的消息没发出去，请再试一次。");
+      else this.failVoiceDesign(design, "请求发送失败，请重试。");
     } else if (design?.stage === "preview" || design?.stage === "saving") {
-      this.failVoiceDesign(design, design.stage === "saving" ? VOICE_SAVE_UNCERTAIN : "生成音色时住户重启了，请再试一次。");
+      this.failVoiceDesign(design, design.stage === "saving" ? VOICE_SAVE_UNCERTAIN : "生成过程中住户已重启，请重试。");
     }
   }
 
@@ -166,20 +166,20 @@ export class VoiceDesignService {
       const name = Array.from(this.host.name()).slice(0, 64).join("");
       const voiceId = await voice.save(name, description, previewId);
       if (design.configHash !== this.voiceSettingsHash()) {
-        this.failVoiceDesign(design, `音色已存到 ElevenLabs。语音设置已改动，可以手动选用音色 ${voiceId}。`);
+        this.failVoiceDesign(design, `音色已保存到 ElevenLabs。语音设置已修改，可手动填写音色 ${voiceId}。`);
         return;
       }
       this.host.transaction(() => {
         this.host.storeVoiceId(voiceId);
         this.saveVoiceDesign({ ...design, stage: "done" });
-        this.host.addNotice("捏好了自己的声音，下一条语音会用新音色。");
+        this.host.addNotice("音色已生成，下一条语音起使用。");
       });
     } catch (error) {
       const status = error instanceof VoiceDesignHttpError ? error.status : 0;
       if (status === 401 || status === 403) {
-        this.failVoiceDesign(design, "ElevenLabs 拒绝了这把 Key，请检查声音生成权限。");
+        this.failVoiceDesign(design, "ElevenLabs API Key 无效或没有音色生成权限。");
       } else if (saving && status === 409) {
-        this.failVoiceDesign(design, "ElevenLabs 的声音预览仍在生成，这次音色还未保存。请稍等再试。");
+        this.failVoiceDesign(design, "ElevenLabs 仍在生成预览，音色未保存，请稍后重试。");
       } else if (saving && (status < 400 || status >= 500 || status === 408)) {
         this.failVoiceDesign(design, VOICE_SAVE_UNCERTAIN);
       } else {

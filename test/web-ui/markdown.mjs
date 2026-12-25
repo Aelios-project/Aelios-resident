@@ -70,7 +70,7 @@ console.log('PASS a fenced code block stays in one bubble');
 const cardPage = vm.runInContext('testPage()', context);
 const doneTask = { id: 't_0123456789', title: '查网页推送', status: 'done', summary: '报告已写好。\n\n1. **Web Push 通道**：走 FCM。', links: ['https://dev.mi.com/a'], sessionUrl: '', waiting: false, thread: 't_0123456789' };
 cardPage.lines = [
-  { id: 'a1', role: 'assistant', kind: 'chat', via: 'web', text: '派出去了', at: 1, tasks: [{ ...doneTask, status: 'working', summary: '' }] },
+  { id: 'a1', role: 'assistant', kind: 'chat', via: 'web', text: '已提交', at: 1, tasks: [{ ...doneTask, status: 'working', summary: '' }] },
   { id: 'a2', role: 'assistant', kind: 'chat', via: 'task', text: '线程交差了', at: 2, tasks: [doneTask] }
 ];
 const cardRows = cardPage.rows().filter((row) => row.type === 'line');

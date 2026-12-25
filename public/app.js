@@ -57,6 +57,8 @@ function resident() {
   var FAVORITES = ['anthropic/claude-opus-5.5', 'anthropic/claude-sonnet-5.5', 'anthropic/claude-fable-5.2', 'anthropic/claude-haiku-5.5', '@cf/zai-org/glm-4.7-flash'];
   // Where the page turns into the computer layout (the same width as in app.css).
   var WIDE_SCREEN = '(min-width: 920px)';
+  // The resident's page and what is opened from it, side by side: beside the sidebar, or on an open foldable without one.
+  var TWO_PANES = '(min-width: 1040px), (min-width: 760px) and (max-width: 919px)';
 
   function readKey() { try { return localStorage.getItem('resident.key') || ''; } catch (e) { return ''; } }
   function writeKey(value) { try { value ? localStorage.setItem('resident.key', value) : localStorage.removeItem('resident.key'); } catch (e) {} }
@@ -96,6 +98,9 @@ function resident() {
     themePref: recall('resident.theme') || 'auto',
     theme: (typeof document !== 'undefined' && document.documentElement.dataset.theme) || 'dark',
     view: 'chat',
+    // Wide enough for the resident's page and what is opened from it side by side.
+    paned: false,
+    lastRow: '',
     toast: '',
     async start() {
       var self = this;
@@ -105,12 +110,17 @@ function resident() {
       try {
         matchMedia('(prefers-color-scheme: dark)').addEventListener('change', function () { if (self.themePref === 'auto') self.applyTheme(); });
       } catch (e) {}
+      try {
+        var wide = matchMedia(TWO_PANES);
+        this.paned = wide.matches;
+        wide.addEventListener('change', function () { self.paned = wide.matches; if (self.paned && self.view === 'profile') self.openProfile(); });
+      } catch (e) {}
       document.addEventListener('visibilitychange', function () {
         if (document.hidden || !self.authed) return;
         self.refresh().catch(function () {});
         if (!self.miniApp) self.loadResidents().catch(function () {});
         // Back from an MCP sign-in in another tab: show how it went.
-        if (self.view === 'config') self.loadMcp().catch(function () {});
+        if (self.view === 'config' && self.configSection === 'mcp') self.loadMcp().catch(function () {});
       });
       // A notification tapped while this page is open: the page goes to the resident it is from.
       if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', function (event) {
@@ -133,9 +143,9 @@ function resident() {
       // A Mini App is its own bot's resident; a page opened without ?r= goes back to the one last opened here.
       if (!miniLaunch && !residentFromUrl()) this.resident = RESIDENT_ID.test(recall('resident.current')) ? recall('resident.current') : 'default';
       var readyBridge = await Promise.race([window.telegramReady, new Promise(function (resolve) { setTimeout(resolve, 10000, false); })]);
-      if (miniLaunch && !readyBridge) { this.loginError = 'Telegram 组件没加载出来，请关闭小窗后重新打开'; return; }
+      if (miniLaunch && !readyBridge) { this.loginError = 'Telegram 组件加载失败，请关闭小窗后重新打开'; return; }
       var tg = window.Telegram && window.Telegram.WebApp;
-      if (miniLaunch && (!tg || !tg.initData)) { this.loginError = '没有收到 Telegram 的身份信息，请关闭小窗后重新打开'; return; }
+      if (miniLaunch && (!tg || !tg.initData)) { this.loginError = '未获取到 Telegram 身份信息，请关闭小窗后重新打开'; return; }
       if (tg && tg.initData) {
         this.miniApp = true;
         telegram = tg;
@@ -174,7 +184,7 @@ function resident() {
     async miniSession(renew) {
       var headers = renew && this.miniToken ? { authorization: 'Bearer ' + this.miniToken } : { 'x-telegram-init-data': telegram.initData };
       var response = await fetch(this.residentPath('/web/session'), { method: 'POST', headers: headers });
-      if (!response.ok) throw new Error('Telegram 身份已失效或不在白名单里，请关闭小窗后重新打开');
+      if (!response.ok) throw new Error('Telegram 身份已失效或不在允许的用户中，请关闭小窗后重新打开');
       var data = await response.json();
       this.miniToken = data.token;
       this.miniExpires = data.expiresAt;
@@ -212,11 +222,11 @@ function resident() {
         } catch (error) { this.authed = false; this.loginError = error.message; throw error; }
       }
       stillHere();
-      if (response.status === 401) { this.authed = false; this.loginError = this.miniApp ? '请关闭小窗后重新打开，或检查 Telegram 白名单' : '钥匙不对'; throw new Error(this.loginError); }
+      if (response.status === 401) { this.authed = false; this.loginError = this.miniApp ? '请关闭小窗后重新打开，或检查允许的用户' : '密钥不正确'; throw new Error(this.loginError); }
       if (!response.ok) {
         var problem = await response.json().catch(function () { return {}; });
         stillHere();
-        var failed = new Error(problem.error || '出错了（' + response.status + '）');
+        var failed = new Error(problem.error || '请求失败（' + response.status + '）');
         failed.status = response.status;
         throw failed;
       }
@@ -327,7 +337,7 @@ function resident() {
     // The line under a name in the wide screen's sidebar.
     residentSub(r) {
       if (this.residentDot(r)) return '有新消息';
-      return r.saidAt ? '上次说话 ' + this.fmt(r.saidAt) : '还没说过话';
+      return r.saidAt ? '最近消息 ' + this.fmt(r.saidAt) : '暂无消息';
     },
     groupSub(g) {
       var n = (g.members || []).length;
@@ -350,18 +360,16 @@ function resident() {
     showChat() {
       if (this.view === 'chat') return this.openProfile();
       if (this.view === 'group') return this.switchResident(this.resident);
-      if (this.view === 'config') return this.closeConfig();
-      if (this.view === 'persona' && this.personaDirty && !confirm('改的还没保存，不要了吗？')) return;
-      if (this.view === 'file') this.closeFile();
+      if (!this.leaveView()) return;
       this.view = 'chat';
       this.scrollSoon(true);
     },
     async switchResident(id) {
       this.residents.open = false;
       if (id === this.resident && this.view === 'group') { this.view = 'chat'; this.scrollSoon(true); }
-      if (id === this.resident || !this.authed) return;
+      if (id === this.resident || !this.authed || !this.leaveView()) return;
       if (this.game) await this.closeGame();
-      if (this.closePark) this.closePark();
+      this.closePark();
       this.resetVoiceDesign();
       if (this.resetIncomingCall) this.resetIncomingCall();
       this.stopChatPolling();
@@ -405,7 +413,7 @@ function resident() {
       this.configDraft = {};
       this.configError = {};
       this.mcp = { servers: [] };
-      this.mcpDraft = { name: '', url: '', key: '' };
+      this.freshDrafts();
       this.sites = [];
       this.search = freshSearch();
       this.stickers = { on: true, packs: [], left: 0 };
@@ -425,7 +433,7 @@ function resident() {
       var add = this.residents.add;
       if (add.busy) return;
       var id = add.id.trim().toLowerCase();
-      if (!RESIDENT_ID.test(id) || id === 'default') { add.error = '代号要小写英文字母开头，只用小写字母、数字和 -，最多 24 个'; return; }
+      if (!RESIDENT_ID.test(id) || id === 'default') { add.error = '代号需以小写字母开头，仅可包含小写字母、数字和 -，最多 24 个字符'; return; }
       add.busy = true;
       add.error = '';
       try {
@@ -444,16 +452,16 @@ function resident() {
     async removeResident() {
       var id = this.resident;
       if (id === 'default' || this.residents.busy) return;
-      var typed = prompt('删掉「' + this.identity.name + '」？它的聊天、人设、设置、表情包和闹钟都删掉，找不回来；Aelios 里的记忆不动。\n确定就输入它的代号：' + id);
+      var typed = prompt('删除「' + this.identity.name + '」？\n聊天、人设、设置、表情包和闹钟将一并删除且无法恢复，Aelios 中的记忆不受影响。\n请输入代号确认：' + id);
       if (typed === null) return;
-      if (typed.trim() !== id) { this.notify('代号不对，没删'); return; }
+      if (typed.trim() !== id) { this.notify('代号不匹配，未删除'); return; }
       this.residents.busy = true;
       try {
         var data = await this.api('/web/residents/remove', { method: 'POST', body: { id: id } });
         this.residents.list = data.residents || [];
         delete this.residents.seen[id];
         await this.switchResident('default');
-        this.notify('删好了');
+        this.notify('已删除');
       } catch (error) {
         this.notify(error.message);
         // Off the list already; what it kept is wiped a little later.
@@ -469,7 +477,7 @@ function resident() {
 
     logout() {
       if (this.game) this.closeGame();
-      if (this.closePark) this.closePark();
+      this.closePark();
       this.resetVoiceDesign();
       if (this.resetIncomingCall) this.resetIncomingCall();
       this.clearVoicePlayback();
@@ -490,7 +498,7 @@ function resident() {
       this.personaLoaded = false;
       this.config = { fields: [] };
       this.configDraft = {};
-      this.mcpDraft = { name: '', url: '', key: '' };
+      this.freshDrafts();
       this.setLetter(null);
       this.letterError = '';
       this.picker.open = false;
@@ -505,19 +513,26 @@ function resident() {
     // ---- moving between pages ----
     goBack() {
       if (this.picker.open) return this.closePicker();
-      if (this.view === 'config') return this.configBack();
-      if (this.view === 'thread') return this.openThreads();
-      if (this.view === 'persona') return this.closeSettings();
-      if (this.view === 'usage' || this.view === 'kept' || this.view === 'quota') { this.view = 'profile'; return; }
-      if (this.view === 'file') this.closeFile();
-      this.view = 'chat';
-      this.scrollSoon(true);
+      if (this.view === 'thread' || this.view === 'config' && this.configSection === 'tasks') return this.leaveView() && this.openThreads();
+      if (this.rowOf() && !this.paned) { if (this.leaveView()) this.openProfile(); return; }
+      if (this.leaveView()) { this.view = 'chat'; this.scrollSoon(true); }
     },
-    backText() {
-      if (this.view === 'config' && this.configSection) return '回到设置';
-      if (this.view === 'thread') return '回到线程';
-      if (this.view === 'persona' || this.view === 'usage' || this.view === 'kept' || this.view === 'quota') return '回去';
-      return '回到聊天';
+    // Which row of the resident's page what is on the screen was opened from; '' for the chat and what belongs to it.
+    rowOf() {
+      if (this.view === 'config') return this.configSection === 'tasks' ? 'threads' : this.configSection;
+      return { search: 'search', threads: 'threads', thread: 'threads', kept: 'kept', persona: 'persona', usage: 'usage' }[this.view] || '';
+    },
+    // Whether a page shows its own way back: beside the resident's page only one opened from another does.
+    backHere() { return !this.paned || this.view === 'thread' || this.view === 'config' && this.configSection === 'tasks'; },
+    // Leaving a page: what was typed and not saved is asked about once.
+    leaveView() {
+      if (this.view === 'persona' && this.personaDirty) {
+        if (!confirm('内容未保存，是否放弃更改？')) return false;
+        this.personaDraft = this.persona.text;
+      }
+      if (!this.leaveSection()) return false;
+      if (this.view === 'file' || this.view === 'thread') this.closeFile();
+      return true;
     },
     // Inside Telegram a sign-in opens in the browser, which can come back here.
     openAuth(url, event) {
@@ -533,7 +548,7 @@ function resident() {
     },
     // ---- small things ----
     viaLabel(via) {
-      return { telegram: 'Telegram', wecom: '企业微信', web: '网页', checkin: '主动找你', task: '线程交回' }[via] || '';
+      return { telegram: 'Telegram', wecom: '企业微信', web: '网页', checkin: '主动联系', task: '线程结果' }[via] || '';
     },
     fmt(at) {
       var date = new Date(at);
@@ -563,6 +578,7 @@ function resident() {
     }
   },
     residentChatPage(getEpoch, POLL_MS),
+    residentParkPage(),
     residentVoicePage(),
     residentCallPage(getEpoch),
     residentModelsPage(FAVORITES),

@@ -7,9 +7,8 @@ function residentUsagePage() {
     // ---- the header ----
     statusText() {
       var pending = this.lines.find(function (line) { return line.pending; });
-      if (this.replying()) return pending && pending.text ? '正在输入…' : '正在想…';
-      var memory = !this.aelios ? '' : this.model.memoryOff ? '记不住' : '记得你';
-      return this.shortName(this.currentModel()) + (memory ? ' · ' + memory : '');
+      if (this.replying()) return pending && pending.text ? '正在输入…' : '正在思考…';
+      return this.shortName(this.currentModel()) + (this.aelios && this.model.memoryOff ? ' · 无记忆' : '');
     },
 
     // ---- usage timeline (用量) ----
@@ -54,7 +53,7 @@ function residentUsagePage() {
     },
     totalCost(t) {
       if (!t) return '…';
-      if (t.calls && t.unpriced === t.calls) return '没有价格';
+      if (t.calls && t.unpriced === t.calls) return '未定价';
       return this.money(t.cost);
     },
     totalCalls(t) {
@@ -62,25 +61,20 @@ function residentUsagePage() {
     },
     // Calls left out of the cost, when some of the span's calls are priced.
     unpricedText(t) {
-      return t && t.unpriced && t.unpriced < t.calls ? t.unpriced + ' 次没价格' : '';
+      return t && t.unpriced && t.unpriced < t.calls ? t.unpriced + ' 次未定价' : '';
     },
     totalTokens(t) {
       if (!t) return '';
       return 'in ' + this.compact(t.input + t.cacheRead + t.cacheWrite) + ' · out ' + this.compact(t.output);
     },
-    usageToday() {
-      var t = this.usage.totals && this.usage.totals.today;
-      if (!t) return '';
-      return '今天约 ' + this.totalCost(t) + ' · cache hit ' + this.hitText(t);
-    },
     kindText(row) {
-      var kind = { chat: '聊天', letter: '写交接信', checkin: '定时找你', heartbeat: '心跳', alarm: '闹钟', task: '线程交回', worker: '线程干活',
-        note: '系统提示', compress: '压缩网页', learn: '记下搜到的', file: '读文件', annotation: '文件批注', translation: '翻译语音', trial: '试模型', play: '陪玩', group: '群聊' }[row.kind] || row.kind;
+      var kind = { chat: '聊天', letter: '写交接信', checkin: '定时联系', heartbeat: '主动联系', alarm: '闹钟', task: '线程结果', worker: '线程',
+        note: '系统提示', compress: '网页摘要', learn: '保存搜索结果', file: '读取文件', annotation: '文件批注', translation: '翻译语音', trial: '测试模型', play: '陪玩', group: '群聊' }[row.kind] || row.kind;
       var via = { web: '网页', telegram: 'Telegram', wecom: '企业微信' }[row.via];
-      return kind + (via ? ' · ' + via : '') + (row.step ? ' · 工具后' : '');
+      return kind + (via ? ' · ' + via : '') + (row.step ? ' · 工具调用后' : '');
     },
     modelText(row) {
-      return (row.model || '（没报模型名）') + (row.run ? ' · ' + row.run.replace(' ', ' · ') : '');
+      return (row.model || '（未知模型）') + (row.run ? ' · ' + row.run.replace(' ', ' · ') : '');
     },
     rowNums(row) {
       var n = function (v) { return v.toLocaleString('en-US'); };
@@ -89,7 +83,8 @@ function residentUsagePage() {
       return 'new ' + n(row.input) + ' · read ' + n(row.cacheRead) + ' · ' + write + ' · out ' + n(row.output) + (row.reasoning ? ' (think ' + n(row.reasoning) + ')' : '');
     },
     usageNote() {
-      return '钱按 Anthropic、OpenAI、Kimi、Gemini 官方价估，Kiro 按 1000 credits = $20 算，订阅额度、中转和别家的实际花费会不一样；表里没有的模型只记 token。GPT Pro 的用量包含内部多次推理的合计，标着 flex 的按半价算。new 是没走缓存的输入，read、write 是从缓存读、往缓存写（Claude 会标出 1h 或 5m），out 是输出（think 是其中想的部分），in 是 new、read、write 加起来，hit 是 read 占 in 的比例。只留最近 ' + this.usage.keepDays + ' 天。';
+      return '费用按 Anthropic、OpenAI、Kimi、Gemini 官方价格估算，Kiro 按 1000 credits = $20 计算，订阅和中转服务的实际费用可能不同。标注 flex 的按半价计算，未定价的模型只统计 token。\n\n'
+        + 'new：未命中缓存的输入\nread：从缓存读取\nwrite：写入缓存，1h 和 5m 为缓存时长\nout：输出，think 为其中的思考\nhit：缓存命中比例\n\n记录保留 ' + this.usage.keepDays + ' 天。';
     },
   };
 }

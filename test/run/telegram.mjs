@@ -39,7 +39,7 @@ export async function telegram() {
   await step("something that is not a bot token is refused with what one looks like", async () => {
     const response = await save("TG_BOT_TOKEN", "not-a-token");
     assert.equal(response.status, 400);
-    assert.match((await response.json()).error, /bot token 长这样/);
+    assert.match((await response.json()).error, /Bot Token 格式为/);
   });
 
   await step("a token saved on the settings page connects the bot here, with a webhook secret the resident made itself", async () => {
@@ -103,11 +103,11 @@ export async function telegram() {
     assert.equal(response.status, 200);
     const page = await response.json();
     assert.equal(page.telegram.from, "page");
-    assert.match(page.telegram.error, /Telegram 不认这个 token/);
+    assert.match(page.telegram.error, /Telegram Token 无效/);
     assert.equal((await ofKind("tg.deleteWebhook")).at(-1).token, TOKEN, "the bot before it stops sending here");
     const connect = await web("/web/telegram/connect", KEY, {});
     assert.equal(connect.status, 400);
-    assert.match((await connect.json()).error, /Telegram 不认这个 token/);
+    assert.match((await connect.json()).error, /Telegram Token 无效/);
     await restarted();
   });
 
