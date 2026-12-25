@@ -338,6 +338,29 @@ export class ConfigService {
     return ours ? this.host.media().get(key) : null;
   }
 
+  /** What is behind the chat on the web page: a picture of theirs, made small there first. Only with the web key, unlike the avatar. Without its bytes when it is one the page `has`. */
+  webWallpaper(has: string): { key: string; file: MediaFile | null } | null {
+    const key = this.settings("wallpaper")?.value;
+    if (!key) return null;
+    return has.includes(key) ? { key, file: null } : { key, file: this.host.media().get(key) };
+  }
+
+  /** null takes it away. */
+  webSetWallpaper(bytes: Uint8Array | null): { ok: true } | { error: string } {
+    const before = this.settings("wallpaper")?.value;
+    let key = "";
+    if (bytes) {
+      const type = sniff(bytes);
+      if (type !== "image/png" && type !== "image/jpeg" && type !== "image/webp") return { error: "壁纸仅支持 PNG、JPEG 或 WebP" };
+      const saved = this.host.media().put("wallpaper", type, bytes);
+      if ("error" in saved) return saved;
+      key = saved.key;
+    }
+    this.saveSetting("wallpaper", key);
+    if (before) this.host.media().remove(before);
+    return { ok: true };
+  }
+
   async webModel(): Promise<WebModel> {
     this.savedModel();
     const saved = this.settings("model");

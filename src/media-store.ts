@@ -7,7 +7,7 @@
 import type { Sql } from "./sticker-store";
 import { playbackOf, type VoiceClip, type VoicePlayback } from "./web/reply-voice";
 
-export type MediaKind = "voice" | "spoken" | "avatar" | "file" | "picture";
+export type MediaKind = "voice" | "spoken" | "avatar" | "wallpaper" | "file" | "picture";
 
 /** One piece of a file per row, under the 2 MB a row can hold. */
 const PIECE_BYTES = 1024 * 1024;
@@ -130,7 +130,7 @@ export class MediaStore {
     }
     this.sql`INSERT INTO res_media (key, kind, type, size, seconds, at) VALUES (${key}, ${kind}, ${type}, ${bytes.length},
       ${seconds}, ${now})`;
-    if (kind !== "avatar") this.prune();
+    if (kind !== "avatar" && kind !== "wallpaper") this.prune();
     return { key };
   }
 
@@ -487,7 +487,7 @@ export class MediaStore {
 
   /** Keeps voice files under KEEP_BYTES together, the oldest going first; kept voices neither go nor count. */
   prune(): void {
-    const rows = this.sql<{ key: string; size: number }>`SELECT key, size FROM res_media WHERE kind != 'avatar' AND kept = 0 AND away = 0
+    const rows = this.sql<{ key: string; size: number }>`SELECT key, size FROM res_media WHERE kind NOT IN ('avatar', 'wallpaper') AND kept = 0 AND away = 0
       ORDER BY at DESC`;
     let total = 0;
     for (const row of rows) {

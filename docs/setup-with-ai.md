@@ -146,7 +146,7 @@ curl -s <住户地址>/web/check -H "x-web-key: <网页钥匙>"
 
    `from` 是 `'page'`、`bot` 是 bot 的用户名、`here` 是 `true`、`error` 是 `null`，就接好了。
    - `from` 是 `null`：token 没存上，回到第 2 小步。
-   - `error` 写着「Telegram 不认这个 token」：token 抄错了，请用户在 @BotFather 里重新拿一次（发 `/token`），再照第 2 小步存。
+   - `error` 写着「Telegram Token 无效」：token 抄错了，请用户在 @BotFather 里重新拿一次（发 `/token`），再照第 2 小步存。
    - `here` 是 `false`：重新接一次，返回里 `here` 应该变成 `true`：
 
      ```bash
@@ -244,7 +244,7 @@ curl -sS -X POST <住户地址>/web/model -H "x-web-key: <网页钥匙>" -H "con
 
 常见报错：
 
-- **「在 Aelios 里不是这个身份的主模型」**：第 6 步身份的 `models` 对不上这个模型，改通配符。
+- **「不在 Aelios 身份的主模型列表中」**：第 6 步身份的 `models` 对不上这个模型，改通配符。
 
 ## 8. 人设
 
@@ -256,7 +256,7 @@ node -e 'process.stdout.write(JSON.stringify({text:require("fs").readFileSync(pr
   | grep -o '"error":"[^"]*"' || echo 已存
 ```
 
-填完把 `persona.txt` 删掉，或者交还给用户，别提交进仓库。用户不想给你的话，告诉用户：打开网页门，点左上角它的头像，再点「人设」卡上的小笔，贴上、保存。没有人设也能聊，用的是一段很短的默认人设。
+填完把 `persona.txt` 删掉，或者交还给用户，别提交进仓库。用户不想给你的话，告诉用户：打开网页门，点左上角它的头像，再点「人设」，贴上、保存。没有人设也能聊，用的是一段很短的默认人设。
 
 ## 9. 试一句，再打开 Mini App
 
@@ -300,7 +300,7 @@ node -e 'process.stdout.write(JSON.stringify({text:require("fs").readFileSync(pr
 
 - 你手上没有：请用户打开网页门 → 点头像，在对应那一项里自己填。别让用户把 key 发给你。
 
-填完的 key 设置页上只显示「已填」，看不到值。
+填完的 key 设置页上只显示「已设置」，看不到值。
 
 ### 搜网
 
@@ -381,7 +381,7 @@ Telegram 包导进来时每张只有 emoji，它不知道什么时候发。导�
 1. **转发机**：你能连上那台机器的话（用户同意），在那里 clone 这个仓库，跑 `sudo relay/wecom/install.sh`；用户要语音条就加 `--media`（表情包在企业微信上默认不发，打开后发成静图）。连不上的话，把 relay/wecom/README.md 交给用户，或者交给那台机器上的 AI。
 2. **Tunnel**：请用户在 Cloudflare 后台 → Zero Trust → Networks → Tunnels 给转发机加一个 Public Hostname，指到 `http://127.0.0.1:8787`。那台机器还没有 Tunnel 的，装 cloudflared 的命令里带着 token，让用户在自己的终端里粘贴，别经过你。通了以后用 `curl -s https://<转发地址>/ping -H "x-relay-key: …"` 试（钥匙在转发机上，别打印到对话里；连不上那台机器就请用户自己试）。
 3. **建应用**：请用户在企业微信管理后台「应用管理」→「创建应用」，「可见范围」里要有自己。
-4. **填设置**：照第 5 步的命令填 `WECOM_CORP_ID`（「我的企业」页面最下面）、`WECOM_AGENT_ID`、`WECOM_RELAY_URL`（`https://<转发地址>`）、`WECOM_ALLOWED`（用户在通讯录里的「账号」，不知道就先空着，第 7 小步看被挡下的是谁）。`WECOM_SECRET` 和 `WECOM_RELAY_KEY` 请用户自己在设置页「聊天渠道」→「接企业微信」里填：Secret 在应用页点「查看」会发到用户的企业微信里，转发钥匙在转发机上用 `sudo sed -n 's/^WECOM_RELAY_KEY=//p' /etc/wecom-relay/env` 看。
+4. **填设置**：照第 5 步的命令填 `WECOM_CORP_ID`（「我的企业」页面最下面）、`WECOM_AGENT_ID`、`WECOM_RELAY_URL`（`https://<转发地址>`）、`WECOM_ALLOWED`（用户在通讯录里的「账号」，不知道就先空着，第 7 小步看被挡下的是谁）。`WECOM_SECRET` 和 `WECOM_RELAY_KEY` 请用户自己在设置页「聊天渠道」→「企业微信」里填：Secret 在应用页点「查看」会发到用户的企业微信里，转发钥匙在转发机上用 `sudo sed -n 's/^WECOM_RELAY_KEY=//p' /etc/wecom-relay/env` 看。
 5. **接收消息**：请用户在应用页「接收消息」→「设置 API 接收」，URL 填 `<住户地址>/messengers/wecom/webhook`；Token 和 EncodingAESKey 点「随机获取」，**先在住户设置页存好这两项**（`WECOM_TOKEN`、`WECOM_AES_KEY`），再回企业微信点保存。保存不通过就是这两项或企业 ID 没存上、或者抄错了。
 6. **可信 IP**：请用户在同一个应用页「企业可信 IP」填转发机出去时的 IP（那台机器上 `curl -s https://ifconfig.me`）。
 7. **试**：请用户在企业微信里给应用发一句，再发 `/status`，看「企业微信」那一行。不回的话看设置页「聊天渠道」里的企业微信卡：有被挡下的账号就照第 5 步的命令填进 `WECOM_ALLOWED`；报 60020 是可信 IP 不对。想在微信里聊：「我的企业」→「微信插件」，用微信扫邀请关注的二维码。

@@ -255,6 +255,7 @@ function resident() {
         if (!this.miniApp) writeKey(key);
         this.loadPersona().catch(function () {});
         this.loadModel().catch(function () {});
+        this.loadWallpaper().catch(function () {});
         this.loadTasks().catch(function () {});
         this.loadAlarms().catch(function () {});
         this.loadPushState().catch(function () {});
@@ -401,6 +402,7 @@ function resident() {
       this.picUrls = {};
       this.stickerList = [];
       this.personaLoaded = false;
+      this.hangWallpaper(null);
       this.persona = { text: '', at: null, fallback: '', versions: [] };
       this.model = { model: '', removed: '', at: null, fallback: '', recent: [], lastUsage: null, memoryOff: false };
       this.aeliosModels = { loaded: false, items: [], curated: false, error: '' };
@@ -496,6 +498,7 @@ function resident() {
       this.outbox = [];
       this.view = 'chat';
       this.personaLoaded = false;
+      this.hangWallpaper(null);
       this.config = { fields: [] };
       this.configDraft = {};
       this.freshDrafts();

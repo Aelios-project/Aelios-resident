@@ -88,7 +88,9 @@ document.addEventListener('alpine:init', function () {
 </head>
 <body>
 <div class="sky" aria-hidden="true"></div>
-<div class="shell" :class="{ 'has-rail': authed && !miniApp && residents.list.length > 0, 'rail-folded': railFolded, 'two-pane': paned && Boolean(rowOf()), ...gameClass() }" x-effect="watchWorks(lines)" x-data="resident()" x-init="start()" x-cloak>
+<div class="shell" :class="{ 'has-rail': authed && !miniApp && residents.list.length > 0, 'rail-folded': railFolded, 'two-pane': paned && Boolean(rowOf()), papered: hung(), ...gameClass() }" x-effect="watchWorks(lines)" x-data="resident()" x-init="start()" x-cloak>
+  <!-- a picture of theirs behind the chat -->
+  <div class="wallpaper" x-show="hung()" :style="{ backgroundImage: wallpaper ? 'url(' + wallpaper + ')' : 'none' }" aria-hidden="true"></div>
 
   <!-- ===== the residents (src/residents.ts): a drawer on a phone; on a wide screen (a computer's browser) a
        sidebar beside the page, with the page's own tools on top and the resident on the page as a card ===== -->

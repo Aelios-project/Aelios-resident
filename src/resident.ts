@@ -387,6 +387,8 @@ export class Resident extends Think<Env> {
   avatarType() { return this.#services.config().avatarType(); }
   webSetAvatar(bytes: Uint8Array) { return this.#services.config().webSetAvatar(bytes); }
   webRemoveAvatar() { return this.#services.config().webRemoveAvatar(); }
+  webWallpaper(has: string) { return this.#services.config().webWallpaper(has); }
+  webSetWallpaper(bytes: Uint8Array | null) { return this.#services.config().webSetWallpaper(bytes); }
   avatarFile(key: string): MediaFile | null { return this.#services.config().avatarFile(key); }
 
   async webChoose(taskId: string, choice: string) { return this.#services.tasks().webChoose(taskId, choice); }

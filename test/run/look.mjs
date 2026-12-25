@@ -1,0 +1,56 @@
+// How a resident's page looks, as its user made it (part of `web`).
+import assert from "node:assert/strict";
+import { PNG } from "../zip.mjs";
+import { WORKER, step, web } from "./helpers.mjs";
+
+export async function lookSteps({ KEY, json, set }) {
+  await step("its name and avatar: set on its page, shown to the page, the home-screen app and its icon", async () => {
+    let check = (await json("/web/check")).data;
+    assert.deepEqual([check.name, check.avatar], ["住户", null]);
+    assert.equal((await web("/web/config", KEY, { key: "RESIDENT_NAME", text: "名".repeat(21) })).status, 400, "at most 20 characters");
+    await set({ RESIDENT_NAME: "小助手" });
+    const upload = await fetch(`${WORKER}/web/avatar`, { method: "POST", headers: { "x-web-key": KEY, "content-type": "image/png" }, body: PNG });
+    assert.equal(upload.status, 200, await upload.clone().text());
+    const { avatar } = await upload.json();
+    assert.match(avatar, /^\/avatar\/[0-9a-f]{32}$/);
+    check = (await json("/web/check")).data;
+    assert.deepEqual([check.name, check.avatar], ["小助手", avatar]);
+    const shown = await fetch(`${WORKER}${avatar}`);
+    assert.equal(shown.status, 200, "public, like a sticker");
+    assert.equal(shown.headers.get("content-type"), "image/png");
+    const app = await fetch(`${WORKER}/manifest.webmanifest`);
+    assert.match(app.headers.get("content-type"), /manifest\+json/);
+    const manifest = await app.json();
+    assert.deepEqual([manifest.id, manifest.name, manifest.display, manifest.start_url], ["/", "小助手", "standalone", "/?r=default"]);
+    assert.equal(manifest.icons[0].src, avatar);
+    const notPicture = await fetch(`${WORKER}/web/avatar`, { method: "POST", headers: { "x-web-key": KEY, "content-type": "image/png" }, body: "hello" });
+    assert.equal(notPicture.status, 400);
+    const tooBig = await fetch(`${WORKER}/web/avatar`, { method: "POST", headers: { "x-web-key": KEY, "content-type": "image/png" }, body: new Uint8Array(600 * 1024) });
+    assert.equal(tooBig.status, 413);
+    assert.equal((await fetch(`${WORKER}/web/avatar`, { method: "POST", body: PNG })).status, 401, "only with the web key");
+    assert.deepEqual((await json("/web/avatar/remove", {})).data, { id: "default", name: "小助手", avatar: null });
+    assert.equal((await fetch(`${WORKER}${avatar}`)).status, 404, "a removed avatar is gone");
+    assert.equal((await (await fetch(`${WORKER}/manifest.webmanifest`)).json()).icons[0].src, "/icon-192.png");
+  });
+
+  await step("the wallpaper: put up, asked for again without its bytes, never without the web key, taken away", async () => {
+    const wallpaper = (more = {}) => fetch(`${WORKER}/web/wallpaper`, { ...more, headers: { "x-web-key": KEY, ...more.headers } });
+    assert.equal((await wallpaper()).status, 204, "none yet");
+    const put = (body) => wallpaper({ method: "POST", headers: { "content-type": "image/png" }, body });
+    assert.equal((await put(PNG)).status, 200);
+    const shown = await wallpaper();
+    assert.deepEqual([shown.status, shown.headers.get("content-type"), shown.headers.get("cache-control")], [200, "image/png", "private, no-cache"]);
+    assert.deepEqual(new Uint8Array(await shown.arrayBuffer()), new Uint8Array(PNG));
+    const etag = shown.headers.get("etag");
+    assert.equal((await wallpaper({ headers: { "if-none-match": etag } })).status, 304);
+    assert.equal((await fetch(`${WORKER}/web/wallpaper`)).status, 401);
+    assert.equal((await fetch(`${WORKER}/avatar/${etag.replaceAll('"', "")}`)).status, 404, "not public like the avatar");
+    assert.equal((await put("hello")).status, 400);
+    assert.equal((await put(new Uint8Array(2 * 1024 * 1024 + 1))).status, 413);
+    assert.equal((await wallpaper()).headers.get("etag"), etag, "a refused one leaves it");
+    assert.equal((await put(PNG)).status, 200);
+    assert.notEqual((await wallpaper({ headers: { "if-none-match": etag } })).headers.get("etag"), etag);
+    assert.equal((await web("/web/wallpaper/remove", KEY, {})).status, 200);
+    assert.equal((await wallpaper()).status, 204);
+  });
+}

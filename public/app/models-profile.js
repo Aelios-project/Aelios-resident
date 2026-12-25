@@ -18,6 +18,8 @@ function residentModelsPage(FAVORITES) {
     PERSONA_MAX: PERSONA_MAX,
     nameEdit: { open: false, text: '', busy: false },
     avatarBusy: false,
+    wallpaper: '',
+    wallpaperBusy: false,
     search: freshSearch(),
     persona: { text: '', at: null, fallback: '', versions: [] },
     model: { model: '', removed: '', at: null, fallback: '', recent: [], lastUsage: null, memoryOff: false },
@@ -371,6 +373,37 @@ function residentModelsPage(FAVORITES) {
     async removeAvatar() {
       if (!confirm('移除头像？')) return;
       try { this.identity = await this.api('/web/avatar/remove', { method: 'POST', body: {} }); } catch (error) { this.notify(error.message); }
+    },
+    // ---- the wallpaper: a picture of theirs behind this resident's chat ----
+    async loadWallpaper() { this.hangWallpaper(await this.api('/web/wallpaper', { blob: true })); },
+    // Behind the chat only: a page of text and switches stays readable.
+    hung() { return this.authed && Boolean(this.wallpaper) && (this.view === 'chat' || this.view === 'group'); },
+    // An empty answer: there is none.
+    hangWallpaper(blob) {
+      if (this.wallpaper) URL.revokeObjectURL(this.wallpaper);
+      this.wallpaper = blob && blob.size ? URL.createObjectURL(blob) : '';
+    },
+    async pickWallpaper(event) {
+      var file = event.target.files && event.target.files[0];
+      event.target.value = '';
+      if (!file || this.wallpaperBusy) return;
+      this.wallpaperBusy = true;
+      try {
+        var blob = await shrinkPicture(file, 2048, false);
+        if (blob.size > 2 * 1024 * 1024) blob = await shrinkPicture(blob, 1440, false);
+        await this.api('/web/wallpaper', { method: 'POST', raw: blob, type: blob.type });
+        this.hangWallpaper(blob);
+      } catch (error) {
+        if (!error.moved) this.notify(error.message || '图片无法读取');
+      } finally {
+        this.wallpaperBusy = false;
+      }
+    },
+    async removeWallpaper() {
+      try {
+        await this.api('/web/wallpaper/remove', { method: 'POST', body: {} });
+        this.hangWallpaper(null);
+      } catch (error) { if (!error.moved) this.notify(error.message); }
     },
     startName() {
       this.nameEdit = { open: true, text: this.identity.name, busy: false };

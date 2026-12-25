@@ -4,7 +4,7 @@ import { THREAD_ID } from "../cloud-tasks";
 import { issueSession } from "../mini-app";
 import { MAX_ZIP_BYTES } from "../stickers";
 import { detectTurnComplete, SMART_TURN_MAX_BYTES } from "../voice";
-import { AUDIO_EXTENSIONS, AVATAR_UPLOAD_MAX, JSON_MAX_BYTES, NO_STORE, SAY_MAX_BYTES, privateFile, readBoundedBytes, residentOf, tooLargeByHeader, webCaller, type At } from "./http";
+import { AUDIO_EXTENSIONS, AVATAR_UPLOAD_MAX, JSON_MAX_BYTES, NO_STORE, SAY_MAX_BYTES, WALLPAPER_MAX, privateFile, readBoundedBytes, residentOf, tooLargeByHeader, webCaller, type At } from "./http";
 import { handleGroup, handleResidents, handleUpdate } from "./web-admin";
 import { handleApplyAll } from "./apply-all";
 import { slowAnswer } from "./slow-answer";
@@ -58,6 +58,13 @@ export async function handleWeb(request: Request, env: Env, url: URL, at: At): P
     const bytes = await readBoundedBytes(request, AVATAR_UPLOAD_MAX);
     if (!bytes) return Response.json({ error: "头像文件过大" }, { status: 413 });
     const saved = await agent.webSetAvatar(bytes);
+    return Response.json(saved, { status: "error" in saved ? 400 : 200 });
+  }
+  // So does the wallpaper: a picture the page has made small.
+  if (url.pathname === "/web/wallpaper" && request.method === "POST") {
+    const bytes = await readBoundedBytes(request, WALLPAPER_MAX);
+    if (!bytes) return Response.json({ error: `壁纸最多 ${WALLPAPER_MAX / 1024 / 1024} MB` }, { status: 413 });
+    const saved = await agent.webSetWallpaper(bytes);
     return Response.json(saved, { status: "error" in saved ? 400 : 200 });
   }
   // A message can carry pictures and a voice message, in base64: larger than the other calls, but not without end.
@@ -255,6 +262,15 @@ export async function handleWeb(request: Request, env: Env, url: URL, at: At): P
     }
     case "POST /web/avatar/remove":
       return Response.json(await agent.webRemoveAvatar());
+    case "GET /web/wallpaper": {
+      const wallpaper = await agent.webWallpaper(request.headers.get("if-none-match") ?? "");
+      if (!wallpaper) return new Response(null, { status: 204, headers: NO_STORE });
+      // The page asks each time it opens; while it is the same picture, only that is answered.
+      const kept = { "cache-control": "private, no-cache", etag: `"${wallpaper.key}"` };
+      return wallpaper.file ? new Response(wallpaper.file.bytes, { headers: { ...privateFile(wallpaper.file.type), ...kept } }) : new Response(null, { status: 304, headers: kept });
+    }
+    case "POST /web/wallpaper/remove":
+      return Response.json(await agent.webSetWallpaper(null));
     case "POST /web/task/choose": {
       await agent.noteOrigin(at.base);
       const chosen = await agent.webChoose(String(body.id ?? ""), String(body.text ?? ""));

@@ -3,6 +3,7 @@ import { createInterface } from "node:readline";
 import { Readable } from "node:stream";
 import { PNG, zip } from "../zip.mjs";
 import { WORKER, MOCK, sleep, log, sent, web, step } from "./helpers.mjs";
+import { lookSteps } from "./look.mjs";
 
 export async function webSuite() {
   await fetch(`${MOCK}/__reset`);
@@ -558,34 +559,7 @@ export async function webSuite() {
     assert.ok(notice.at > 0);
   });
 
-  await step("its name and avatar: set on its page, shown to the page, the home-screen app and its icon", async () => {
-    let check = (await json("/web/check")).data;
-    assert.deepEqual([check.name, check.avatar], ["住户", null]);
-    assert.equal((await web("/web/config", KEY, { key: "RESIDENT_NAME", text: "名".repeat(21) })).status, 400, "at most 20 characters");
-    await set({ RESIDENT_NAME: "小助手" });
-    const upload = await fetch(`${WORKER}/web/avatar`, { method: "POST", headers: { "x-web-key": KEY, "content-type": "image/png" }, body: PNG });
-    assert.equal(upload.status, 200, await upload.clone().text());
-    const { avatar } = await upload.json();
-    assert.match(avatar, /^\/avatar\/[0-9a-f]{32}$/);
-    check = (await json("/web/check")).data;
-    assert.deepEqual([check.name, check.avatar], ["小助手", avatar]);
-    const shown = await fetch(`${WORKER}${avatar}`);
-    assert.equal(shown.status, 200, "public, like a sticker");
-    assert.equal(shown.headers.get("content-type"), "image/png");
-    const app = await fetch(`${WORKER}/manifest.webmanifest`);
-    assert.match(app.headers.get("content-type"), /manifest\+json/);
-    const manifest = await app.json();
-    assert.deepEqual([manifest.id, manifest.name, manifest.display, manifest.start_url], ["/", "小助手", "standalone", "/?r=default"]);
-    assert.equal(manifest.icons[0].src, avatar);
-    const notPicture = await fetch(`${WORKER}/web/avatar`, { method: "POST", headers: { "x-web-key": KEY, "content-type": "image/png" }, body: "hello" });
-    assert.equal(notPicture.status, 400);
-    const tooBig = await fetch(`${WORKER}/web/avatar`, { method: "POST", headers: { "x-web-key": KEY, "content-type": "image/png" }, body: new Uint8Array(600 * 1024) });
-    assert.equal(tooBig.status, 413);
-    assert.equal((await fetch(`${WORKER}/web/avatar`, { method: "POST", body: PNG })).status, 401, "only with the web key");
-    assert.deepEqual((await json("/web/avatar/remove", {})).data, { id: "default", name: "小助手", avatar: null });
-    assert.equal((await fetch(`${WORKER}${avatar}`)).status, 404, "a removed avatar is gone");
-    assert.equal((await (await fetch(`${WORKER}/manifest.webmanifest`)).json()).icons[0].src, "/icon-192.png");
-  });
+  await lookSteps({ KEY, json, set });
 
   await step("notifications: the page gets the resident's own key; a device that is not a push service is refused", async () => {
     const state = (await json("/web/push")).data;
