@@ -65,6 +65,8 @@ export function runLink({ url, token, name, engines, version, secrets = () => []
   let measuring = false;
   let connectedOnce = false;
   let rechecking = false;
+  // The connection whose hello no longer says what this box can serve, kept only until its running turns end.
+  let outdated = null;
 
   const blank = (text) => secrets().reduce((out, secret) => (secret ? out.split(secret).join("[key]") : out), text);
   const tokenSecret = typeof token === "string" && token.length >= 4 ? token : "";
@@ -87,12 +89,22 @@ export function runLink({ url, token, name, engines, version, secrets = () => []
     }
   };
 
+  /** Whether a turn that came on this connection still runs (one stopped with an older connection does not count). */
+  const busy = (ws) => [...running.values()].some((turn) => turn.ws === ws);
+
   /** What can be served now, and what cannot with why. `when`: "start", "connect" or "timer" (engines.mjs). */
   async function plugs(when) {
     const up = [];
     const down = {};
-    for (const [plug, engine] of Object.entries(engines)) {
-      const why = await engine.check(when).catch((error) => String(error?.message ?? error));
+    // Side by side: one slow helper does not make the others wait their turn.
+    const said = await Promise.all(Object.entries(engines).map(async ([plug, engine]) => {
+      try {
+        return [plug, await engine.check(when)];
+      } catch (error) {
+        return [plug, String(error?.message ?? error)];
+      }
+    }));
+    for (const [plug, why] of said) {
       if (why) down[plug] = String(why).slice(0, 140);
       else up.push(plug);
     }
@@ -124,7 +136,7 @@ export function runLink({ url, token, name, engines, version, secrets = () => []
       }
       sendOn(ws, { t: "line", id, line });
     };
-    running.set(id, stop);
+    running.set(id, { stop, ws });
     log(`turn ${tag} start ${JSON.stringify({ plug: plugName, messages, results })}`);
     try {
       if (!engine || !offered.up.includes(plug) || !body || typeof body !== "object") {
@@ -144,6 +156,7 @@ export function runLink({ url, token, name, engines, version, secrets = () => []
       engine?.turned?.(end);
       if (end.status === "done") engine?.quota?.recovered?.();
       log(`turn ${tag} end ${JSON.stringify({ plug: plugName, ...end, ms: Date.now() - started })}`);
+      if (outdated && outdated === socket && !busy(ws)) closeSocket(1000, "plugs changed");
     }
   }
 
@@ -226,7 +239,11 @@ export function runLink({ url, token, name, engines, version, secrets = () => []
           if (rechecking) return;
           rechecking = true;
           try {
-            if (JSON.stringify(await plugs("timer")) !== JSON.stringify(now)) close(1000, "plugs changed");
+            const changed = JSON.stringify(await plugs("timer")) !== JSON.stringify(now);
+            // A new hello takes a new connection, and a lost connection ends its turns: a running one is let finish.
+            if (!changed) outdated = null;
+            else if (busy(ws)) outdated = ws;
+            else close(1000, "plugs changed");
           } finally {
             rechecking = false;
           }
@@ -255,7 +272,7 @@ export function runLink({ url, token, name, engines, version, secrets = () => []
         void turn(frame, ws);
       } else if (frame.t === "cancel") {
         if (!only(frame, CANCEL_FIELDS) || typeof frame.id !== "string") return logDrop("invalid cancel frame");
-        running.get(frame.id)?.abort();
+        running.get(frame.id)?.stop.abort();
       } else if (frame.t === "quota") {
         if (!only(frame, QUOTA_FIELDS)) return logDrop("invalid quota frame");
         void quota(ws);
@@ -280,7 +297,7 @@ export function runLink({ url, token, name, engines, version, secrets = () => []
         openMs: age(openedAt), lastPingAgoMs: age(lastPing), lastPongAgoMs: age(lastPong), activeTurns: running.size
       })}`);
       // What was running on the lost connection has nowhere to answer: it stops.
-      for (const stop of running.values()) stop.abort();
+      for (const { stop } of running.values()) stop.abort();
       if (stopped) return;
       if (event.code === REVOKED) {
         stopped = true;
@@ -309,7 +326,7 @@ export function runLink({ url, token, name, engines, version, secrets = () => []
     finished,
     stop() {
       stopped = true;
-      for (const stop of running.values()) stop.abort();
+      for (const { stop } of running.values()) stop.abort();
       closeSocket?.(1000, "stopping");
       ended({ revoked: false });
     }

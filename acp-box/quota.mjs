@@ -393,8 +393,10 @@ export async function agyQuota({ bin = process.env.AGY_BIN || "agy", deadlineMs 
   const env = agyEnv(process.env.HOME || homedir());
   const cwd = await mkdtemp(join(tmpdir(), "acp-box-"));
   try {
-    const asked = await runGroup(bin, ["--version"], { cwd, env, deadlineMs: 10_000 });
-    if (asked.error || asked.timedOut || asked.code !== 0) return failed(SAY.agyMissing);
+    // As long as the box's own check of it (engines.mjs): agy off a cold disk takes a while, and late is not missing.
+    const asked = await runGroup(bin, ["--version"], { cwd, env, deadlineMs });
+    if (asked.timedOut) return failed(SAY.agyLate);
+    if (asked.error || asked.code !== 0) return failed(SAY.agyMissing);
     // Some builds print it on stderr. One that cannot be read is not called old: it is only not asked, this time.
     const parts = versionOf(`${asked.stdout}\n${asked.stderr}`);
     if (!parts) {

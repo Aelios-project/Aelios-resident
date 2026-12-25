@@ -5,9 +5,10 @@
 //
 // `check(when)` runs on "start", on each new connection ("connect") and on the 5-minute re-check ("timer"). A
 // signed-in account must not be touched on a timer, in a crash loop, or again and again after failures:
-//   - helpers' own processes (`kiro-cli --version`, `agy --version`) start only on "start" and "connect"; the timer
-//     reuses what they said. Each runs in its own process group, killed at its deadline (runGroup).
-//   - codex's installed/signed-in check is local (`--version`, `login status`), reused by the timer like the others.
+//   - helpers' own processes (`kiro-cli --version`, `agy --version`) are local. They start on "start" and, without
+//     holding the connection up, on "connect"; the timer starts one only for a helper that did not work, so it comes
+//     back by itself (localCheck). Each runs in its own process group, killed at its deadline (runGroup).
+//   - codex's installed/signed-in check is local (`--version`, `login status`) and goes the same way.
 //   - agy's account check (`agy models`, which asks Google as the box's user) is kept in the config folder with when
 //     it ran (accountCheck), so a restart does not repeat it; AGY_ACCOUNT_CHECK=off never runs it.
 //   - Kiro's reachability is a request with no key; it is repeated on the timer only while it fails.
@@ -22,19 +23,25 @@ import { AGY_DEADLINE_MS, agyQuota, claudeQuota, CODEX_DEADLINE_MS, codexQuota, 
 // Kiro's servers have no IPv6, so a Kiro plug needs IPv4 egress. Any answer (even a refusal) proves the way is open.
 const KIRO_REACH = "https://q.us-east-1.amazonaws.com/";
 export const KIRO_UNREACHABLE = "Kiro's servers cannot be reached from here: they have no IPv6, so this machine needs IPv4 egress (home network, or WARP)";
-const AGY_MISSING = "agy is not installed on this machine";
-const CODEX_MISSING = "codex is not installed on this machine";
 const CODEX_SIGNED_OUT = "Not signed in to Codex: run codex login on the box machine";
 const AGY_SIGNED_OUT = "Not signed in to agy: run agy acp --login on the box machine to sign in with Google";
 const AGY_FLAGGED = "Google asks to verify this agy account: sign in to agy again in a browser, then restart the box";
-/** How long the box waits for a helper's `--version`, and for `agy models`, before it kills the helper's group. */
-export const VERSION_MS = 10_000;
+/**
+ * How long the box waits for a helper's `--version`, and for `agy models`, before it kills the helper's group. agy is a
+ * 265 MB program: right after an update or a restart a small cloud machine reads it from a cold disk, and 10 seconds
+ * were not enough.
+ */
+export const VERSION_MS = 30_000;
 export const MODELS_MS = 15_000;
+const LATE = "did not answer in time on this machine";
 
-/** Whether a helper runs here at all (`<bin> --version`; nothing leaves the machine). */
-async function answers(bin, env, deadlineMs = VERSION_MS) {
+/** Why a helper does not run here, or null when it does (`<bin> --version`; nothing leaves the machine). */
+async function whyNot(name, bin, env, deadlineMs = VERSION_MS) {
   const ran = await runGroup(bin, ["--version"], { env, deadlineMs });
-  return !ran.error && !ran.timedOut && ran.code === 0;
+  if (ran.timedOut) return `${name} ${LATE}`;
+  if (ran.error?.code === "ENOENT") return `${name} is not installed on this machine`;
+  if (ran.error) return `${name} could not run on this machine (${ran.error.code ?? ran.error.message})`;
+  return ran.code === 0 ? null : `${name} --version failed on this machine (exit ${ran.code ?? "by a signal"})`;
 }
 
 /** Whether the machine reaches Kiro's endpoint over the network it has. */
@@ -47,9 +54,9 @@ export async function kiroReachable(fetchImpl = fetch, url = process.env.KIRO_RE
   }
 }
 
-/** Whether agy runs here at all (`agy --version`, nothing leaves the machine). */
-export function agyInstalled(bin = process.env.AGY_BIN || "agy", deadlineMs = VERSION_MS) {
-  return answers(bin, agyEnv(process.env.HOME || homedir()), deadlineMs);
+/** Why agy does not run here, or null (`agy --version`, nothing leaves the machine). */
+export function agyHereCheck(bin = process.env.AGY_BIN || "agy", deadlineMs = VERSION_MS) {
+  return whyNot("agy", bin, agyEnv(process.env.HOME || homedir()), deadlineMs);
 }
 
 /**
@@ -70,11 +77,6 @@ export function codexRealEnv(parent = process.env) {
   return { ...codexEnv(parent.HOME || homedir(), "", parent), CODEX_HOME: realCodexHome(parent) };
 }
 
-/** Whether codex runs here at all (`codex --version`, nothing leaves the machine). */
-export function codexInstalled(bin = process.env.CODEX_BIN || "codex", deadlineMs = VERSION_MS) {
-  return answers(bin, codexRealEnv(), deadlineMs);
-}
-
 /**
  * Why codex says it is not signed in, or null when `codex login status` answers 0. Local only: it reads the
  * sign-in this machine already has; it starts no turn and asks no account upstream.
@@ -84,21 +86,16 @@ export async function codexSignedIn(bin = process.env.CODEX_BIN || "codex", dead
   if (!ran.error && !ran.timedOut && ran.code === 0) return null;
   // Only a clean non-zero exit says "not signed in": a hang or a spawn failure is this machine's problem, and
   // is reported as what it was instead of being mislabeled (and cached) as a sign-in.
-  if (ran.timedOut) return "codex login status did not answer in time on this machine";
+  if (ran.timedOut) return `codex login status ${LATE}`;
   if (ran.error) return `codex login status could not run here (${ran.error.code ?? ran.error.message})`;
   // A run stopped by a signal has no exit code (null): it said nothing about the sign-in.
   if (typeof ran.code !== "number") return "codex login status was stopped before it answered on this machine";
   return CODEX_SIGNED_OUT;
 }
 
-/** Check that codex is installed and signed in; both are local checks, reused by the timer (localCheck). */
+/** Check that codex runs here and is signed in; both are local checks (localCheck). */
 export async function checkCodex(bin = process.env.CODEX_BIN || "codex") {
-  return (await codexInstalled(bin)) ? codexSignedIn(bin) : CODEX_MISSING;
-}
-
-/** Check that agy is installed and report an explicit sign-in failure when its model list needs one. */
-export async function checkAgy(bin = process.env.AGY_BIN || "agy") {
-  return (await agyInstalled(bin)) ? agySignedIn(bin) : AGY_MISSING;
+  return (await whyNot("codex", bin, codexRealEnv())) ?? codexSignedIn(bin);
 }
 
 // What agySignedIn can see, and so the only failed turns that let the box check agy's account again (an hour apart at
@@ -137,6 +134,7 @@ function due(when, last, age, suspect, limits) {
 export function accountCheck(check, { file = AGY_ACCOUNT, limits = ACCOUNT_MS, failedTurn = AGY_SIGN_IN, now = Date.now } = {}) {
   let last;
   let suspect = false;
+  let asking = null;
   const keep = (record) => {
     last = record;
     return saveState(file, record);
@@ -149,9 +147,13 @@ export function accountCheck(check, { file = AGY_ACCOUNT, limits = ACCOUNT_MS, f
     }
     // A clock set back while the box runs: the last check counts from now, it is not waited for until the clock catches up.
     if (last && last.at > now()) last = { ...last, at: now() };
-    if (due(when, last, last ? now() - last.at : Infinity, suspect, limits)) {
-      suspect = false;
-      await keep({ at: now(), why: await check() });
+    // One at a time: a reconnect while the timer's is still running waits for that one.
+    if (asking || due(when, last, last ? now() - last.at : Infinity, suspect, limits)) {
+      asking ??= (async () => {
+        suspect = false;
+        await keep({ at: now(), why: await check() });
+      })().finally(() => (asking = null));
+      await asking;
     }
     return last.why;
   };
@@ -186,12 +188,24 @@ export function reachCheck(check, { failedTurn = NETWORK } = {}) {
   return kept;
 }
 
-/** What a helper's `--version` said at the last start or connection; the timer does not start it again. */
-function localCheck(check) {
+/**
+ * What a helper's own local check said last (null: it runs here). Only the start of the box waits for it: a reconnect,
+ * which every update of the resident causes, says hello with what is known and looks behind it, so a helper that is slow
+ * to start does not keep the box offline. The timer looks again at one that did not run, so a machine that was only slow, or got its
+ * helper later, offers it within minutes instead of at the next lost connection; one that runs starts no process. A
+ * helper that ran before and is late now is slow, not gone: it stays offered.
+ */
+export function localCheck(check) {
   let last;
-  return async (when = "start") => {
-    if (last === undefined || when !== "timer") last = await check();
+  let asking = null;
+  const ask = () => (asking ??= check().then((said) => {
+    if (last !== null || !String(said).endsWith(LATE)) last = said;
     return last;
+  }).finally(() => (asking = null)));
+  return async (when = "start") => {
+    if (last === undefined || when === "start") return ask();
+    if (when === "connect") ask().catch(() => {});
+    return when === "timer" && last !== null ? ask() : last;
   };
 }
 
@@ -203,18 +217,17 @@ const off = (value) => String(value ?? "").trim().toLowerCase() === "off";
  */
 export function createEngines(creds, ctx, { reachable = kiroReachable, agyAccountCheck = agySignedIn, now = Date.now } = {}) {
   const forPlug = (plug) => ({ ...ctx, credential: () => creds[plug] ?? "" });
-  const kiroCli = localCheck(() => answers(process.env.KIRO_BIN || "kiro-cli", process.env));
+  const kiroCli = localCheck(() => whyNot("kiro-cli", process.env.KIRO_BIN || "kiro-cli", process.env));
   const kiroReach = reachCheck(async () => ((await reachable()) ? null : KIRO_UNREACHABLE));
-  const agyHere = localCheck(() => agyInstalled(process.env.AGY_BIN || "agy"));
-  const codexHere = localCheck(() => checkCodex(process.env.CODEX_BIN || "codex"));
+  const agyHere = localCheck(() => agyHereCheck());
+  const codexHere = localCheck(() => checkCodex());
   const agyAccount = accountCheck(() => agyAccountCheck(process.env.AGY_BIN || "agy"), { now });
   return {
     kiro: {
       async check(when) {
         const local = process.env.KIRO_BOX_LOCAL_LOGIN === "1";
         if (!creds.kiro && !local) return "No Kiro API key on this machine (set KIRO_API_KEY)";
-        if (!(await kiroCli(when))) return "kiro-cli is not installed on this machine";
-        return kiroReach(when);
+        return (await kiroCli(when)) ?? kiroReach(when);
       },
       turned: kiroReach.turned,
       async turn(body, write, signal) {
@@ -228,9 +241,9 @@ export function createEngines(creds, ctx, { reachable = kiroReachable, agyAccoun
     },
     agy: {
       async check(when) {
-        if (!(await agyHere(when))) return AGY_MISSING;
+        const why = await agyHere(when);
         // AGY_ACCOUNT_CHECK=off: the account is never asked; an installed agy counts as usable.
-        return off(process.env.AGY_ACCOUNT_CHECK) ? null : agyAccount(when);
+        return why ?? (off(process.env.AGY_ACCOUNT_CHECK) ? null : agyAccount(when));
       },
       turned: (end) => {
         if (!off(process.env.AGY_ACCOUNT_CHECK)) agyAccount.turned(end);
@@ -242,7 +255,7 @@ export function createEngines(creds, ctx, { reachable = kiroReachable, agyAccoun
         await takeTurn(turn, write, signal, ctx);
       },
       // agy shares its sign-in with the chat's sessions: never read while a turn runs.
-      quota: quotaReader(() => agyQuota(), { deadlineMs: AGY_DEADLINE_MS + 15_000, skipWhenBusy: true })
+      quota: quotaReader(() => agyQuota(), { deadlineMs: 2 * AGY_DEADLINE_MS + 5000, skipWhenBusy: true })
     },
     codex: {
       check: (when) => codexHere(when),

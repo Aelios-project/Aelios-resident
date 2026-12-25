@@ -249,6 +249,9 @@ await step("agy: an older agy is not asked; 1.5.21 answers; a signed-out one is 
   const unsigned = await quota.agyQuota({ bin: fakeAgy("agy-unsigned", { FAKE_AGY_AUTH_FAIL: "1" }), deadlineMs: 800 });
   assert.equal(unsigned.error, SAY.agySignedOut);
   assert.equal((await quota.agyQuota({ bin: join(work, "no-such-agy") })).error, SAY.agyMissing);
+  const slow = join(work, "agy-slow");
+  writeFileSync(slow, "#!/bin/sh\nsleep 5\necho 1.5.21\n", { mode: 0o755 });
+  assert.equal((await quota.agyQuota({ bin: slow, deadlineMs: 300 })).error, SAY.agyLate, "slow to start is not missing");
 });
 
 await step("agy: one that ignores SIGTERM is killed with its whole process group at the deadline", async () => {
