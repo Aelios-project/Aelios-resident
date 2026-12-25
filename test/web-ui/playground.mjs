@@ -151,6 +151,10 @@ context.navigator = { clipboard: { writeText: async (text) => { copied.push(text
 await page.copyPrompt();
 page.park.idea = ' 两个人轮流画画猜词 ';
 await page.copyPrompt();
+assert.equal(page.park.prompt, '');
+context.navigator = {};
+await page.copyPrompt();
+assert.equal(page.park.prompt, copied[1], 'where nothing can be copied for them, they can copy it themselves');
 context.navigator = hadNavigator;
 assert.match(copied[0], /先问我两三句/);
 assert.match(copied[1], /我想玩的：两个人轮流画画猜词\n/);

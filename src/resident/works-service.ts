@@ -213,7 +213,7 @@ export class WorksService {
     const given = plain(draft.name, 40);
     const name = given || (row.named ? row.name : nameOf("", draft.source, row.name));
     this.sql`UPDATE playground_works SET version = (SELECT MAX(n) FROM playground_versions WHERE work = ${row.id}), name = ${name},
-      named = ${given ? 1 : row.named}, hosts = '[]', updated_at = ${now} WHERE id = ${row.id}`;
+      named = ${given ? 1 : row.named}, hosts = '[]', hears = CASE hosts WHEN '[]' THEN hears ELSE MIN(hears, 0) END, updated_at = ${now} WHERE id = ${row.id}`;
     return { work: this.one(row.id)! };
   }
 

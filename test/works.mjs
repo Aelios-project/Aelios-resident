@@ -197,6 +197,7 @@ await test("the chat can be let in with the same yes as the playing, and that ye
   assert.deepEqual([works.allow(id, { play: true, hears: true }).work.play, works.one(id).hears], ["on", true]);
   works.allow(id, { host: "https://cdn.example.com", on: true });
   assert.deepEqual([works.one(id).play, works.one(id).hears], ["on", false]);
+  assert.equal(works.update(id, { source: page("newer"), maker: "user" }).work.hears, false, "the site had taken the chat away: it does not come back unasked");
   const mine = works.create({ source: page("mine"), maker: "resident" }).work.id;
   works.allow(mine, { hears: false });
   assert.equal(works.allow(mine, { hears: true }).work.hears, true);

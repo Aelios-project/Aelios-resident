@@ -24,7 +24,7 @@ function playgroundPage(getEpoch) {
   var restarts = [];
   var guide = '';
 
-  var freshSheet = function () { return { open: false, busy: '', error: '', more: '', versions: [], notes: null, keep: {}, same: null, adding: false, idea: '', guided: Boolean(guide) }; };
+  var freshSheet = function () { return { open: false, busy: '', error: '', more: '', versions: [], notes: null, keep: {}, same: null, adding: false, idea: '', prompt: '', guided: Boolean(guide) }; };
   function split() { try { return JSON.parse(localStorage.getItem(SPLIT) || '{}') || {}; } catch (e) { return {}; } }
   function isPage(name) { return /\.x?html?$/i.test(name || ''); }
   // A fenced code block that holds a whole page, as a model without tools hands one over.
@@ -163,7 +163,8 @@ function playgroundPage(getEpoch) {
       return this.api('/web/works/guide').then((data) => { guide = data.guide; this.park.guided = true; }).catch((error) => { this.park.error = error.message; });
     },
     async copyPrompt() {
-      try { await navigator.clipboard.writeText(outsidePrompt(this.park.idea)); this.notify('复制好了，拿去贴给外面的 AI'); } catch (e) { this.notify('这个浏览器不让复制，换一个试试'); }
+      var prompt = outsidePrompt(this.park.idea);
+      try { await navigator.clipboard.writeText(prompt); this.park.prompt = ''; this.notify('复制好了，拿去贴给外面的 AI'); } catch (e) { this.park.prompt = prompt; }
     },
     pastePage(event) {
       var text = event.target.value;

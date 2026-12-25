@@ -94,6 +94,7 @@
           <p><b>让外面的 AI 写</b>点右边复制提示词，贴给 ChatGPT、Claude 这些，它就知道怎么写。</p>
           <div class="park-take"><textarea rows="2" maxlength="1000" x-model="park.idea" aria-label="想玩什么" placeholder="想玩什么？空着也行，它会先问你"></textarea>
             <button class="icon-btn primary" type="button" :disabled="!park.guided" @click="copyPrompt()" title="复制提示词" aria-label="复制提示词"><i class="i i-copy" aria-hidden="true"></i></button></div>
+          <template x-if="park.prompt"><div><p>这里不让直接复制，点一下会全选，自己复制走。</p><div class="park-take"><textarea rows="3" readonly aria-label="提示词" :value="park.prompt" @focus="$event.target.select()"></textarea></div></div></template>
           <p><b>写好了拿回来</b>它写的代码或整条回复，贴在下面就行；有文件就点右边选。</p>
           <div class="park-take"><textarea rows="2" aria-label="网页代码" placeholder="贴在这里" :disabled="Boolean(park.busy)" @input="pastePage($event)"></textarea>
             <label class="icon-btn" title="选 HTML 文件" aria-label="选 HTML 文件"><i class="i i-import" aria-hidden="true"></i><input type="file" accept=".html,.htm,text/html" @change="addPageFile($event)" hidden></label></div>
