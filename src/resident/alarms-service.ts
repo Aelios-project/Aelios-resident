@@ -233,23 +233,23 @@ export class AlarmsService {
   /** The web page moves an alarm: a one-time one to another day and time, a repeating one to another time of day. */
   async webEditAlarm(id: string, when: string): Promise<ReturnType<AlarmsService["webAlarms"]> | { error: string }> {
     const alarm = this.alarms().get(id);
-    if (!alarm) return { error: "这个闹钟已经没了" };
+    if (!alarm) return { error: "闹钟不存在" };
     const now = Date.now();
     const text = when.trim();
     if (alarm.repeat) {
       const time = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(text);
-      if (!time) return { error: "填一个钟点，比如 07:30" };
-      if (!/ at \d{1,2}:\d{2}$/.test(alarm.repeat)) return { error: "这个闹钟按小时重复，没有钟点可改" };
+      if (!time) return { error: "请填写时间，如 07:30" };
+      if (!/ at \d{1,2}:\d{2}$/.test(alarm.repeat)) return { error: "按小时重复的闹钟不能修改时间" };
       const repeat = alarm.repeat.replace(/ at \d{1,2}:\d{2}$/, ` at ${time[1].padStart(2, "0")}:${time[2]}`);
       const rule = parseRule(repeat);
-      if ("error" in rule) return { error: "这个时间排不上" };
+      if ("error" in rule) return { error: "此时间无法设置" };
       this.alarms().repeatAt(id, repeat, now);
       await this.armAlarm({ ...alarm, repeat, anchor: now }, nextRing(rule, now, now, this.host.timeZone()));
     } else {
       const at = parseAt(text, now, this.host.timeZone());
-      if (typeof at !== "number") return { error: "填一个时间，比如 2026-11-02 09:00" };
-      if (at < now + 60_000) return { error: "要在至少一分钟以后" };
-      if (at > now + 366 * 86400_000) return { error: "最多一年以后" };
+      if (typeof at !== "number") return { error: "请填写日期和时间，如 2026-11-02 09:00" };
+      if (at < now + 60_000) return { error: "时间需在 1 分钟之后" };
+      if (at > now + 366 * 86400_000) return { error: "时间需在 1 年之内" };
       await this.armAlarm(alarm, at);
     }
     return this.webAlarms();

@@ -31,7 +31,7 @@ const ID = /^[A-Za-z0-9_.:-]{1,64}$/;
 const SESSION = /^[A-Za-z0-9_.:-]{1,160}$/;
 const KEY = /^.{1,200}$/s;
 /** The progress line of work that waits in line: the machine runs one turn at a time, for all its threads. */
-export const QUEUED_LINE = "排着队：机器上还有别的活在干";
+export const QUEUED_LINE = "排队中，机器正在执行其他任务";
 /**
  * Why a failed turn failed, as the runner knows it (PROTOCOL.md). Only a failed final may carry one. `refused`,
  * `token_limit` and `no_result` came later: the runner sends them only once ACCEPTS names them.
@@ -230,9 +230,9 @@ export class MachineStore {
     return this.atomic(() => {
       if (!trusted) {
         const [code] = this.sql<{ expires_at: number }>`SELECT expires_at FROM res_machine_code WHERE code_hash = ${codeHash}`;
-        if (!code || code.expires_at < Date.now()) fail(403, "BAD_CODE", "配对码不对或过期了，在设置页重新生成一个");
+        if (!code || code.expires_at < Date.now()) fail(403, "BAD_CODE", "配对码错误或已过期，请重新生成");
       }
-      if (this.active()) fail(409, "MACHINE_EXISTS", "这个住户已经配了一台机器；先在设置页撤销它");
+      if (this.active()) fail(409, "MACHINE_EXISTS", "已配对一台机器，请先撤销");
       this.sql`DELETE FROM res_machine_code`;
       this.sql`INSERT INTO res_machine (id, token_hash, label, created_at, last_seen_at, revoked_at) VALUES (${runnerId}, ${tokenHash}, ${label}, ${Date.now()}, ${null}, ${null})`;
       return { runnerId, token, protocol: RUNNER_PROTOCOL };
@@ -243,10 +243,10 @@ export class MachineStore {
   revoke(runnerId?: string) {
     return this.atomic(() => {
       const machine = this.active();
-      if (!machine || (runnerId && runnerId !== machine.id)) fail(404, "UNKNOWN_MACHINE", "没有这台机器");
+      if (!machine || (runnerId && runnerId !== machine.id)) fail(404, "UNKNOWN_MACHINE", "未找到此机器");
       this.sql`UPDATE res_machine SET revoked_at = ${Date.now()} WHERE id = ${machine!.id}`;
       for (const work of this.sql<Work>`SELECT * FROM res_machine_work WHERE machine_id = ${machine!.id} AND state IN ('queued', 'claimed')`) {
-        this.close(work, work.state === "queued" ? "failed" : "needs_you", work.state === "queued" ? "机器的配对撤销了，这条没有送到机器上。" : "机器的配对撤销了，这一轮做没做完没法确认。");
+        this.close(work, work.state === "queued" ? "failed" : "needs_you", work.state === "queued" ? "机器配对已撤销，任务未送达。" : "机器配对已撤销，无法确认任务是否完成。");
       }
       return { ok: true };
     });
@@ -258,13 +258,13 @@ export class MachineStore {
     if (files.length > ATTACH_MAX_THREAD) fail(400, "TOO_MANY_ATTACHMENTS", `图片和文件一次最多一共 ${ATTACH_MAX_THREAD} 个`);
     this.atomic(() => {
       const machine = this.active();
-      if (!machine) fail(409, "NO_MACHINE", "还没配机器：设置页 → 后台帮忙 → 机器");
+      if (!machine) fail(409, "NO_MACHINE", "尚未配对机器，请在「线程设置」中配对");
       if (!this.online(machine)) {
-        const ago = machine!.last_seen_at ? `上次见到是 ${Math.max(1, Math.round((Date.now() - machine!.last_seen_at) / 60_000))} 分钟前` : "配对后还没连上过";
-        fail(409, "MACHINE_OFFLINE", `机器现在不在线（${ago}），没有排队。等它连上再派，或者先派到别处`);
+        const ago = machine!.last_seen_at ? `上次见到是 ${Math.max(1, Math.round((Date.now() - machine!.last_seen_at) / 60_000))} 分钟前` : "配对后从未连接";
+        fail(409, "MACHINE_OFFLINE", `机器离线（${ago}），任务未提交。请等待机器上线，或选择其他运行环境`);
       }
       const [{ n }] = this.sql<{ n: number }>`SELECT COUNT(*) AS n FROM res_machine_work WHERE state IN ('queued', 'claimed')`;
-      if (n >= MAX_PENDING) fail(429, "QUEUE_FULL", "机器上排着的已经满了，等前面的做完再派");
+      if (n >= MAX_PENDING) fail(429, "QUEUE_FULL", "机器的任务队列已满，请稍后再试");
       const [{ busy }] = this.sql<{ busy: number }>`SELECT COUNT(*) AS busy FROM res_machine_work WHERE state IN ('queued', 'claimed') AND kind != 'cancel'`;
       // Keep work without a final receipt: a lapsed lease may still be running and must block takeover.
       this.sql`DELETE FROM res_machine_work WHERE state = 'done' AND created_at < ${Date.now() - KEPT_MS}
@@ -339,7 +339,7 @@ export class MachineStore {
         const [{ running }] = this.sql<{ running: number }>`SELECT COUNT(*) AS running FROM res_machine_work WHERE machine_id = ${machine.id} AND state = 'claimed' AND kind != 'cancel'`;
         this.sql`UPDATE res_machine_work SET state = ${"claimed"}, claim_key = ${claimKey}, lease_until = ${Date.now() + LEASE_MS} WHERE work_id = ${work.work_id}`;
         const waits = running > 0 && (work.kind === "job" || work.kind === "mail");
-        this.tasks.progress(work.task_id, waits ? QUEUED_LINE : "机器收到了", waits);
+        this.tasks.progress(work.task_id, waits ? QUEUED_LINE : "机器已接收", waits);
         return { work: this.#shown(work), answers };
       }
       return { work: null, answers };
@@ -402,11 +402,11 @@ export class MachineStore {
       this.sql`INSERT INTO res_machine_receipts VALUES (${receipt.receiptId}, ${work!.work_id}, ${fingerprint})`;
       if (receipt.type === "started") {
         this.sql`UPDATE res_machine_work SET lease_until = ${Date.now() + LEASE_MS} WHERE work_id = ${work!.work_id}`;
-        this.tasks.progress(work!.task_id, "机器上开始干了");
+        this.tasks.progress(work!.task_id, "机器已开始执行");
         return { ok: true as const };
       }
       if (receipt.type === "queued") {
-        this.tasks.progress(work!.task_id, receipt.ahead ? `排着队：前面还有 ${receipt.ahead} 个` : QUEUED_LINE, true);
+        this.tasks.progress(work!.task_id, receipt.ahead ? `排队中，前面还有 ${receipt.ahead} 个任务` : QUEUED_LINE, true);
         return { ok: true as const };
       }
       return { ok: true as const, finished: this.#finish(work!, receipt) };
@@ -477,10 +477,10 @@ export class MachineStore {
     {
       const now = Date.now();
       for (const work of this.sql<Work>`SELECT * FROM res_machine_work WHERE state IN ('queued', 'claimed')`) {
-        if (work.state === "queued" && now - work.created_at > QUEUE_TTL_MS) this.close(work, "failed", "机器一直没来领，这条没有做。");
+        if (work.state === "queued" && now - work.created_at > QUEUE_TTL_MS) this.close(work, "failed", "机器长时间未响应，任务未执行。");
         else if (work.state === "claimed" && work.lease_until !== null && work.lease_until < now) {
           // A turn that may not have finished is a failure the owner opens, not a question: nothing is redone by itself.
-          this.close(work, "failed", "机器很久没消息了，这一轮做没做完没法确认；不会自动重做。", "interrupted");
+          this.close(work, "failed", "机器长时间无响应，无法确认任务是否完成，不会自动重试。", "interrupted");
         }
       }
     }

@@ -10,7 +10,7 @@ const dir = mkdtempSync(join("node_modules/.cache", "resident-via-aelios-"));
 const out = join(dir, "via-aelios.mjs");
 await build({ entryPoints: ["src/via-aelios.ts", "src/thinking.ts"], bundle: true, platform: "node", format: "esm", outdir: dir, outExtension: { ".js": ".mjs" }, logLevel: "error" });
 const { aeliosBase, aeliosModel, aeliosName, isAuxiliary, listModels, modelsOf, onMessages, refusesImageTool, takesCompletionTokens } = await import(pathToFileURL(join(process.cwd(), out)).href);
-const { claudeEffort, claudeOf, effortOf, reasoningEffortFor, withReasoningEffort, withThinking } = await import(pathToFileURL(join(process.cwd(), dir, "thinking.mjs")).href);
+const { claudeEffort, claudeOf, effortLevels, effortOf, reasoningEffortFor, withReasoningEffort, withThinking } = await import(pathToFileURL(join(process.cwd(), dir, "thinking.mjs")).href);
 rmSync(dir, { recursive: true, force: true });
 
 // One at a time: the async ones swap globalThis.fetch.
@@ -142,7 +142,8 @@ test("thinking: request adaptive summaries on supported Claude models", () => {
     assert.deepEqual(withThinking({ model }, null), { model, thinking: shown });
     assert.deepEqual(withThinking({ model }, "high"), { model, thinking: shown, output_config: { effort: "high" } });
   }
-  assert.deepEqual(withThinking({ model: "claude-opus-4-5" }, "max"), { model: "claude-opus-4-5", output_config: { effort: "max" } });
+  assert.deepEqual(withThinking({ model: "claude-opus-4-5" }, "max"), { model: "claude-opus-4-5", output_config: { effort: "high" } }, "the nearest it takes");
+  assert.deepEqual(withThinking({ model: "claude-opus-4-6" }, "xhigh").output_config, { effort: "high" });
   for (const model of ["claude-sonnet-4-5", "claude-haiku-4-5", "claude-haiku-4-6", "claude-3-7-sonnet-20250219", "openai/gpt-5"]) {
     assert.deepEqual(withThinking({ model }, "high"), { model });
   }
@@ -151,6 +152,15 @@ test("thinking: request adaptive summaries on supported Claude models", () => {
   }
   assert.deepEqual(withThinking({ model: "claude-fable-5-1", thinking: { type: "adaptive", display: "omitted" } }, null).thinking, { type: "adaptive", display: "omitted" });
   assert.deepEqual(withThinking({ model: "claude-opus-5-5", output_config: { format: { type: "json_schema" } } }, "high").output_config, { format: { type: "json_schema" }, effort: "high" });
+});
+
+test("the levels a model can be asked for, by its name in the picker", () => {
+  const all = ["low", "medium", "high", "xhigh", "max"];
+  for (const model of ["anthropic/claude-opus-5.6", "claude-code/claude-fable-5-2", "claude-code/default"]) assert.deepEqual(effortLevels(model), all, model);
+  assert.deepEqual(effortLevels("anthropic/claude-sonnet-4.6"), ["low", "medium", "high", "max"]);
+  assert.deepEqual(effortLevels("openrouter/openai/gpt-5.6-sol"), ["none", ...all]);
+  assert.deepEqual(effortLevels("agy/gemini-4-neon"), ["low", "medium", "high", "xhigh"]);
+  for (const model of ["agy/gemini-4-neon-high", "kiro/claude-opus-5.6", "codex/default", "custom-kc/k3.2-flash", "@cf/zai-org/glm-4.7-flash", "anthropic/claude-haiku-4.5"]) assert.deepEqual(effortLevels(model), [], model);
 });
 
 test("Claude 4.6 requests a summary through Aelios and the adapter returns it as reasoning", async () => {

@@ -393,7 +393,7 @@ export class LettersService {
     });
     if (!view) {
       // Keep the saved letter and its queued delivery, and free the writer for later letters.
-      this.failLetter(`${this.unreadable()}：这封信已保存（接了 Aelios 也照常同步），但没能用它收起旧聊天。`);
+      this.failLetter(`${this.unreadable()}：交接信已保存并同步，但较早的聊天未能整理。`);
       this.deleteLetterJob(job.promptId);
       return false;
     }
@@ -428,8 +428,8 @@ export class LettersService {
   private unreadable(): string {
     const longest = this.host.historyControl?.().longest?.() ?? PATH_CEILING;
     return longest < PATH_CEILING
-      ? `住户自己读聊天分支出错，暂时退回框架，往回最多读 ${longest / 10_000} 万条`
-      : `聊天分支超过 ${longest / 10_000} 万条而最近这段里没有交接信可以顶替，或分支不完整`;
+      ? `读取聊天分支失败，暂时最多读取最近 ${longest / 10_000} 万条`
+      : `聊天分支超过 ${longest / 10_000} 万条且最近一段中没有交接信，或分支不完整`;
   }
 
   /** What a letter folds stays folded: its reads check the saved walk against the branch first (path-cache.ts). */
@@ -494,8 +494,8 @@ export class LettersService {
     const admission = await this.host.historyControl().admission(64 * 1024);
     if (admission !== "fits") {
       const error = admission === "incomplete"
-        ? `${this.unreadable()}，写信模型读不到最早的聊天和旧交接信；本次没有收起聊天。`
-        : "要交给写信模型的聊天超过安全装载范围（约 32 MiB），无法确认它能读到全部内容；本次没有收起聊天。";
+        ? `${this.unreadable()}，模型无法读取最早的聊天和旧交接信，本次未整理。`
+        : "聊天内容超过可读取的范围（约 32 MiB），本次未整理。";
       this.failLetter(error);
       return { status: "failed", error };
     }
@@ -619,7 +619,7 @@ export class LettersService {
   /** /status: the quiet hours, in the time zone they are read in. */
   quietHoursLine(): string {
     const hours = quietHoursOf(this.host.cfg().QUIET_HOURS);
-    return hours ? `夜里 ${quietHoursInWords(hours)}（${this.host.timeZone()}）不问` : "夜里也问";
+    return hours ? `${quietHoursInWords(hours)}（${this.host.timeZone()}）免打扰` : "无免打扰时段";
   }
 
   async heartbeatAgain(payload: { n: number }): Promise<void> {

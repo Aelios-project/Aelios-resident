@@ -16,12 +16,12 @@ export function parseQuietHours(raw: string): QuietHours | null | { error: strin
   const text = raw.trim().toLowerCase();
   if (text === "off") return null;
   const match = RANGE.exec(text);
-  if (!match) return { error: "写成 00:00-08:00 这样，或者 off" };
+  if (!match) return { error: "格式为 00:00-08:00，或填写 off" };
   const [, h1, m1 = "0", h2, m2 = "0"] = match;
   const start = Number(h1) * 60 + Number(m1);
   const end = Number(h2) * 60 + Number(m2);
-  if (Number(h1) > 23 || Number(m1) > 59 || Number(m2) > 59 || end > 24 * 60) return { error: "不是一天里的时间" };
-  if (start === end % (24 * 60)) return { error: "开始和结束不能是同一个时间" };
+  if (Number(h1) > 23 || Number(m1) > 59 || Number(m2) > 59 || end > 24 * 60) return { error: "时间无效" };
+  if (start === end % (24 * 60)) return { error: "开始和结束时间不能相同" };
   return { start, end };
 }
 

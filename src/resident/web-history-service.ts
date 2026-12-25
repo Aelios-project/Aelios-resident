@@ -559,7 +559,7 @@ export class WebHistoryService {
     const sessionId = this.host.session().sessionId;
     const path = branchIds(this.host.sql, this.host.session()).filter((row) => row.seq > minSeq);
     const at = path.findIndex((row) => row.id === id);
-    if (at < 0) return { error: "这条已经不在现在的聊天里了" };
+    if (at < 0) return { error: "消息不在当前对话中" };
     // Notes and empty turns are left out, so a few more are read than are shown.
     const ids = path.slice(Math.max(0, at - 3 * AROUND), at + 3 * AROUND + 1).map((row) => row.id);
     const rows = this.host.sql<{ id: string; seq: number; content: string; chunks: number; created_at: number }>`
@@ -572,7 +572,7 @@ export class WebHistoryService {
       if (line) lines.push({ id: line.id, role: line.role, text: line.text, at: line.at, ...(row.id === id ? { hit: true as const } : {}) });
     }
     const hit = lines.findIndex((line) => line.hit);
-    if (hit < 0) return { error: "这条没有能显示的字" };
+    if (hit < 0) return { error: "消息没有可显示的文字" };
     return { lines: lines.slice(Math.max(0, hit - AROUND), hit + AROUND + 1).map((line) => ({ ...line, text: line.text.slice(0, 1500) })) };
   }
 

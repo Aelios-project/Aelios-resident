@@ -202,15 +202,15 @@ export class PlaygroundService {
       manifest = fetched.manifest;
       from = fetched.from;
     } else {
-      return { error: "要给一个仓库地址，或直接给清单" };
+      return { error: "请填写仓库地址或清单" };
     }
 
     const existing = this.row(manifest.id);
-    if (!existing && this.rows().length >= MAX_PACKAGES) return { error: `最多装 ${MAX_PACKAGES} 个玩法包，先卸一个` };
+    if (!existing && this.rows().length >= MAX_PACKAGES) return { error: `最多安装 ${MAX_PACKAGES} 个玩法包，请先卸载一个` };
     let secret = existing?.auth_secret ?? null;
     if (manifest.mcp.auth.type !== "none") {
       if (input.key?.trim()) secret = input.key.trim();
-      if (!secret) return { error: "这个包的 MCP 要认证，装的时候带上 key" };
+      if (!secret) return { error: "此玩法包需要认证，请填写 Key" };
     } else {
       secret = null;
     }
@@ -252,30 +252,30 @@ export class PlaygroundService {
       if (!commit) {
         const info = await this.getJson(`https://api.github.com/repos/${repo.owner}/${repo.repo}`);
         const branch = typeof info?.default_branch === "string" ? info.default_branch : "";
-        if (!branch) return { error: "读不到仓库的默认分支" };
+        if (!branch) return { error: "无法读取仓库的默认分支" };
         const head = await this.getJson(`https://api.github.com/repos/${repo.owner}/${repo.repo}/commits/${encodeURIComponent(branch)}`);
         commit = typeof head?.sha === "string" ? head.sha : "";
-        if (!commit) return { error: "读不到仓库的最新 commit" };
+        if (!commit) return { error: "无法读取仓库的最新 Commit" };
       }
-      if (!/^[0-9a-fA-F]{7,64}$/.test(commit)) return { error: "锁定版本要是 commit sha" };
+      if (!/^[0-9a-fA-F]{7,64}$/.test(commit)) return { error: "锁定版本需为 Commit SHA" };
       const response = await fetch(manifestRawUrl(repo, commit, path), {
         headers: { "user-agent": "aelios-resident-playground" },
         signal: AbortSignal.timeout(10000)
       });
-      if (!response.ok) return { error: `读不到清单：HTTP ${response.status}` };
+      if (!response.ok) return { error: `清单读取失败：HTTP ${response.status}` };
       const text = await response.text();
-      if (text.length > 64 * 1024) return { error: "清单太大了" };
+      if (text.length > 64 * 1024) return { error: "清单文件过大" };
       let raw: unknown;
       try {
         raw = JSON.parse(text);
       } catch {
-        return { error: "清单不是 JSON" };
+        return { error: "清单不是有效的 JSON" };
       }
       const parsed = parseManifest(raw);
       if ("error" in parsed) return parsed;
       return { manifest: parsed.manifest, from: { repo: repo.url, commit, path } };
     } catch (error) {
-      return { error: `读仓库失败：${hideUrls(error instanceof Error ? error.message : String(error)).slice(0, 200)}` };
+      return { error: `仓库读取失败：${hideUrls(error instanceof Error ? error.message : String(error)).slice(0, 200)}` };
     }
   }
 
@@ -307,14 +307,14 @@ export class PlaygroundService {
       await this.host.mcp.waitForConnections({ timeout: 5000 }).catch(() => undefined);
       return { ok: true };
     } catch (error) {
-      return { error: `开不了：${hideUrls(error instanceof Error ? error.message : String(error)).slice(0, 200)}` };
+      return { error: `启用失败：${hideUrls(error instanceof Error ? error.message : String(error)).slice(0, 200)}` };
     }
   }
 
   /** On mounts the whitelisted tools; off removes the connection and its catalog but keeps the package and notes. */
   async toggle(id: string, on: boolean): Promise<{ package: PlaygroundPackageView } | { error: string }> {
     const row = this.row(id);
-    if (!row) return { error: "没有这个包" };
+    if (!row) return { error: "玩法包不存在" };
     if (on) {
       const connected = await this.connect(row);
       if ("error" in connected) return connected;
@@ -426,7 +426,7 @@ export class PlaygroundService {
   /** What uninstall offers to keep: the package's moments first, then its recent doings. */
   mementos(id: string): { package: { id: string; name: string }; notes: Memento[] } | { error: string } {
     const row = this.row(id);
-    if (!row) return { error: "没有这个包" };
+    if (!row) return { error: "玩法包不存在" };
     return { package: { id, name: this.manifestOf(row).name }, notes: this.host.notes().mementos(id) };
   }
 
@@ -439,7 +439,7 @@ export class PlaygroundService {
     keepIds: readonly string[]
   ): Promise<{ removed: true; kept: number; cleanup: string | null; remaining: { notes: number; tools: number; packages: number } } | { error: string }> {
     const row = this.row(id);
-    if (!row) return { error: "没有这个包" };
+    if (!row) return { error: "玩法包不存在" };
     const manifest = this.manifestOf(row);
     const config = this.host.aelios();
     const chosen = this.host.notes().chosen(id, keepIds, config);
@@ -458,7 +458,7 @@ export class PlaygroundService {
         });
         cleanup = resultText(result).slice(0, 200);
       } catch (error) {
-        cleanup = `清理没成功：${hideUrls(error instanceof Error ? error.message : String(error)).slice(0, 150)}`;
+        cleanup = `清理失败：${hideUrls(error instanceof Error ? error.message : String(error)).slice(0, 150)}`;
       }
     }
 

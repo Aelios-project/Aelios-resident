@@ -120,7 +120,7 @@ export class KeptVoices {
       const object = this.media.awayTo(key);
       return object ? [{ key, object }] : [];
     });
-    if (away.length && !this.bucket) return { error: "这段语音存在 R2 里，可现在没有绑 KEPT_VOICES：绑回去再取消收藏" };
+    if (away.length && !this.bucket) return { error: "此语音保存在 R2 中，但 KEPT_VOICES 未绑定，请恢复绑定后再取消收藏" };
     const lost: string[] = [];
     for (const { key, object } of away) {
       const found = await this.bucket!.get(object);
@@ -165,7 +165,7 @@ export class KeptVoices {
    * now, so deleting it would leave them there with nothing to find them by.
    */
   forgetProblem(): string | null {
-    return !this.bucket && this.media.anyAway() ? "它的语音收藏存在 R2 里，可现在没有绑 KEPT_VOICES：绑回去再删，不然那些语音会留在 R2 里" : null;
+    return !this.bucket && this.media.anyAway() ? "语音收藏保存在 R2 中，但 KEPT_VOICES 未绑定，请恢复绑定后再删除" : null;
   }
 
   /**

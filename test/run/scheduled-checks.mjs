@@ -70,7 +70,7 @@ export async function checkin() {
       assert.equal((await checkins()).length, 3, "it failed: no fourth try got through");
       assert.deepEqual((await sent()).slice(before), [], "nothing sent");
       const { data } = await (await web("/web/messages", KEY)).json();
-      assert.ok(!data.some((line) => line.kind === "notice" && /没回出来/.test(line.text)), "no notice on the page");
+      assert.ok(!data.some((line) => line.kind === "notice" && /回复失败/.test(line.text)), "no notice on the page");
     } finally {
       await faults({ gateway: null });
       assert.equal((await web("/web/model", KEY, { text: "fake" })).status, 200);
@@ -119,7 +119,7 @@ export async function heartbeat() {
     const before = (await sent()).length;
     await post("/status");
     const [out] = await waitForSends(before, 1);
-    assert.match(out, /心跳：开，没动静 1 分钟、尚不需要写信时问它要不要找你，一段沉默最多 3 次/);
+    assert.match(out, /空闲时联系：开，空闲 1 分钟后由住户决定，最多 3 次/);
     assert.match(out, /闹钟：关/);
   });
   await step("quiet hours on the settings page: unreadable ones are refused, and in them no heartbeat is asked", async () => {
@@ -141,7 +141,7 @@ export async function heartbeat() {
     const statusMark = (await sent()).length;
     await post("/status");
     const [out] = await waitForSends(statusMark, 1);
-    assert.match(out, new RegExp(`一段沉默最多 3 次；夜里 ${hour % 24}:00 到 ${(hour + 2) % 24}:00（Asia/Shanghai）不问`));
+    assert.match(out, new RegExp(`最多 3 次；${hour % 24}:00 到 ${(hour + 2) % 24}:00（Asia/Shanghai）免打扰`));
     assert.equal((await web("/web/config", KEY, { key: "QUIET_HOURS", text: "" })).status, 200);
   });
   await step("the count is set on the settings page: 0 never asks, more than 10 is refused", async () => {
@@ -229,13 +229,13 @@ export async function alarms() {
   });
   await step("/status counts them; the settings page takes them away", async () => {
     let [status] = await say("/status");
-    assert.match(status, /闹钟：开，它定了 9 个/);
+    assert.match(status, /闹钟：开，9 个/);
     for (const alarm of (await (await web("/web/alarms", KEY)).json()).alarms) {
       const after = await (await web("/web/alarms/remove", KEY, { id: alarm.id })).json();
       assert.ok(!after.alarms.some((a) => a.id === alarm.id));
     }
     [status] = await say("/status");
-    assert.match(status, /闹钟：开，它定了 0 个/);
+    assert.match(status, /闹钟：开，0 个/);
   });
   await step("turned off, the tools go and a ring passes without a word", async () => {
     await say("等会儿提醒我喝水");

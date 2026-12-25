@@ -12,7 +12,7 @@ function residentMaintenancePage() {
     // ---- slash commands, as buttons ----
     async handoff() {
       this.panel = '';
-      if (!confirm('现在把更早的聊天收进一封交接信？')) return;
+      if (!confirm('将较早的聊天整理成一封交接信？')) return;
       this.answer = { open: true, title: '交接信', text: '', busy: true };
       try {
         var result = await this.api('/web/command', { method: 'POST', body: { name: 'handoff' } });
@@ -26,14 +26,14 @@ function residentMaintenancePage() {
 
     async newWindow() {
       this.panel = '';
-      if (this.replying()) { this.notify('它还在说，等它说完'); return; }
-      if (!confirm('开一个新窗口？\n\n旧聊天会留在网页上，可以翻看和搜索。接下来的聊天从新的上下文开始，仍可使用 Aelios 的长期记忆。')) return;
+      if (this.replying()) { this.notify('正在回复，请稍后再试'); return; }
+      if (!confirm('开始新对话？\n\n聊天记录会保留，可以查看和搜索。接下来的对话不再带上之前的内容，长期记忆仍然可用。')) return;
       try {
         var result = await this.api('/web/command', { method: 'POST', body: { name: 'new' } });
         await this.refresh(true).catch(function () {});
         this.nearBottom = true;
         this.scrollSoon(true);
-        this.notify(result.text || '已开新窗口');
+        this.notify('已开始新对话');
       } catch (error) {
         this.notify(error.message);
       }
@@ -52,7 +52,7 @@ function residentMaintenancePage() {
       try {
         this.alarms = await this.api('/web/alarms/edit', { method: 'POST', body: { id: edit.id, when: edit.kind === 'date' ? edit.date + ' ' + edit.time : edit.time } });
         this.alarmEdit.open = false;
-        this.notify('改好了');
+        this.notify('已保存');
       } catch (error) {
         edit.error = error.message;
       } finally {
@@ -78,28 +78,18 @@ function residentMaintenancePage() {
         }
       };
     },
-    letterTime(at) {
-      return at === null || at === undefined ? '暂无记录' : this.fmt(at);
-    },
-    letterWriteStatus() {
+    // How the last letter went, in one line: written or not, and whether Aelios has it.
+    letterLine() {
       var write = this.letter.write;
-      if (!write) return '暂无写信状态';
-      return { writing: '正在写信', recovering: '已有恢复任务，正在恢复写信', written: '信已写好', empty: '没有旧内容可收，本次未写信', failed: '写信失败，旧聊天仍保留' }[write.state] || '写信状态未知';
-    },
-    letterDeliveryStatus() {
-      var latest = this.letter.delivery.latest;
-      if (!latest) return 'Aelios：暂无送达记录';
-      return 'Aelios 最近一封：' + ({ pending: '待发送（自动尝试中）', sent: '已确认送达', failed: '发送失败，可手动重试', blocked: '已暂停，请检查原目标配置' }[latest.status] || '送达状态未知');
-    },
-    letterDeliveryCounts() {
-      var delivery = this.letter.delivery;
-      return '待发送 ' + delivery.pending + ' · 待重试 ' + delivery.failed + ' · 已暂停 ' + delivery.blocked;
-    },
-    letterDeliveryDetail() {
-      var latest = this.letter.delivery.latest;
-      if (!latest) return '';
-      return '最近发送记录：' + this.letterTime(latest.at) + ' · 已尝试 ' + latest.attempts + ' 次'
-        + (latest.sentAt !== null ? ' · 确认送达：' + this.letterTime(latest.sentAt) : '');
+      var sending = this.letter.delivery;
+      var latest = sending.latest;
+      if (write && (write.state === 'writing' || write.state === 'recovering')) return '正在写…';
+      if (write && write.state === 'failed') return '上一封未完成，聊天内容已保留';
+      var at = write && write.state === 'written' && write.at !== null ? write.at : latest && latest.at;
+      if (!at) return write && write.state === 'empty' ? '暂无可整理的内容' : '尚未写过交接信';
+      var went = latest ? { sent: '，已保存到 Aelios', pending: '，正在保存到 Aelios', failed: '，未能保存到 Aelios', blocked: '，Aelios 设置已变更，暂停保存' }[latest.status] || '' : '';
+      var left = sending.failed + sending.blocked - (latest && (latest.status === 'failed' || latest.status === 'blocked') ? 1 : 0);
+      return this.fmt(at) + ' 已写好' + went + (left > 0 ? '，另有 ' + left + ' 封未保存' : '');
     },
     letterCanRetry() {
       return this.letter.canRetry;
@@ -111,7 +101,7 @@ function residentMaintenancePage() {
       try {
         this.setLetter(await this.api('/web/letter'));
       } catch (error) {
-        this.letterError = '读取交接信状态失败，当前显示可能不是最新的：' + error.message;
+        this.letterError = '交接信状态加载失败：' + error.message;
       } finally {
         this.letterBusy = '';
       }
@@ -123,9 +113,9 @@ function residentMaintenancePage() {
       try {
         // The server retries all failed/blocked deliveries, checking their original target again. No model call.
         this.setLetter(await this.api('/web/letter/retry', { method: 'POST' }));
-        this.notify(this.letterCanRetry() ? '仍有未送达的信，请查看状态和原因' : '重试请求已处理，请查看送达状态');
+        this.notify(this.letterCanRetry() ? '仍有未送达的交接信' : '已重新发送');
       } catch (error) {
-        this.letterError = '重试同步失败：' + error.message;
+        this.letterError = '重新发送失败：' + error.message;
       } finally {
         this.letterBusy = '';
       }
@@ -161,14 +151,14 @@ function residentMaintenancePage() {
     },
     updateLine() {
       var info = this.update.info;
-      if (!info) return this.update.error ? '' : '看看有没有新版本…';
+      if (!info) return this.update.error ? '' : '正在检查更新…';
       if (info.state === 'running') return '正在更新：' + (info.step || '') + '…';
-      if (info.state === 'failed') return '没更新成：' + info.error;
-      if (info.state === 'done' && info.goal && info.goal !== info.current) return '已经换成 ' + info.goal + '，刷新页面就是新版。';
-      var now = info.current ? '现在是 ' + info.current : '现在的版本不是一键更新装的';
+      if (info.state === 'failed') return '更新失败：' + info.error;
+      if (info.state === 'done' && info.goal && info.goal !== info.current) return '已更新到 ' + info.goal + '，请刷新页面';
+      var now = info.current ? '当前版本 ' + info.current : '当前版本由手动部署';
       if (info.checkError) return now + '。' + info.checkError;
-      if (info.newer) return now + '，有新版本 ' + info.latest + '。';
-      return now + '，已经是最新的。';
+      if (info.newer) return now + '，可更新到 ' + info.latest;
+      return now + '，已是最新版本';
     },
     async connectUpdate() {
       if (this.update.busy) return;
@@ -177,7 +167,7 @@ function residentMaintenancePage() {
       try {
         this.update.info = await this.api('/web/update/connect', { method: 'POST', body: { token: this.update.token.trim() } });
         this.update.token = '';
-        this.notify('钥匙放好了');
+        this.notify('已保存');
       } catch (error) {
         this.update.error = error.message;
       } finally {
@@ -198,7 +188,7 @@ function residentMaintenancePage() {
       }
     },
     async forgetUpdate() {
-      if (this.update.busy || !confirm('拿掉存着的 Cloudflare 钥匙？以后更新要重新放一把。')) return;
+      if (this.update.busy || !confirm('删除已保存的 Cloudflare Token？下次更新时需要重新填写。')) return;
       this.update.busy = 'forget';
       try {
         this.update.info = await this.api('/web/update/forget', { method: 'POST', body: {} });
@@ -219,16 +209,12 @@ function residentMaintenancePage() {
       this.alarmError = '';
       try {
         this.alarms = await this.api('/web/alarms/remove', { method: 'POST', body: { id: alarm.id } });
-        this.notify('删掉了');
+        this.notify('已删除');
       } catch (error) {
         this.alarmError = error.message;
       } finally {
         this.alarmBusy = '';
       }
-    },
-    nextAlarm() {
-      var first = this.alarms.alarms[0];
-      return this.alarms.alarms.length ? this.alarms.alarms.length + ' 个 · 下次 ' + first.next : '没有';
     },
   };
 }

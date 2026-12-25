@@ -162,7 +162,7 @@ function voiceStreamEvent(target, event, signal, start, timeoutMs) {
       if (error) reject(error); else resolve();
     }
     function ready() { finish(); }
-    function failed() { finish(new Error('浏览器读不了这段音频流')); }
+    function failed() { finish(new Error('浏览器无法播放此音频')); }
     function aborted() { finish(signal.reason); }
     if (signal.aborted) return aborted();
     target.addEventListener(event, ready);
@@ -198,7 +198,7 @@ async function playVoiceStream(player, media, url, body, signal, started) {
         void playing.catch(function (error) { playError = error; cancel(); });
       }
     }
-    if (!playing) throw new Error('没有收到音频');
+    if (!playing) throw new Error('未收到音频');
     media.endOfStream();
     await playing;
     return new Blob(parts, { type: 'audio/mpeg' });

@@ -52,14 +52,14 @@ export class ResidentRegistryService {
 
   /** A new resident on the list. Its Durable Object starts empty the first time it is spoken to. */
   residentAdd(id: string): { ok: true } | { error: string } {
-    if (this.host.residentId !== DEFAULT_RESIDENT) return { error: "住户名单在第一个住户那里" };
+    if (this.host.residentId !== DEFAULT_RESIDENT) return { error: "请在第一个住户中管理住户列表" };
     const problem = residentIdProblem(id);
     if (problem) return { error: problem };
     const rows = this.residentRows();
     const same = rows.find((row) => row.id === id);
     // Until the old one is wiped, the same id would open on what is left of it, or be wiped with it.
-    if (same) return { error: same.gone ? "这个代号的住户还在删，过一会儿再建" : "已经有这个代号的住户了" };
-    if (rows.filter((row) => !row.gone).length >= RESIDENTS_MAX) return { error: `最多再加 ${RESIDENTS_MAX} 个住户` };
+    if (same) return { error: same.gone ? "此代号的住户正在删除，请稍后再创建" : "代号已被使用" };
+    if (rows.filter((row) => !row.gone).length >= RESIDENTS_MAX) return { error: `最多添加 ${RESIDENTS_MAX} 个住户` };
     this.host.sql`INSERT INTO res_residents (id, at) VALUES (${id}, ${Date.now()})`;
     return { ok: true };
   }
@@ -69,9 +69,9 @@ export class ResidentRegistryService {
    * until everything it kept is wiped; a wipe that fails is tried again later. Whether it is all gone now.
    */
   async residentRemove(id: string): Promise<{ ok: true } | { error: string; status: number }> {
-    if (this.host.residentId !== DEFAULT_RESIDENT) return { error: "住户名单在第一个住户那里", status: 400 };
+    if (this.host.residentId !== DEFAULT_RESIDENT) return { error: "请在第一个住户中管理住户列表", status: 400 };
     const row = this.residentRows().find((row) => row.id === id);
-    if (!row) return { error: "没有这个住户", status: 404 };
+    if (!row) return { error: "住户不存在", status: 404 };
     if (!row.gone) {
       // Kept voices of it in an R2 bucket no longer bound would be left there, out of reach: not until it is bound.
       const problem = await (await this.host.residentStub(id)).residentForgetProblem();
@@ -80,7 +80,7 @@ export class ResidentRegistryService {
       await this.host.scheduleWipe(RESIDENT_WIPE_RETRY_SECONDS, { id, wait: RESIDENT_WIPE_RETRY_SECONDS });
       this.host.sql`UPDATE res_residents SET gone = ${Date.now()} WHERE id = ${id}`;
     }
-    return (await this.residentWiping(id)) ? { ok: true } : { error: "它已经下线了，东西还没删干净，过几分钟会自己再删一次", status: 502 };
+    return (await this.residentWiping(id)) ? { ok: true } : { error: "住户已移除，剩余数据将在几分钟后自动清理", status: 502 };
   }
 
   // One wipe per resident at a time, so a late one never runs after its id is free again.

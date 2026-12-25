@@ -13,14 +13,14 @@ export async function handleWorks(request: Request, url: URL, agent: Awaited<Ret
   if (request.method === "POST") {
     if (/^text\/html\b/i.test(request.headers.get("content-type") ?? "")) {
       const bytes = await readBoundedBytes(request, WORK_MAX_BYTES);
-      if (!bytes) return Response.json({ error: `一个玩法最多 ${WORK_MAX_BYTES / 1024 / 1024} MB` }, { status: 413 });
+      if (!bytes) return Response.json({ error: `玩法文件最多 ${WORK_MAX_BYTES / 1024 / 1024} MB` }, { status: 413 });
       try {
         input = { ...input, fresh: input.fresh === "1", html: new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(bytes) };
       } catch {
-        return Response.json({ error: "这个文件不是 UTF-8 文本" }, { status: 400 });
+        return Response.json({ error: "文件不是 UTF-8 文本" }, { status: 400 });
       }
     } else {
-      if (tooLargeByHeader(request, BODY_MAX_BYTES)) return Response.json({ error: "发的东西太大了" }, { status: 413 });
+      if (tooLargeByHeader(request, BODY_MAX_BYTES)) return Response.json({ error: "请求内容过大" }, { status: 413 });
       input = await request.json<WorksInput>().catch(() => ({}));
     }
   }

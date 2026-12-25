@@ -52,12 +52,12 @@ export async function translateText(model: LanguageModel, text: string, { name =
     });
   } catch (error) {
     const timedOut = timeout.aborted || (error instanceof Error && (error.name === "TimeoutError" || /aborted due to timeout/i.test(error.message)));
-    if (timedOut) throw new Error(`模型 ${Math.ceil(timeoutMs / 1000)} 秒内没有译完，请再试一次`);
+    if (timedOut) throw new Error(`模型 ${Math.ceil(timeoutMs / 1000)} 秒内未完成翻译，请重试`);
     throw error;
   }
   // A thinking model on a route that keeps its thinking inline.
   const translation = result.text.replace(/<think>[\s\S]*?<\/think>/g, "").trim();
   if (translation) return translation;
-  if (result.finishReason === "length") throw new Error("模型想得太久，到了输出上限还没写出译文，请再试一次");
-  throw new Error("模型没有返回译文");
+  if (result.finishReason === "length") throw new Error("模型达到输出上限，未生成译文，请重试");
+  throw new Error("模型未返回译文");
 }

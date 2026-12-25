@@ -58,9 +58,18 @@ export function withThinking(body: Record<string, unknown>, effort: Effort | nul
   if (supportsAdaptiveThinking(claude) && (!thinking || (thinking.type === "adaptive" && thinking.display === undefined))) {
     out.thinking = { type: "adaptive", ...thinking, display: "summarized" };
   }
-  const mapped = claudeEffort(effort);
-  if (mapped && takesEffort(claude)) out.output_config = { ...(out.output_config as object | undefined), effort: mapped };
+  const levels = claudeEfforts(claude);
+  const asked = claudeEffort(effort);
+  // One chosen on another model: the nearest this one takes, as the page shows it.
+  const level = asked && levels.findLast(one => EFFORTS.indexOf(one) <= EFFORTS.indexOf(asked));
+  if (level) out.output_config = { ...(out.output_config as object | undefined), effort: level };
   return out;
+}
+
+function claudeEfforts(claude: Claude): readonly Effort[] {
+  if (!takesEffort(claude)) return [];
+  if (claude.version >= 4.7) return MAX_EFFORTS;
+  return claude.version >= 4.6 ? [...STANDARD_EFFORTS, "max"] : STANDARD_EFFORTS;
 }
 
 function modelSlug(name: string): string {
@@ -103,6 +112,18 @@ function geminiEfforts(slug: string): readonly ReasoningEffort[] | undefined {
   if (major === 2) return flash ? GEMINI_2_5_FLASH_EFFORTS : STANDARD_EFFORTS;
   if (minor === undefined && /^pro(?:-|$)/.test(variant)) return LOW_HIGH_EFFORTS;
   return flash && minor !== "8" ? MINIMAL_EFFORTS : STANDARD_EFFORTS;
+}
+
+/** The levels THINKING_EFFORT can ask of a model, by its name in the picker. Empty: it has no such setting, or its name says the level. */
+export function effortLevels(model: string): readonly Effort[] {
+  const plug = /^(kiro|codex|agy|claude-code)\//.exec(model)?.[1];
+  if (plug === "kiro" || plug === "codex") return [];
+  if (plug === "agy" && /-(?:none|minimal|low|medium|high|xhigh|max|ultra)$/i.test(model)) return [];
+  const claude = claudeOf(model);
+  if (claude) return claudeEfforts(claude);
+  if (plug === "claude-code") return MAX_EFFORTS;
+  const slug = modelSlug(model);
+  return gptEfforts(slug) ?? geminiEfforts(slug) ?? (plug === "agy" ? STANDARD_EFFORTS : []);
 }
 
 /** Fit the requested level to the chat model's range, including models behind a relay prefix. */

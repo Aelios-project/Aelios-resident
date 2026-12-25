@@ -19,7 +19,7 @@ export async function voiceDesign() {
   };
   await step("voice design requires the web key and ElevenLabs settings", async () => {
     assert.equal((await web("/web/voice/design", "bad", {})).status, 401);
-    assert.match((await start()).error, /先在语音设置里选 ElevenLabs/);
+    assert.match((await start()).error, /请先将语音服务设置为 ElevenLabs/);
     await set("VOICE_PROVIDER", "elevenlabs");
     assert.match((await start()).error, /API Key/);
     assert.deepEqual(await designCalls(), []);
@@ -64,7 +64,7 @@ export async function voiceDesign() {
     await set("VOICE_API_KEY", "rejected-key");
     await start((await read()).voiceDesign.id);
     let failed = await until((data) => data.voiceDesign?.stage === "failed");
-    assert.match(failed.voiceDesign.error, /声音生成权限/);
+    assert.match(failed.voiceDesign.error, /音色生成权限/);
     assert.ok(!JSON.stringify(failed).includes("private upstream detail"));
     assert.equal(await currentVoice(), "keep-manual");
     await set("VOICE_API_KEY", "test-voice-key");
@@ -73,7 +73,7 @@ export async function voiceDesign() {
     await until((data) => data.voiceDesign?.stage === "preview");
     await set("VOICE_ID", "new-manual");
     failed = await until((data) => data.voiceDesign?.stage === "failed");
-    assert.match(failed.voiceDesign.error, /设置在生成期间改过/);
+    assert.match(failed.voiceDesign.error, /语音设置已在生成期间修改/);
     assert.equal(await currentVoice(), "new-manual");
     assert.equal((await designCalls()).filter((call) => call.endpoint === "v1/text-to-voice").length, 1);
   });
@@ -90,7 +90,7 @@ export async function voiceDesign() {
     const calls = (await designCalls()).length;
     await start(previous);
     const failed = await until((data) => data.voiceDesign?.id !== previous && data.voiceDesign?.stage === "failed");
-    assert.match(failed.voiceDesign.error, /仍在生成，这次音色还未保存/);
+    assert.match(failed.voiceDesign.error, /仍在生成预览，音色未保存/);
     assert.equal(await currentVoice(), "new-manual");
     assert.deepEqual((await designCalls()).slice(calls).map((call) => call.endpoint), ["v1/text-to-voice/design", "v1/text-to-voice"]);
   });
@@ -143,7 +143,7 @@ export async function voiceDesignRecovery(phase) {
       const [completed, blocked] = await Promise.all([until("", terminal), until("/r/tools", terminal)]);
       assert.equal(completed.voiceDesign.stage, "done", JSON.stringify(completed.voiceDesign));
       assert.equal(blocked.voiceDesign.stage, "failed", JSON.stringify(blocked.voiceDesign));
-      assert.match(blocked.voiceDesign.error, /没写出可用的描述/);
+      assert.match(blocked.voiceDesign.error, /未生成可用的描述/);
       const reply = completed.data.find((line) => line.role === "assistant" && line.text.startsWith(prefix));
       assert.equal(reply?.text, `${prefix} Warm, close-mic delivery with a measured pace.`);
       assert.equal(reply.voice, undefined);

@@ -171,14 +171,14 @@ export async function playground() {
   await step("a bad manifest is refused and a missing key is asked for", async () => {
     const bad = await web("/web/playground/install", KEY, { manifest: { ...manifest(), id: "BAD ID" } });
     assert.equal(bad.status, 400);
-    assert.match((await bad.json()).error, /清单不对/);
+    assert.match((await bad.json()).error, /清单无效/);
     const keyed = manifest({
       id: "keyedpark",
       mcp: { url: `${MOCK}/park/mcp`, auth: { type: "bearer" } }
     });
     const noKey = await web("/web/playground/install", KEY, { manifest: keyed });
     assert.equal(noKey.status, 400);
-    assert.match((await noKey.json()).error, /key/);
+    assert.match((await noKey.json()).error, /请填写 Key/);
     const withKey = await web("/web/playground/install", KEY, { manifest: keyed, key: "secret-key" });
     assert.equal(withKey.status, 200);
     const listed = JSON.stringify(await (await web("/web/playground", KEY)).json());

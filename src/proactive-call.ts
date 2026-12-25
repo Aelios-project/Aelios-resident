@@ -139,14 +139,14 @@ export function placedProactiveCall(parts: readonly { type: string; toolName?: s
 export function staleErrorOf(reason: ProactiveCallStaleReason): string {
   switch (reason) {
     case "already_answered":
-      return "这通来电已经在别处接听了";
+      return "此来电已在其他设备接听";
     case "declined":
-      return "这通来电已经拒接了";
+      return "此来电已拒接";
     case "wrong_resident":
-      return "这通来电不属于当前住户";
+      return "此来电不属于当前住户";
     case "expired":
     case "not_found":
-      return "这通来电已经结束了";
+      return "此来电已结束";
   }
 }
 

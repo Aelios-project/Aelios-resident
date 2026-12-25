@@ -48,15 +48,15 @@ assert.match(await command("status"), /对话：[1-9]\d* 条，约 [1-9]\d* toke
 const first = (await api("/web/messages")).data.find((line) => line.text === original);
 assert.equal(first.attached[0].name, "before.txt");
 
-const prompted = await fromTelegram("/new", 5001, /再发一次/);
+const prompted = await fromTelegram("/new", 5001, /再次发送/);
 await assertSilentRetry(prompted);
 assert.equal((await api("/web/messages")).data.some((line) => line.kind === "window"), false);
 await fromTelegram("cancel confirm", 5002, /cancel confirm/);
-await fromTelegram("/new", 5003, /再发一次/);
+await fromTelegram("/new", 5003, /再次发送/);
 const before = await api("/web/messages");
 const previousReply = before.data.findLast((line) => line.kind === "chat" && line.role === "assistant");
 const previousCalls = await modelCalls();
-const confirmed = await fromTelegram("/new", 5004, /已开新窗口/);
+const confirmed = await fromTelegram("/new", 5004, /已开始新对话/);
 await assertSilentRetry(confirmed);
 assert.equal((await modelCalls()).length, previousCalls.length, "opening a window does not write a handoff letter");
 console.log("PASS distinct Telegram commands confirm; normal messages cancel and duplicate updates stay silent");
@@ -64,10 +64,10 @@ console.log("PASS distinct Telegram commands confirm; normal messages cancel and
 const opened = await api(`/web/messages?since=${encodeURIComponent(before.rev)}`);
 assert.notEqual(opened.rev, before.rev);
 const divider = opened.data.at(-1);
-assert.deepEqual([divider.kind, divider.text], ["window", "已开新窗口 · 以上内容不再带入上下文"]);
+assert.deepEqual([divider.kind, divider.text], ["window", "新对话 · 以上内容不再带入上下文"]);
 assert.ok(opened.data.some((line) => line.id === previousReply.id));
 assert.match(await command("status"), /对话：0 条，约 0 token/);
-assert.match(await command("status"), /已写交接信：0 封/);
+assert.match(await command("status"), /交接信数量：0 封/);
 await api("/web/take-back", { id: previousReply.id, again: true }, 400);
 const search = await api(`/web/search?q=${encodeURIComponent(original)}`);
 assert.ok(search.results.some((hit) => hit.id === first.id));
@@ -88,11 +88,11 @@ assert.ok(serialized.includes(after));
 assert.ok(!serialized.includes(original) && !serialized.includes("cancel confirm"));
 console.log("PASS the next model request carries only the new message and a new session ID");
 
-assert.match(await command("new"), /已开新窗口/);
+assert.match(await command("new"), /已开始新对话/);
 const markerIds = async () => (await api("/web/messages")).data.filter((line) => line.kind === "window").map((line) => line.id);
 const markers = await markerIds();
 assert.equal(markers.length, 2);
 assert.equal(markers[0], divider.id);
-assert.equal(await command("new"), "现在已经在新窗口里了，前面没有上下文。");
+assert.equal(await command("new"), "当前已是新对话。");
 assert.deepEqual(await markerIds(), markers);
 console.log("PASS the web action opens directly and repeated empty resets add no divider");

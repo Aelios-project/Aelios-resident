@@ -30,7 +30,7 @@ function machinePage() {
       }, 3000);
     },
     async machineRevoke() {
-      if (!this.machine.machine || !confirm('撤销这台机器？它正在干的会停下，排着的不再做。')) return;
+      if (!this.machine.machine || !confirm('撤销此机器？正在进行的任务会停止，排队的任务不再执行。')) return;
       this.machine.busy = true; this.machine.error = '';
       try {
         await this.api('/web/runner/revoke', { method: 'POST', body: { runnerId: this.machine.machine.id } });
@@ -41,8 +41,8 @@ function machinePage() {
     },
     machineState() {
       var m = this.machine.machine;
-      if (!m) return '还没配';
-      return m.label + this.machineHelper(m) + (m.online ? ' · 在线' : ' · 不在线' + (m.lastSeenAt ? '（上次 ' + this.fmt(m.lastSeenAt) + '）' : '（还没连上过）'));
+      if (!m) return '未配置';
+      return m.label + this.machineHelper(m) + (m.online ? ' · 在线' : ' · 离线' + (m.lastSeenAt ? '（上次在线 ' + this.fmt(m.lastSeenAt) + '）' : '（从未连接）'));
     },
     // Which helper the runner drives and how it talks to it, as its last heartbeat said; '' before a runner that says.
     machineHelper(m) {

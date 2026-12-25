@@ -61,11 +61,11 @@ export function checkServerUrl(raw: string): { url: string } | { error: string }
   try {
     url = new URL(raw.trim());
   } catch {
-    return { error: "地址不对，要填 https:// 开头的完整地址" };
+    return { error: "地址无效，请填写以 https:// 开头的完整地址" };
   }
   const local = url.hostname === "localhost" || url.hostname === "127.0.0.1";
-  if (url.protocol !== "https:" && !(url.protocol === "http:" && local)) return { error: "只接 https:// 的地址" };
-  if (url.username || url.password) return { error: "地址里别带账号密码，key 填在下面" };
+  if (url.protocol !== "https:" && !(url.protocol === "http:" && local)) return { error: "仅支持 https:// 地址" };
+  if (url.username || url.password) return { error: "地址中不能包含账号和密码，请在 Key 中填写" };
   url.hash = "";
   return { url: url.href };
 }
@@ -317,12 +317,12 @@ function escapeHtml(text: string): string {
 
 /** The page the OAuth sign-in lands on. The provider's error text is theirs, so it is escaped. */
 export function callbackPage(result: { authSuccess: boolean; authError?: string }, name: string | null, page = "/"): Response {
-  const title = result.authSuccess ? `${name ?? "MCP"} 接好了` : `${name ?? "MCP"} 没接上`;
+  const title = result.authSuccess ? `${name ?? "MCP"} 已连接` : `${name ?? "MCP"} 连接失败`;
   const line = result.authSuccess
-    ? "下一句开始就能用它的工具。"
-    : `授权没成功：${escapeHtml((result.authError ?? "不知道为什么").slice(0, 300))}。回设置页断开再接一次试试。`;
+    ? "下一条消息起可以使用。"
+    : `授权失败：${escapeHtml((result.authError ?? "原因未知").slice(0, 300))}。请断开后重新连接。`;
   const html = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(title)}</title>
 <body style="font:16px/1.6 system-ui,sans-serif;max-width:32em;margin:15vh auto;padding:0 16px;color:#222;background:#fafafa">
-<h1 style="font-size:20px">${escapeHtml(title)}</h1><p>${line}</p><p><a href="${escapeHtml(page)}">回住户的网页门</a></p></body>`;
+<h1 style="font-size:20px">${escapeHtml(title)}</h1><p>${line}</p><p><a href="${escapeHtml(page)}">返回住户</a></p></body>`;
   return new Response(html, { status: result.authSuccess ? 200 : 400, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
 }

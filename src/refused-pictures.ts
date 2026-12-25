@@ -71,5 +71,5 @@ export function withoutRefused(messages: readonly UIMessage[], reason: string): 
 
 /** What she is told on her door. */
 export function refusedNotice(reason: string): string {
-  return `刚才那轮被模型那边退回了（${reason}），你发的图我没看到。图已经从聊天里拿掉，接着说就好；想让我看的话，换张图或者换个模型再发。`;
+  return `模型未能处理图片（${reason}），图片已从对话中移除。可更换图片或模型后重新发送。`;
 }

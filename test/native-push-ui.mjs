@@ -124,7 +124,7 @@ await test('a turn-off the server did not hear stays on and says so', async () =
   const h = harness(); await h.page.enablePush();
   h.respond = async () => ({ ok: false, json: async () => ({ error: 'secret-response' }) });
   await h.page.disablePush();
-  assert.match(h.page.push.error, /关闭通知同步失败/); assert.ok(!h.page.push.error.includes('secret-response'));
+  assert.match(h.page.push.error, /通知关闭失败/); assert.ok(!h.page.push.error.includes('secret-response'));
   assert.equal(h.page.push.on, true); assert.equal(h.store.get('resident.push.native.enabled'), 'yes');
   h.respond = async () => ({ ok: true, json: async () => ({ devices: 0 }) });
   await h.page.disablePush();

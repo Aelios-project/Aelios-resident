@@ -22,7 +22,7 @@ localStorage.setItem('n', String(Number(localStorage.getItem('n') || 0) + 1));
 window.first = { n: localStorage.n, mode: document.compatMode };
 setInterval(() => { if (localStorage.getItem('loop')) location.reload(); }, 50);
 </script></body></html>`;
-const work = { id: "w_000000000001", name: "探针", about: "", icon: "", window: {}, version: 1, size: 1, maker: "user", hosts: [], play: "ask", origins: [], saved: 0, createdAt: 1, updatedAt: 1, openedAt: 0 };
+const work = { id: "w_000000000001", name: "探针", about: "", icon: "", window: {}, version: 1, size: 1, maker: "user", hosts: [], play: "on", origins: [], saved: 0, createdAt: 1, updatedAt: 1, openedAt: 0 };
 let saves = {};
 let rev = 0;
 const plays = [];
@@ -34,6 +34,7 @@ const answers = {
   "GET /web/check": () => ({ ok: true, aelios: true, name: "小满", avatar: null }),
   "GET /web/messages": () => ({ rev: "1", data: [] }),
   "GET /web/residents": () => ({ residents: [{ id: "default", name: "小满", avatar: null, saidAt: 1 }], max: 8 }),
+  "GET /web/config": () => ({ fields: [], sources: {} }),
   "GET /web/works": () => ({ works: [work], plays: { used: plays.length, limit: 100 } }),
   "GET /web/works/open": () => ({ work, source: PAGE, saves, rev, profile: {}, plays: { used: plays.length, limit: 100 } }),
   "POST /web/works/save": (body) => {
@@ -44,7 +45,7 @@ const answers = {
     return { rev: ++rev };
   },
   "POST /web/works/play": (body) => (plays.push(body.request), { answer: { move: "I8", say: "轮到我了" } }),
-  "POST /web/works/allow": (body) => ({ work: Object.assign(work, body.play === undefined ? {} : { play: body.play ? "on" : "off", hears: body.hears === true }) }),
+  "POST /web/works/allow": (body) => ({ work: Object.assign(work, body.play === undefined ? {} : { play: body.play ? "on" : "off" }) }),
   "POST /web/works/event": () => ({ ok: true }),
   "GET /web/works/versions": () => ({ versions: [{ n: work.version, maker: "user", at: 1, saved: false }, { n: 1, maker: "user", at: 1, saved: false }] }),
   "POST /web/works/restore": () => ({ work: Object.assign(work, { version: work.version + 1 }) }),
@@ -124,17 +125,11 @@ await test("what it asks the window for is checked, and a page that is not in th
   assert.equal(await inside("resident.storage.set('big', 'x'.repeat(600 * 1024)).catch((e) => e.code)"), "full");
 });
 
-await test("before it plays the user is asked, once, and says there whether it comes with the chat", async () => {
+await test("the resident plays along without anyone being asked first", async () => {
   const ask = "resident.play({ instruction: 'x', reply: { move: 'I8' } }).then((a) => a.move, (e) => e.code)";
-  await inside(`void (window.moved = ${ask})`);
-  await until("the question", async () => (await page.eval(`${app}.game.ask`)) === "play");
-  assert.equal(plays.length, 0);
-  assert.equal(await page.eval("(() => { const box = document.querySelector('.game-note .check input'); const was = box.checked; box.click(); return was; })()"), false);
-  await page.eval(`void ${app}.answerGame(true)`);
-  assert.equal(await inside("window.moved"), "I8");
   assert.equal(await inside(ask), "I8");
-  assert.equal(plays.length, 2);
-  assert.equal(work.hears, true);
+  assert.equal(plays.length, 1);
+  assert.equal(await page.eval(`${app}.game.ask`), false);
 });
 
 await test("its saves are kept, and a page that loads itself again goes on from them", async () => {
@@ -204,7 +199,7 @@ await test("a page that keeps starting itself again is stopped, and its counts a
 
 await test("the window starts over from a button that is gone by then", async () => {
   const press = async (selector, words = "") => {
-    const at = `[...document.querySelectorAll('${selector}')].find((one) => one.offsetWidth && one.textContent.includes('${words}'))`;
+    const at = `[...document.querySelectorAll(${JSON.stringify(selector)})].find((one) => one.offsetWidth && one.textContent.includes('${words}'))`;
     await until(`${selector} ${words}`, () => page.eval(`!!${at}`));
     await page.eval(`${at}.click()`);
   };
@@ -216,21 +211,24 @@ await test("the window starts over from a button that is gone by then", async ()
   };
   // Its next version, brought from another AI.
   await inside("void (window.old = 1)");
-  await page.eval(`void (${app}.openPark(), ${app}.addToPark())`);
+  await page.eval(`${app}.openSection('playground')`);
+  await press(".icon-btn[aria-label='添加']");
+  await until("a place to put it", () => page.eval("[...document.querySelectorAll('.park-new textarea')].at(-1)?.offsetWidth > 0"));
   await page.eval(`(() => { const box = [...document.querySelectorAll('.park-new textarea')].at(-1); box.value = ${JSON.stringify(PAGE)}; box.dispatchEvent(new Event('input', { bubbles: true })); })()`);
-  await press(".park-list .game-note button", "换成新版");
+  await press("[aria-label='玩法已存在'] .btn.primary", "更新");
+  await page.eval(`void (${app}.view = 'chat')`);
   await restarted("bringing a new version");
   // An earlier version.
   await inside("void (window.old = 1)");
-  await page.eval(`void ${app}.openPark()`);
+  await page.eval(`void ${app}.openSection('playground')`);
   await press(".park-item .icon-btn");
-  await press(".park-more .version button", "用这版");
-  await page.eval(`void (${app}.park.open = false)`);
+  await press(".park-more .version button", "恢复");
+  await page.eval(`void (${app}.view = 'chat')`);
   await restarted("going back to a version");
   // A site let through.
   await inside("void (window.old = 1)");
   await page.eval(`void (${app}.game.blocked = ['cdn.example.com'])`);
-  await press(".game-notes button", "放行");
+  await press(".game-notes button", "允许");
   await restarted("letting a site through");
 });
 
@@ -251,16 +249,44 @@ await test("the frame is the same one through every layout, and rests while it i
   await until("it to go on", async () => !(await inside("document.hidden")));
 });
 
+await test("the keyboard of a phone takes nothing from the page: it keeps its size, and the field typed in is brought above it", async () => {
+  await page.touch(true);
+  const drawn = () => page.eval("(() => { const f = document.querySelector('.game-frame iframe'); return [f.style.width, f.style.height, f.style.transform]; })()");
+  await inside(`void document.body.insertAdjacentHTML('beforeend', '<input id="low" style="position:fixed;bottom:0;left:0">')`);
+  for (const mode of ["split", "fill"]) {
+    await page.size(390, 844);
+    await page.eval(`void ${app}.gameMode('${mode}')`);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const before = await drawn();
+    await inside("void document.getElementById('low').focus()");
+    await until("the window to know", () => page.eval(`!!${app}.typingNow()?.field`));
+    await page.size(390, 508);
+    await until(`the field above the keyboard in ${mode}`, async () => {
+      const low = await inside("document.getElementById('low').getBoundingClientRect().bottom");
+      return page.eval(`(() => { const s = document.querySelector('.game-frame'), f = s.querySelector('iframe').getBoundingClientRect(), k = f.height / s.querySelector('iframe').offsetHeight; return f.top + ${low} * k <= Math.min(innerHeight, s.getBoundingClientRect().bottom) + 1; })()`);
+    });
+    assert.deepEqual(await drawn(), before, mode);
+    await inside("void document.getElementById('low').blur()");
+    await page.size(390, 844);
+    await until("the keyboard to be gone", async () => !(await page.eval(`${app}.typingNow()`)) && (await page.eval("document.querySelector('.game-frame').scrollTop")) === 0);
+    assert.deepEqual(await drawn(), before, `${mode}, after`);
+  }
+  await inside("void document.getElementById('low').remove()");
+  await page.touch(false);
+  await page.eval(`void ${app}.gameMode('split')`);
+  await page.size(1200, 800);
+});
+
 await test("it cannot go on asking the resident by itself: after a few times with no touch, the user is asked", async () => {
   await new Promise((resolve) => setTimeout(resolve, 100));
   const ask = "resident.play({ instruction: 'x', reply: { move: 'I8' } }).then((a) => a.move, (e) => e.code)";
   const before = plays.length;
   await inside(`void (window.loop = (async () => { const got = []; while (got.length < 8) got.push(await ${ask}); return got; })())`);
-  await until("the question", async () => (await page.eval(`${app}.game.ask`)) === "go on");
+  await until("the question", async () => (await page.eval(`${app}.game.ask`)) === true);
   const spent = plays.length - before;
   assert.ok(spent <= 4, `it had ${spent} answers first`);
   await page.eval(`void ${app}.answerGame(false)`);
-  await until("the question again", async () => (await page.eval(`${app}.game.ask`)) === "go on");
+  await until("the question again", async () => (await page.eval(`${app}.game.ask`)) === true);
   assert.equal(plays.length - before, spent, "said no: nothing more was asked of the model");
   // A touch in the frame is one the browser knows of here too.
   const box = await page.eval("(() => { const r = document.querySelector('.game-frame iframe').getBoundingClientRect(); return [r.x + r.width / 2, r.y + 60]; })()");

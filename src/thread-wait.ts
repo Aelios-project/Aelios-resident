@@ -123,6 +123,6 @@ async function ask(host: WaitHost, task: Task, wait: Wait): Promise<Wait | null>
     ">>>",
     "Carry on with the job: fetch the result if it is elsewhere, then report."
   ].join("\n");
-  const line = done ? "等到结果了，叫醒线程" : `等了 ${WAIT_MINUTES} 分钟还没好，叫醒线程`;
+  const line = done ? "已获取结果，线程继续" : `等待超过 ${WAIT_MINUTES} 分钟，线程继续`;
   return { ...wait, checks, brief, line };
 }

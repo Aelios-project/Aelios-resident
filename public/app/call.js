@@ -11,10 +11,10 @@ function callReply(turnId, known, expectId) {
 
 function callToolLabel(name) {
   if (!name) return '';
-  if (name.startsWith('memory_') || name === 'find') return '在翻记忆…';
-  if (name === 'web_search' || name === 'web_fetch') return '在查资料…';
-  if (name === 'cloud_task') return '在安排事情…';
-  return '在处理你说的事…';
+  if (name.startsWith('memory_') || name === 'find') return '正在查询记忆…';
+  if (name === 'web_search' || name === 'web_fetch') return '正在搜索…';
+  if (name === 'cloud_task') return '正在安排…';
+  return '正在处理…';
 }
 
 function callSetting(config, key) {
@@ -93,7 +93,7 @@ function residentCallPage(getEpoch) {
       this.panel = '';
       if (!navigator.mediaDevices?.getUserMedia || !(context ||= this.prepareCallAudio())) {
         if (context) closeContext(context);
-        this.notify('这个浏览器无法使用通话麦克风');
+        this.notify('此浏览器不支持通话');
         return false;
       }
       var candidate = opening = { context: context, epoch: getEpoch(), resident: this.resident, abort: new AbortController() };
@@ -107,7 +107,7 @@ function residentCallPage(getEpoch) {
         if (!current(this, candidate)) return false;
         var gap = this.config.voice?.gap;
         if (!initialWait && gap) {
-          this.notify(gap === 'off' ? '它还不会说话，请先在设置里选一家声音服务' : '它的声音还差' + this.voiceGapLabel() + '，填好再打');
+          this.notify(gap === 'off' ? '尚未设置语音，请先在「语音」中选择服务' : '语音设置缺少' + this.voiceGapLabel());
           return false;
         }
         stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
@@ -181,7 +181,7 @@ function residentCallPage(getEpoch) {
         return true;
       } catch (error) {
         if (current(this, candidate) || (c && call === c)) {
-          this.notify(!stream ? '没拿到麦克风，请在浏览器里允许这个网页使用麦克风' : '麦克风打开了，通话音频没有接上');
+          this.notify(!stream ? '无法使用麦克风，请在浏览器中允许访问' : '麦克风已开启，通话音频连接失败');
         }
         if (c && call === c) this.endCall(true);
         return false;
@@ -233,7 +233,7 @@ function residentCallPage(getEpoch) {
     },
     callLabel() {
       if (this.callUi.muted) return '麦克风已静音';
-      return { listening: '在听', hearing: '在听你说', thinking: '在想', speaking: '在说' }[this.calling?.phase] || '';
+      return { listening: '正在聆听', hearing: '正在聆听', thinking: '正在思考', speaking: '正在说话' }[this.calling?.phase] || '';
     },
     callClock() {
       var seconds = this.callUi.seconds;
@@ -528,7 +528,7 @@ function residentCallPage(getEpoch) {
       if (!reply.quietSince) reply.quietSince = Date.now();
       var noVoice = replies.length && !replies.some(function (line) { return line.voice?.key; });
       if ((noVoice || reply.expectId) && Date.now() - reply.quietSince < 4000) return;
-      if (noVoice) this.callUi.statusHint = '这句可以回聊天里看';
+      if (noVoice) this.callUi.statusHint = '此内容可在聊天中查看';
       c.reply = null;
       this.setCallPhase('listening');
     },

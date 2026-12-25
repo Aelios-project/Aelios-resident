@@ -7,7 +7,7 @@
 import type { Sql } from "./sticker-store";
 import { playbackOf, type VoiceClip, type VoicePlayback } from "./web/reply-voice";
 
-export type MediaKind = "voice" | "spoken" | "avatar" | "file" | "picture";
+export type MediaKind = "voice" | "spoken" | "avatar" | "wallpaper" | "file" | "picture";
 
 /** One piece of a file per row, under the 2 MB a row can hold. */
 const PIECE_BYTES = 1024 * 1024;
@@ -119,9 +119,9 @@ export class MediaStore {
 
   /** Keeps a file and returns its key (32 hex characters), or why it was not kept. */
   put(kind: MediaKind, type: string, bytes: Uint8Array, seconds: number | null = null, fixedKey?: string): { key: string } | { error: string } {
-    if (!bytes.length) return { error: "空的文件" };
+    if (!bytes.length) return { error: "文件为空" };
     const limit = kind === "file" || kind === "picture" ? FILE_MAX_BYTES : MEDIA_MAX_BYTES;
-    if (bytes.length > limit) return { error: `文件太大了，最多 ${limit / 1024 / 1024} MB` };
+    if (bytes.length > limit) return { error: `文件过大，最多 ${limit / 1024 / 1024} MB` };
     if (fixedKey !== undefined && (!/^[0-9a-f]{32}$/.test(fixedKey) || this.kindOf(fixedKey))) return { error: "文件编号不可用" };
     const key = fixedKey ?? newKey();
     const now = Date.now();
@@ -130,7 +130,7 @@ export class MediaStore {
     }
     this.sql`INSERT INTO res_media (key, kind, type, size, seconds, at) VALUES (${key}, ${kind}, ${type}, ${bytes.length},
       ${seconds}, ${now})`;
-    if (kind !== "avatar") this.prune();
+    if (kind !== "avatar" && kind !== "wallpaper") this.prune();
     return { key };
   }
 
@@ -487,7 +487,7 @@ export class MediaStore {
 
   /** Keeps voice files under KEEP_BYTES together, the oldest going first; kept voices neither go nor count. */
   prune(): void {
-    const rows = this.sql<{ key: string; size: number }>`SELECT key, size FROM res_media WHERE kind != 'avatar' AND kept = 0 AND away = 0
+    const rows = this.sql<{ key: string; size: number }>`SELECT key, size FROM res_media WHERE kind NOT IN ('avatar', 'wallpaper') AND kept = 0 AND away = 0
       ORDER BY at DESC`;
     let total = 0;
     for (const row of rows) {

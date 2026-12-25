@@ -121,7 +121,7 @@ test("a stale tab cannot save its voice key to another provider, while calls wit
   assertKeyState(await config.webSetConfig("VOICE_API_KEY", eleven.VOICE_API_KEY, "elevenlabs"), true);
   config.storeConfig("VOICE_PROVIDER", "cartesia");
   const rejected = await config.webSetConfig("VOICE_API_KEY", "stale-key", "elevenlabs");
-  assert.match(rejected.error, /刷新设置页再保存/);
+  assert.match(rejected.error, /请刷新后保存/);
   assertKeyState(await config.webConfig(), false);
   assertKeyState(await config.webSetConfig("VOICE_API_KEY", cartesia.VOICE_API_KEY), true);
   config.storeConfig("VOICE_PROVIDER", "elevenlabs");

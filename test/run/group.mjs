@@ -36,7 +36,7 @@ export async function group() {
   await step("groups: at least two residents, made and listed, the same from every resident's page, checked", async () => {
     assert.deepEqual((await json("/web/groups")).data, { groups: [] });
     assert.equal((await web("/web/groups", "wrong")).status, 401);
-    assert.match((await json("/web/groups", { members: ["default"] })).data.error, /至少要两个住户/);
+    assert.match((await json("/web/groups", { members: ["default"] })).data.error, /至少需要两个/);
     assert.equal((await json("/web/residents", { id: "mochi", name: "麻薯" })).status, 200);
     assert.equal((await json("/web/residents", { id: "kiki", name: "Kiki" })).status, 200);
     assert.equal((await json("/web/groups", { members: ["default", "nobody"] })).status, 400);
@@ -49,7 +49,7 @@ export async function group() {
     assert.equal((await room("", weekend.id)).lines.length, 0);
     assert.equal((await json(`/web/group/say?g=${g}`, { text: "  " })).status, 400);
     assert.equal((await json(`/web/group/say?g=${g}`, { text: "长".repeat(4001) })).status, 400);
-    assert.match((await json("/web/group/say?g=gnothere", { text: "在吗" })).data.error, /没有这个群/);
+    assert.match((await json("/web/group/say?g=gnothere", { text: "在吗" })).data.error, /群聊不存在/);
   });
 
   await step("a message of hers: the group's members answer in order, each hearing the ones before; not on Telegram", async () => {
@@ -108,7 +108,7 @@ export async function group() {
     await sleep(1500);
     assert.deepEqual(await own(""), [], "an answer being written for the group is not shown in its chat either");
     assert.deepEqual((await json(`/web/group/stop?g=${g}`, {})).data, { ok: true });
-    assert.deepEqual(await settled(after), ["her: 大家慢慢说", "note: 你让大家先停一下。", "default: 住户慢慢说完了"]);
+    assert.deepEqual(await settled(after), ["her: 大家慢慢说", "note: 已停止回复。", "default: 住户慢慢说完了"]);
     const again = await say("继续吧");
     const next = await settled(again);
     assert.equal(next.length, 3, `the next message is answered: ${next.join(" / ")}`);
@@ -190,7 +190,7 @@ export async function group() {
   await step("a group goes with what was said in it; what its members heard stays in their own chats", async () => {
     const left = (await json(`/web/group/remove?g=${g}`, {})).data.groups;
     assert.deepEqual(left.map((group) => group.name), ["周末"]);
-    assert.match((await room()).error, /没有这个群/);
+    assert.match((await room()).error, /群聊不存在/);
     assert.ok((await json(`/r/mochi/web/search?q=${encodeURIComponent("今晚吃什么")}`)).data.results.length > 0);
   });
 }

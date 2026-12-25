@@ -17,7 +17,7 @@ function waitingPage() {
       // A held permission is one waiting reason: approval, whether it was always one or merged from others.
       if (item.kind === 'permission' || item.perm) return waitingReasonLabel('permission');
       if (item.kind === 'ask' && item.askKind) return machineAskKindLabel(item.askKind);
-      return item.kind === 'stuck' ? '卡住了' : '等你';
+      return item.kind === 'stuck' ? '需要处理' : '等待处理';
     },
     // A thread with a card on this list shows once: its row below the list is left out.
     waitingOnCard(threadId) {
@@ -60,14 +60,14 @@ function waitingPage() {
     },
     // The one button on a stuck item: the settings page, or the thread (where a permission is given).
     waitingAct(item) {
-      return item.action === 'settings' ? this.openSettings() : this.openThread(item.thread);
+      return item.action === 'settings' ? this.openSection('tasks') : this.openThread(item.thread);
     },
     async stopThread() {
       if (this.threadBusy) return;
       this.threadBusy = true;
       try {
         await this.api('/web/thread/stop', { method: 'POST', body: { id: this.thread.id } });
-        this.notify('叫它停下了');
+        this.notify('已停止');
       } catch (error) { this.notify(error.message); }
       this.threadBusy = false;
     }

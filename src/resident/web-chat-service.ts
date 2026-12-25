@@ -153,7 +153,7 @@ export class WebChatService {
     if (bad && "error" in bad) return bad;
     // Check the sticker and keep the voice before the slow file reading, so a refusal costs nothing and nothing is left behind.
     const sticker = input.sticker ? this.host.stickers().byKey(String(input.sticker)) : null;
-    if (input.sticker && !sticker) return { error: "这张表情包不在开着的包里了" };
+    if (input.sticker && !sticker) return { error: "此表情所在的表情包未启用" };
     const stored: string[] = [];
     let immediate = false;
     if (input.voice) {
@@ -306,10 +306,10 @@ export class WebChatService {
    * anew, like a message she sent from there. Not while it is still replying.
    */
   async webTakeBack(id: string, again: boolean): Promise<{ status: string } | { error: string }> {
-    if (this.host.activeDraft() || this.host.letterPending() || this.#webBurst.waiting) return { error: "它还在说，等它说完" };
+    if (this.host.activeDraft() || this.host.letterPending() || this.#webBurst.waiting) return { error: "正在回复，请稍后再试" };
     const plan = takeBack(this.host.messages(), id);
     if ("error" in plan) return plan;
-    if (again && !plan.again) return { error: "这条不是回你的话，没法重新回" };
+    if (again && !plan.again) return { error: "此消息不是对你的回复，无法重新生成" };
     await this.host.session().deleteMessages(plan.ids);
     for (const message of plan.ids) {
       this.host.voice().dropWebVoice(message);
@@ -332,17 +332,17 @@ export class WebChatService {
     try {
       bytes = Uint8Array.from(atob(String(picture.data ?? "")), (c) => c.charCodeAt(0));
     } catch {
-      return { error: "图片没传完整，再发一次" };
+      return { error: "图片上传不完整，请重新发送" };
     }
-    if (!bytes.length || bytes.length > WEB_PICTURE_MAX_BYTES) return { error: `图片太大了，最多 ${WEB_PICTURE_MAX_BYTES / 1024 / 1024} MB` };
+    if (!bytes.length || bytes.length > WEB_PICTURE_MAX_BYTES) return { error: `图片过大，最多 ${WEB_PICTURE_MAX_BYTES / 1024 / 1024} MB` };
     const shrink = shrinkWith(this.host.env.IMAGES);
     if (shrink) {
       const smaller = await shrink(bytes).catch((error) => (console.error("pictures: could not shrink", { error: String(error) }), null));
       if (smaller) bytes = smaller;
     }
     const type = sniff(bytes);
-    if (!type?.startsWith("image/") || type === "image/svg+xml") return { error: "这不是一张能看的图片（要 JPEG、PNG、WebP 或 GIF）" };
-    if (bytes.length > PICTURE_SEND_BYTES) return { error: "图片太大了，模型看不了，换一张小一点的" };
+    if (!type?.startsWith("image/") || type === "image/svg+xml") return { error: "图片格式不受支持，请使用 JPEG、PNG、WebP 或 GIF" };
+    if (bytes.length > PICTURE_SEND_BYTES) return { error: "图片过大，模型无法处理，请更换较小的图片" };
     return { type: "file", mediaType: type, url: `data:${type};base64,${base64(bytes)}` };
   }
 
@@ -398,18 +398,18 @@ export class WebChatService {
   private async readingFileAt(input: unknown, revision: unknown) {
     const file = readingFile(input);
     if (!file || typeof revision !== "string" || !/^[0-9a-f]{64}$/.test(revision)) {
-      return { status: 400, error: "缺少要批注的文件或版本" };
+      return { status: 400, error: "缺少批注的文件或版本" };
     }
     const made = "key" in file ? this.madeFiles().get(file.key) : null;
     const bytes = "key" in file ? (made ? this.webFile(file.key) : null) : await this.host.threadFile(file.id, file.path);
     if (!bytes) {
       this.readingNotes().remove(file);
-      return { status: 404, error: "找不到这个文件了" };
+      return { status: 404, error: "文件不存在" };
     }
     const name = "path" in file ? file.path : made?.name ?? "";
     const doc = await readingDocument(JSON.stringify(file), name, bytes);
     if (!doc) return { status: 400, error: "批注支持 1 MB 以内的 UTF-8 文本和 Markdown" };
-    if (doc.revision !== revision) return { status: 409, error: "文件已经更新，重新打开后再选一段" };
+    if (doc.revision !== revision) return { status: 409, error: "文件已更新，请重新打开后选择" };
     return { ...doc, file };
   }
 
@@ -424,7 +424,7 @@ export class WebChatService {
     const doc = await this.readingFileAt(input, revision);
     if ("error" in doc) return doc;
     const passage = passageIn(doc, selection);
-    if (!passage) return { status: 400, error: "请在当前文件里选一段文字（最多 1200 字）" };
+    if (!passage) return { status: 400, error: "请在当前文件中选择文字（最多 1200 字）" };
     try {
       const note = await this.readingNotes().add(doc, passage, async () => {
         const result = await generateText({
@@ -435,8 +435,8 @@ export class WebChatService {
           abortSignal: AbortSignal.timeout(30_000),
           onStepEnd: (step) => this.host.recordUsage(step, { kind: "annotation", via: "" })
         });
-        if (result.finishReason === "length") throw new Error("模型写到一半就到了输出上限，请再试一次");
-        if (result.finishReason === "content-filter") throw new Error("模型没能完成这条批注");
+        if (result.finishReason === "length") throw new Error("模型达到输出上限，请重试");
+        if (result.finishReason === "content-filter") throw new Error("模型未完成批注");
         const available = "key" in doc.file
           ? this.host.media().kindOf(doc.file.key) === "file"
           : !("error" in await this.readingFileAt(doc.file, doc.revision));
@@ -446,7 +446,7 @@ export class WebChatService {
       return { note };
     } catch (error) {
       const reason = hideUrls(error instanceof Error ? error.message : String(error)).slice(0, 200);
-      return { status: 502, error: `批注没写出来，${reason}` };
+      return { status: 502, error: `批注生成失败，${reason}` };
     }
   }
 

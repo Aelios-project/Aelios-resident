@@ -44,7 +44,7 @@ step("check-ins it passed on since go with it; one it said something on makes it
   const passed = [her("u1"), its("a1", "�����"), heartbeat("h1"), its("s1", "SKIP"), heartbeat("h2"), its("s2", "")];
   assert.deepEqual(takeBack(passed, "a1"), { ids: ["a1", "h1", "s1", "h2", "s2"], again: true });
   const spoke = [her("u1"), its("a1"), heartbeat("h1"), its("s1", "睡了吗")];
-  assert.deepEqual(takeBack(spoke, "a1"), { error: "只能收回最后一条" });
+  assert.deepEqual(takeBack(spoke, "a1"), { error: "只能删除最后一条消息" });
   assert.deepEqual(takeBack(spoke, "s1"), { ids: ["s1"], again: false }, "a check-in answers no message of hers");
 });
 
@@ -55,15 +55,15 @@ step("a reply to what a group chat handed it can go, but is not asked again here
 
 step("only the latest: not an earlier reply, not one with her message after it", () => {
   const path = [her("u1"), its("a1"), her("u2"), its("a2")];
-  assert.deepEqual(takeBack(path, "a1"), { error: "只能收回最后一条" });
-  assert.deepEqual(takeBack([...path, her("u3")], "a2"), { error: "只能收回最后一条" });
+  assert.deepEqual(takeBack(path, "a1"), { error: "只能删除最后一条消息" });
+  assert.deepEqual(takeBack([...path, her("u3")], "a2"), { error: "只能删除最后一条消息" });
 });
 
 step("her message, a letter or a message not on the path cannot be taken back", () => {
   const path = [letter("1"), her("u1"), its("a1")];
-  assert.deepEqual(takeBack(path, "u1"), { error: "这条已经不在了" });
-  assert.deepEqual(takeBack(path, "compaction_1"), { error: "这条已经不在了" });
-  assert.deepEqual(takeBack(path, "gone"), { error: "这条已经不在了" });
+  assert.deepEqual(takeBack(path, "u1"), { error: "消息不存在" });
+  assert.deepEqual(takeBack(path, "compaction_1"), { error: "消息不存在" });
+  assert.deepEqual(takeBack(path, "gone"), { error: "消息不存在" });
 });
 
 step("a reply to a thread's report, or right after a letter, can only be deleted", () => {
@@ -74,7 +74,7 @@ step("a reply to a thread's report, or right after a letter, can only be deleted
 step("the note a game left goes with the system's line in front of it, and nothing else does", () => {
   const path = [her("u1"), its("a1"), her("g1", "(Not from them: you two played 「五子棋」 from your playground, 10-30 周五 20:10 to 10-30 周五 20:33, and have put it away. …)"), its("g2", "我赢了")];
   assert.deepEqual(takeBack(path, "g2"), { ids: ["g1", "g2"], again: false });
-  assert.deepEqual(takeBack(path, "a1"), { error: "只能收回最后一条" });
+  assert.deepEqual(takeBack(path, "a1"), { error: "只能删除最后一条消息" });
 });
 
 if (failures) {

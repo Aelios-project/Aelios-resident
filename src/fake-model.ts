@@ -83,13 +83,17 @@ function groupTurn(me: string, round: number, heard: string[], pictures: number)
 
 /**
  * What a playground page asks for. `state.as`: words answers without JSON (once: only the first time), slow takes 4
- * seconds, look tells what it was shown besides the request; otherwise it takes the first of `choices`, or `reply`.
- * When the game is put away, its note tells what happened there.
+ * seconds, tool calls one of the chat's tools first, look tells whether it was asked right after what the chat's last
+ * request held and what it was shown besides the request; otherwise it takes the first of `choices`, or `reply`. When
+ * the game is put away, its note tells what happened there.
  */
-function playedBy(prompt: Prompt, said: string): { text: string; delayMs?: number } {
-  const again = prompt.some((message) => message.role === "assistant");
-  const first = textOf(prompt.find((message) => message.role === "user")?.content);
-  const system = textOf(prompt.find((message) => message.role === "system")?.content);
+function playedBy(options: LanguageModelV4CallOptions): { text: string; delayMs?: number } | null {
+  const { prompt } = options;
+  const at = prompt.findLastIndex((message) => message.role === "user" && textOf(message.content).startsWith("(Not from them: 「"));
+  if (at < 0) return null;
+  const first = textOf(prompt[at].content);
+  const again = prompt.slice(at).some((message) => message.role === "assistant");
+  const said = lastOf(prompt, "user");
   const heard = (text: string) => text.split("\n").filter((line) => /^(- \d|They: |You: )/.test(line)).map((line) => line.slice(0, 50)).join("|");
   if (first.includes('Answer with {"note"')) return { text: JSON.stringify({ note: `记下了：${heard(first)}` }) };
   const ask = JSON.parse(first.slice(first.indexOf(" asks:\n") + 7)) as { state?: { as?: string }; choices?: unknown[]; reply?: Record<string, unknown>; feedback?: string };
@@ -97,8 +101,32 @@ function playedBy(prompt: Prompt, said: string): { text: string; delayMs?: numbe
   if (as === "words" || (as === "once" && !again)) return { text: "我想想……下这里吧" };
   const [key] = Object.keys(ask.reply ?? {});
   const move = key ? { ...ask.reply, [key]: ask.choices?.[0] ?? ask.reply![key] } : {};
-  const say = as === "look" ? `${heard(system.split("\n").slice(-3).join("\n"))}#${heard(first)}` : ask.feedback ? "换一个" : said.startsWith("The page could not") ? "这回说清楚" : "轮到我了";
+  const say = as === "look" ? `${repeatsPrevious(options) ? "接着聊天" : "另起一份"}${letterMark(options) === "（缓存标记在上一轮那句）" ? "，标在上一句" : ""}#${heard(first)}` : ask.feedback ? "换一个" : said.startsWith("The page could not") ? "这回说清楚" : "轮到我了";
   return { text: `好的：\n\`\`\`json\n${JSON.stringify({ ...move, say })}\n\`\`\``, ...(as === "slow" ? { delayMs: 4000 } : {}) };
+}
+
+function playedStream({ prompt, abortSignal }: LanguageModelV4CallOptions, played: { text: string; delayMs?: number }): ReadableStream<LanguageModelV4StreamPart> {
+  const calls = prompt.at(-1)?.role === "user" && textOf(prompt.at(-1)!.content).includes('"as":"tool"');
+  return new ReadableStream({
+    async start(controller) {
+      controller.enqueue({ type: "stream-start", warnings: [] });
+      if (played.delayMs) {
+        try {
+          await delay(played.delayMs, undefined, { signal: abortSignal });
+        } catch (error) {
+          return controller.error(error);
+        }
+      }
+      if (calls) controller.enqueue({ type: "tool-call", toolCallId: "play-1", toolName: "memory_remember", input: JSON.stringify({ content: "陪玩时不该存" }) });
+      else {
+        controller.enqueue({ type: "text-start", id: "p" });
+        controller.enqueue({ type: "text-delta", id: "p", delta: played.text });
+        controller.enqueue({ type: "text-end", id: "p" });
+      }
+      controller.enqueue({ type: "finish", finishReason: calls ? { unified: "tool-calls", raw: "tool_calls" } : { unified: "stop", raw: "stop" }, usage: usage(100, 20) });
+      controller.close();
+    }
+  });
 }
 
 /** What the fake model says, or a tool it calls. */
@@ -158,9 +186,9 @@ function decide(options: LanguageModelV4CallOptions, mockOrigin: string): { text
       if (rounds === 0) return { tool: "http_request", input: { url: user.match(/http-request-test (\S+)/)?.[1] ?? "" } };
       return { text: `调完了：${textOf(last.content)}` };
     }
-    if (user.includes("title: 接通测试")) {
-      if (rounds === 0) return { tool: "report_progress", input: { line: "收到了" } };
-      return { tool: "report_result", input: { status: "done", summary: "接通了" } };
+    if (user.includes("title: 连接测试")) {
+      if (rounds === 0) return { tool: "report_progress", input: { line: "已收到" } };
+      return { tool: "report_result", input: { status: "done", summary: "连接成功" } };
     }
     if (rounds === 0) return { tool: "memory_notebook", input: { action: "read", name: "经济师进度" } };
     return { text: `后台做好了：${textOf(last.content)} https://example.com/note` };
@@ -526,11 +554,6 @@ export function fakeModel(mockOrigin = "http://127.0.0.1:9999"): LanguageModelV4
       // touches the chat's cache state).
       const system = options.prompt.filter((m) => m.role === "system").map((m) => textOf(m.content)).join("\n");
       const prompt = textOf(options.prompt.map((m) => textOf(m.content)).join("\n"));
-      if (system.includes("playing something from your playground")) {
-        const choice = playedBy(options.prompt, lastOf(options.prompt, "user"));
-        if (choice.delayMs) await delay(choice.delayMs, undefined, { signal: options.abortSignal });
-        return { content: [{ type: "text", text: choice.text }], finishReason: { unified: "stop", raw: "stop" }, usage: usage(100, 20), warnings: [] };
-      }
       if (system.includes("one of the resident's threads") || system.includes("You are the resident's background hands")) {
         // A step that takes longer than the resident waits for it.
         if (prompt.includes("模型超时")) throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
@@ -568,6 +591,9 @@ export function fakeModel(mockOrigin = "http://127.0.0.1:9999"): LanguageModelV4
       };
     },
     async doStream(options) {
+      // A playground page's move, beside the conversation: the chat's cache state stays as it is.
+      const played = playedBy(options);
+      if (played) return { stream: playedStream(options, played) };
       if (lastOf(options.prompt, "user").includes("思考流测试")) {
         const stream = new ReadableStream<LanguageModelV4StreamPart>({
           async start(controller) {

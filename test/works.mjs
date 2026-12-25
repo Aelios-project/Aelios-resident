@@ -17,11 +17,12 @@ export { WorksService } from ${JSON.stringify(join(root, "src/resident/works-ser
 export { chatSoFar } from ${JSON.stringify(join(root, "src/resident/sittings.ts"))};
 export { worksTools } from ${JSON.stringify(join(root, "src/works-tool.ts"))};
 export { worksWeb } from ${JSON.stringify(join(root, "src/resident/works-web.ts"))};
-export { PlaygroundNotes } from ${JSON.stringify(join(root, "src/playground-notes.ts"))};`);
+export { PlaygroundNotes } from ${JSON.stringify(join(root, "src/playground-notes.ts"))};
+export { tool } from "ai"; export { z } from "zod";`);
 const out = join(dir, "works.mjs");
 await build({ entryPoints: [entry], bundle: true, platform: "node", format: "esm", outfile: out, logLevel: "error", external: ["cloudflare:*", "node:*"],
   banner: { js: "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);" } });
-const { w, WorksService, worksTools, worksWeb, chatSoFar, PlaygroundNotes } = await import(pathToFileURL(join(root, out)).href);
+const { w, WorksService, worksTools, worksWeb, chatSoFar, PlaygroundNotes, tool, z } = await import(pathToFileURL(join(root, out)).href);
 rmSync(dir, { recursive: true, force: true });
 
 async function test(name, fn) {
@@ -32,7 +33,7 @@ const say = (role, text, metadata, id = `m${Math.random()}`) => ({ id, role, met
 const page = (body = "", head = "") => `<!doctype html>\n<html><head><title>五子棋</title>${head}</head>\n<body>${body}</body></html>`;
 
 /** A service on a database of its own. `answers`: what the model says to each call, in order. */
-function service({ answers = [], cfg = {}, chat = [], keep = async () => ({ ok: true }) } = {}) {
+function service({ answers = [], cfg = {}, chat = [], beside = null } = {}) {
   const db = new DatabaseSync(":memory:");
   const sql = (strings, ...values) => {
     const statement = db.prepare(strings.join("?"));
@@ -40,15 +41,18 @@ function service({ answers = [], cfg = {}, chat = [], keep = async () => ({ ok: 
   };
   const calls = [];
   const usage = [];
-  const state = { turn: undefined };
+  const state = { turn: undefined, cacheUsed: 0, warm: [] };
   const notes = new PlaygroundNotes(sql, () => Date.now());
   const model = {
     specificationVersion: "v4", provider: "test", modelId: "test", supportedUrls: {},
-    async doGenerate(options) {
+    async doStream(options) {
       calls.push(options);
       const answer = answers[calls.length - 1] ?? "{}";
       const text = typeof answer === "function" ? await answer(options) : answer;
-      return { content: [{ type: "text", text }], finishReason: { unified: "stop" }, usage: { inputTokens: { total: 1 }, outputTokens: { total: 1 } }, warnings: [] };
+      const parts = answer.tool ? [{ type: "tool-call", toolCallId: "t", toolName: answer.tool, input: "{}" }]
+        : [{ type: "text-start", id: "a" }, { type: "text-delta", id: "a", delta: text }, { type: "text-end", id: "a" }];
+      return { stream: ReadableStream.from([{ type: "stream-start", warnings: [] }, ...parts,
+        { type: "finish", finishReason: { unified: answer.tool ? "tool-calls" : "stop" }, usage: { inputTokens: { total: 1 }, outputTokens: { total: 1 } } }]) };
     }
   };
   const files = { key: new Map(), thread: new Map() };
@@ -57,7 +61,9 @@ function service({ answers = [], cfg = {}, chat = [], keep = async () => ({ ok: 
   const works = new WorksService({
     sql, cfg: () => cfg, timeZone: () => "Asia/Shanghai", notes: () => notes, aelios: () => null,
     chatFile: (key) => files.key.get(key) ?? null, threadFile: async (id, path) => files.thread.get(`${id}/${path}`) ?? null,
-    identity: () => ({ id: "default", name: "住户", avatar: null }), persona: () => "PERSONA", messages: () => chat,
+    persona: () => "PERSONA", messages: () => chat, cacheUsed: () => { state.cacheUsed += 1; },
+    // The chat's own request with one message more (turn-lifecycle-service.ts), or null: a box with a session of its own.
+    beside: async (said, warm) => state.warm.push(warm) && beside && { model, instructions: "THE CHAT", messages: [...chat.map(({ role, parts }) => ({ role, content: parts[0].text })), { role: "user", content: said }], tools: beside },
     tell: async (messages) => { told.push(...messages); chat.push(...messages); }, wake: async (seconds) => { wakes.push(seconds); },
     model: () => model, recordUsage: (step, label) => usage.push(label), turn: () => state.turn
   });
@@ -70,7 +76,7 @@ await test("a page's name, line, icon and window hints are read without running 
   assert.deepEqual(w.factsOf(page("", `<meta name="resident-window" content="ratio=0; min=9x9; open=popup; icon=<b>; x=1">`)).window, {});
   assert.equal(w.factsOf("<canvas></canvas>").title, "");
   assert.equal(w.nameOf("棋.html", page()), "棋");
-  assert.equal(w.nameOf("", "<p>hi</p>"), "没起名的玩法");
+  assert.equal(w.nameOf("", "<p>hi</p>"), "未命名玩法");
   assert.equal(w.factsOf("<title>a\n<b>x</title>").title, "a ‹b›x");
 });
 
@@ -78,7 +84,7 @@ await test("what is not a page, or is too big, is not kept", () => {
   assert.equal(w.sourceProblem(page()), null);
   assert.equal(w.sourceProblem("<svg></svg>"), null);
   assert.match(w.sourceProblem(" "), /空/);
-  assert.match(w.sourceProblem("hello"), /不像/);
+  assert.match(w.sourceProblem("hello"), /不是有效的网页/);
   assert.match(w.sourceProblem(page("x".repeat(1024 * 1024))), /1 MB/);
 });
 
@@ -128,7 +134,7 @@ await test("versions: saves stay through an update, going back can bring the old
   assert.deepEqual(works.open(work.id).saves, { a: "1" });
   works.restore(work.id, 3, true);
   assert.deepEqual(works.open(work.id).saves, { a: "2", b: "3" });
-  assert.match(works.restore(work.id, 99, false).error, /没有/);
+  assert.match(works.restore(work.id, 99, false).error, /不存在/);
   for (let i = 0; i < 15; i++) works.update(work.id, { source: page(`n${i}`), maker: "user" });
   const kept = works.versions(work.id);
   assert.equal(kept.length, 10);
@@ -152,63 +158,56 @@ await test("saves: limits, another device's progress is not written over, and on
   assert.equal(works.save("w_000000000000", 0, { set: {} }, false).code, "bad");
 });
 
-await test("the resident plays only when allowed, one at a time, with its persona and never the source", async () => {
-  const chat = [say("user", "[12-24 周四 20:00] 你让让我嘛")];
-  const { works, calls, usage, notes } = service({ answers: ['{"move":"I8","say":"想偷偷连五个？"}'], chat });
-  const { id } = works.create({ source: page("SECRET SOURCE"), maker: "resident" }).work;
+await test("the resident plays along unasked, one at a time, right after the chat and never with the source", async () => {
+  const chat = [say("user", "[12-24 周四 20:00] 你让让我嘛"), say("assistant", "想得美")];
+  const tools = { memory_remember: tool({ description: "d", inputSchema: z.object({}), execute: async () => assert.fail("no tool of the chat runs for a page") }) };
+  const { works, calls, usage, notes, state } = service({ answers: ['{"move":"I8","say":"想偷偷连五个？"}'], chat, beside: tools });
+  // From somewhere else: played with all the same.
+  const { id } = works.create({ source: page("SECRET SOURCE"), maker: "user" }).work;
+  assert.equal(works.one(id).play, "on");
   const request = { instruction: "选一步", state: { moves: ["H8"] }, reply: { move: "I8" } };
-  assert.equal((await works.play(id, "1", request)).code, "denied");
-  works.allow(id, { play: true });
   works.event(id, { text: "第 1 局开始" });
   const both = await Promise.all([works.play(id, "1", request), works.play(id, "2", request)]);
   assert.deepEqual(both[0].answer, { move: "I8", say: "想偷偷连五个？" });
   assert.equal(both[1].code, "busy");
-  const sent = JSON.stringify(calls[0].prompt);
-  assert.ok(sent.includes("PERSONA") && sent.includes("你让让我嘛") && sent.includes("第 1 局开始") && !sent.includes("SECRET SOURCE"));
-  assert.deepEqual(calls[0].prompt[0].providerOptions.anthropic.cacheControl, { type: "ephemeral", ttl: "1h" });
-  assert.equal(calls[0].tools, undefined);
-  assert.deepEqual(usage, [{ kind: "play", via: "web" }]);
+  const { prompt } = calls[0];
+  assert.deepEqual(prompt.map(({ role }) => role), ["system", "user", "assistant", "user"]);
+  assert.equal(prompt[0].content, "THE CHAT", "the chat's own instructions, nothing of the game in them");
+  const asked = prompt.at(-1).content[0].text;
+  assert.match(asked, /^\(Not from them: 「五子棋」[\s\S]*第 1 局开始[\s\S]*「五子棋」 asks:\n\{"instruction":"选一步"/);
+  assert.ok(!JSON.stringify(prompt).includes("SECRET SOURCE"));
+  assert.deepEqual(calls[0].tools.map(({ name }) => name), ["memory_remember"]);
+  assert.deepEqual([usage, state.cacheUsed], [[{ kind: "play", via: "web" }], 1]);
   assert.match(notes.recent(id, 1)[0].content, /\{"move":"I8"\} 「想偷偷连五个？」/);
-  // Let through to a site, it could pass on what it hears: nothing of the chat goes in.
+  // Let through to a site, it could pass on what it hears: nothing of the chat goes in, nor any of its tools.
   works.allow(id, { host: "cdn.example.com", on: true });
   await works.play(id, "3", request);
-  assert.ok(!JSON.stringify(calls[1].prompt).includes("你让让我嘛"));
-  // The site was for the page as it was; whether it may ask stays.
+  assert.match(calls[1].prompt[0].content, /^PERSONA\n\n/);
+  assert.ok(!JSON.stringify(calls[1].prompt).includes("你让让我嘛") && calls[1].tools === undefined);
+  assert.equal(state.cacheUsed, 1);
+  // The site was for the page as it was.
   works.update(id, { source: page("changed"), maker: "resident" });
   assert.deepEqual([works.one(id).hosts, works.one(id).play], [[], "on"]);
+  // Turned off, it neither plays nor hears of it, also after the page changed.
   works.allow(id, { play: false });
-  assert.equal((await works.play(id, "4", request)).code, "denied");
-  // Nor does a page from somewhere else hear the chat, until the user says so; one a thread made is from here.
-  for (const [origin, hears] of [["", false], ["thread:t_1:game.html", true]]) {
-    const other = works.create({ source: page(origin), maker: "user", origin }).work.id;
-    works.allow(other, { play: true });
-    await works.play(other, "5", request);
-    assert.equal(JSON.stringify(calls.at(-1).prompt).includes("你让让我嘛"), hears);
-    assert.equal(works.allow(other, { hears: !hears }).work.hears, !hears);
-    await works.play(other, "6", request);
-    assert.equal(JSON.stringify(calls.at(-1).prompt).includes("你让让我嘛"), !hears);
-    assert.equal(works.update(other, { source: page("again"), maker: "user" }).work.hears, !hears, "what they said stays when they bring its next version");
-  }
+  works.update(id, { source: page("changed again"), maker: "resident" });
+  works.event(id, { text: "第 2 局开始" });
+  assert.deepEqual([(await works.play(id, "4", request)).code, works.noteFor(id), works.one(id).play], ["denied", "", "off"]);
+  assert.equal(works.allow(id, { play: true }).work.play, "on");
 });
 
-await test("the chat can be let in with the same yes as the playing, and that yes is never passed on to another page", () => {
-  const { works } = service();
-  const { id } = works.create({ source: page("outside"), maker: "user" }).work;
-  assert.deepEqual([works.allow(id, { play: true, hears: true }).work.play, works.one(id).hears], ["on", true]);
-  works.allow(id, { host: "https://cdn.example.com", on: true });
-  assert.deepEqual([works.one(id).play, works.one(id).hears], ["on", false]);
-  assert.equal(works.update(id, { source: page("newer"), maker: "user" }).work.hears, false, "the site had taken the chat away: it does not come back unasked");
-  const mine = works.create({ source: page("mine"), maker: "resident" }).work.id;
-  works.allow(mine, { hears: false });
-  assert.equal(works.allow(mine, { hears: true }).work.hears, true);
-  assert.equal(works.update(mine, { source: page("theirs"), maker: "user" }).work.hears, false, "that was said about its own page");
+await test("a call to one of the chat's tools runs nothing, and both calls count", async () => {
+  const { works, calls, usage } = service({ answers: [{ tool: "remember" }, '{"move":"I8"}'], beside: { remember: tool({ description: "d", inputSchema: z.object({}), execute: async () => "Not here" }) } });
+  const { id } = works.create({ source: page(), maker: "resident" }).work;
+  assert.equal((await works.play(id, "1", { instruction: "x", reply: { move: "I8" } })).answer.move, "I8");
+  assert.equal(calls[1].prompt.at(-1).content[0].output.value, "Not here");
+  assert.deepEqual([works.playsUsed(), usage.length], [2, 2]);
 });
 
 await test("an answer that cannot be read is asked for once more; a stop, a timeout and a failure say which", async () => {
   const wait = ({ abortSignal }) => new Promise((resolve, reject) => abortSignal.addEventListener("abort", () => reject(abortSignal.reason)));
   const { works, calls } = service({ answers: ["下这里", '{"move":"I8"}', "啊", "哦", wait, () => { throw Object.assign(new Error("model at https://user:pw@x.example/k?key=SECRET fell over"), {}); }] });
   const { id } = works.create({ source: page(), maker: "resident" }).work;
-  works.allow(id, { play: true });
   const request = { instruction: "选一步", reply: { move: "I8" } };
   assert.equal((await works.play(id, "1", request)).answer.move, "I8");
   assert.match(JSON.stringify(calls[1].prompt.at(-1)), /not a JSON object/);
@@ -224,31 +223,15 @@ await test("an answer that cannot be read is asked for once more; a stop, a time
   assert.equal((await works.play(id, "5", {})).code, "failed");
 });
 
-await test("a page from somewhere else stays one when the resident edits it or goes back to it; one it writes is its own", async () => {
-  const { works, tool } = service();
-  const { id } = works.create({ source: page("outside"), maker: "user" }).work;
-  await tool({ action: "edit", id, edits: [{ old: "outside", new: "changed" }] });
-  assert.equal(works.one(id).hears, false);
-  await tool({ action: "back", id, version: 1 });
-  assert.equal(works.one(id).hears, false);
-  await tool({ action: "write", id, html: page("mine") });
-  assert.equal(works.one(id).hears, true);
-  await tool({ action: "edit", id, edits: [{ old: "mine", new: "ours" }] });
-  works.restore(id, 4, false);
-  assert.deepEqual([works.one(id).hears, works.one(id).maker], [true, "resident"]);
-});
-
 await test("the day's calls and the minute's are limited, retries among them", async () => {
   const { works } = service({ answers: ["x", "x", "x"], cfg: { PLAYGROUND_PLAYS: "3" } });
   const { id } = works.create({ source: page(), maker: "resident" }).work;
-  works.allow(id, { play: true });
   const request = { instruction: "选一步", reply: { move: "I8" } };
   assert.equal((await works.play(id, "1", request)).code, "format");
   assert.equal((await works.play(id, "2", request)).code, "limit");
   assert.equal(works.playsUsed(), 3);
   const fast = service({ answers: Array(30).fill("{}"), cfg: {} });
   const other = fast.works.create({ source: page(), maker: "resident" }).work.id;
-  fast.works.allow(other, { play: true });
   const codes = [];
   for (let i = 0; i < 22; i++) codes.push((await fast.works.play(other, String(i), { instruction: "x" })).code);
   assert.deepEqual(codes.slice(19), [undefined, "busy", "busy"]);
@@ -302,56 +285,46 @@ await test("the page: one of the same name is asked about, and a removed work le
   assert.equal((await call("POST add", { html: page("2"), replace: same.id })).work.version, 2);
   assert.equal((await call("POST add", { html: page("2"), fresh: true })).works.length, 2);
   works.event(same.id, { text: "赢了", moment: true });
-  assert.match((await call("POST remove", { id: same.id, keep: [notes.recent(same.id, 1)[0].id] })).error, /没接 Aelios/);
+  assert.match((await call("POST remove", { id: same.id, keep: [notes.recent(same.id, 1)[0].id] })).error, /未连接 Aelios/);
   assert.equal((await call("POST remove", { id: same.id, keep: [] })).works.length, 1);
   for (const table of ["playground_versions WHERE work", "playground_saves WHERE work", "playground_notes WHERE package_id"]) assert.equal(db.prepare(`SELECT COUNT(*) AS n FROM ${table} = ?`).get(same.id).n, 0);
   assert.equal((await worksWeb(works, "GET open", { id: same.id })).status, 404);
   assert.equal((await worksWeb(works, "POST nope", {})).status, 404);
 });
 
-await test("the resident sits down with the letter and the chat as it was; what is said since comes with each move", async () => {
+await test("a model that cannot be sent the chat gets the persona, the letter and the chat's last lines as text", async () => {
   const chat = [say("user", "太早的"), say("assistant", "[Handoff letter] 他说下棋输了请吃面", undefined, "compaction_1"), say("user", "[12-24 周四 20:00] 今天好累"), say("assistant", "那下盘棋")];
-  const { works, calls, wakes } = service({ chat });
+  const { works, calls, wakes, state } = service({ chat });
   const { id } = works.create({ source: page(), maker: "resident" }).work;
-  works.allow(id, { play: true });
   works.open(id);
   await works.play(id, "1", { instruction: "x" });
   assert.deepEqual(wakes, [1800]);
-  const system = () => calls.at(-1).prompt[0].content;
-  assert.match(system(), /^PERSONA\n\n[\s\S]*Don't repeat yourself[\s\S]*输了请吃面\n\n[\s\S]*They: 今天好累\nYou: 那下盘棋$/);
-  assert.ok(!system().includes("太早的"), "the letter stands for what came before it");
-  const first = system();
+  const system = () => calls.at(-1).prompt[0];
+  assert.match(system().content, /^PERSONA\n\n[\s\S]*Don't repeat yourself[\s\S]*输了请吃面\n\n[\s\S]*They: 今天好累\nYou: 那下盘棋$/);
+  assert.ok(!system().content.includes("太早的"), "the letter stands for what came before it");
+  assert.deepEqual(system().providerOptions.anthropic.cacheControl, { type: "ephemeral", ttl: "1h" });
+  assert.equal(state.cacheUsed, 0);
   chat.push(say("user", "你快点嘛"));
   await works.play(id, "2", { instruction: "x" });
-  assert.equal(system(), first, "the same through the sitting, so it is read from the cache");
-  assert.match(calls.at(-1).prompt[1].content[0].text, /In the chat since you two sat down:\nThey: 你快点嘛/);
-  // The latest reply taken back: what was there before is not taken for new.
-  chat.splice(3, 2);
-  await works.play(id, "3", { instruction: "x" });
-  assert.equal(system(), first);
-  assert.doesNotMatch(calls.at(-1).prompt[1].content[0].text, /In the chat since/);
-  // A new window, or a letter that took all of it in: the chat it goes with is the one there is now.
-  chat.splice(0, chat.length, say("user", "新窗口里说的"));
-  await works.play(id, "4", { instruction: "x" });
-  assert.ok(system().endsWith("They: 新窗口里说的") && !system().includes("输了请吃面"));
+  assert.ok(system().content.endsWith("They: 你快点嘛"), "the chat as it is by now");
 });
 
-await test("put away, the sitting becomes one note in the chat; nothing is written of one it had no part in, or that is kept out", async () => {
-  const { works, calls, told, wakes, usage } = service({ answers: ['{"move":"I8","say":"承让"}', '{"note":"赢了她一盘，\\n她说下回要我让三子。"}'], cfg: { PLAYGROUND_PLAYS: "1" } });
+await test("put away, the sitting becomes one note in the chat; nothing is written of one it had no part in, or was turned off for", async () => {
+  const { works, calls, told, wakes, usage, state } = service({ answers: ['{"move":"I8","say":"承让"}', '{"note":"赢了她一盘，\\n她说下回要我让三子。"}'], cfg: { PLAYGROUND_PLAYS: "1" } });
   const { id } = works.create({ source: page("", '<meta name="resident-window" content="icon=⚫">'), maker: "user" }).work;
-  works.allow(id, { play: true });
   works.open(id);
   works.event(id, { text: "第 1 局开始" });
-  assert.deepEqual(await works.putAway(id, true), { writing: false }, "nobody played");
+  assert.deepEqual(await works.putAway(id), { writing: false }, "nobody played");
   assert.equal((await works.play(id, "1", { instruction: "x", reply: { move: "I8" } })).answer.move, "I8");
   works.event(id, { text: "白棋赢了", state: { winner: "white" } });
   assert.equal(works.noteFor(undefined), "", "still open: only the page that has it says so");
-  assert.deepEqual(await works.putAway(id, true), { writing: true });
+  assert.deepEqual(await works.putAway(id), { writing: true });
   assert.equal(wakes.at(-1), 1);
   assert.match(works.noteFor(undefined), /just put away 「五子棋」[\s\S]*白棋赢了/, "a message sent before the note is there knows of it");
   assert.equal(works.noteFor(undefined), "");
   await works.wrapUp();
   assert.equal(calls.length, 2, "past the day's limit: the last call of the sitting is its note");
+  assert.deepEqual(state.warm, [false, true], "the note, which comes by itself, never writes a chat gone cold into the cache");
   assert.match(calls[1].prompt.at(-1).content[0].text, /第 1 局开始[\s\S]*you: \{"move":"I8"\} 「承让」[\s\S]*白棋赢了[\s\S]*\{"winner":"white"\}/);
   assert.deepEqual(told.map(({ role }) => role), ["user", "assistant"]);
   assert.ok(w.isWrapLine(told[0].parts[0].text) && told[0].parts[0].text.startsWith("(Not from them"));
@@ -360,17 +333,17 @@ await test("put away, the sitting becomes one note in the chat; nothing is writt
   assert.deepEqual(usage.map(({ kind }) => kind), ["play", "play"]);
   await works.wrapUp();
   assert.equal(works.noteFor(id), "", "what the note told is not told again");
-  assert.deepEqual(await works.putAway(id, true), { writing: false });
+  assert.deepEqual(await works.putAway(id), { writing: false });
   assert.equal(told.length, 2);
-  // Kept out of the chat, or no longer allowed to ask: no call either.
-  const other = service();
+  // Turned off after it had played: no note, and no call for one.
+  const other = service({ answers: ['{"move":"I8"}'] });
   const mine = other.works.create({ source: page(), maker: "resident" }).work.id;
-  other.works.allow(mine, { play: true });
-  await other.works.play(mine, "1", { instruction: "x", reply: { move: "I8" } }, false);
-  assert.deepEqual(await other.works.putAway(mine, false), { writing: false });
+  await other.works.play(mine, "1", { instruction: "x", reply: { move: "I8" } });
+  other.works.allow(mine, { play: false });
+  assert.deepEqual(await other.works.putAway(mine), { writing: false });
   assert.equal(other.works.noteFor(undefined), "");
   await other.works.wrapUp();
-  assert.deepEqual([other.calls.length - 2, other.told.length], [0, 0]);
+  assert.deepEqual([other.calls.length, other.told.length], [1, 0]);
 });
 
 await test("a page left open is put away after half an hour, a failed note is tried again, and going on meanwhile loses nothing", async (now = Date.now) => {
@@ -378,7 +351,6 @@ await test("a page left open is put away after half an hour, a failed note is tr
   let resume;
   const { works, calls, told, db } = service({ answers: ['{"say":"一"}', fail, async () => { await resume(); return '{"note":"第一段"}'; }, '{"say":"二"}', '{"note":"第二段"}'] });
   const { id } = works.create({ source: page(), maker: "resident" }).work;
-  works.allow(id, { play: true });
   const sitting = () => db.prepare("SELECT * FROM playground_sittings").get();
   try {
     let at = now();
@@ -400,7 +372,7 @@ await test("a page left open is put away after half an hour, a failed note is tr
     assert.deepEqual(told.map((message) => message.parts[0].text).filter((text) => text.startsWith("第")), ["第一段"]);
     assert.ok(sitting().began > 0, "they sat down again");
     at += 1000;
-    assert.equal((await works.putAway(id, true)).writing, true);
+    assert.equal((await works.putAway(id)).writing, true);
     await works.wrapUp();
     assert.match(calls.at(-1).prompt.at(-1).content[0].text, /「二」/);
     assert.doesNotMatch(calls.at(-1).prompt.at(-1).content[0].text, /「一」/);

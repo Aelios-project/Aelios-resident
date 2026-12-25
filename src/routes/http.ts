@@ -9,6 +9,7 @@ export const AGENT_NAME = DEFAULT_RESIDENT;
 export const SAY_MAX_BYTES = 24 * 1024 * 1024;
 export const JSON_MAX_BYTES = 1024 * 1024;
 export const AVATAR_UPLOAD_MAX = 512 * 1024;
+export const WALLPAPER_MAX = 2 * 1024 * 1024;
 export const NO_STORE = { "cache-control": "no-store" };
 
 /** A private media response, rendered by the web page and cacheable only for this user. */

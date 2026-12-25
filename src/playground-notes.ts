@@ -58,8 +58,8 @@ export class PlaygroundNotes {
     const wanted = [...new Set(ids.map(String))].slice(0, 50);
     const all = this.sql<NoteRow>`SELECT * FROM playground_notes WHERE package_id = ${owner}`;
     const found = wanted.map((id) => all.find((note) => note.id === id));
-    if (found.some((note) => !note)) return { error: "有要留下的纪念不属于这一包" };
-    if (found.length && !aelios) return { error: "没接 Aelios，不能把纪念写进正式记忆；不挑纪念就能直接卸" };
+    if (found.some((note) => !note)) return { error: "勾选的记录不属于此玩法包" };
+    if (found.length && !aelios) return { error: "未连接 Aelios，无法保存记录。可取消勾选后卸载" };
     return found as NoteRow[];
   }
 
@@ -68,7 +68,7 @@ export class PlaygroundNotes {
     let kept = 0;
     for (const note of aelios ? chosen : []) {
       if ((await keepMoment(aelios!, note.content, undefined, `playground:${owner}:${note.id}`)) === null) {
-        return { error: `把纪念写进 Aelios 失败了${kept ? `，前 ${kept} 条已经存进 Aelios 了，重试不会重复` : ""}。这一包还没卸，等会儿再卸` };
+        return { error: `记录存入长期记忆失败${kept ? `，前 ${kept} 条已经存进 Aelios 了，重试不会重复` : ""}。玩法包未卸载，请稍后重试` };
       }
       kept += 1;
     }

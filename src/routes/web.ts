@@ -4,7 +4,7 @@ import { THREAD_ID } from "../cloud-tasks";
 import { issueSession } from "../mini-app";
 import { MAX_ZIP_BYTES } from "../stickers";
 import { detectTurnComplete, SMART_TURN_MAX_BYTES } from "../voice";
-import { AUDIO_EXTENSIONS, AVATAR_UPLOAD_MAX, JSON_MAX_BYTES, NO_STORE, SAY_MAX_BYTES, privateFile, readBoundedBytes, residentOf, tooLargeByHeader, webCaller, type At } from "./http";
+import { AUDIO_EXTENSIONS, AVATAR_UPLOAD_MAX, JSON_MAX_BYTES, NO_STORE, SAY_MAX_BYTES, WALLPAPER_MAX, privateFile, readBoundedBytes, residentOf, tooLargeByHeader, webCaller, type At } from "./http";
 import { handleGroup, handleResidents, handleUpdate } from "./web-admin";
 import { handleApplyAll } from "./apply-all";
 import { slowAnswer } from "./slow-answer";
@@ -48,7 +48,7 @@ export async function handleWeb(request: Request, env: Env, url: URL, at: At): P
   if (url.pathname === "/web/works" || url.pathname.startsWith("/web/works/")) return handleWorks(request, url, agent);
   // A sticker pack's zip comes as it is, its file name in ?name=.
   if (url.pathname === "/web/stickers/import" && request.method === "POST" && !/json/.test(request.headers.get("content-type") ?? "")) {
-    if (tooLargeByHeader(request, MAX_ZIP_BYTES)) return Response.json({ error: `压缩包最多 ${MAX_ZIP_BYTES / 1024 / 1024} MB` }, { status: 413 });
+    if (tooLargeByHeader(request, MAX_ZIP_BYTES)) return Response.json({ error: `ZIP 文件最多 ${MAX_ZIP_BYTES / 1024 / 1024} MB` }, { status: 413 });
     const bytes = new Uint8Array(await request.arrayBuffer());
     const saved = await agent.webImportStickerZip(bytes, (url.searchParams.get("name") ?? "").replace(/\.zip$/i, ""));
     return Response.json(saved, { status: "error" in saved ? 400 : 200 });
@@ -56,13 +56,20 @@ export async function handleWeb(request: Request, env: Env, url: URL, at: At): P
   // The avatar comes as it is: a square the page has made small.
   if (url.pathname === "/web/avatar" && request.method === "POST") {
     const bytes = await readBoundedBytes(request, AVATAR_UPLOAD_MAX);
-    if (!bytes) return Response.json({ error: "头像太大了" }, { status: 413 });
+    if (!bytes) return Response.json({ error: "头像文件过大" }, { status: 413 });
     const saved = await agent.webSetAvatar(bytes);
+    return Response.json(saved, { status: "error" in saved ? 400 : 200 });
+  }
+  // So does the wallpaper: a picture the page has made small.
+  if (url.pathname === "/web/wallpaper" && request.method === "POST") {
+    const bytes = await readBoundedBytes(request, WALLPAPER_MAX);
+    if (!bytes) return Response.json({ error: `壁纸最多 ${WALLPAPER_MAX / 1024 / 1024} MB` }, { status: 413 });
+    const saved = await agent.webSetWallpaper(bytes);
     return Response.json(saved, { status: "error" in saved ? 400 : 200 });
   }
   // A message can carry pictures and a voice message, in base64: larger than the other calls, but not without end.
   if (tooLargeByHeader(request, url.pathname === "/web/say" || url.pathname === "/web/thread/say" ? SAY_MAX_BYTES : JSON_MAX_BYTES)) {
-    return Response.json({ error: "发的东西太大了" }, { status: 413 });
+    return Response.json({ error: "请求内容过大" }, { status: 413 });
   }
   const body =
     request.method === "POST"
@@ -115,6 +122,7 @@ export async function handleWeb(request: Request, env: Env, url: URL, at: At): P
           commit?: string;
           path?: string;
           keep?: string[];
+          css?: string;
         })
       : {};
   switch (`${request.method} ${url.pathname}`) {
@@ -172,7 +180,7 @@ export async function handleWeb(request: Request, env: Env, url: URL, at: At): P
     }
     case "POST /web/call/answer": {
       if (!body || typeof body !== "object" || Array.isArray(body)) {
-        return Response.json({ error: "请求格式不对" }, { status: 400, headers: NO_STORE });
+        return Response.json({ error: "请求格式错误" }, { status: 400, headers: NO_STORE });
       }
       await agent.noteOrigin(at.base);
       const answered = await agent.webAnswerProactiveCall({ id: body.id, residentId: body.residentId, clientId: body.clientId });
@@ -181,7 +189,7 @@ export async function handleWeb(request: Request, env: Env, url: URL, at: At): P
     }
     case "POST /web/call/decline": {
       if (!body || typeof body !== "object" || Array.isArray(body)) {
-        return Response.json({ error: "请求格式不对" }, { status: 400, headers: NO_STORE });
+        return Response.json({ error: "请求格式错误" }, { status: 400, headers: NO_STORE });
       }
       await agent.noteOrigin(at.base);
       const declined = await agent.webDeclineProactiveCall({ id: body.id, residentId: body.residentId, clientId: body.clientId });
@@ -255,6 +263,22 @@ export async function handleWeb(request: Request, env: Env, url: URL, at: At): P
     }
     case "POST /web/avatar/remove":
       return Response.json(await agent.webRemoveAvatar());
+    case "GET /web/wallpaper": {
+      const wallpaper = await agent.webWallpaper(request.headers.get("if-none-match") ?? "");
+      if (!wallpaper) return new Response(null, { status: 204, headers: NO_STORE });
+      // The page asks each time it opens; while it is the same picture, only that is answered.
+      const kept = { "cache-control": "private, no-cache", etag: `"${wallpaper.key}"` };
+      return wallpaper.file ? new Response(wallpaper.file.bytes, { headers: { ...privateFile(wallpaper.file.type), ...kept } }) : new Response(null, { status: 304, headers: kept });
+    }
+    case "POST /web/wallpaper/remove":
+      return Response.json(await agent.webSetWallpaper(null));
+    case "GET /web/theme":
+      return Response.json(await agent.webTheme(), { headers: NO_STORE });
+    case "POST /web/theme": {
+      if (typeof body.css !== "string") return Response.json({ error: "缺少主题代码" }, { status: 400 });
+      const saved = await agent.webSetTheme(body.css);
+      return Response.json(saved, { status: "error" in saved ? 400 : 200 });
+    }
     case "POST /web/task/choose": {
       await agent.noteOrigin(at.base);
       const chosen = await agent.webChoose(String(body.id ?? ""), String(body.text ?? ""));
@@ -434,7 +458,7 @@ export async function handleWeb(request: Request, env: Env, url: URL, at: At): P
       return Response.json(await agent.webThreads());
     case "GET /web/thread": {
       const id = url.searchParams.get("id") ?? "";
-      if (!THREAD_ID.test(id)) return Response.json({ error: "没有这条线程" }, { status: 404 });
+      if (!THREAD_ID.test(id)) return Response.json({ error: "线程不存在" }, { status: 404 });
       const thread = await agent.webThread(id);
       return Response.json(thread, { status: "error" in thread ? 404 : 200 });
     }
@@ -468,13 +492,13 @@ export async function handleWeb(request: Request, env: Env, url: URL, at: At): P
     }
     case "POST /web/thread/stop": {
       const id = String(body.id ?? "");
-      if (!THREAD_ID.test(id)) return Response.json({ error: "没有这条线程" }, { status: 404 });
+      if (!THREAD_ID.test(id)) return Response.json({ error: "线程不存在" }, { status: 404 });
       const stopped = await agent.webThreadStop(id);
       return Response.json(stopped, { status: "error" in stopped ? 400 : 200 });
     }
     case "POST /web/thread/say": {
       const id = String(body.id ?? "");
-      if (!THREAD_ID.test(id)) return Response.json({ error: "没有这条线程" }, { status: 404 });
+      if (!THREAD_ID.test(id)) return Response.json({ error: "线程不存在" }, { status: 404 });
       await agent.noteOrigin(at.base);
       const said = await agent.webThreadSay(id, String(body.text ?? ""), { pictures: body.pictures, files: body.files });
       return Response.json(said, { status: "error" in said ? 400 : 200 });

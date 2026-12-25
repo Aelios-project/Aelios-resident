@@ -14,8 +14,8 @@ const IN_BASE = new RegExp(`^(.*)/r/(${ID})$`);
 
 /** Why this cannot be a new resident's id, or null when it can. */
 export function residentIdProblem(id: string): string | null {
-  if (!ID_ONLY.test(id)) return "代号要小写英文字母开头，只用小写字母、数字和 -，最多 24 个";
-  if (id === DEFAULT_RESIDENT) return "default 是第一个住户的代号";
+  if (!ID_ONLY.test(id)) return "代号需以小写字母开头，仅可包含小写字母、数字和 -，最多 24 个字符";
+  if (id === DEFAULT_RESIDENT) return "default 为第一个住户的代号，不可使用";
   return null;
 }
 

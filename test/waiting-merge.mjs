@@ -113,18 +113,18 @@ await test("an old tier refusal in a stored line is shown as today's approval wo
 
 const REASONS = readFileSync(new URL("../public/waiting-reason.js", import.meta.url), "utf8");
 await test("the labels: approval, answer and the generic wait; a card with two reasons shows both", () => {
-  const page = vm.createContext({ machineAskKindLabel: (kind) => (kind === "permission" ? "\u7b49\u4f60\u6279\u51c6" : kind === "question" ? "\u7b49\u4f60\u56de\u7b54" : "") });
+  const page = vm.createContext({ machineAskKindLabel: (kind) => (kind === "permission" ? "等待批准" : kind === "question" ? "等待回答" : "") });
   vm.runInContext(REASONS, page);
   vm.runInContext(readFileSync(new URL("../public/waiting.js", import.meta.url), "utf8"), page);
   const kind = (entry) => vm.runInContext(`waitingPage().waitingKind(${JSON.stringify(entry)})`, page);
   const label = (reason) => vm.runInContext(`waitingReasonLabel(${JSON.stringify(reason)})`, page);
-  assert.equal(label("permission"), "\u7b49\u4f60\u6279\u51c6");
-  assert.equal(label("question"), "\u7b49\u4f60\u56de\u7b54");
-  assert.equal(label("ask"), "\u7b49\u4f60");
-  assert.equal(kind({ kind: "ask", askKind: "question" }), "\u7b49\u4f60\u56de\u7b54", "a lone question is as before");
-  assert.equal(kind({ kind: "permission" }), "\u7b49\u4f60\u6279\u51c6", "a lone live permission reads as approval");
-  assert.equal(kind({ kind: "stuck" }), "\u5361\u4f4f\u4e86");
-  assert.equal(kind({ kind: "permission", reasons: ["permission", "question"] }), "\u7b49\u4f60\u6279\u51c6 \u00b7 \u7b49\u4f60\u56de\u7b54");
+  assert.equal(label("permission"), "等待批准");
+  assert.equal(label("question"), "等待回答");
+  assert.equal(label("ask"), "等待处理");
+  assert.equal(kind({ kind: "ask", askKind: "question" }), "等待回答", "a lone question is as before");
+  assert.equal(kind({ kind: "permission" }), "等待批准", "a lone live permission reads as approval");
+  assert.equal(kind({ kind: "stuck" }), "需要处理");
+  assert.equal(kind({ kind: "permission", reasons: ["permission", "question"] }), "等待批准 \u00b7 等待回答");
 });
 
 function fixture() {

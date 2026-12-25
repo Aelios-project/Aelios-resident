@@ -164,25 +164,25 @@ await test("a signed release is read; a changed manifest, another key or a chang
   const payload = await u.payloadOf(found, world({ release: good }).fetcher);
   assert.equal(Buffer.from(payload.subarray(0, good.code.length)).toString(), good.code.toString());
 
-  await assert.rejects(u.latestRelease(source(world({ release: makeRelease("v1.1.0", { tamper: "manifest" }) }))), /签名对不上/);
-  await assert.rejects(u.latestRelease(source(world({ release: makeRelease("v1.1.0", { key: other.privateKey }) }))), /签名对不上/);
+  await assert.rejects(u.latestRelease(source(world({ release: makeRelease("v1.1.0", { tamper: "manifest" }) }))), /签名校验失败/);
+  await assert.rejects(u.latestRelease(source(world({ release: makeRelease("v1.1.0", { key: other.privateKey }) }))), /签名校验失败/);
   const badPayload = makeRelease("v1.1.0", { tamper: "payload" });
   const w = world({ release: badPayload });
-  await assert.rejects(u.payloadOf(await u.latestRelease(source(w)), w.fetcher), /不一样/);
-  await assert.rejects(u.latestRelease(source(world({}))), /还没有发布过/);
+  await assert.rejects(u.payloadOf(await u.latestRelease(source(w)), w.fetcher), /与签名不符/);
+  await assert.rejects(u.latestRelease(source(world({}))), /暂无可更新的版本/);
 });
 
 await test("a manifest whose version is not the release's tag is refused", async () => {
   const r = makeRelease("v1.1.0");
   const w = world({ release: { ...r, version: "v9.9.9" } });
-  await assert.rejects(u.latestRelease(source(w)), /格式不对/);
+  await assert.rejects(u.latestRelease(source(w)), /格式无效/);
 });
 
 await test("migrations: none when up to date, the rest after the live tag, all for a new script, stop on a strange tag", () => {
   assert.equal(u.migrationsFor(MIGRATIONS, "v3"), undefined);
   assert.deepEqual(u.migrationsFor(MIGRATIONS, "v2"), { old_tag: "v2", new_tag: "v3", steps: [{ renamed_classes: [{ from: "ClaudeBox", to: "BoxHub" }] }] });
   assert.equal(u.migrationsFor(MIGRATIONS, null).steps.length, 3);
-  assert.throws(() => u.migrationsFor(MIGRATIONS, "v9"), /找不到/);
+  assert.throws(() => u.migrationsFor(MIGRATIONS, "v9"), /不包含当前的存储版本/);
 });
 
 await test("findSelf finds the script running this version, in whichever account, and nothing else", async () => {
@@ -199,7 +199,7 @@ await test("install uploads only the files Cloudflare lacks, keeps bindings, add
   const payload = await u.payloadOf(release, w.fetcher);
   const steps = [];
   await u.install({ token: TOKEN, fetcher: w.fetcher }, { account: "acc1", script: "aelios-resident" }, release, payload, (s) => steps.push(s));
-  assert.deepEqual(steps, ["上传网页文件", "检查存储", "换上新版本"]);
+  assert.deepEqual(steps, ["上传网页文件", "检查存储", "切换到新版本"]);
   assert.deepEqual(w.state.uploads.map((f) => f.hash), [r.manifest.assets[1].hash]);
   assert.equal(w.state.uploads[0].bytes.toString(), "console.log(1)");
   assert.equal(w.state.uploads[0].type, "text/javascript; charset=utf-8");
@@ -227,9 +227,9 @@ await test("connect keeps a token only when it finds this Worker", async () => {
   const store = memoryStore();
   const running = { tag: "v1.0.0", id: "ver-live" };
   const w = world({});
-  assert.match((await u.updateConnect(store, running, "short", w.fetcher)).error, /不像/);
-  assert.match((await u.updateConnect(store, running, "wrong-token-0123456789abcdefghijklmnop", w.fetcher)).error, /不能改 Worker/);
-  assert.match((await u.updateConnect(store, { tag: "v1.0.0", id: "elsewhere" }, TOKEN, w.fetcher)).error, /看不到这个住户/);
+  assert.match((await u.updateConnect(store, running, "short", w.fetcher)).error, /格式无效/);
+  assert.match((await u.updateConnect(store, running, "wrong-token-0123456789abcdefghijklmnop", w.fetcher)).error, /没有修改 Worker 的权限/);
+  assert.match((await u.updateConnect(store, { tag: "v1.0.0", id: "elsewhere" }, TOKEN, w.fetcher)).error, /无法访问此住户/);
   assert.match((await u.updateConnect(store, { tag: null, id: null }, TOKEN, w.fetcher)).error, /手动更新一次/);
   assert.deepEqual(await u.updateConnect(store, running, ` ${TOKEN} `, w.fetcher), { script: "aelios-resident" });
   assert.equal(store.map.get("self_update").token, TOKEN);
@@ -276,7 +276,7 @@ await test("a failed update says why and can be tried again", async () => {
   await Promise.all(work);
   const view = await u.updateView(store, running, false, source(bad));
   assert.equal(view.state, "failed");
-  assert.match(view.error, /不一样/);
+  assert.match(view.error, /与签名不符/);
   assert.equal(bad.state.put, null);
   assert.equal(view.canUpdate, true);
 });

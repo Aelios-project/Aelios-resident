@@ -87,7 +87,7 @@ test("nothing to take out when no picture is left", () => {
 test("she is told what happened and what to do", () => {
   const notice = refusedNotice("403 permission_error");
   assert.match(notice, /403 permission_error/);
-  assert.match(notice, /拿掉/);
+  assert.match(notice, /移除/);
 });
 
 console.log(`${passed} passed`);

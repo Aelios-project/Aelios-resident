@@ -9,12 +9,11 @@ ring.alarms = { on: true, limit: 10, alarms: [{ id: 'a_1', note: '叫她起床',
 const setAlarm = (id, output) => ({ type: 'tool', id, name: 'set_alarm', input: '{}', output: JSON.stringify(output), state: 'output-available' });
 const cards = ring.alarmCardsOf({ activity: [setAlarm('x', { id: 'a_1', note: '叫她起床', rings: '明天 09:00', repeat: 'every day' }), setAlarm('y', { id: 'a_2', note: '喝水', rings: '15:00' }), { type: 'tool', id: 'z', name: 'set_alarm', input: '{}', output: 'not json', state: 'output-available' }] });
 assert.deepEqual(copy(cards.map((card) => [card.id, card.rings, card.when, card.alive])), [['a_1', '10-26 周一 09:00', '每天 09:00', true], ['a_2', '15:00', '一次', false]]);
-assert.equal(ring.nextAlarm(), '1 个 · 下次 10-26 周一 09:00');
 ring.editAlarm(cards[0].alarm);
 assert.deepEqual(copy([ring.alarmEdit.open, ring.alarmEdit.id, ring.alarmEdit.kind, ring.alarmEdit.time]), [true, 'a_1', 'time', '09:00']);
 console.log('PASS alarms it set are cards in the chat, alive or gone, and can be moved from there');
 
-// Notifications are offered once in the chat, where the browser can have them, and not again after 以后再说.
+// Notifications are offered once in the chat, where the browser can have them, and not again after not now.
 const asker = vm.runInContext('testPage()', context);
 asker.lines = [1, 2, 3].map((n) => ({ id: 'l' + n, role: 'user', text: 'x', kind: 'chat', via: 'web', at: n }));
 Object.assign(asker.push, { supported: true, on: false, ios: false, standalone: false, asked: '' });

@@ -80,7 +80,7 @@ export class MachineService {
   webWaitingDismiss(item: string) { this.waiting().dismiss(item); return this.webWaiting(); }
 
   webWaitingPermission(perm: string, allow: boolean) {
-    return this.waiting().decide(perm, allow) ? this.webWaiting() : { error: "这条已经处理过了，或者已经过期" };
+    return this.waiting().decide(perm, allow) ? this.webWaiting() : { error: "此请求已处理或已过期" };
   }
 
   /** Each new ask is pushed once, if push is on. It stays out of the conversation. */
@@ -92,11 +92,11 @@ export class MachineService {
 
   webThreadStop(root: string): { ok: true } | { error: string } {
     const latest = this.host.tasks().latest(root);
-    if (!latest || latest.runs !== "machine" || latest.status !== "working") return { error: "这条线程现在没在机器上跑" };
+    if (!latest || latest.runs !== "machine" || latest.status !== "working") return { error: "此线程当前未在机器上运行" };
     try {
       this.machines().enqueue(latest, "cancel", "");
     } catch (error) {
-      return { error: error instanceof Error ? error.message : "没能叫停" };
+      return { error: error instanceof Error ? error.message : "停止失败" };
     }
     return { ok: true };
   }

@@ -158,9 +158,9 @@ await test("progress, results and the quiet check", () => {
   db.prepare("UPDATE res_tasks SET created_at = ? WHERE id = ?").run(Date.now() - 13 * 60 * 60_000, long.id);
   assert.equal(tasks.quiet(long.id), "quiet");
   // A test from the settings page is never told about.
-  const test = tasks.add({ title: "接通测试", job: "x", test: true }).task;
+  const test = tasks.add({ title: "连接测试", job: "x", test: true }).task;
   assert.equal(tasks.result(test.id, result), false);
-  const silent = tasks.add({ title: "接通测试", job: "x", test: true }).task;
+  const silent = tasks.add({ title: "连接测试", job: "x", test: true }).task;
   assert.equal(tasks.quiet(silent.id), null);
   assert.equal(tasks.get(silent.id).status, "quiet");
 });
@@ -234,14 +234,14 @@ await test("at most 60 progress lines a task, and the newest 200 tasks kept", ()
 await test("built-in background worker: automatic tool progress lines, https link extraction, and sessionless notes", () => {
   assert.equal(t.localStepProgress("report_progress", { line: "x" }), null);
   assert.equal(t.localStepProgress("report_result", { status: "done", summary: "x" }), null);
-  assert.equal(t.localStepProgress("web_search", { query: "合成树脂价格" }), "正在搜：合成树脂价格");
-  assert.equal(t.localStepProgress("web_fetch", { url: "https://example.com/a" }), "正在读：https://example.com/a");
-  assert.equal(t.localStepProgress("memory_recall", { query: "生日" }), "正在查记忆：生日");
-  assert.equal(t.localStepProgress("memory_remember", { content: "x" }), "正在记下新内容");
-  assert.equal(t.localStepProgress("memory_notebook", { action: "list" }), "正在翻小本本目录");
-  assert.equal(t.localStepProgress("memory_notebook", { action: "read", name: "经济师进度" }), "正在看小本本：经济师进度");
-  assert.equal(t.localStepProgress("memory_notebook", { action: "append", name: "经济师进度" }), "正在写小本本：经济师进度");
-  assert.equal(t.localStepProgress("mcp_demo_echo", {}), "正在用工具：demo_echo");
+  assert.equal(t.localStepProgress("web_search", { query: "合成树脂价格" }), "正在搜索：合成树脂价格");
+  assert.equal(t.localStepProgress("web_fetch", { url: "https://example.com/a" }), "正在读取：https://example.com/a");
+  assert.equal(t.localStepProgress("memory_recall", { query: "生日" }), "正在查询记忆：生日");
+  assert.equal(t.localStepProgress("memory_remember", { content: "x" }), "正在保存记忆");
+  assert.equal(t.localStepProgress("memory_notebook", { action: "list" }), "正在查看小本本目录");
+  assert.equal(t.localStepProgress("memory_notebook", { action: "read", name: "经济师进度" }), "正在查看小本本：经济师进度");
+  assert.equal(t.localStepProgress("memory_notebook", { action: "append", name: "经济师进度" }), "正在编辑小本本：经济师进度");
+  assert.equal(t.localStepProgress("mcp_demo_echo", {}), "正在使用工具：demo_echo");
 
   assert.deepEqual(
     t.extractHttpsLinks("详见 https://example.com/a，还有 (https://example.com/b)。忽略 http://insecure.example 和重复的 https://example.com/a！"),
@@ -361,7 +361,7 @@ await test("a follow-up carries on from its thread's newest task, named by any t
   const said = tasks.add({ title: "做个页面", job: "再短一点", follows: next.id, execution: "local", direct: true }).task;
   for (const id of [first.id, next.id, said.id]) assert.equal(tasks.continuing(id).id, said.id, id);
   assert.equal(tasks.continuing("t_0000000000"), null);
-  const test = tasks.add({ title: "接通测试", job: "x", test: true }).task;
+  const test = tasks.add({ title: "连接测试", job: "x", test: true }).task;
   assert.equal(tasks.continuing(test.id), null, "a test is no thread to carry on");
   // Its first task pruned away: the thread's id still finds it.
   db.prepare("DELETE FROM res_tasks WHERE id = ?").run(first.id);
@@ -391,7 +391,7 @@ await test("find_threads: any word in what was asked, reported or linked, or in 
   tasks.result(page.id, { status: "done", summary: "做好了，在 /site/index.html，配色是蓝的。", links: ["https://example.com/preview"] });
   const notes = tasks.add({ title: "查资料", job: "查一下 Durable Objects 的价格", execution: "linux" }).task;
   tasks.result(notes.id, { status: "done", summary: "整理好了", links: ["https://github.com/octo/notes/pull/3"] });
-  const test = tasks.add({ title: "接通测试", job: "介绍页", test: true }).task;
+  const test = tasks.add({ title: "连接测试", job: "介绍页", test: true }).task;
   db.prepare("UPDATE res_tasks SET created_at = 1, updated_at = 1 WHERE id = ?").run(page.id);
   db.prepare("UPDATE res_tasks SET created_at = 2, updated_at = 2 WHERE id = ?").run(notes.id);
 
@@ -605,7 +605,7 @@ await test("public/hands.mjs: parses job payload, edits files via tools, sends a
     assert.deepEqual(
       reports.map((r) => [r.url.replace("https://resident.example", ""), r.body]),
       [
-        ["/tasks/t_0123456789/progress", { line: "正在改文件：hello.txt" }],
+        ["/tasks/t_0123456789/progress", { line: "正在修改文件：hello.txt" }],
         [
           "/tasks/t_0123456789/result",
           {

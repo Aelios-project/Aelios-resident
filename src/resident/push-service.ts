@@ -78,7 +78,7 @@ export class PushService {
   /** A device that turned notifications on (its PushSubscription). The oldest goes when there are too many. */
   async webPushSubscribe(value: unknown): Promise<PushSettings | { error: string }> {
     const target = pushTargetOf(value);
-    if (!target) return { error: "这台设备给的推送地址不对" };
+    if (!target) return { error: "设备的推送地址无效" };
     if (this.host.residentId === DEFAULT_RESIDENT) this.pushDeviceAdd(target);
     else await (await this.host.pushHome()).pushDeviceAdd(target);
     return this.webPush();
@@ -96,9 +96,9 @@ export class PushService {
   async nativePushSubscribe(value: unknown, previous?: unknown): Promise<PushSettings | { error: string }> {
     const token = fcmTokenOf(value);
     const old = previous === undefined ? null : fcmTokenOf(previous);
-    if (!token || (previous !== undefined && !old)) return { error: "这台设备给的推送令牌不对" };
+    if (!token || (previous !== undefined && !old)) return { error: "设备的推送令牌无效" };
     // Without the secret nothing would reach it: do not let it look turned on or take a device's place.
-    if (!this.host.env.FCM_SERVICE_ACCOUNT?.trim()) return { error: "服务器还没配安卓通知（FCM_SERVICE_ACCOUNT）" };
+    if (!this.host.env.FCM_SERVICE_ACCOUNT?.trim()) return { error: "服务器未配置 Android 通知（FCM_SERVICE_ACCOUNT）" };
     if (this.host.residentId === DEFAULT_RESIDENT) this.nativePushDeviceAdd(token, old ?? undefined);
     else await (await this.host.pushHome()).nativePushDeviceAdd(token, old ?? undefined);
     return this.webPush();
@@ -106,7 +106,7 @@ export class PushService {
 
   async nativePushUnsubscribe(value: unknown): Promise<PushSettings | { error: string }> {
     const token = fcmTokenOf(value);
-    if (!token) return { error: "这台设备给的推送令牌不对" };
+    if (!token) return { error: "设备的推送令牌无效" };
     if (this.host.residentId === DEFAULT_RESIDENT) this.pushDeviceDrop(`fcm:${token}`);
     else await (await this.host.pushHome()).pushDeviceDrop(`fcm:${token}`);
     return this.webPush();
@@ -140,7 +140,7 @@ export class PushService {
 
   /** 「试一下」: one notification to every device. */
   async webPushTest(): Promise<PushOutcome> {
-    return this.push({ title: this.host.webIdentity().name, body: "通知开好了，之后它找你会出现在这里。", tag: "test" });
+    return this.push({ title: this.host.webIdentity().name, body: "通知已开启，新消息会显示在这里。", tag: "test" });
   }
 
   /**

@@ -129,18 +129,18 @@ export async function unzip(bytes: Uint8Array, perFile = MAX_WEB_BYTES, total = 
       break;
     }
   }
-  if (end < 0) throw new Error("不是 zip 压缩包");
+  if (end < 0) throw new Error("不是有效的 ZIP 文件");
   const entries = u16(bytes, end + 10);
   let at = u32(bytes, end + 16);
   const files = new Map<string, Uint8Array>();
   let unpacked = 0;
   const keep = (name: string, data: Uint8Array) => {
     unpacked += data.length;
-    if (unpacked > total) throw new Error(`压缩包解开后超过 ${Math.round(total / 1024 / 1024)} MB`);
+    if (unpacked > total) throw new Error(`ZIP 解压后超过 ${Math.round(total / 1024 / 1024)} MB`);
     files.set(name, data);
   };
   for (let i = 0; i < entries; i += 1) {
-    if (u32(bytes, at) !== 0x02014b50) throw new Error("压缩包坏了");
+    if (u32(bytes, at) !== 0x02014b50) throw new Error("ZIP 文件已损坏");
     const flags = u16(bytes, at + 8);
     const method = u16(bytes, at + 10);
     const packed = u32(bytes, at + 20);
@@ -153,10 +153,10 @@ export async function unzip(bytes: Uint8Array, perFile = MAX_WEB_BYTES, total = 
     at += 46 + nameLength + extraLength + commentLength;
     const base = name.split("/").pop() ?? "";
     if (name.endsWith("/") || name.startsWith("__MACOSX/") || base.startsWith(".") || !base) continue;
-    if (flags & 1) throw new Error("压缩包加了密码，解不开");
-    if (packed === 0xffffffff || size === 0xffffffff) throw new Error("压缩包太大了");
+    if (flags & 1) throw new Error("ZIP 文件已加密，无法解压");
+    if (packed === 0xffffffff || size === 0xffffffff) throw new Error("ZIP 文件过大");
     if (size > perFile) continue;
-    if (u32(bytes, local) !== 0x04034b50) throw new Error("压缩包坏了");
+    if (u32(bytes, local) !== 0x04034b50) throw new Error("ZIP 文件已损坏");
     const start = local + 30 + u16(bytes, local + 26) + u16(bytes, local + 28);
     const data = bytes.subarray(start, start + packed);
     if (method === 0) keep(name, data.slice());
@@ -185,11 +185,11 @@ function telegramFile(bytes: Uint8Array | undefined, label: string, skipped: str
   if (!bytes) return undefined;
   const type = sniff(bytes);
   if (!type || !(type in TELEGRAM_LIMITS)) {
-    skipped.push(`${label}：Telegram 那份不是 WebM、WebP 或 TGS，只发图`);
+    skipped.push(`${label}：Telegram 版本不是 WebM、WebP 或 TGS，仅发送图片`);
     return undefined;
   }
   if (bytes.length > TELEGRAM_LIMITS[type]) {
-    skipped.push(`${label}：Telegram 那份超过 ${Math.round(TELEGRAM_LIMITS[type] / 1024)} KB，只发图`);
+    skipped.push(`${label}：Telegram 版本超过 ${Math.round(TELEGRAM_LIMITS[type] / 1024)} KB，仅发送图片`);
     return undefined;
   }
   return { bytes, type };
@@ -220,10 +220,10 @@ export function readPack(files: Map<string, Uint8Array>, fallback: string): { pa
     try {
       manifest = JSON.parse(new TextDecoder().decode(files.get(manifestPath)!));
     } catch {
-      return { error: "pack.json 不是合法的 JSON" };
+      return { error: "pack.json 不是有效的 JSON" };
     }
     if (typeof manifest.format === "string" && !manifest.format.startsWith("resident-stickers/")) {
-      return { error: `pack.json 的 format 是 ${manifest.format}，认不得（要 ${PACK_FORMAT}）` };
+      return { error: `pack.json 的 format 是 ${manifest.format}，不受支持（应为 ${PACK_FORMAT}）` };
     }
     if (!Array.isArray(manifest.stickers)) return { error: "pack.json 里没有 stickers 列表" };
     const dir = dirOf(manifestPath);
@@ -243,7 +243,7 @@ export function readPack(files: Map<string, Uint8Array>, fallback: string): { pa
       const bytes = file ? files.get(dir + file) : undefined;
       const type = bytes ? sniff(bytes) : null;
       if (!bytes || !type || !WEB_TYPES.includes(type)) {
-        skipped.push(`${label}：${bytes ? "不是 GIF、PNG、WebP 或 JPEG" : "压缩包里没有这个文件（或者超过 1 MB）"}`);
+        skipped.push(`${label}：${bytes ? "不是 GIF、PNG、WebP 或 JPEG" : "ZIP 中没有此文件，或文件超过 1 MB"}`);
         continue;
       }
       const tg = str(item.telegram, 200);
@@ -278,10 +278,10 @@ export function readPack(files: Map<string, Uint8Array>, fallback: string): { pa
   }
   if (!pack.id || pack.id === OWN_PACK) pack.id = pack.id === OWN_PACK ? "mine-2" : "pack";
   if (stickers.length > MAX_STICKERS_PER_PACK) {
-    skipped.push(`一个包最多 ${MAX_STICKERS_PER_PACK} 张，后面 ${stickers.length - MAX_STICKERS_PER_PACK} 张没导`);
+    skipped.push(`一个包最多 ${MAX_STICKERS_PER_PACK} 张，后面 ${stickers.length - MAX_STICKERS_PER_PACK} 张未添加`);
     stickers = stickers.slice(0, MAX_STICKERS_PER_PACK);
   }
-  if (!stickers.length) return { error: skipped[0] ? `一张也没导进来：${skipped[0]}` : "压缩包里没有 GIF、PNG、WebP 或 JPEG" };
+  if (!stickers.length) return { error: skipped[0] ? `未添加任何表情：${skipped[0]}` : "ZIP 中没有 GIF、PNG、WebP 或 JPEG" };
   return { pack, stickers: uniqueNames(stickers), skipped };
 }
 

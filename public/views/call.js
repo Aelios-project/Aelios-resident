@@ -21,7 +21,7 @@
           <button class="call-orb" type="button" :class="'phase-' + (callUi.muted ? 'muted' : calling.phase)"
             :style="'--call-level:' + (calling.phase === 'speaking' ? callUi.speakerLevel : callUi.micLevel)"
             @click="interruptCall(false)" :disabled="calling.phase !== 'speaking'"
-            :aria-label="calling.phase === 'speaking' ? '暂停住户说话，轮到我' : identity.name">
+            :aria-label="calling.phase === 'speaking' ? '打断' : identity.name">
             <span class="call-ring" aria-hidden="true"></span><span class="call-ring" aria-hidden="true"></span><span class="call-ring" aria-hidden="true"></span>
             <span class="call-portrait" aria-hidden="true">
               <template x-if="identity.avatar"><img :src="identity.avatar" alt=""></template>
@@ -32,9 +32,9 @@
         <div class="call-person">
           <h2 x-text="identity.name"></h2>
           <p class="call-phase" role="status" x-text="callLabel()"></p>
-          <p class="call-hint" x-show="callUi.statusHint || calling.phase === 'speaking'" x-text="callUi.statusHint || '轻点头像插话'"></p>
+          <p class="call-hint" x-show="callUi.statusHint || calling.phase === 'speaking'" x-text="callUi.statusHint || '轻点头像打断'"></p>
           <button class="call-control call-recovery" type="button" x-show="callUi.audioBlocked" @click="resumeCallAudio()">恢复声音</button>
-          <button class="call-control call-recovery" type="button" x-show="callUi.slowThinkingHint" :disabled="callUi.settingsBusy" @click="applyFastCallThinking()">缩短通话思考时间</button>
+          <button class="call-control call-recovery" type="button" x-show="callUi.slowThinkingHint" :disabled="callUi.settingsBusy" @click="applyFastCallThinking()">降低思考强度</button>
         </div>
       </div>
 
@@ -50,7 +50,7 @@
             <button class="call-control" type="button" @click="setCallMode('ptt')" :aria-pressed="callUi.mode === 'ptt'">按住说话</button>
           </div>
           <button class="call-control call-barge" type="button" x-show="callUi.mode === 'handsfree'" @click="toggleCallBargeIn()"
-            :aria-pressed="callUi.bargeIn" :disabled="callUi.settingsBusy">允许插话</button>
+            :aria-pressed="callUi.bargeIn" :disabled="callUi.settingsBusy">允许打断</button>
         </div>
         <button class="call-ptt" type="button" x-show="callUi.mode === 'ptt'" :disabled="callUi.muted" :aria-pressed="callUi.pttHeld"
           @pointerdown.prevent="if ($event.button === 0) { $el.setPointerCapture?.($event.pointerId); pttStart(); }"
@@ -61,7 +61,7 @@
         <div class="call-actions">
           <button class="call-control" type="button" @click="toggleCallMute()" :aria-pressed="callUi.muted" x-text="callUi.muted ? '取消静音' : '静音'"></button>
           <button class="call-hang" type="button" @click="endCall()">挂断</button>
-          <button class="call-control" type="button" @click="toggleCallMinimize()">看聊天</button>
+          <button class="call-control" type="button" @click="toggleCallMinimize()">返回聊天</button>
         </div>
       </footer>
     </section>

@@ -91,7 +91,7 @@ console.log('PASS 语音收藏 lists only the open resident\'s voices: emptied w
   assert.equal(calls[3].path, '/web/voice/kept');
   calls[3].resolve({ voices: [] });
   await listing;
-  assert.deepEqual([page.keptVoices.items.length, page.keptVoices.loaded, line.kept, toasts.at(-1)], [0, true, undefined, '取消收藏了'], 'the list shows the let-go');
+  assert.deepEqual([page.keptVoices.items.length, page.keptVoices.loaded, line.kept, toasts.at(-1)], [0, true, undefined, '已取消收藏'], 'the list shows the let-go');
   delete context.confirm;
 }
 console.log('PASS 语音收藏 writes: an old resident\'s late keep or let-go is dropped (no toast, lock untouched), and the list waits for one under way');

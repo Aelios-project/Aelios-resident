@@ -59,7 +59,7 @@ export async function voice() {
     await set({ VOICE_PROVIDER: "elevenlabs" });
     assert.equal(await ask("语音工具有哪些"), "工具:没有；提示:没有");
     const status = await ask("/status");
-    assert.match(status, /语音：收到的用 ElevenLabs Scribe（不行就 Whisper） 听；发语音还差 VOICE_ID/);
+    assert.match(status, /语音：识别使用 ElevenLabs Scribe（备用 Whisper）；发送缺少 VOICE_ID/);
   });
 
   await step("with ElevenLabs set up, her voice message is heard by Scribe and answered with a voice message", async () => {
@@ -189,7 +189,7 @@ export async function voice() {
 
   await step("OpenRouter with a Gemini voice: angle-bracket marks and a style; always mode speaks every reply in OpenAI's format", async () => {
     await set({ VOICE_PROVIDER: "openrouter", VOICE_API_KEY: "test-openrouter-key", VOICE_ID: "" });
-    assert.match(await ask("/status"), /发语音还差 VOICE_MODEL/);
+    assert.match(await ask("/status"), /发送缺少 VOICE_MODEL/);
     await set({ VOICE_MODEL: "google/gemini-3.8-flash-tts", VOICE_ID: "Kore" });
     assert.equal(await ask("语音工具有哪些"), "工具:text|style；提示:<laugh>");
     await set({ VOICE_REPLY: "always" });
@@ -212,7 +212,7 @@ export async function voice() {
     await post("炸了");
     const out = await waitForSends(before, 2);
     assert.match(out[0], /炸了/);
-    assert.match(await ask("/status"), /那条没发出去：OpenRouter 500/);
+    assert.match(await ask("/status"), /发送失败：OpenRouter 500/);
   });
 
   await step("a reply with a link is said, then the link follows as text without the marks", async () => {
@@ -253,7 +253,7 @@ export async function voice() {
     assert.deepEqual([empty.fields.VOICE_ID.value, empty.fields.VOICE_MODEL.value, empty.fields.VOICE_API_KEY.saved], ["", "", false]);
     assert.equal(empty.voice.gap, "VOICE_API_KEY");
     const before = (await voiceCalls()).length;
-    assert.match(await ask("/status"), /发语音还差 VOICE_API_KEY/);
+    assert.match(await ask("/status"), /发送缺少 VOICE_API_KEY/);
     assert.equal(await ask("语音工具有哪些"), "工具:没有；提示:没有");
     const lines = (await (await web("/web/messages", KEY)).json()).data;
     const reply = lines.findLast(line => line.role === "assistant" && !line.voice);
@@ -267,7 +267,7 @@ export async function voice() {
     await set({ VOICE_PROVIDER: "elevenlabs" });
     const stale = await web("/web/config", KEY, { key: "VOICE_ID", text: "stale-id", provider: "cartesia" });
     assert.equal(stale.status, 400);
-    assert.match((await stale.json()).error, /刷新设置页再保存/);
+    assert.match((await stale.json()).error, /请刷新后保存/);
     const restored = (await readConfig()).fields;
     assert.deepEqual([restored.VOICE_ID.value, restored.VOICE_MODEL.value, restored.VOICE_API_KEY.saved], ["voice-123", "eleven_v3", true]);
     const call = await speak();

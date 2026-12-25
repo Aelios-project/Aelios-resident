@@ -31,7 +31,7 @@ export type ChatHit = {
 /** Why this cannot be searched for, or the search itself, with its spaces folded. */
 export function searchQuery(raw: string): { query: string } | { error: string } {
   const query = raw.trim().replace(/\s+/g, " ");
-  if (!query) return { error: "要搜什么？" };
+  if (!query) return { error: "请输入搜索内容" };
   if ([...query].length > SEARCH_MAX) return { error: `最多搜 ${SEARCH_MAX} 个字` };
   return { query };
 }

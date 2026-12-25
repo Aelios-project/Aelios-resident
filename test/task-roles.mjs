@@ -67,11 +67,11 @@ await test("saving: a new one goes last, a changed one keeps its place; names, t
   assert.deepEqual(roles.save({ name: " Tester ", template: " 只跑测试，写出哪些没过。 ", model: "anthropic/claude-haiku-5.5" }), { name: "tester", template: "只跑测试，写出哪些没过。", model: "anthropic/claude-haiku-5.5" });
   roles.save({ name: "coder", template: "改代码，开 PR。", model: "@cf/zai-org/glm-4.7-flash" });
   assert.deepEqual(roles.list().map((role) => [role.name, role.model]), [["coder", "@cf/zai-org/glm-4.7-flash"], ["reviewer", ""], ["researcher", ""], ["tester", "anthropic/claude-haiku-5.5"]]);
-  assert.match(roles.save({ name: "代码", template: "x" }).error, /小写英文字母开头/);
-  assert.match(roles.save({ name: "1st", template: "x" }).error, /小写英文字母开头/);
-  assert.match(roles.save({ name: "ok", template: "  " }).error, /怎么干活/);
+  assert.match(roles.save({ name: "代码", template: "x" }).error, /小写字母开头/);
+  assert.match(roles.save({ name: "1st", template: "x" }).error, /小写字母开头/);
+  assert.match(roles.save({ name: "ok", template: "  " }).error, /请填写角色说明/);
   assert.match(roles.save({ name: "ok", template: "长".repeat(1501) }).error, /最多 1500/);
-  assert.match(roles.save({ name: "ok", template: "x", model: "two words" }).error, /一个 id/);
+  assert.match(roles.save({ name: "ok", template: "x", model: "two words" }).error, /模型 ID/);
   for (let i = 0; i < 8; i += 1) assert.ok(!("error" in roles.save({ name: `r${i}`, template: "x" })));
   assert.match(roles.save({ name: "one-more", template: "x" }).error, /最多 12 个/);
   assert.ok(!("error" in roles.save({ name: "r0", template: "changed" })), "changing one is fine when full");

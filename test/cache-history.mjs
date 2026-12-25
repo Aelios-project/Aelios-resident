@@ -601,6 +601,26 @@ test("anchor hashes only the retained prefix, detects byte/text changes, and doe
   assert.deepEqual(messages, snapshot);
 });
 
+test("a call beside the chat that sees another history leaves the boundary the turns hold, and takes up a new window as a turn does", (t) => {
+  const f = sqliteFixture(t);
+  const original = freeze(historyFixture());
+  const view = bytes(f.resident.cache.windowHistory(original));
+  const row = f.row();
+  assert.deepEqual(bytes(f.resident.cache.windowHistory(freeze([...original, ...turn(8)]), true).slice(0, original.length)), view, "the same one reads the same bytes");
+  const other = structuredClone([...original, ...turn(8), ...turn(9), ...turn(10)]);
+  other[0].content = "Synthetic other head.";
+  assert.deepEqual(f.resident.cache.windowHistory(freeze(other), true), historyForWindow(other, historyCutoff(other)));
+  assert.deepEqual(f.row(), row);
+  assert.deepEqual(bytes(f.resident.cache.windowHistory(original)), view);
+  f.advance(60 * 60_000 + 1);
+  const growing = freeze([...original, ...turn(8), ...turn(9), ...turn(10)]);
+  const asked = f.resident.cache.windowHistory(freeze([...growing, { role: "user", content: "from the playground" }]), true);
+  const opened = f.row();
+  assert.equal(opened.opened_at, f.now);
+  assert.deepEqual(bytes(f.resident.cache.windowHistory(growing)), bytes(asked.slice(0, growing.length)), "the next turn goes on in the window it opened");
+  assert.deepEqual(f.row(), opened);
+});
+
 test("non-append history changes invalidate saved coordinates without pretending the old prefix is reusable", (t) => {
   const f = sqliteFixture(t);
   const original = freeze(historyFixture());
@@ -676,7 +696,7 @@ test("actual letter admission refuses an incomplete-hydration risk before readin
   };
   const result = await f.resident.lettersService().writeLetter("handoff");
   assert.equal(result.status, "failed");
-  assert.match(result.error, /安全装载范围/);
+  assert.match(result.error, /可读取的范围/);
   assert.equal(f.resident.lettersService().webLetter().write.error, result.error);
   assert.equal(metadataReads, 1);
   assert.equal(f.resident.lettersService().letterJob(), null);
@@ -685,7 +705,7 @@ test("actual letter admission refuses an incomplete-hydration risk before readin
   const deep = await f.resident.lettersService().writeLetter("handoff");
   assert.equal(deep.status, "failed");
   assert.match(deep.error, /10 万条/);
-  assert.doesNotMatch(deep.error, /安全装载范围/);
+  assert.doesNotMatch(deep.error, /可读取的范围/);
 });
 
 test("actual beforeTurn rechecks after admission, even when a pending letter is not the latest live user message", async (t) => {

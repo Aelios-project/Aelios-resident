@@ -1,10 +1,10 @@
 // The boxes on the settings page (src/box-routes.ts, acp-box/): a one-time pairing code, the paired boxes with the
 // plugs they offer, online or not, last seen, which one serves a plug when two offer it, and Revoke. app.js mixes this
 // into the page's state. The helpers' keys are never here: they stay on the box's machine. What the helpers have left
-// (帮手额度) is its own page: quota.js.
+// is on the same page: quota.js.
 function boxesPage() {
   return {
-    boxes: { loaded: false, list: [], code: '', expiresAt: 0, busy: false, error: '', timer: null, noteSeen: localStorage.getItem('boxKeysNote') === '1' },
+    boxes: { loaded: false, list: [], code: '', expiresAt: 0, busy: false, error: '', timer: null },
     async loadBoxes() {
       try {
         var data = await this.api('/web/boxes');
@@ -32,7 +32,7 @@ function boxesPage() {
       }, 3000);
     },
     async boxRevoke(box) {
-      if (!confirm('撤销「' + box.name + '」？它马上断开，在它上面跑的这一轮会停。')) return;
+      if (!confirm('撤销「' + box.name + '」？连接会立即断开，正在进行的回复会中止。')) return;
       this.boxes.busy = true; this.boxes.error = '';
       try {
         await this.api('/web/boxes/revoke', { method: 'POST', body: { id: box.id } });
@@ -48,9 +48,14 @@ function boxesPage() {
         await this.loadBoxes();
       } catch (error) { this.boxes.error = error.message; }
     },
+    // Its version, when it sends one that looks like one, and what it can run.
+    boxSub(box) {
+      var version = typeof box.version === 'string' && /^[0-9A-Za-z._+-]{1,32}$/.test(box.version) ? box.version : '';
+      return [version, box.plugs.map((plug) => this.plugTitle(plug)).join('、')].filter(Boolean).join(' · ');
+    },
     boxState(box) {
       if (box.online) return '在线';
-      return '不在线' + (box.lastSeenAt ? '（上次 ' + this.fmt(box.lastSeenAt) + '）' : '（还没连上过）');
+      return '离线' + (box.lastSeenAt ? '（上次在线 ' + this.fmt(box.lastSeenAt) + '）' : '（从未连接）');
     },
     // The plugs that more than one paired box offers, with the boxes that offer them.
     boxChoices() {
@@ -64,10 +69,6 @@ function boxesPage() {
     boxCommand() {
       var resident = this.resident && this.resident !== 'default' ? '/r/' + this.resident : '';
       return 'node main.mjs --resident ' + location.origin + resident + ' --code ' + this.boxes.code;
-    },
-    boxNoteDone() {
-      localStorage.setItem('boxKeysNote', '1');
-      this.boxes.noteSeen = true;
     }
   };
 }

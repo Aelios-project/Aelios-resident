@@ -67,17 +67,17 @@ const deliver = async (path, bytes) => { delivered.push([path, Buffer.from(bytes
 const handed = await saveArtifacts({ files: ['out/index.html', 'out/design-tokens.css'], workdir, task: 't_artifact', deliver, outputDir: join(root, 'artifacts'), runUrl, retentionDays: 30 });
 assert.deepEqual(delivered, [['out/index.html', '<h1>Hello</h1>'], ['out/design-tokens.css', ':root { --a: 1px; }']]);
 assert.deepEqual([handed.handed, handed.onRunPage, handed.links], [['out/index.html', 'out/design-tokens.css'], [], []], 'all went back: no run page to dig in');
-assert.match(handed.note, /交回住户了：out\/index\.html、out\/design-tokens\.css。在这条线程里点文件名就能打开、下载/);
+assert.match(handed.note, /已生成文件：out\/index\.html、out\/design-tokens\.css，点击文件名即可打开或下载/);
 assert.ok(!existsSync(join(root, 'artifacts/t_artifact')), 'nothing copied for the run page');
 const partly = await saveArtifacts({ files: ['out/index.html', 'out/big.bin'], workdir, task: 't_partly', deliver, outputDir: join(root, 'artifacts'), runUrl, retentionDays: 30 });
 assert.deepEqual([partly.handed, partly.onRunPage, partly.links], [['out/index.html'], ['out/big.bin'], [runUrl]]);
 assert.ok(existsSync(join(root, 'artifacts/t_partly/out/big.bin')) && !existsSync(join(root, 'artifacts/t_partly/out/index.html')));
-assert.match(partly.note, /out\/big\.bin（超过 10 MB）没交回住户，在这次运行页面底下的 Artifacts 里，保留 30 天/);
+assert.match(partly.note, /out\/big\.bin（超过 10 MB）未传回住户，可在此次运行页面的 Artifacts 中下载，保留 30 天/);
 const refused = await saveArtifacts({ files: ['out/index.html'], workdir, task: 't_refused', deliver: async () => { throw new Error('住户没收下，HTTP 429'); }, outputDir: join(root, 'artifacts'), runUrl });
 assert.deepEqual([refused.handed, refused.onRunPage], [[], ['out/index.html']]);
 assert.match(refused.note, /HTTP 429/);
 await assert.rejects(saveArtifacts({ files: ['out/index.html'], workdir, task: 't_bad', outputDir: join(workdir, 'artifacts') }), /outside workspace/);
-await assert.rejects(saveArtifacts({ files: ['out/index.html'], workdir, task: 't_alone' }), /No file was handed back: out\/index\.html \(没连着住户\)/);
+await assert.rejects(saveArtifacts({ files: ['out/index.html'], workdir, task: 't_alone' }), /No file was handed back: out\/index\.html \(未连接住户\)/);
 await assert.rejects(saveArtifacts({ files: ['.env'], workdir, task: 't_dot', deliver }), /Dot files/);
 console.log('PASS files go back to the resident; one too big or refused stays on the run page with why, and nothing private goes');
 const pagesCalls = [];
@@ -113,11 +113,11 @@ try {
   assert.equal((await runHands(base)).status, 'done');
   const missing = await runHands({ ...base, model: '', jobText: jobText.replace('model: selected/model\n', '') });
   assert.equal(missing.status, 'failed');
-  assert.match(missing.summary, /MODEL_NAME 要一起给/);
+  assert.match(missing.summary, /需同时设置.*MODEL_NAME/);
   let modelCalls = 0;
   globalThis.fetch = async (url, init) => { if (String(url).includes('/tasks/')) { reports.push(JSON.parse(init.body)); return new Response('{}'); } modelCalls++; throw new Error('do not leak test-key'); };
   const offline = await runHands(base);
-  assert.deepEqual([offline.status, offline.summary, modelCalls], ['failed', '模型连接失败或超时（重试过一次）', 2], 'a call that cannot connect is tried once more');
+  assert.deepEqual([offline.status, offline.summary, modelCalls], ['failed', '模型连接失败或超时（已重试一次）', 2], 'a call that cannot connect is tried once more');
   assert.ok(!JSON.stringify(reports).includes('test-key'));
   modelCalls = 0;
   globalThis.fetch = async (url) => String(url).includes('/tasks/') ? new Response('{}') : (modelCalls++, new Response('raw secret test-key', { status: 401 }));
@@ -131,16 +131,16 @@ try {
   const retried = [];
   assert.equal((await runHands({ ...base, log: (line) => retried.push(line) })).status, 'done');
   assert.equal(modelCalls, 2);
-  assert.ok(retried.includes('模型调用失败（HTTP 502），过一会儿再试一次'), JSON.stringify(retried));
+  assert.ok(retried.includes('模型调用失败（HTTP 502），稍后重试'), JSON.stringify(retried));
   // A step the model took too long over, twice: the resident's words reach the result.
   modelCalls = 0;
   globalThis.fetch = async (url) => String(url).includes('/tasks/') ? new Response('{}') : (modelCalls++, Response.json({ error: { message: 'the model did not answer within 5 minutes' } }, { status: 504 }));
-  assert.equal((await runHands(base)).summary, '模型调用失败（HTTP 504，重试过一次）：the model did not answer within 5 minutes');
+  assert.equal((await runHands(base)).summary, '模型调用失败（HTTP 504，已重试一次）：the model did not answer within 5 minutes');
   assert.equal(modelCalls, 2);
   globalThis.fetch = async (url) => String(url).includes('/tasks/') ? new Response('{}', { status: 403 }) : new Response(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'Ready' } }] }));
   await assert.rejects(runHands(base), /report could not be delivered/);
   globalThis.fetch = async (url) => { assert.ok(String(url).includes('/tasks/')); return new Response('{}'); };
-  assert.equal((await runHands({ residentUrl: base.residentUrl, jobText: 'task: t_test\ncode: test-code\ntitle: 接通测试\n\nThis is a test from the resident\'s settings page' })).status, 'done');
+  assert.equal((await runHands({ residentUrl: base.residentUrl, jobText: 'task: t_test\ncode: test-code\ntitle: 连接测试\n\nThis is a test from the resident\'s settings page' })).status, 'done');
   console.log('PASS selected model wins, no implicit model, network/HTTP failures are safe and a timeout or 5xx is tried once more, rejected reports fail and connectivity test needs no model');
 
   // With no model endpoint of its own, the model is called through the resident with the task's code, and on
@@ -175,7 +175,7 @@ try {
     globalThis.fetch = async (url) => String(url).endsWith('/hands') ? Response.json({ error: 'no GitHub token is set' }, { status: 409 }) : (seen.push({ where: String(url) }), new Response('{}'));
     const refused = await runHands({ residentUrl: 'https://resident.example', jobText, workdir, askToken: true });
     assert.equal(refused.status, 'failed');
-    assert.match(refused.summary, /住户没给 GitHub token（HTTP 409）：no GitHub token is set/);
+    assert.match(refused.summary, /住户未提供 GitHub Token（HTTP 409）：no GitHub token is set/);
     // GitHub's "Re-run" of a task that has its result: said in the log, nothing reported, no "stopped" report after.
     const rerun = [];
     const said = [];
@@ -183,7 +183,7 @@ try {
     globalThis.fetch = async (url) => String(url).endsWith('/hands') ? Response.json({ error: 'this task is finished', finished: true }, { status: 409 }) : (rerun.push(String(url)), new Response('{}'));
     const again = await runHands({ residentUrl: 'https://resident.example', jobText, workdir, askToken: true, reportedFile: rerunMark, log: (line) => said.push(line) });
     assert.deepEqual([again.status, again.finished], ['failed', true]);
-    assert.match(again.summary, /已经有结果了.*「重新运行」跑的还是这一单.*让它新派一单/);
+    assert.match(again.summary, /已有结果.*「重新运行」执行的仍是同一个任务.*重新提交任务/);
     assert.equal(said.at(-1), again.summary);
     assert.deepEqual(rerun, [], 'the card keeps its result');
     assert.ok(existsSync(rerunMark), 'and the last step does not report it stopped');
@@ -198,9 +198,9 @@ try {
       return new Response('{}');
     };
     const modelDown = await runHands({ residentUrl: 'https://resident.example', jobText: jobText.replace('model: selected/model\n', ''), workdir, askToken: true, log: (line) => lines.push(line), modelRetryMs: 1 });
-    assert.equal(modelDown.summary, '模型调用失败（HTTP 502，重试过一次）：the model call failed: 5007 no such model');
-    assert.ok(lines.includes('向住户借 GitHub token'), JSON.stringify(lines));
-    assert.ok(lines.at(-1).startsWith('没做完：模型调用失败'), JSON.stringify(lines));
+    assert.equal(modelDown.summary, '模型调用失败（HTTP 502，已重试一次）：the model call failed: 5007 no such model');
+    assert.ok(lines.includes('向住户获取 GitHub Token'), JSON.stringify(lines));
+    assert.ok(lines.at(-1).startsWith('未完成：模型调用失败'), JSON.stringify(lines));
     const cloneFails = async (bin, args) => {
       if (args[1] === 'clone') throw new Error('Command failed: gh repo clone owner/secret-repo\nGraphQL: Could not resolve to a Repository with the name \'owner/secret-repo\'. (repository)\ntoken ghp_from_resident\n');
       return { stdout: '' };
@@ -232,7 +232,7 @@ try {
   const saved = await runHands({ ...base, outputDir: join(root, 'run-output'), runUrl });
   assert.deepEqual(posted, [{ where: 'https://resident.example/tasks/t_demo/files?path=out%2Findex.html', code: 'sensitive-code', body: '<h1>Hello</h1>' }]);
   assert.equal(saved.status, 'done');
-  assert.match(saved.summary, /^做好了\n做出来的文件交回住户了：out\/index\.html。/);
+  assert.match(saved.summary, /^做好了\n已生成文件：out\/index\.html，/);
   assert.deepEqual(saved.links, [], 'no run page link when everything went back');
   console.log('PASS a run hands its files back to the resident with the task code, and the result says where they are');
 

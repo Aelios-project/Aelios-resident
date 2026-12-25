@@ -104,11 +104,11 @@ async function github(token: string, method: string, path: string, body?: unknow
     const parsed = (await response.json().catch(() => null)) as Record<string, unknown> | null;
     return { status: response.status, body: parsed };
   } catch (error) {
-    return { error: `连不上 GitHub：${String(error).slice(0, 120)}` };
+    return { error: `无法连接 GitHub：${String(error).slice(0, 120)}` };
   }
 }
 
-const said = (reply: Reply) => (typeof reply.body?.message === "string" ? `（GitHub 说：${reply.body.message.slice(0, 160)}）` : "");
+const said = (reply: Reply) => (typeof reply.body?.message === "string" ? `（GitHub：${reply.body.message.slice(0, 160)}）` : "");
 
 const utf8Base64 = (text: string) => btoa(String.fromCharCode(...new TextEncoder().encode(text)));
 
@@ -134,9 +134,9 @@ export async function fingerprint(text: string): Promise<string> {
 export async function setUpHands(token: string, apiBase?: string): Promise<HandsRepo | { error: string }> {
   const user = await github(token, "GET", "/user", undefined, apiBase);
   if ("error" in user) return user;
-  if (user.status === 401) return { error: "GitHub 不认这个 token：可能填错了，或者过期了。重新生成一个再填。" };
+  if (user.status === 401) return { error: "GitHub Token 无效或已过期，请重新生成。" };
   const owner = typeof user.body?.login === "string" ? user.body.login : "";
-  if (user.status !== 200 || !owner) return { error: `GitHub 没回答这个 token 是谁的（HTTP ${user.status}）${said(user)}` };
+  if (user.status !== 200 || !owner) return { error: `无法验证 GitHub Token（HTTP ${user.status}）${said(user)}` };
 
   let repo = await github(token, "GET", `/repos/${owner}/${HANDS_REPO}`, undefined, apiBase);
   if ("error" in repo) return repo;
@@ -148,12 +148,12 @@ export async function setUpHands(token: string, apiBase?: string): Promise<Hands
       description: "Aelios-resident runs jobs here on GitHub Actions. Keep it private."
     }, apiBase);
     if ("error" in repo) return repo;
-    if (repo.status === 422) return { error: `你已经有个叫 ${HANDS_REPO} 的仓库，但这个 token 看不到它：给 token 加上它的权限，或者把它改名。` };
-    if (repo.status !== 201) return { error: "这个 token 建不了仓库：生成时要勾上 repo 和 workflow。" };
+    if (repo.status === 422) return { error: `已存在名为 ${HANDS_REPO} 的仓库，但 Token 无权访问。请为 Token 添加权限，或重命名该仓库。` };
+    if (repo.status !== 201) return { error: "Token 无权创建仓库，生成时需勾选 repo 和 workflow。" };
   } else if (repo.status !== 200) {
-    return { error: `GitHub 没让看 ${owner}/${HANDS_REPO}（HTTP ${repo.status}）${said(repo)}` };
+    return { error: `无法访问 ${owner}/${HANDS_REPO}（HTTP ${repo.status}）${said(repo)}` };
   }
-  if (repo.body?.private !== true) return { error: `${owner}/${HANDS_REPO} 是公开的，运行日志谁都看得见。把它改成私有，或者删掉让住户重建。` };
+  if (repo.body?.private !== true) return { error: `${owner}/${HANDS_REPO} 是公开仓库，运行日志对所有人可见。请改为私有，或删除后重新创建。` };
   const branch = typeof repo.body?.default_branch === "string" && repo.body.default_branch ? repo.body.default_branch : "main";
   const url = typeof repo.body?.html_url === "string" && /^https:\/\/github\.com\//.test(repo.body.html_url) ? repo.body.html_url : `https://github.com/${owner}/${HANDS_REPO}`;
 
@@ -169,8 +169,8 @@ export async function setUpHands(token: string, apiBase?: string): Promise<Hands
     ...(sha ? { sha } : {})
   }, apiBase);
   if ("error" in written) return written;
-  if (written.status === 403 || written.status === 404) return { error: "这个 token 写不了工作流文件：生成时要勾上 workflow。" };
-  if (written.status !== 200 && written.status !== 201) return { error: `工作流文件没写进去（HTTP ${written.status}）${said(written)}` };
+  if (written.status === 403 || written.status === 404) return { error: "Token 无权写入工作流文件，生成时需勾选 workflow。" };
+  if (written.status !== 200 && written.status !== 201) return { error: `工作流文件写入失败（HTTP ${written.status}）${said(written)}` };
   return { owner, repo: HANDS_REPO, branch, url };
 }
 
@@ -192,11 +192,11 @@ export async function dispatchHands(
     return_run_details: true
   }, apiBase);
   if ("error" in fired) return fired;
-  if (fired.status === 401) return { error: "GitHub 不认这个 token 了：去设置页重填。" };
-  if (fired.status === 403) return { error: "这个 token 开不了 Actions：生成时要勾上 repo 和 workflow。" };
-  if (fired.status === 404 || fired.status === 422) return { error: `GitHub 还没认出 ${hands.owner}/${hands.repo} 里的工作流${said(fired)}`, missing: true };
-  if (fired.status === 429) return { error: "这一个小时派得太多了，过一会儿再派" };
-  if (fired.status !== 200 && fired.status !== 204) return { error: `GitHub 没接（HTTP ${fired.status}）${said(fired)}` };
+  if (fired.status === 401) return { error: "GitHub Token 已失效，请重新填写。" };
+  if (fired.status === 403) return { error: "Token 无权运行 Actions，生成时需勾选 repo 和 workflow。" };
+  if (fired.status === 404 || fired.status === 422) return { error: `GitHub 尚未识别 ${hands.owner}/${hands.repo} 中的工作流${said(fired)}`, missing: true };
+  if (fired.status === 429) return { error: "一小时内的任务过多，请稍后再试" };
+  if (fired.status !== 200 && fired.status !== 204) return { error: `GitHub 拒绝了请求（HTTP ${fired.status}）${said(fired)}` };
   const runUrl = typeof fired.body?.html_url === "string" && /^https:\/\/github\.com\//.test(fired.body.html_url) ? fired.body.html_url : "";
   return {
     sessionId: fired.body?.workflow_run_id !== undefined ? String(fired.body.workflow_run_id) : `gh_${hands.owner}_${hands.repo}`,

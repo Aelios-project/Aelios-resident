@@ -68,7 +68,7 @@ export class ThreadViewService {
   async webThread(root: string): Promise<WebThread | { error: string }> {
     const tasks = this.host.store().thread(root).filter((task) => !task.test);
     const latest = tasks.at(-1);
-    if (!latest) return { error: "没有这条线程，可能太旧被清掉了" };
+    if (!latest) return { error: "线程不存在或已被清理" };
     let lines: WebThreadLine[] = [];
     let files: ThreadFile[] = [];
     const asked = (task: Task): WebThreadLine => ({ id: `task_${task.id}`, role: "user", text: task.job, steps: [], task: task.id, direct: task.direct });

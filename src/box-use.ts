@@ -20,4 +20,4 @@ export async function boxPlugs(env: Env, residentId: string): Promise<string[]> 
 }
 
 /** The line the chat shows when a turn runs on the default model because the model's box is offline. */
-export const BOX_OFFLINE_NOTICE = (model: string) => `${model} 的盒子不在线，这一轮用默认模型回的`;
+export const BOX_OFFLINE_NOTICE = (model: string) => `${model} 的盒子离线，本次使用默认模型回复`;

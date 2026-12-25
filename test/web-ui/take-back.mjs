@@ -26,7 +26,7 @@ assert.equal(back.answersHer(back.lines[1]), true);
 assert.equal(back.answersHer({ ...back.lines[1], via: 'checkin' }), false, 'a check-in can only be deleted');
 assert.ok(!html.includes('class="take-back"'), 'nothing hangs under the reply any more');
 assert.match(html, /x-show="menuTakesBack\(\) && answersHer\(menuLine\(\)\)" @click="takeBackFromMenu\(true\)">[\s\S]*?重新生成<\/button>/);
-assert.match(html, /x-show="menuTakesBack\(\)" @click="takeBackFromMenu\(false\)">[\s\S]*?删掉<\/button>/);
+assert.match(html, /x-show="menuTakesBack\(\)" @click="takeBackFromMenu\(false\)">[\s\S]*?删除<\/button>/);
 back.menu = { open: true, id: 'u1' };
 assert.equal(back.menuTakesBack(), false, 'her message\'s menu has neither');
 back.lines.unshift({ id: 'a0', role: 'assistant', text: '更早的', kind: 'chat', via: 'web' });
@@ -49,7 +49,7 @@ back.lines = [{ id: 'u1', role: 'user', text: '在吗', kind: 'chat', via: 'web'
 context.confirm = () => false;
 back.menu = { open: true, id: 'a2' };
 await back.takeBackFromMenu(false);
-assert.equal(takes.length, 1, 'a no to 删掉这条？ deletes nothing');
+assert.equal(takes.length, 1, 'a no to 删除此消息？ deletes nothing');
 context.confirm = () => true;
 back.menu = { open: true, id: 'a2' };
 await back.takeBackFromMenu(false);

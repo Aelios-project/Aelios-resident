@@ -211,7 +211,7 @@ await test("a stored server says whether it has a key, never what it is", () => 
 await test("the sign-in page escapes what the provider said", async () => {
   const good = m.callbackPage({ authSuccess: true }, "Notion");
   assert.equal(good.status, 200);
-  assert.match(await good.text(), /Notion 接好了/);
+  assert.match(await good.text(), /Notion 已连接/);
   const bad = m.callbackPage({ authSuccess: false, authError: "<script>alert(1)</script>" }, "<b>x</b>");
   assert.equal(bad.status, 400);
   const html = await bad.text();

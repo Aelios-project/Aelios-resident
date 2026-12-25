@@ -43,7 +43,7 @@ type Row = {
   tg_kind: string | null;
 };
 
-const own: PackInfo = { id: OWN_PACK, name: "它自己画的", description: "", author: "", license: "", homepage: "" };
+const own: PackInfo = { id: OWN_PACK, name: "住户绘制", description: "", author: "", license: "", homepage: "" };
 
 function buffer(bytes: Uint8Array): ArrayBuffer {
   return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
@@ -157,7 +157,7 @@ export class StickerStore {
       if (there.source === source) return { id, replaces: there };
       id = `${info.id}-${n}`;
     }
-    if (packs.filter((row) => row.id !== OWN_PACK).length >= MAX_PACKS) return { error: `最多 ${MAX_PACKS} 个包，先删一个` };
+    if (packs.filter((row) => row.id !== OWN_PACK).length >= MAX_PACKS) return { error: `最多 ${MAX_PACKS} 个表情包，请先删除一个` };
     return { id, replaces: null };
   }
 
@@ -273,7 +273,8 @@ export class StickerStore {
       return {
         ...info,
         id: pack.id,
-        name: pack.name,
+        // The name it was kept under may be an older one.
+        name: pack.id === OWN_PACK ? own.name : pack.name,
         source: pack.source,
         enabled: Boolean(pack.enabled),
         tokens: tokensOf(rows.map((row) => catalogLine(pack.id, { name: row.name, emoji: row.emoji, when: row.when_text }))),

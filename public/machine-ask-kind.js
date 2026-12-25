@@ -1,6 +1,6 @@
 // Receipt asks describe a completed turn waiting for input, not a live permission handle.
 function machineAskKindLabel(kind) {
-  return kind === 'permission' ? '等你批准' : kind === 'question' ? '等你回答' : '';
+  return kind === 'permission' ? '等待批准' : kind === 'question' ? '等待回答' : '';
 }
 
 function machineThreadAskLabel(thread) {

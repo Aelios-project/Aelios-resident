@@ -183,16 +183,16 @@ export class McpService {
     const callbackHost = origin ?? (await this.host.origin());
     const elevenLabs = isElevenLabsMcp(checked.url);
     if (elevenLabs) {
-      if (!callbackHost?.startsWith("https://")) return { error: "ElevenLabs MCP 需要 HTTPS 网页门。请用浏览器打开住户的 HTTPS 地址后再连接。" };
-      if (key?.trim()) return { error: "ElevenLabs MCP 用浏览器登录。请清空 MCP 的 Key，接上后点「去授权」。" };
+      if (!callbackHost?.startsWith("https://")) return { error: "ElevenLabs MCP 需要 HTTPS，请通过住户的 HTTPS 地址打开后连接。" };
+      if (key?.trim()) return { error: "ElevenLabs MCP 使用浏览器登录，请清空 Key，连接后点击「去授权」。" };
     }
     const id = serverIdFor(name, checked.url);
     const servers = this.host.mcp.listServers().filter((server) => !isParkServerId(server.id));
     const same = servers.find((server) => server.id === id);
-    if (same && new URL(same.server_url).href !== checked.url) return { error: `已经有一个叫 ${id} 的了（${new URL(same.server_url).host} 上的），换个名字` };
+    if (same && new URL(same.server_url).href !== checked.url) return { error: `名称 ${id} 已被使用（${new URL(same.server_url).host}），请更换名称` };
     const twin = servers.find((server) => server.id !== id && new URL(server.server_url).href === checked.url);
-    if (twin) return { error: `这个地址已经接了，叫 ${twin.name}` };
-    if (!same && servers.length >= MAX_MCP_SERVERS) return { error: `最多接 ${MAX_MCP_SERVERS} 个，先断开一个` };
+    if (twin) return { error: `此地址已连接，名称为 ${twin.name}` };
+    if (!same && servers.length >= MAX_MCP_SERVERS) return { error: `最多连接 ${MAX_MCP_SERVERS} 个，请先断开一个` };
     const headers = keyHeaders(key);
     const needsOAuth = elevenLabs && same && (storedWithKey(same.server_options) || !same.callback_url.startsWith("https://"));
     if (same && !headers && !needsOAuth) {
@@ -212,8 +212,8 @@ export class McpService {
       // One that could not be reached is not kept: connecting it again starts clean.
       await this.host.removeMcpServer(id).catch(() => undefined);
       const reason = error instanceof Error ? error.message : String(error);
-      if (/callbackHost/.test(reason)) return { error: "这个服务要登录授权，先从网页门打开一次住户（或打开一次 /tg/setup），再接" };
-      return { error: `接不上：${hideUrls(reason).slice(0, 300)}` };
+      if (/callbackHost/.test(reason)) return { error: "此服务需要授权，请先从网页打开一次住户，再重新连接" };
+      return { error: `连接失败：${hideUrls(reason).slice(0, 300)}` };
     }
   }
 
@@ -221,7 +221,7 @@ export class McpService {
   async reconnectMcp(id: string): Promise<{ id: string; state: string; authUrl?: string } | { error: string }> {
     const server = this.host.mcp.listServers().find((row) => row.id === id);
     const state = this.host.mcp.mcpConnections[id]?.connectionState;
-    if (!server || !state) return { error: "这个已经不在了，断开再接一次" };
+    if (!server || !state) return { error: "连接已失效，请断开后重新连接" };
     if (state === "ready" || state === "connecting" || state === "connected" || state === "discovering") return { id, state };
     try {
       if (state === "authenticating") {
@@ -231,11 +231,11 @@ export class McpService {
       }
       const result = await this.host.mcp.connectToServer(id);
       if (result.state === "authenticating") return { id, state: result.state, authUrl: result.authUrl };
-      if (result.state === "failed") return { error: `接不上：${hideUrls(result.error).slice(0, 300)}` };
+      if (result.state === "failed") return { error: `连接失败：${hideUrls(result.error).slice(0, 300)}` };
       const found = await this.host.mcp.discoverIfConnected(id);
-      return found?.success ? { id, state: "ready" } : { error: `连上了但读不到工具：${hideUrls(found?.error ?? "").slice(0, 300)}` };
+      return found?.success ? { id, state: "ready" } : { error: `已连接，但工具读取失败：${hideUrls(found?.error ?? "").slice(0, 300)}` };
     } catch (error) {
-      return { error: `接不上：${hideUrls(error instanceof Error ? error.message : String(error)).slice(0, 300)}` };
+      return { error: `连接失败：${hideUrls(error instanceof Error ? error.message : String(error)).slice(0, 300)}` };
     }
   }
 

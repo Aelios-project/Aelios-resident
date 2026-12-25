@@ -25,14 +25,14 @@ const from = async (text) => {
   return all.slice(at);
 };
 
-const LIMIT = "Aelios 网关回了 503，Aelios 那个 Worker 超了 Cloudflare 的资源限额（Error 1102）";
+const LIMIT = "Aelios 网关返回 503，Aelios 的 Worker 超出 Cloudflare 资源限额（Error 1102）";
 // Aelios' model endpoint failing every call (mock-server.mjs faults.gateway), and what she is told about it.
 const FAILURES = [
   ["html503", LIMIT],
   ["text503", LIMIT],
-  ["json503", "Aelios 网关回了 503 overloaded_error"],
-  ["drop", "和 Aelios 网关的连接断了"],
-  ["midstream", "Aelios 网关的回复传到一半断了"]
+  ["json503", "Aelios 网关返回 503 overloaded_error"],
+  ["drop", "与 Aelios 网关的连接中断"],
+  ["midstream", "Aelios 网关的回复中断"]
 ];
 
 // A turn whose model call fails: on the web page and at the door she is told why in one line; her message stays, a
@@ -67,7 +67,7 @@ export async function modelFailure() {
       const response = await web("/web/say", KEY, { text: said });
       assert.deepEqual(await response.json(), { status: "error" });
       const after = await from(said);
-      onlyNotice(after, `这一轮没回出来：${reason}。再发一次试试`);
+      onlyNotice(after, `回复失败：${reason}。请重新发送`);
       const text = JSON.stringify(after);
       assert.ok(!/说到一半|PRIVATE|<html|http:\/\/|Ray ID/i.test(text), text);
       // Aelios records her turns as they pass through it; the resident itself writes nothing for a failed one.
@@ -79,10 +79,10 @@ export async function modelFailure() {
       await post(`TG ${kind}`);
       const [out] = await waitForSends(before, 1);
       // Words already streamed cannot be taken back, so after them the door's own line goes as before.
-      assert.equal(out, kind === "midstream" ? "我这边出错了，没能回你。再发一次试试？" : `我这边出错了，没能回你：${reason}。再发一次试试？`);
+      assert.equal(out, kind === "midstream" ? "回复失败，请重新发送。" : `回复失败：${reason}。请重新发送。`);
       // Telegram stamps her line to the second, so the web step's notice from just before can sort after it too.
       const after = await from(`TG ${kind}`);
-      assert.equal(after.at(-1)?.text, `这一轮没回出来：${reason}。再发一次试试`);
+      assert.equal(after.at(-1)?.text, `回复失败：${reason}。请重新发送`);
       assert.ok(!after.some((line) => line.kind === "chat" && line.role === "assistant"), JSON.stringify(after));
     }));
   }
@@ -90,12 +90,12 @@ export async function modelFailure() {
   await step("on chat completions too (a Workers AI id through Aelios): a 503 and a stream broken off", async () => {
     let response = await web("/web/model", KEY, { text: "@cf/test/glm" });
     assert.equal(response.status, 200);
-    for (const [kind, reason] of [["html503", LIMIT], ["midstream", "Aelios 网关的回复传到一半断了"]]) {
+    for (const [kind, reason] of [["html503", LIMIT], ["midstream", "Aelios 网关的回复中断"]]) {
       await failing({ gateway: kind }, async () => {
         const said = `换个接口也一样 ${kind}`;
         const failed = await web("/web/say", KEY, { text: said });
         assert.deepEqual(await failed.json(), { status: "error" });
-        onlyNotice(await from(said), `这一轮没回出来：${reason}。再发一次试试`);
+        onlyNotice(await from(said), `回复失败：${reason}。请重新发送`);
       });
     }
     response = await web("/web/model", KEY, { text: "anthropic/claude-test" });
@@ -111,8 +111,8 @@ export async function modelFailure() {
     const body = JSON.stringify(turn.body.messages);
     assert.match(body, /网页 midstream/);
     assert.ok(!body.includes("说到一半"), "the broken-off words are not in the conversation");
-    assert.ok(!body.includes("这一轮没回出来"), "the notice is the page's, not the model's");
-    assert.ok(!body.includes("我这边出错了"), "the door's error line is not part of the conversation");
+    assert.ok(!body.includes("回复失败"), "the notice is the page's, not the model's");
+    assert.ok(!body.includes("回复失败"), "the door's error line is not part of the conversation");
     assert.match(body, /TG json503/, "her Telegram message is kept too");
   });
 }

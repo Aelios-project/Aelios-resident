@@ -156,12 +156,12 @@ export class RoleStore {
     // family drops the old family, which was about the other model.
     const machineModel = input.machineModel === undefined ? old?.machineModel ?? "" : String(input.machineModel ?? "").trim();
     const family = input.family === undefined ? ((old?.machineModel ?? "") === machineModel ? old?.family ?? "" : "") : typeof input.family === "string" ? input.family.trim() : input.family;
-    if (!ROLE_NAME.test(name)) return { error: "名字用小写英文字母开头，只用小写字母、数字和 -，最多 24 个" };
-    if (!template) return { error: "写一下这个角色怎么干活" };
-    if (template.length > TEMPLATE_MAX) return { error: `最多 ${TEMPLATE_MAX} 个字` };
-    if (model.length > MODEL_MAX || /\s/.test(model)) return { error: "模型写成一个 id，比如 anthropic/claude-haiku-5.5" };
-    if (machineModel.length > MODEL_MAX || /\s/.test(machineModel)) return { error: "机器上的模型写成帮手认的一个 id，比如 claude-sonnet-4-6" };
-    if (!validFamily(family)) return { error: "家族用小写英文字母开头，只用小写字母、数字和 -，最多 40 个，比如 anthropic" };
+    if (!ROLE_NAME.test(name)) return { error: "名称需以小写字母开头，仅可包含小写字母、数字和 -，最多 24 个字符" };
+    if (!template) return { error: "请填写角色说明" };
+    if (template.length > TEMPLATE_MAX) return { error: `最多 ${TEMPLATE_MAX} 个字符` };
+    if (model.length > MODEL_MAX || /\s/.test(model)) return { error: "请填写模型 ID，如 anthropic/claude-haiku-5.5" };
+    if (machineModel.length > MODEL_MAX || /\s/.test(machineModel)) return { error: "请填写机器上可用的模型 ID，如 claude-sonnet-4-6" };
+    if (!validFamily(family)) return { error: "模型家族需以小写字母开头，仅可包含小写字母、数字和 -，最多 40 个字符，如 anthropic" };
     if (!old && this.list().length >= ROLES_MAX) return { error: `最多 ${ROLES_MAX} 个角色` };
     this.sql`INSERT INTO res_task_roles (name, template, model, machine_model, family, at) VALUES (${name}, ${template}, ${model}, ${machineModel}, ${family}, ${Date.now()})
       ON CONFLICT (name) DO UPDATE SET template = excluded.template, model = excluded.model, machine_model = excluded.machine_model, family = excluded.family`;

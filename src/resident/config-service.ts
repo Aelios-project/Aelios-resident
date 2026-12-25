@@ -12,6 +12,7 @@ import { DEFAULT_PERSONA } from "../prompts";
 import { DEFAULT_RESIDENT, residentEnv, residentPrefix } from "../residents";
 import type { Sql } from "../sticker-store";
 import { sniff } from "../stickers";
+import { effortLevels, type Effort } from "../thinking";
 import { listModels, type AeliosModel } from "../via-aelios";
 import { hearsBy, keyFromGateway, speakingGap } from "../voice";
 import { isVoiceProfileKey, migrateLegacyVoice, parseVoiceOwner, parseVoiceProfiles, voiceProfileEnv, voiceProfileSettingKey,
@@ -27,6 +28,7 @@ const PERSONA_VERSIONS = 10;
 const RECENT_MODELS = 8;
 const DEFAULT_NAME = "住户";
 const PAGE_KEEP_MS = 60 * 60 * 1000;
+const THEME_MAX = 128 * 1024;
 
 /**
  * The model as the web page edits it. An empty model means the default is in use. memoryOff: on her latest turn
@@ -182,7 +184,7 @@ export class ConfigService {
         // so the page's "bring it back" has something to bring back (the panel promises it).
         if (!(this.personas(1)[0]?.text ?? "").trim()) this.savePersona(DEFAULT_PERSONA);
         this.savePersona(text);
-        this.host.addNotice("它自己改了人设");
+        this.host.addNotice("住户修改了人设");
       },
       blocked: () => (this.host.writingLetter() ? "Not changed: not while writing a letter." : null)
     });
@@ -219,12 +221,12 @@ export class ConfigService {
   /** The source resident's own saved value. Worker/default values are not copied as if they were its own. */
   webConfigForApplyAll(key: string): { value: string; provider?: string } | { error: string } {
     const field = fieldOf(key);
-    if (!field?.applyAll) return { error: "这一项不能应用到全部住户" };
+    if (!field?.applyAll) return { error: "此设置不能应用到其他住户" };
     const { saved, active } = this.resolvedConfig();
     const value = saved[key];
-    if (!value) return { error: "当前住户还没有保存这一项" };
+    if (!value) return { error: "当前住户未保存此设置" };
     if (isVoiceProfileKey(key)) {
-      if (!active) return { error: "当前住户还没选语音供应商" };
+      if (!active) return { error: "当前住户未选择语音服务" };
       return { value, provider: active };
     }
     return { value };
@@ -236,16 +238,16 @@ export class ConfigService {
    */
   async webApplyConfigFrom(key: string, value: string, dryRun = false, provider?: string): Promise<{ overwritten: boolean } | { error: string }> {
     const field = fieldOf(key);
-    if (!field?.applyAll) return { error: "这一项不能应用到全部住户" };
+    if (!field?.applyAll) return { error: "此设置不能应用到其他住户" };
     const result = cleaned(field, value);
     if ("error" in result) return result;
-    if (!result.value) return { error: "当前住户这一项是空的" };
+    if (!result.value) return { error: "当前住户的此设置为空" };
     let overwritten: boolean;
     if (isVoiceProfileKey(key)) {
       const { active } = this.resolvedConfig();
-      if (!provider) return { error: "来源住户还没选语音供应商" };
-      if (!active) return { error: "目标住户还没选语音供应商" };
-      if (active !== provider) return { error: `目标住户的语音供应商是 ${active}，先应用语音供应商` };
+      if (!provider) return { error: "来源住户未选择语音服务" };
+      if (!active) return { error: "目标住户未选择语音服务" };
+      if (active !== provider) return { error: `目标住户的语音服务是 ${active}，请先应用语音服务` };
       overwritten = this.settings(voiceProfileSettingKey(active, key)) !== undefined;
     } else {
       overwritten = this.settings(`env:${key}`) !== undefined;
@@ -260,10 +262,10 @@ export class ConfigService {
 
   /** The source resident's Xiaohongshu cookie. Only the route sees it, to hand to the target residents. */
   webXhsCookieForApplyAll(host: string): { host: string; cookie: string } | { error: string } {
-    if (!isXhsCookieHost(host)) return { error: "只能应用小红书的 Cookie" };
+    if (!isXhsCookieHost(host)) return { error: "仅支持应用小红书 Cookie" };
     const key = this.siteStore().get(host);
     const cookie = key ? cookieOf(key.headers) : undefined;
-    if (!key || cookie === undefined) return { error: "当前住户这个网站没有 Cookie" };
+    if (!key || cookie === undefined) return { error: "当前住户未保存此网站的 Cookie" };
     return { host: key.host, cookie };
   }
 
@@ -312,7 +314,7 @@ export class ConfigService {
   /** A new avatar from the web page: a square picture, made small there first. */
   webSetAvatar(bytes: Uint8Array): { name: string; avatar: string | null } | { error: string } {
     const type = sniff(bytes);
-    if (type !== "image/png" && type !== "image/jpeg" && type !== "image/webp") return { error: "头像要 PNG、JPEG 或 WebP" };
+    if (type !== "image/png" && type !== "image/jpeg" && type !== "image/webp") return { error: "头像仅支持 PNG、JPEG 或 WebP" };
     if (bytes.length > this.host.avatarMaxBytes) return { error: `头像最多 ${this.host.avatarMaxBytes / 1024} KB` };
     const saved = this.host.media().put("avatar", type, bytes);
     if ("error" in saved) return saved;
@@ -335,6 +337,43 @@ export class ConfigService {
   avatarFile(key: string): MediaFile | null {
     const ours = this.settings("avatar")?.value === key || (this.host.residentId() === DEFAULT_RESIDENT && this.host.groupIcon(key));
     return ours ? this.host.media().get(key) : null;
+  }
+
+  /** What is behind the chat on the web page: a picture of theirs, made small there first. Only with the web key, unlike the avatar. Without its bytes when it is one the page `has`. */
+  webWallpaper(has: string): { key: string; file: MediaFile | null } | null {
+    const key = this.settings("wallpaper")?.value;
+    if (!key) return null;
+    if (has.includes(key)) return { key, file: null };
+    const file = this.host.media().get(key);
+    return file && { key, file };
+  }
+
+  /** null takes it away. */
+  webSetWallpaper(bytes: Uint8Array | null): { ok: true } | { error: string } {
+    const before = this.settings("wallpaper")?.value;
+    let key = "";
+    if (bytes) {
+      const type = sniff(bytes);
+      if (type !== "image/png" && type !== "image/jpeg" && type !== "image/webp") return { error: "壁纸仅支持 PNG、JPEG 或 WebP" };
+      const saved = this.host.media().put("wallpaper", type, bytes);
+      if ("error" in saved) return saved;
+      key = saved.key;
+    }
+    this.saveSetting("wallpaper", key);
+    if (before) this.host.media().remove(before);
+    return { ok: true };
+  }
+
+  /** The user's own look for the page, as CSS. Kept as it came: the page takes out of it what a look has no use for, each time it wears it. */
+  webTheme(): { css: string } {
+    return { css: this.settings("theme")?.value ?? "" };
+  }
+
+  /** "" goes back to the page's own. */
+  webSetTheme(css: string): { css: string } | { error: string } {
+    if (new TextEncoder().encode(css).length > THEME_MAX) return { error: `主题最多 ${THEME_MAX / 1024} KB` };
+    this.saveSetting("theme", css);
+    return { css };
   }
 
   async webModel(): Promise<WebModel> {
@@ -389,15 +428,15 @@ export class ConfigService {
    */
   async webSetModel(id: string): Promise<WebModel | { error: string }> {
     const model = id.trim();
-    if (isRemovedModel(model)) return { error: "自己的供应商（custom/…）已经不支持了：从 Aelios 的清单里选一个模型，或者用 Claude 盒子、Kiro 盒子的模型。" };
+    if (isRemovedModel(model)) return { error: "自定义供应商（custom/…）已不受支持，请选择 Aelios 或盒子中的模型。" };
     if (model) {
       try {
         if (!(await this.host.tryModel(model))) {
-          return { error: "这个模型能调通，但在 Aelios 里不是这个身份的主模型：从它那儿过不会想起旧事，也不会记下来。先在 Aelios 后台把它加进主模型，再换。" };
+          return { error: "此模型可以使用，但不在 Aelios 身份的主模型列表中，长期记忆不可用。请先在 Aelios 中添加到主模型。" };
         }
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error);
-        return { error: `这个模型用不了：${reason.slice(0, 300)}` };
+        return { error: `模型测试失败：${reason.slice(0, 300)}` };
       }
     }
     const before = this.savedModel();
@@ -406,7 +445,7 @@ export class ConfigService {
       const recent = [model, ...this.recentModels().filter((id) => id !== model)].slice(0, RECENT_MODELS);
       this.saveSetting("recent_models", JSON.stringify(recent));
     }
-    if (model !== before) this.host.addNotice(model ? `换成了 ${model}` : `换回了默认的 ${this.defaultModel}`);
+    if (model !== before) this.host.addNotice(model ? `已切换到 ${model}` : `已切换到默认模型 ${this.defaultModel}`);
     return this.webModel();
   }
 
@@ -439,11 +478,13 @@ export class ConfigService {
     fields: ConfigField[];
     voice: { hears: "scribe" | "whisper" | null; gap: string | null; keyFrom: string | null; callBargeIn: boolean; realtimeStt: boolean; smartTurn: boolean };
     gpt: GptTakes;
+    efforts: readonly Effort[];
     telegram: TelegramState;
     wecom: WecomState;
   }> {
     // What the voice settings still need, which the page cannot tell by itself (whether there is an AI binding), and
-    // the AI Gateway whose stored key voice relies on; what the model in use takes of the GPT settings; how Telegram
+    // the AI Gateway whose stored key voice relies on; what the model in use takes of the GPT settings and
+    // of how hard to think; how Telegram
     // and WeCom stand.
     const [telegram, wecom, gpt] = await Promise.all([this.host.telegramState(), this.host.wecomState(), this.host.gptTakes()]);
     const { env, saved } = this.resolvedConfig();
@@ -454,6 +495,7 @@ export class ConfigService {
       voice: { hears, gap: speakingGap(cfg), keyFrom: keyFromGateway(cfg),
         callBargeIn: cfg.CALL_BARGE_IN?.trim().toLowerCase() === "on", realtimeStt: hears === "scribe", smartTurn: Boolean(cfg.AI) },
       gpt,
+      efforts: effortLevels(this.savedModel() || this.defaultModel),
       telegram,
       wecom
     };
@@ -465,13 +507,13 @@ export class ConfigService {
    */
   async webSetConfig(key: string, raw: string, expectedProvider?: string): Promise<Awaited<ReturnType<ConfigService["webConfig"]>> | { error: string }> {
     const field = fieldOf(key);
-    if (!field) return { error: "没有这个设置" };
+    if (!field) return { error: "设置不存在" };
     const result = cleaned(field, raw);
     if ("error" in result) return result;
     if (isVoiceProfileKey(key) && expectedProvider !== undefined) {
       const { active } = this.resolvedConfig();
       if (!active || active !== parseVoiceOwner(expectedProvider)) {
-        return { error: "发语音用哪家已经在别处改过了，刷新设置页再保存" };
+        return { error: "语音服务已在其他位置修改，请刷新后保存" };
       }
     }
     const before = key === "CHECKIN_SCHEDULE" || key === "TIME_ZONE" ? this.settings(`env:${key}`)?.value : undefined;
@@ -484,7 +526,8 @@ export class ConfigService {
       } catch (error) {
         this.storeConfig(key, before ?? "");
         await this.host.reconcileSchedules().catch(() => undefined);
-        return { error: `排不上：${error instanceof Error ? error.message : String(error)}` };
+        const why = error instanceof Error ? error.message : String(error);
+        return { error: key === "CHECKIN_SCHEDULE" ? "设置失败，请检查时间格式，如 every day at 09:00" : `设置失败：${why}` };
       }
     }
     if (key === "TIME_ZONE") await this.host.rearmAlarms();

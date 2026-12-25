@@ -14,7 +14,7 @@ export async function slowAnswer(answer: Promise<object>, { quiet = 20_000, beat
     start(controller) {
       controller.enqueue(SPACE);
       beats = setInterval(() => controller.enqueue(SPACE), beat);
-      answer.catch((error) => ({ error: `出错了：${String(error).slice(0, 200)}` })).then((late) => {
+      answer.catch((error) => ({ error: `请求失败：${String(error).slice(0, 200)}` })).then((late) => {
         if (beats === undefined) return; // The page has gone.
         clearInterval(beats);
         controller.enqueue(new TextEncoder().encode(JSON.stringify(late)));

@@ -1,11 +1,20 @@
 function residentIntegrationsPage(getEpoch) {
 function emptySiteDraft() {
-  return { site: '', lines: [{ name: '', value: '' }] };
+  return { site: '', lines: [{ name: 'Authorization', value: '' }] };
 }
 
   return {
     mcp: { servers: [] },
     mcpDraft: { name: '', url: '', key: '' },
+    // What was typed here and not added goes with the resident it was for.
+    freshDrafts() {
+      this.mcpDraft = { name: '', url: '', key: '' };
+      this.playgroundDraft = { repo: '', commit: '', key: '', manifest: '' };
+      this.siteDraft = emptySiteDraft();
+      this.stickerLink = '';
+      this.sectionAdd = false;
+      this.sliding = null;
+    },
     mcpBusy: '',
     mcpError: '',
     playground: { packages: [], max: 8 },
@@ -19,7 +28,6 @@ function emptySiteDraft() {
     siteDraft: emptySiteDraft(),
     siteBusy: '',
     siteError: '',
-    STICKER_META: { key: 'STICKERS', label: '发表情包', def: 'on' },
     stickers: { on: true, packs: [], left: 0 },
     stickerBusy: '',
     stickerError: '',
@@ -31,10 +39,10 @@ function emptySiteDraft() {
       this.mcp = await this.api('/web/mcp');
     },
     mcpText(server) {
-      if (server.state === 'ready') return '能用 · ' + server.tools + ' 个工具 · 每轮约 ' + server.tokens + ' token' + (server.hasKey ? ' · 带 key' : '');
-      if (server.state === 'authenticating') return '等你登录授权';
-      if (server.state === 'connecting' || server.state === 'connected' || server.state === 'discovering') return '连接中…';
-      return '没连上' + (server.hasKey ? '（带 key，重连不用再填）' : '') + '：点「重连」再试，一直不行就断开重接';
+      if (server.state === 'ready') return server.tools + ' 个工具，每轮约 ' + server.tokens + ' token';
+      if (server.state === 'authenticating') return '等待授权';
+      if (server.state === 'connecting' || server.state === 'connected' || server.state === 'discovering') return '正在连接…';
+      return '未连接';
     },
     async addMcp() {
       var draft = this.mcpDraft;
@@ -48,10 +56,11 @@ function emptySiteDraft() {
         if (epoch !== getEpoch()) return;
         this.mcp = result;
         this.mcpDraft = { name: '', url: '', key: '' };
+        this.sectionAdd = false;
         if (result.authUrl) {
           if (this.view === 'config' && this.configSection === 'mcp') this.openAuth(result.authUrl);
         } else {
-          this.notify('接上了，下一句开始能用');
+          this.notify('已连接，下一条消息起生效');
         }
       } catch (error) {
         if (!error.moved && epoch === getEpoch()) this.mcpError = error.message;
@@ -75,11 +84,11 @@ function emptySiteDraft() {
       }
     },
     async removeMcp(server) {
-      if (this.mcpBusy || !confirm('断开 ' + server.name + '？要用再接。')) return;
+      if (this.mcpBusy || !confirm('断开与 ' + server.name + ' 的连接？')) return;
       this.mcpBusy = server.id;
       try {
         this.mcp = await this.api('/web/mcp/remove', { method: 'POST', body: { id: server.id } });
-        this.notify('断开了');
+        this.notify('已断开');
       } catch (error) {
         this.mcpError = error.message;
       } finally {
@@ -92,8 +101,8 @@ function emptySiteDraft() {
       this.playground = await this.api('/web/playground');
     },
     playgroundText(pkg) {
-      var state = !pkg.enabled ? '关着' : pkg.state === 'ready' ? '开着 · ' + pkg.tools.length + ' 个工具' : '开着 · 连不上';
-      return state + ' · ' + pkg.notes + ' 条记忆' + (pkg.moments ? '（' + pkg.moments + ' 个瞬间）' : '');
+      var state = !pkg.enabled ? '已关闭' : pkg.state === 'ready' ? pkg.tools.length + ' 个工具' : '连接失败';
+      return state + ' · ' + pkg.notes + ' 条记录';
     },
     async installPlayground() {
       if (this.playgroundBusy) return;
@@ -103,7 +112,7 @@ function emptySiteDraft() {
         try {
           body.manifest = JSON.parse(draft.manifest);
         } catch (error) {
-          this.playgroundError = '清单不是 JSON';
+          this.playgroundError = '清单不是有效的 JSON';
           return;
         }
       } else {
@@ -118,7 +127,8 @@ function emptySiteDraft() {
         var result = await this.api('/web/playground/install', { method: 'POST', body: body });
         this.playground = { packages: result.packages, max: this.playground.max };
         this.playgroundDraft = { repo: '', commit: '', key: '', manifest: '' };
-        this.notify('装上了，默认关着；打开才挂工具');
+        this.sectionAdd = false;
+        this.notify('已安装，启用后生效');
       } catch (error) {
         this.playgroundError = error.message;
       } finally {
@@ -132,7 +142,7 @@ function emptySiteDraft() {
       try {
         var result = await this.api('/web/playground/toggle', { method: 'POST', body: { id: pkg.id, on: !pkg.enabled } });
         this.playground.packages = this.playground.packages.map(function (item) { return item.id === result.package.id ? result.package : item; });
-        this.notify(result.package.enabled ? '开了，下一句开始挂工具' : '关了，工具和提示都撤下，进度留着');
+        this.notify(result.package.enabled ? '已启用，下一条消息起生效' : '已关闭，进度保留');
       } catch (error) {
         this.playgroundError = error.message;
       } finally {
@@ -157,16 +167,17 @@ function emptySiteDraft() {
       var keep = keepChosen && mementos.id === pkg.id
         ? mementos.notes.filter(function (note) { return mementos.keep[note.id]; }).map(function (note) { return note.id; })
         : [];
-      if (!keepChosen && !confirm('卸掉「' + pkg.name + '」？这一包的记忆会全部删掉。')) return;
+      if (!keepChosen && !confirm('卸载「' + pkg.name + '」？此玩法包的记录将全部删除。')) return;
       this.playgroundBusy = pkg.id;
       this.playgroundError = '';
       try {
         var result = await this.api('/web/playground/uninstall', { method: 'POST', body: { id: pkg.id, keep: keep } });
         this.playgroundOpen = '';
-        this.playgroundResult = '卸掉了：留下 ' + result.kept + ' 条纪念；读回 notes ' + result.remaining.notes
-          + '、tools ' + result.remaining.tools + '、packages ' + result.remaining.packages + '。';
+        // What the server still finds of it when it looks again: nothing, when all went well.
+        var left = result.remaining.notes + result.remaining.tools + result.remaining.packages;
+        this.playgroundResult = '已卸载' + (result.kept ? '，' + result.kept + ' 条记录已存入长期记忆' : '') + (left ? '，仍有 ' + left + ' 项未清除' : '');
         await this.loadPlayground();
-        this.notify('卸掉了');
+        this.notify('已卸载');
       } catch (error) {
         this.playgroundError = error.message;
       } finally {
@@ -175,14 +186,15 @@ function emptySiteDraft() {
     },
 
     // ---- keys for sites web_fetch reads ----
-    sitePlaceholder() {
-      return this.siteDraft.lines.some(function (line) { return line.name.trim().toLowerCase() === 'authorization'; })
-        ? '网站，比如 raw.githubusercontent.com'
-        : '网站，比如 example.com';
+    /** What kind of key the rows are for, told by their names. */
+    siteKind() {
+      var names = this.siteDraft.lines.map(function (line) { return line.name.trim().toLowerCase(); }).join(' ');
+      return { authorization: 'token', cookie: 'cookie', 'cf-access-client-id cf-access-client-secret': 'access' }[names] || 'other';
     },
     /** Fills in the names a common kind of key needs; values already typed stay. */
     sitePreset(kind) {
-      var names = kind === 'access' ? ['CF-Access-Client-Id', 'CF-Access-Client-Secret'] : ['Authorization'];
+      if (kind === this.siteKind()) return;
+      var names = { access: ['CF-Access-Client-Id', 'CF-Access-Client-Secret'], token: ['Authorization'], cookie: ['Cookie'], other: [''] }[kind];
       var typed = this.siteDraft.lines.filter(function (line) { return line.value.trim(); }).map(function (line) { return line.value; });
       this.siteDraft.lines = names.map(function (name, index) { return { name: name, value: typed[index] || '' }; });
     },
@@ -222,7 +234,13 @@ function emptySiteDraft() {
       return hosts.includes(String(site.host).toLowerCase()) && (site.names || []).some(function (name) { return name.toLowerCase() === 'cookie'; });
     },
     applySiteToAll(site) {
-      return this.applyToAll('host=' + encodeURIComponent(site.host), { host: site.host }, '小红书 Cookie');
+      return this.applyToAll([{ host: site.host }], '小红书 Cookie');
+    },
+    // The form for a new one, or shut again.
+    toggleSite() {
+      this.sectionAdd = !this.sectionAdd;
+      this.siteError = '';
+      this.siteDraft = emptySiteDraft();
     },
     async addSite() {
       if (this.siteBusy) return;
@@ -232,7 +250,8 @@ function emptySiteDraft() {
       try {
         this.sites = (await this.api('/web/sites', { method: 'POST', body: { site: this.siteDraft.site.trim(), key: this.siteKeyText() } })).sites;
         this.siteDraft = emptySiteDraft();
-        this.notify(replacing ? '换好了，下一句开始用新钥匙' : '存上了，下一句开始读那个网站会带上');
+        this.sectionAdd = false;
+        this.notify(replacing ? '已更新，下一条消息起生效' : '已保存，下一条消息起生效');
       } catch (error) {
         this.siteError = error.message;
       } finally {
@@ -240,11 +259,11 @@ function emptySiteDraft() {
       }
     },
     async removeSite(site) {
-      if (this.siteBusy || !confirm('拿掉 ' + site.host + ' 的钥匙？')) return;
+      if (this.siteBusy || !confirm('删除 ' + site.host + ' 的密钥？')) return;
       this.siteBusy = site.host;
       try {
         this.sites = (await this.api('/web/sites/remove', { method: 'POST', body: { host: site.host } })).sites;
-        this.notify('拿掉了');
+        this.notify('已删除');
       } catch (error) {
         this.siteError = error.message;
       } finally {
@@ -257,8 +276,8 @@ function emptySiteDraft() {
       this.stickers = await this.api('/web/stickers');
     },
     packText(pack) {
-      var from = { zip: '压缩包', telegram: 'Telegram 贴纸包', own: '它自己画的' }[pack.source] || '';
-      return pack.stickers.length + ' 张 · ' + from + (pack.enabled ? ' · 每轮约 ' + pack.tokens + ' token' : '');
+      var from = { zip: 'ZIP', telegram: 'Telegram 贴纸包', own: '住户绘制' }[pack.source] || '';
+      return pack.stickers.length + ' 张，' + from + (pack.enabled ? '，每轮约 ' + pack.tokens + ' token' : '');
     },
     async stickerCall(busy, path, body, done) {
       if (this.stickerBusy) return;
@@ -280,30 +299,30 @@ function emptySiteDraft() {
     async importStickerLink() {
       var link = this.stickerLink.trim();
       if (!link) return;
-      if (await this.stickerCall('link', '/web/stickers/import', { method: 'POST', body: { url: link } }, '导进来了，下一句开始能用')) this.stickerLink = '';
+      if (await this.stickerCall('link', '/web/stickers/import', { method: 'POST', body: { url: link } }, '已添加，下一条消息起生效')) { this.stickerLink = ''; this.sectionAdd = false; }
     },
     async importStickerFile(event) {
       var input = event.target;
       var file = input.files && input.files[0];
       input.value = '';
       if (!file) return;
-      if (file.size > 16 * 1024 * 1024) { this.stickerError = '压缩包最多 16 MB'; return; }
-      await this.stickerCall('file', '/web/stickers/import?name=' + encodeURIComponent(file.name), { method: 'POST', raw: file, type: 'application/zip' }, '导进来了，下一句开始能用');
+      if (file.size > 16 * 1024 * 1024) { this.stickerError = 'ZIP 文件不能超过 16 MB'; return; }
+      await this.stickerCall('file', '/web/stickers/import?name=' + encodeURIComponent(file.name), { method: 'POST', raw: file, type: 'application/zip' }, '已添加，下一条消息起生效');
     },
     togglePack(pack) {
-      this.stickerCall(pack.id, '/web/stickers/pack', { method: 'POST', body: { id: pack.id, on: !pack.enabled } }, pack.enabled ? '关了，它不会再发这个包' : '开了');
+      this.stickerCall(pack.id, '/web/stickers/pack', { method: 'POST', body: { id: pack.id, on: !pack.enabled } }, pack.enabled ? '已关闭' : '已启用');
     },
     removePack(pack) {
-      if (!confirm('删掉「' + pack.name + '」整个包？')) return;
-      this.stickerCall(pack.id, '/web/stickers/remove', { method: 'POST', body: { id: pack.id } }, '删掉了');
+      if (!confirm('删除「' + pack.name + '」？')) return;
+      this.stickerCall(pack.id, '/web/stickers/remove', { method: 'POST', body: { id: pack.id } }, '已删除');
     },
     removeSticker(pack, sticker) {
-      if (!confirm('删掉 ' + pack.id + '/' + sticker.name + '？')) return;
-      this.stickerCall(sticker.key, '/web/stickers/delete', { method: 'POST', body: { key: sticker.key } }, '删掉了');
+      if (!confirm('删除 ' + pack.id + '/' + sticker.name + '？')) return;
+      this.stickerCall(sticker.key, '/web/stickers/delete', { method: 'POST', body: { key: sticker.key } }, '已删除');
     },
     editSticker(sticker, when) {
       if (when.trim() === sticker.when) return;
-      this.stickerCall(sticker.key, '/web/stickers/edit', { method: 'POST', body: { key: sticker.key, when: when } }, '改好了');
+      this.stickerCall(sticker.key, '/web/stickers/edit', { method: 'POST', body: { key: sticker.key, when: when } }, '已保存');
     },
   };
 }

@@ -27,13 +27,13 @@ const fromGroup = (message: Message) => message.id.startsWith("group_");
  */
 export function takeBack(path: readonly Message[], id: string): { ids: string[]; again: boolean } | { error: string } {
   const at = path.findIndex((message) => message.id === id);
-  if (at < 0 || path[at].role !== "assistant" || folded(path[at])) return { error: "这条已经不在了" };
+  if (at < 0 || path[at].role !== "assistant" || folded(path[at])) return { error: "消息不存在" };
   // After it: the rest of the same reply, then only check-ins it passed on.
   let checkin = false;
   for (const message of path.slice(at + 1)) {
     if (message.role === "user") checkin = isCheckin(said(message));
     const fine = message.role === "user" ? checkin : message.role === "assistant" && (!checkin || [SKIP, ""].includes(said(message)));
-    if (!fine || folded(message)) return { error: "只能收回最后一条" };
+    if (!fine || folded(message)) return { error: "只能删除最后一条消息" };
   }
   let start = at;
   while (start > 0 && path[start - 1].role === "assistant" && !folded(path[start - 1])) start -= 1;

@@ -77,15 +77,15 @@ export type Member = { id: string; name: string };
  */
 export function groupConfigFrom(body: Record<string, unknown>, ids: readonly string[]): { config: GroupConfig } | { error: string } {
   const name = String(body.name ?? "").trim();
-  if (name.length > GROUP_NAME_MAX) return { error: `群名最多 ${GROUP_NAME_MAX} 个字` };
+  if (name.length > GROUP_NAME_MAX) return { error: `群名称最多 ${GROUP_NAME_MAX} 个字` };
   const members = Array.isArray(body.members) ? [...new Set(body.members.map(String))] : [];
-  if (members.length < 2 || members.some((id) => !ids.includes(id))) return { error: "一个群至少要两个住户，而且得是现有的住户" };
+  if (members.length < 2 || members.some((id) => !ids.includes(id))) return { error: "群聊至少需要两个现有的住户" };
   const reply = body.reply ?? "all";
   const order = body.order ?? "list";
-  if (reply !== "all" && reply !== "one" && reply !== "none") return { error: "没@人时谁回，没这个选项" };
-  if (order !== "list" && order !== "random") return { error: "谁先说，没这个选项" };
+  if (reply !== "all" && reply !== "one" && reply !== "none") return { error: "未 @ 时的回复方式无效" };
+  if (order !== "list" && order !== "random") return { error: "发言顺序无效" };
   const rounds = Number(body.rounds ?? ROUNDS_DEFAULT);
-  if (!Number.isInteger(rounds) || rounds < 1 || rounds > ROUNDS_MAX) return { error: `最多说几轮，要 1 到 ${ROUNDS_MAX}` };
+  if (!Number.isInteger(rounds) || rounds < 1 || rounds > ROUNDS_MAX) return { error: `最多轮数应为 1 到 ${ROUNDS_MAX}` };
   return { config: { name, members: membersOf({ members }, ids), reply, order, rounds } };
 }
 
@@ -334,7 +334,7 @@ export class GroupStore {
   /** A group for the web page: its latest lines (or those after `after`, or before `before`), its settings, who speaks. */
   view(id: string, ids: readonly string[], after: number | null, before: number | null): Record<string, unknown> {
     const group = this.get(id);
-    if (!group) return { error: "没有这个群" };
+    if (!group) return { error: "群聊不存在" };
     const page = after !== null ? { lines: this.after(id, after), more: false } : this.page(id, before);
     return { ...page, group: this.settingsOf(group, ids), speaking: group.round.speaking, waiting: group.round.queue, running: group.round.running, round: group.round.n };
   }
@@ -346,10 +346,10 @@ export class GroupStore {
   /** Stop: no one still in line answers, and no new round starts. The one answering now finishes; its answer is already in its own chat. */
   stop(id: string): { ok: true } | { error: string } {
     const group = this.get(id);
-    if (!group) return { error: "没有这个群" };
+    if (!group) return { error: "群聊不存在" };
     if (group.round.queue.length || group.round.speaking) {
       this.setRound(id, { ...group.round, queue: [], order: [] });
-      this.add(id, HER, "你让大家先停一下。", "note");
+      this.add(id, HER, "已停止回复。", "note");
     }
     return { ok: true };
   }

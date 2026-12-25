@@ -24,15 +24,18 @@ export function loadAppScripts(context, { extra = [] } = {}) {
 export function loadPageHtml() {
   const placeholder = /<template id="view-[^"]+"><\/template><script src="(\/views\/[^"\s]+)"><\/script>/g;
   if (![...index.matchAll(placeholder)].length) throw new Error('The page has no view mounts');
+  // Markup the views share: scripts of views/ with no place of their own in the page.
+  const shared = classicScripts.filter((path) => path.startsWith('/views/') && !index.includes(`></template><script src="${path}">`));
   return index.replace(placeholder, (_, path) => {
     let fragment;
     const marker = { replaceWith(markup) { fragment = markup; } };
-    vm.runInNewContext(sourceOf(path), {
+    const context = vm.createContext({
       document: {
         currentScript: { previousElementSibling: marker },
         createRange: () => ({ selectNode() {}, createContextualFragment: (markup) => markup }),
       },
-    }, { filename: path });
+    });
+    for (const one of [...shared, path]) vm.runInContext(sourceOf(one), context, { filename: one });
     if (typeof fragment !== 'string') throw new Error(`The view ${path} did not render`);
     return fragment.trim();
   });

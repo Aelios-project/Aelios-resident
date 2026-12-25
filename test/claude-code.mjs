@@ -81,9 +81,9 @@ await step("the history: the box's own entries while they match, as it is from t
 
 await step("why the box turned a turn down, said simply", async () => {
   assert.equal(code.boxError("Claude Code returned an error result: Failed to authenticate. API Error: 401 OAuth access token is invalid.").status, 401);
-  assert.match(code.boxError("Not logged in · Please run /login").message, /setup token 不对或过期/);
-  assert.match(code.boxError("Claude AI usage limit reached|1793200000").message, /额度用完了/);
-  assert.match(code.boxError("").message, /没回/);
+  assert.match(code.boxError("Not logged in · Please run /login").message, /setup token 无效或已过期/);
+  assert.match(code.boxError("Claude AI usage limit reached|1793200000").message, /额度已用完/);
+  assert.match(code.boxError("").message, /未返回/);
 });
 
 await step("a call that does not stream gets the reply as one message", async () => {
@@ -231,12 +231,12 @@ await step("the box turning a turn down, or not there, is a refused call with th
   let response;
   response = await call({ send: async () => lines({ error: "Failed to authenticate. API Error: 401 OAuth access token is invalid." }) });
   assert.equal(response.status, 401);
-  assert.match((await response.json()).error.message, /setup token 不对或过期/);
+  assert.match((await response.json()).error.message, /setup token 无效或已过期/);
   response = await call({ send: async () => Response.json({ error: "no box is online for claude", code: "BOX_OFFLINE" }, { status: 503 }) });
   assert.equal(response.status, 503, "no box connected is a refused call");
   response = await call({ send: async () => new Response("Bad gateway", { status: 502 }) });
   assert.equal(response.status, 503, "a box restarting can be tried again");
-  assert.match((await response.json()).error.message, /Claude 盒子没接这一轮（502）/);
+  assert.match((await response.json()).error.message, /Claude 盒子拒绝了请求（502）/);
   response = await call({ send: async () => { throw new Error("network"); } });
   assert.equal(response.status, 503);
   // Cut off after it started: the stream ends with an error event, and nothing is kept.
@@ -246,7 +246,7 @@ await step("the box turning a turn down, or not there, is a refused call with th
     segments: { load: () => [], save: (s) => (saved = s) }
   });
   const sse = await response.text();
-  assert.match(sse, /event: error\ndata: .*Claude 订阅这一轮出错/);
+  assert.match(sse, /event: error\ndata: .*Claude 订阅请求失败/);
   assert.equal(saved, null);
 });
 
@@ -475,11 +475,11 @@ await step("an answer that stops before the box says it is done is a cut-off tur
   const turn = { send: async () => lines(started, ...said), segments: { load: () => [], save: (x) => (saved = x) }, record: (...a) => recorded.push(a) };
   let response = await code.boxFetch(turn)("u", ask(false));
   assert.equal(response.status, 503, "worth trying again");
-  assert.match((await response.json()).error.message, /半路断了/);
+  assert.match((await response.json()).error.message, /连接中断/);
   response = await code.boxFetch(turn)("u", ask(true));
   const sse = await response.text();
   assert.match(sse, /一半/, "what streamed is passed on");
-  assert.match(sse, /event: error\ndata: .*半路断了[^\n]*\n\n$/, "and the stream ends with an error");
+  assert.match(sse, /event: error\ndata: .*连接中断[^\n]*\n\n$/, "and the stream ends with an error");
   assert.doesNotMatch(sse, /message_stop/);
   assert.equal(saved, null);
   assert.deepEqual(recorded, []);
@@ -493,7 +493,7 @@ await step("aborted, or no longer read, the call cancels the box's answer, so th
   const reader = response.body.getReader();
   assert.match(new TextDecoder().decode((await reader.read()).value), /message_start/);
   controller.abort();
-  for (let r = await reader.read(); !r.done; r = await reader.read()) assert.doesNotMatch(new TextDecoder().decode(r.value), /半路断了/, "no error for a call nobody waits on");
+  for (let r = await reader.read(); !r.done; r = await reader.read()) assert.doesNotMatch(new TextDecoder().decode(r.value), /连接中断/, "no error for a call nobody waits on");
   assert.equal(open.state.cancelled, true);
   // Streaming, and the reader stops reading.
   open = openAnswer(started, ...said);

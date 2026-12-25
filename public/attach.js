@@ -18,7 +18,7 @@ function attachPage() {
       return bytes < 1024 * 1024 ? Math.max(1, Math.round(bytes / 1024)) + ' KB' : (bytes / 1024 / 1024).toFixed(1) + ' MB';
     },
     async readDoc(file) {
-      if (file.size > ATTACH_FILE_MAX) { this.notify('「' + file.name + '」太大了，最多 4 MB'); return null; }
+      if (file.size > ATTACH_FILE_MAX) { this.notify('「' + file.name + '」超过 4 MB，无法发送'); return null; }
       return { name: file.name, size: file.size, data: base64Of(new Uint8Array(await file.arrayBuffer())) };
     },
     // The chat composer: documents.
@@ -27,9 +27,9 @@ function attachPage() {
       event.target.value = '';
       this.panel = '';
       for (var i = 0; i < files.length && this.docs.length < ATTACH_FILES; i++) {
-        try { var doc = await this.readDoc(files[i]); if (doc) this.docs.push(doc); } catch (error) { this.notify('这个文件读不了'); }
+        try { var doc = await this.readDoc(files[i]); if (doc) this.docs.push(doc); } catch (error) { this.notify('无法读取此文件'); }
       }
-      if (files.length > ATTACH_FILES) this.notify('一次最多 ' + ATTACH_FILES + ' 个文件');
+      if (files.length > ATTACH_FILES) this.notify('一次最多发送 ' + ATTACH_FILES + ' 个文件');
     },
     removeDoc(index) { this.docs.splice(index, 1); },
     // A thread's box: pictures and documents from one picker.
@@ -38,19 +38,19 @@ function attachPage() {
       event.target.value = '';
       for (var i = 0; i < files.length; i++) {
         var file = files[i];
-        if (this.threadPics.length + this.threadDocs.length >= ATTACH_THREAD) { this.notify('图片和文件一次最多一共 ' + ATTACH_THREAD + ' 个'); break; }
+        if (this.threadPics.length + this.threadDocs.length >= ATTACH_THREAD) { this.notify('图片和文件一次最多发送 ' + ATTACH_THREAD + ' 个'); break; }
         try {
           if (file.type.indexOf('image/') === 0) {
-            if (this.threadPics.length >= ATTACH_PICS) { this.notify('一次最多 ' + ATTACH_PICS + ' 张图'); continue; }
+            if (this.threadPics.length >= ATTACH_PICS) { this.notify('一次最多发送 ' + ATTACH_PICS + ' 张图'); continue; }
             var blob = file.type === 'image/gif' && file.size < 3.5 * 1024 * 1024 ? file : await shrinkPicture(file, 1568, false);
             this.threadPics.push({ url: URL.createObjectURL(blob), data: base64Of(new Uint8Array(await blob.arrayBuffer())) });
           } else if (this.threadDocs.length >= ATTACH_FILES) {
-            this.notify('一次最多 ' + ATTACH_FILES + ' 个文件');
+            this.notify('一次最多发送 ' + ATTACH_FILES + ' 个文件');
           } else {
             var doc = await this.readDoc(file);
             if (doc) this.threadDocs.push(doc);
           }
-        } catch (error) { this.notify('这个文件读不了'); }
+        } catch (error) { this.notify('无法读取此文件'); }
       }
     },
     removeThreadPic(index) { this.threadPics.splice(index, 1); },

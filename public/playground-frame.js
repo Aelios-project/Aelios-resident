@@ -28,7 +28,7 @@ function playgroundHost(boot) {
         port.postMessage({ kind: 'cancel', call: id });
         reject(problem('cancelled'));
       }, { once: true });
-      try { port.postMessage({ id: id, kind: kind, data: data }); } catch (e) { waiting.delete(id); reject(problem('failed', '只能传普通的数据')); }
+      try { port.postMessage({ id: id, kind: kind, data: data }); } catch (e) { waiting.delete(id); reject(problem('failed', '只支持可序列化的数据')); }
     });
   }
   var tell = function (kind, data) { port.postMessage({ kind: kind, data: data }); };
@@ -75,7 +75,7 @@ function playgroundHost(boot) {
   };
   var session = new Map();
   define(window, 'localStorage', { value: storageOf(locals, function (key, value) {
-    if (!room(LOCAL + key, value)) throw new DOMException('存档满了', 'QuotaExceededError');
+    if (!room(LOCAL + key, value)) throw new DOMException('存档空间已满', 'QuotaExceededError');
     write(LOCAL + key, value).catch(function () {});
   }, function (key) { if (saves.has(LOCAL + key)) write(LOCAL + key, null).catch(function () {}); }) });
   define(window, 'sessionStorage', { value: storageOf(function () { return session; }, function (key, value) { session.set(key, value); }, function (key) { session.delete(key); }) });
@@ -84,7 +84,7 @@ function playgroundHost(boot) {
   define(document, 'cookie', { get: function () { return ''; }, set: function () {} });
 
   var named = function (key) {
-    if (typeof key !== 'string' || !key || key.indexOf(LOCAL) === 0) throw problem('failed', '键要是一个不空的字符串');
+    if (typeof key !== 'string' || !key || key.indexOf(LOCAL) === 0) throw problem('failed', '键必须是非空字符串');
     return key;
   };
   var resident = Object.freeze({
@@ -93,8 +93,8 @@ function playgroundHost(boot) {
       get: async function (key) { var text = saves.get(named(key)); return text === undefined ? null : JSON.parse(text); },
       set: async function (key, value) {
         var text = JSON.stringify(value);
-        if (text === undefined) throw problem('failed', '这个值存不了');
-        if (!room(named(key), text)) throw problem('full', '存档满了');
+        if (text === undefined) throw problem('failed', '无法保存此值');
+        if (!room(named(key), text)) throw problem('full', '存档空间已满');
         await write(key, text);
       },
       delete: async function (key) { if (saves.has(named(key))) await write(key, null); },
@@ -172,9 +172,10 @@ function playgroundHost(boot) {
     if (!then) setTimeout(close, 2600);
     else {
       var input = field === null ? null : add(card, 'input', { value: field });
+      if (input) typed(input);
       var row = add(card, 'nav', {});
       add(row, 'button', { textContent: '取消', onclick: close });
-      add(row, 'button', { textContent: '好', onclick: function () { close(); then(input ? input.value : true); } });
+      add(row, 'button', { textContent: '确定', onclick: function () { close(); then(input ? input.value : true); } });
     }
     (document.body || document.documentElement).appendChild(box);
   }
@@ -210,6 +211,16 @@ function playgroundHost(boot) {
   });
 
   // ---- what the window around it wants to know ----
+  // A field the keyboard of a phone comes up for, and where it is: the window keeps the page as it is meanwhile.
+  function typed(field) {
+    var there = function () { var box = field.getBoundingClientRect(); tell('typing', { top: box.top, bottom: box.bottom }); };
+    field.addEventListener('focusout', function () { tell('typing', null); }, { once: true });
+    if (field.matches(':focus')) there(); else field.addEventListener('focus', there, { once: true });
+  }
+  window.addEventListener('focusin', function (event) {
+    var field = event.composedPath()[0];
+    if (field.isContentEditable || field.tagName === 'TEXTAREA' || field.tagName === 'INPUT' && !/^(?:button|checkbox|radio|range|color|file|submit|reset|image)$/.test(field.type)) typed(field);
+  });
   var colours = document.createElement('style');
   function theme(next) {
     colours.textContent = 'html{overscroll-behavior:contain}:root{' + Object.keys(next.colours).map(function (name) { return '--resident-' + name + ':' + next.colours[name]; }).join(';') + '}';

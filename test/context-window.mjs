@@ -200,18 +200,18 @@ test("commands require distinct messenger messages while the web action opens di
     },
   });
   const send = (messageId) => channels.command("new", { key, messageId });
-  assert.match(await send(), /缺少编号/);
-  assert.match(await send("empty"), /没有上下文/);
+  assert.match(await send(), /请求无效/);
+  assert.match(await send("empty"), /已是新对话/);
   ready = true;
-  assert.match(await send("1"), /再发一次/);
+  assert.match(await send("1"), /再次发送/);
   assert.equal(await send("1"), "");
   await channels.command("start", { key, messageId: "start" });
   assert.equal(await send("1"), "");
-  assert.match(await send("2"), /再发一次/);
-  assert.match(await send("3"), /已开新窗口/);
+  assert.match(await send("2"), /再次发送/);
+  assert.match(await send("3"), /已开始新对话/);
   assert.equal(await send("3"), "");
   assert.equal(opened, 1);
-  assert.match((await channels.webCommand("new")).text, /已开新窗口/);
+  assert.match((await channels.webCommand("new")).text, /已开始新对话/);
   assert.equal(opened, 2);
 });
 

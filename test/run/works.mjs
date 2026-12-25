@@ -1,7 +1,7 @@
 // The playground's works through a running Worker (src/routes/works.ts): kept from bytes, a reply's file and the chat's
 // own tool; opened with their saves; the scripted model plays its part beside the conversation, never in it.
 import assert from "node:assert/strict";
-import { web, step, sleep } from "./helpers.mjs";
+import { log, web, step, sleep } from "./helpers.mjs";
 
 const KEY = "test-web-key";
 const page = (body = "") => `<!doctype html><html><head><title>五子棋</title><meta name="resident-window" content="ratio=1/1; icon=⚫"></head><body>${body}</body></html>`;
@@ -27,7 +27,7 @@ export async function works() {
     assert.equal((await fetch(`${base}/web/works`)).status, 401);
     const added = await (await addPage(page("一"))).json();
     id = added.work.id;
-    assert.deepEqual([added.work.name, added.work.icon, added.work.version, added.work.play, added.works.length], ["五子棋", "⚫", 1, "ask", 1]);
+    assert.deepEqual([added.work.name, added.work.icon, added.work.version, added.work.play, added.works.length], ["五子棋", "⚫", 1, "on", 1]);
     assert.equal((await addPage("x".repeat(1024 * 1024 + 1))).status, 413);
     assert.equal((await addPage(new Uint8Array([0xff, 0xfe, 0x3c]))).status, 400);
     assert.equal((await (await addPage(page("二"))).json()).same.id, id);
@@ -46,21 +46,28 @@ export async function works() {
     assert.equal(other.status, 404, "a work is its resident's");
   });
 
-  await step("the resident plays when allowed, beside the conversation: nothing of it is added or changed", async () => {
+  await step("the resident plays right after the chat, read from its cache: nothing of it is added or changed, and no tool runs", async () => {
     await say("在吗");
     const before = await get("/web/messages");
     const request = { instruction: "选一步", state: { as: "look" }, reply: { move: "I8" }, choices: ["J10", "I8"] };
+    assert.equal((await act("allow", { id, play: false })).work.play, "off");
     assert.equal((await act("play", { id, call: "1", request })).code, "denied");
     assert.equal((await act("allow", { id, play: true })).work.play, "on");
     await act("event", { id, event: { text: "第 1 局开始", state: { round: 1 } } });
     const played = await act("play", { id, call: "2", request });
     assert.equal(played.answer.move, "J10");
-    assert.match(played.answer.say, /第 1 局开始/, "it hears what happened in the game");
-    assert.doesNotMatch(played.answer.say, /在吗/, "a page from somewhere else gives it nothing of the chat to pass on");
+    // The scripted model compares it with the chat's last request: tools, instructions and messages, to the letter.
+    assert.match(played.answer.say, /^接着聊天，标在上一句#.*第 1 局开始/, "all but the question is what the cache holds, and it hears what happened in the game");
     assert.deepEqual((await get("/web/messages")).data, before.data);
     const usage = await get("/web/usage");
     assert.equal(usage.rows.filter((row) => row.kind === "play").length, 1);
     assert.equal((await get("/web/works")).plays.used, 1);
+    // The chat goes on as if nothing had been asked: its next turn, then the next move, still match what is cached.
+    await say("那继续");
+    assert.match((await act("play", { id, call: "2b", request })).answer.say, /^接着聊天/);
+    // A call to one of the chat's tools runs nothing.
+    assert.equal((await act("play", { id, call: "2c", request: { instruction: "x", state: { as: "tool" }, reply: { move: "I8" } } })).answer.move, "I8");
+    assert.ok(!JSON.stringify(await log()).includes("陪玩时不该存"));
   });
 
   await step("one at a time, a stop stops it, and an unreadable answer is asked for once more", async () => {
@@ -93,9 +100,12 @@ export async function works() {
     const line = await say(`玩法 ${JSON.stringify({ action: "write", html: page("它写的"), name: "它的棋" })}`);
     const made = JSON.parse(line.activity.find((item) => item.name === "playground").output);
     assert.equal(made.version, 1);
-    await act("allow", { id: made.id, play: true });
     const heard = await act("play", { id: made.id, call: "7", request: { instruction: "x", state: { as: "look" }, reply: { move: "I8" } } });
-    assert.match(heard.answer.say, /They: 玩法/, "in one of its own it hears the last lines of the chat");
+    assert.match(heard.answer.say, /^接着聊天/, "also right after a turn with a tool in it");
+    // Let through to a site, it is told nothing of the chat.
+    await act("allow", { id: made.id, host: "cdn.example.com", on: true });
+    assert.match((await act("play", { id: made.id, call: "7b", request: { instruction: "x", state: { as: "look" }, reply: { move: "I8" } } })).answer.say, /^另起一份/);
+    await act("allow", { id: made.id, host: "cdn.example.com", on: false });
     await say(`玩法 ${JSON.stringify({ action: "edit", id, edits: [{ old: "一", new: "一和半" }], note: "改了字" })}`);
     const open = await get(`/web/works/open?id=${id}`);
     assert.deepEqual([open.source, open.work.version, open.saves], [page("一和半"), 2, { board: '["H8"]' }]);
@@ -110,6 +120,7 @@ export async function works() {
   await step("put away, the game becomes one note in the chat: a card on the page, words of its own to the model, and it can be deleted", async () => {
     const lines = async () => (await get("/web/messages")).data;
     const written = async () => { for (let i = 0; i < 40; i++) { const last = (await lines()).at(-1); if (last.kind === "played") return last; await sleep(250); } assert.fail("no note"); };
+    await say("再来一局");
     await get(`/web/works/open?id=${id}`);
     await act("event", { id, event: { text: "第 2 局开始", state: { round: 2 } } });
     await act("play", { id, call: "8", request: { instruction: "x", reply: { move: "I8" } } });
@@ -122,7 +133,7 @@ export async function works() {
     assert.deepEqual((await lines()).slice(0, -1), before, "one line more, everything before it as it was");
     assert.deepEqual(await act("close", { id }), { writing: false });
     const { answer } = await act("play", { id: (await get("/web/works")).works.find((work) => work.maker === "resident" && work.name === "它的棋").id, call: "9", request: { instruction: "x", state: { as: "look" }, reply: { move: "I8" } } });
-    assert.match(answer.say, /You: 记下了：/, "the next game begins with what the last one left");
+    assert.match(answer.say, /^接着聊天/, "the next game begins with the note the last one left, as the chat has it");
     assert.deepEqual(await (await web("/web/take-back", KEY, { id: note.id })).json(), { status: "removed" });
     assert.deepEqual(await lines(), before);
   });
@@ -132,6 +143,6 @@ export async function works() {
     const other = JSON.parse(line.activity.find((item) => item.name === "playground").output).id;
     assert.equal((await act("remove", { id: other, keep: [] })).removed, true);
     assert.equal((await web(`/web/works/open?id=${other}`, KEY)).status, 404);
-    assert.equal((await act("add", { key: "0".repeat(32) })).error, "找不到这个文件了");
+    assert.equal((await act("add", { key: "0".repeat(32) })).error, "文件不存在");
   });
 }

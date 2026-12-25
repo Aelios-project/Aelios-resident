@@ -43,7 +43,7 @@ export class HandsService {
   async webGitHubSetup<T>(origin: string, view: () => Promise<T>): Promise<T | { error: string }> {
     await this.host.noteOrigin(origin);
     const token = this.host.githubToken();
-    if (!token) return { error: "先打开后台帮忙，再填 GitHub token" };
+    if (!token) return { error: "请先启用线程，再填写 GitHub Token" };
     const repo = await this.handsRepo(token, true);
     return "error" in repo ? repo : view();
   }
@@ -75,7 +75,7 @@ export class HandsService {
   async fireHands(job: string): Promise<{ sessionId: string; sessionUrl: string } | { error: string }> {
     const token = this.host.githubToken();
     const origin = (await this.host.storage.get<string>("origin")) ?? "";
-    if (!origin) return { error: "住户还不知道自己的网址：先在网页上发一句话" };
+    if (!origin) return { error: "无法获取住户的网址，请先在网页中发送一条消息" };
     let repo = await this.handsRepo(token);
     for (let attempt = 0; ; attempt++) {
       if ("error" in repo) return repo;

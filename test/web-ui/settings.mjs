@@ -19,7 +19,7 @@ page.config = { fields: voiceFields('elevenlabs') };
 assert.equal(page.shown(metaOf('VOICE_MODEL')), true);
 assert.ok(page.picksFor(metaOf('VOICE_MODEL')).includes('eleven_v3'));
 assert.equal(page.textInEffect(metaOf('VOICE_MODEL')), 'eleven_v4');
-assert.equal(page.tagText(metaOf('VOICE_ID')), '要填');
+assert.equal(page.missing(metaOf('VOICE_ID')), true);
 const saved = [];
 page.saveConfig = (key, text) => saved.push([key, text]);
 page.pickText(metaOf('VOICE_MODEL'), 'eleven_v4');
@@ -27,9 +27,9 @@ page.pickText(metaOf('VOICE_MODEL'), 'eleven_v3');
 assert.deepEqual(saved, [['VOICE_MODEL', 'eleven_v3']]);
 page.config = { fields: voiceFields('openrouter') };
 assert.ok(page.picksFor(metaOf('VOICE_MODEL')).includes('minimax/speech-2.8-hd'));
-assert.equal(page.tagText(metaOf('VOICE_MODEL')), '要填');
-assert.equal(page.tagText(metaOf('VOICE_ID')), '');
-assert.equal(page.placeholderFor(metaOf('VOICE_ID')), '模型自己的');
+assert.equal(page.missing(metaOf('VOICE_MODEL')), true);
+assert.equal(page.missing(metaOf('VOICE_ID')), false);
+assert.equal(page.placeholderFor(metaOf('VOICE_ID')), '模型默认');
 console.log('PASS voice settings show once a provider is picked, with that provider\'s models to pick from');
 {
   const settings = vm.runInContext('testPage()', context);
@@ -57,13 +57,13 @@ console.log('PASS voice settings show once a provider is picked, with that provi
   assert.equal(settings.configDraft.VOICE_API_KEY, '');
   assert.equal(settings.configDraft.AI_GATEWAY_ID, 'keep-this');
   assert.equal(settings.configError.VOICE_ID, '');
-  assert.equal(settings.placeholderFor(metaOf('VOICE_ID')), '还没选声音');
-  assert.equal(settings.placeholderFor(metaOf('VOICE_API_KEY')), '没填');
+  assert.equal(settings.placeholderFor(metaOf('VOICE_ID')), '未选择');
+  assert.equal(settings.placeholderFor(metaOf('VOICE_API_KEY')), '未设置');
   await settings.saveConfig('VOICE_PROVIDER', 'elevenlabs');
   assert.equal(settings.configDraft.VOICE_ID, 'eleven-voice');
   assert.equal(settings.configDraft.VOICE_MODEL, 'eleven_v3');
   assert.equal(settings.configDraft.VOICE_API_KEY, '');
-  assert.equal(settings.placeholderFor(metaOf('VOICE_API_KEY')), '已填，要换就填新的');
+  assert.equal(settings.placeholderFor(metaOf('VOICE_API_KEY')), '已设置');
   settings.api = async (path, { body }) => {
     assert.equal(path, '/web/config');
     assert.deepEqual(copy(body), { key: 'VOICE_ID', text: 'new-voice', provider: 'elevenlabs' });
@@ -78,83 +78,140 @@ console.log('PASS voice settings show once a provider is picked, with that provi
 console.log('PASS switching voice providers loads only their own saved profile and keeps keys out of input fields');
 page.config = { fields: [...voiceFields('elevenlabs'), { key: 'STICKERS', kind: 'choice', value: '', fromWorker: '', choices: ['on', 'off'] }, { key: 'TG_ALLOWED', kind: 'text', value: '', fromWorker: '@her' }], voice: { hears: 'whisper', gap: 'VOICE_ID' } };
 page.stickers = { on: true, packs: [{ id: 'a' }, { id: 'b' }], left: 0 };
-assert.deepEqual(Array.from(page.CONFIG_MENU, (item) => item.id), ['aelios', 'im', 'push', 'voice', 'stickers', 'web', 'tasks', 'mcp', 'playground', 'heartbeat', 'thinking', 'custom']);
-assert.deepEqual(Array.from(page.CONFIG_MENU, (item) => item.title).slice(1, 3), ['聊天渠道', '通知']);
-assert.ok(page.CONFIG_MENU.every((item) => item.title), 'every row has a title');
-assert.deepEqual(copy(page.SETTINGS_HOME.flatMap((group) => group.rows)).sort(), Array.from(page.CONFIG_MENU, (item) => item.id).sort(), 'the settings list shows each section once');
-// IM: only the web while neither door is set up.
+// Everything there is has one row on the resident's page, and only one: a section of settings, or a page of its own.
+{
+  const rows = page.HOME.flat();
+  assert.deepEqual(Array.from(rows, (row) => row.id), ['search', 'playground', 'threads', 'kept', 'persona', 'aelios', 'letter', 'heartbeat', 'voice', 'stickers', 'web', 'mcp', 'im', 'push', 'boxes', 'usage']);
+  assert.ok(rows.every((row) => row.title), 'every row has a title');
+  const elsewhere = { model: 'the picker', tasks: 'the threads page', identity: 'its name on its page', theme: 'beside day and night' };
+  for (const group of page.CONFIG_GROUPS) assert.equal(rows.filter((row) => row.id === group.id).length, elsewhere[group.id] ? 0 : 1, group.id);
+  const keys = page.CONFIG_GROUPS.flatMap((group) => Array.from(group.fields, (meta) => meta.key));
+  assert.equal(new Set(keys).size, keys.length, 'a setting is in one place');
+  assert.equal((html.match(/@click="openPicker\(\)"/g) || []).length, 2, 'the model: under the name, and where the chat says it has no memory');
+  assert.equal((html.match(/@click="openProfile\(\)"/g) || []).length, 2, 'its page: from its picture and the dots');
+  assert.ok(!html.includes('openConfig'), 'there is no second list of settings');
+}
+console.log('PASS the resident\'s page has a row for each thing, once');
+// What a row says on the right: only what is in the way, or the one thing worth a glance.
+page.aelios = true;
+page.model = { ...page.model, memoryOff: false };
 page.config.telegram = { from: null, bot: null, here: false, error: null, lastError: null };
 page.config.wecom = { gap: 'off', allowed: [], relay: null, error: null, refused: null };
-assert.equal(page.sectionSummary('im'), '只在网页上聊');
+assert.equal(page.rowText('im'), '');
 assert.ok(!page.sectionNeeds('im'));
-assert.equal(page.telegramStatus(), '没接。');
-// WeCom: what is missing; who is let in; someone shut out.
+assert.equal(page.telegramStatus(), '');
 page.config.wecom = { gap: 'WECOM_AGENT_ID', allowed: [], relay: null, error: null, refused: null };
-assert.equal(page.sectionSummary('im'), '企业微信还差AGENT_ID');
-assert.match(page.wecomStatus(), /还差AgentId/);
-page.config.wecom = { gap: null, allowed: ['heruser'], relay: { amr: true, mp3: true, gif: true, png: true }, error: null, refused: null };
-assert.equal(page.sectionSummary('im'), '企业微信 heruser');
-assert.ok(!page.sectionNeeds('im'));
+assert.equal(page.rowText('im'), '未完成');
+assert.match(page.wecomStatus(), /缺少AgentId/);
 page.config.wecom = { gap: null, allowed: [], relay: { amr: false }, error: null, refused: { at: Date.now(), user: 'HerUser' } };
 assert.ok(page.sectionNeeds('im'));
-assert.match(page.wecomStatus(), /没装转码/);
-assert.match(page.wecomStatus(), /挡下了账号 HerUser/);
+assert.match(page.wecomStatus(), /未安装语音转码/);
+assert.match(page.wecomStatus(), /收到成员 HerUser 的消息/);
 assert.equal(page.viaLabel('wecom'), '企业微信');
-// Telegram: the bot and whether its messages come here; both doors on one line.
-page.config.wecom = { gap: null, allowed: ['heruser'], relay: { amr: true }, error: null, refused: null };
 page.config.telegram = { from: 'page', bot: 'my_bot', here: false, error: null, lastError: null };
-assert.ok(page.sectionNeeds('im'));
-assert.equal(page.sectionSummary('im'), 'Telegram 没接好 · 企业微信 heruser');
-assert.match(page.telegramStatus(), /@my_bot.*重新接一次/);
-page.config.telegram = { from: 'cloudflare', bot: 'my_bot', here: true, error: null, lastError: null };
-assert.ok(!page.sectionNeeds('im'));
-assert.equal(page.sectionSummary('im'), 'Telegram @my_bot · 企业微信 heruser');
-assert.match(page.telegramStatus(), /接好了：@my_bot（token 在 Cloudflare 里）/);
-page.config.telegram = { from: 'page', bot: null, here: false, error: 'Telegram 不认这个 token：Unauthorized', lastError: null };
-assert.equal(page.telegramStatus(), 'Telegram 不认这个 token：Unauthorized');
+assert.match(page.telegramStatus(), /@my_bot.*重新连接/);
+page.config.telegram = { from: 'page', bot: null, here: false, error: 'Telegram Token 无效：Unauthorized', lastError: null };
+assert.equal(page.telegramStatus(), 'Telegram Token 无效：Unauthorized');
 assert.equal(page.metaOf('WECOM_STICKERS').def, 'off', 'stickers on WeCom are off unless turned on');
 assert.equal(page.metaOf('WECOM_STICKER_BACKGROUND').def, '#EDEDED', 'a see-through sticker background is filled with the light chat grey');
 const imGroup = page.CONFIG_GROUPS.find((group) => group.id === 'im');
 assert.deepEqual(JSON.parse(JSON.stringify(imGroup.fields.filter((meta) => meta.door).map((meta) => [meta.key, meta.door]))), [['TG_BOT_TOKEN', 'telegram'], ['WECOM_ALLOWED', 'wecom']]);
 page.config.telegram = { from: null, bot: null, here: false, error: null, lastError: null };
-console.log('PASS the IM section: Telegram and WeCom side by side, each saying how it stands');
-assert.equal(page.sectionSummary('voice'), '还差声音');
+page.config.wecom = { gap: 'off', allowed: [], relay: null, error: null, refused: null };
+assert.equal(page.rowText('voice'), '未完成');
 assert.ok(page.sectionNeeds('voice'));
-assert.equal(page.tagText(metaOf('VOICE_ID')), '要填');
-assert.equal(page.sectionSummary('stickers'), '开 · 2 个包');
-assert.equal(page.sectionSummary('heartbeat'), '不主动找 · 心跳 3 次');
-assert.equal(page.tagText(page.metaOf('TG_ALLOWED')), 'Cloudflare：TG_ALLOWED');
+assert.equal(page.voiceStatus(), '请填写音色后使用语音。');
 page.config.voice = { hears: 'whisper', gap: null };
-assert.equal(page.sectionSummary('voice'), 'ElevenLabs · 你发语音才回语音');
-assert.match(page.voiceStatus(), /用 ElevenLabs 说话，你发语音才回语音/);
-assert.equal(page.helpFor(metaOf('VOICE_ID')), '从 ElevenLabs 的声音库复制 voice id，自己克隆的也行。');
-assert.doesNotMatch(page.voiceStatus(), /Gateway/);
+assert.equal(page.rowText('voice'), 'ElevenLabs');
+assert.equal(page.voiceStatus(), '', 'nothing is said when nothing is in the way');
+page.aelios = false;
+assert.equal(page.rowText('aelios'), '未连接');
+page.aelios = true;
+page.model.memoryOff = true;
+assert.equal(page.rowText('aelios'), '当前模型不可用');
+page.model.memoryOff = false;
+assert.equal(page.rowText('aelios'), '');
+console.log('PASS a row says what is in the way, and nothing when nothing is');
+assert.equal(page.helpFor(metaOf('VOICE_ID')), '填写 ElevenLabs 音色库中的 Voice ID，支持自己克隆的音色。');
+assert.match(page.helpFor(page.metaOf('TG_ALLOWED')), /当前使用 Cloudflare 中的 TG_ALLOWED。$/, 'where a value not saved here comes from is in the help');
 page.config.voice = { hears: 'whisper', gap: null, keyFrom: 'aelios' };
-assert.match(page.voiceStatus(), /key 用 AI Gateway「aelios」里存的/);
-assert.match(page.helpFor(metaOf('VOICE_API_KEY')), /^空着就用 AI Gateway「aelios」的 Provider Keys/);
-assert.match(page.helpFor(metaOf('VOICE_API_KEY')), /到「供应商」里改「AI Gateway 的名字」/);
-// The gateway's name has one place: first in 供应商, not behind 更多设置, empty with a grey default.
-const providers = page.CONFIG_GROUPS.find((group) => group.id === 'custom');
-assert.equal(providers.title, '供应商');
-assert.equal(providers.fields[0].key, 'AI_GATEWAY_ID');
-assert.ok(!providers.fields[0].more);
-assert.equal(page.CONFIG_GROUPS.filter((group) => group.fields.some((meta) => meta.key === 'AI_GATEWAY_ID')).length, 1);
-assert.equal(page.placeholderFor(providers.fields[0]), 'default');
-assert.equal(page.sectionSummary('custom'), 'Gateway default');
-page.view = 'config';
-page.openSection('voice');
-assert.equal(page.sectionTitle(), '语音');
-assert.equal(page.hasMore(voiceGroup), true);
-page.configBack();
-assert.equal(page.configSection, '');
-assert.equal(page.sectionTitle(), '设置');
-page.fillDrafts();
-page.configBack();
-assert.equal(page.view, 'chat');
-console.log('PASS the settings page opens on a list with a line of state per section; back goes one step at a time');
+assert.match(page.helpFor(metaOf('VOICE_API_KEY')), /^留空时使用 AI Gateway「aelios」的 Provider Keys/);
+assert.match(page.helpFor(metaOf('VOICE_API_KEY')), /在「联网」中修改 AI Gateway 名称/);
+assert.equal(page.placeholderFor(page.metaOf('AI_GATEWAY_ID')), 'default');
+// How a setting is shown: on or off is a switch, a few values are a list, the rest is a box.
 {
-  const mcpSection = html.slice(html.indexOf('<!-- other MCP servers -->'), html.indexOf('<!-- stickers -->'));
-  assert.match(mcpSection, /@click="addMcp\(\)"/);
+  const settings = vm.runInContext('testPage()', context);
+  const field = (key, kind, choices) => ({ key, kind, value: '', fromWorker: '', choices });
+  settings.config = { fields: [field('ALARMS', 'choice', ['on', 'off']), field('WEB_SEARCH', 'choice', ['on', 'off', 'exa']), field('HEARTBEAT', 'text'), field('QUIET_HOURS', 'text'), field('TIME_ZONE', 'text')] };
+  assert.deepEqual(['ALARMS', 'WEB_SEARCH', 'HEARTBEAT', 'QUIET_HOURS', 'TIME_ZONE', 'NOPE'].map((key) => settings.controlOf(settings.metaOf(key))), ['switch', 'choice', 'choice', 'hours', 'text', '']);
+  const set = [];
+  settings.saveConfig = (key, text) => set.push([key, text]);
+  settings.flip(settings.metaOf('ALARMS'));
+  settings.pickOption(settings.metaOf('HEARTBEAT'), '5');
+  settings.pickOption(settings.metaOf('WEB_SEARCH'), 'exa');
+  settings.flipHours(settings.metaOf('QUIET_HOURS'));
+  assert.deepEqual(set, [['ALARMS', 'on'], ['HEARTBEAT', '5'], ['WEB_SEARCH', 'exa'], ['QUIET_HOURS', 'off']]);
+  settings.config.fields[2].value = '7';
+  assert.deepEqual(copy(settings.optionsOf(settings.metaOf('HEARTBEAT'))), ['0', '1', '3', '5', '10', '7'], 'a value set by hand is in the list too');
+  // What is set for a model shows only while such a model is in use.
+  settings.config = { fields: ['CACHE_TTL', 'IMAGE_GENERATION', 'GEMINI_FRAMING', 'GPT_PRO'].map((key) => field(key, 'choice', ['on', 'off'])), gpt: { pro: false, flex: false } };
+  const shown = (model) => { settings.model.model = model; return copy(settings.plainFields(settings.groupOf('model')).map((meta) => meta.key)); };
+  assert.deepEqual(shown('anthropic/claude-opus-5.6'), ['CACHE_TTL']);
+  assert.deepEqual(shown('chatgpt/gpt-6.3-astra'), ['IMAGE_GENERATION']);
+  assert.deepEqual(shown('google/gemini-4-pro'), ['GEMINI_FRAMING']);
+  assert.deepEqual(shown('agy/gemini-4-neon-high'), []);
+  settings.config.gpt.pro = true;
+  assert.deepEqual(shown('openai/gpt-5.6-sol'), ['GPT_PRO']);
+}
+console.log('PASS a switch, a list or a box by what a setting takes; the model\'s own settings show for that model only');
+// Moving about: a section goes back to the resident's page, the threads' settings to the threads; what was typed and
+// not saved is asked about; beside the list on a wide screen only a page opened from another has a way back.
+{
+  const settings = vm.runInContext('testPage()', context);
+  settings.api = async () => ({ fields: [{ key: 'AELIOS_URL', kind: 'text', value: '', fromWorker: '' }], residents: [], packs: [] });
+  settings.scrollSoon = () => {};
+  await settings.openSection('voice');
+  assert.equal(settings.sectionTitle(), '语音');
+  assert.equal(settings.hasMore(voiceGroup), false, 'nothing behind 更多 that this Worker does not have');
+  assert.equal(settings.rowOf(), 'voice');
+  settings.goBack();
+  assert.equal(settings.view, 'profile');
+  settings.goBack();
+  assert.equal(settings.view, 'chat');
+  let threads = 0;
+  settings.openThreads = () => { threads += 1; settings.view = 'threads'; };
+  await settings.openSection('tasks');
+  assert.equal(settings.rowOf(), 'threads');
+  settings.goBack();
+  assert.equal(threads, 1);
+  await settings.openSection('aelios');
+  settings.configDraft.AELIOS_URL = 'https://typed.example';
+  const originalConfirm = context.confirm;
+  let asked = 0;
+  context.confirm = () => { asked += 1; return false; };
+  settings.goBack();
+  assert.deepEqual([asked, settings.view], [1, 'config'], 'stays when told to');
+  settings.openRow('voice');
+  assert.deepEqual([asked, settings.configSection], [2, 'aelios']);
+  settings.authed = true;
+  await settings.switchResident('b');
+  settings.openGroup('g');
+  assert.deepEqual([asked, settings.resident, settings.view, settings.configDraft.AELIOS_URL], [4, 'default', 'config', 'https://typed.example'], 'nor is it lost to another resident or a group');
+  assert.ok(html.includes('@keydown.enter.prevent="configDirty(meta.key) && saveConfig('), 'Enter in a key left as it is does not clear it');
+  context.confirm = () => { asked += 1; return true; };
+  settings.goBack();
+  assert.equal(settings.view, 'profile');
+  context.confirm = originalConfirm;
+  settings.paned = true;
+  await settings.openSection('aelios');
+  assert.equal(settings.backHere(), false);
+  await settings.openSection('tasks');
+  assert.equal(settings.backHere(), true);
+}
+console.log('PASS back goes to where a page was opened from, and what is not saved is asked about once');
+{
+  const mcpSection = html.slice(html.indexOf(`x-if="configSection === 'mcp'"`), html.indexOf(`x-if="configSection === 'stickers'"`));
+  assert.match(mcpSection, /@submit\.prevent="addMcp\(\)"/);
   assert.doesNotMatch(mcpSection, /ElevenLabs/i);
 
   const settings = vm.runInContext('testPage()', context);
@@ -186,7 +243,7 @@ console.log('PASS the settings page opens on a list with a line of state per sec
   let finish;
   settings.api = () => new Promise((resolve) => { finish = resolve; });
   const pending = settings.addMcp();
-  settings.configBack();
+  settings.view = 'profile';
   finish({ servers: [unrelated], authUrl });
   await pending;
   assert.deepEqual(redirects, [authUrl]);
@@ -195,11 +252,14 @@ console.log('PASS the settings page opens on a list with a line of state per sec
 console.log('PASS the MCP address form opens only the requested server’s sign-in and stays put if the user leaves the section');
 // "Apply to all residents" is a one-time copy: the preview names who will be overwritten, then the same item is
 // posted once. Unsaved edits are not copied.
-assert.match(html, /applyConfigToAll\(meta\)/);
+assert.match(html, /x-show="sharedHere\(\)\.length"[^>]* @click="applySection\(\)"/);
 {
   const settings = vm.runInContext('testPage()', context);
-  const meta = { key: 'WEB_FETCH_MODEL', label: '读网页用的模型' };
   settings.config = { fields: [{ key: 'WEB_FETCH_MODEL', kind: 'text', value: 'model-a', fromWorker: '', applyAll: true }] };
+  settings.configSection = 'web';
+  settings.residents.list = [{ id: 'default' }];
+  assert.equal(settings.sharedHere().length, 0, 'nobody else to give it to');
+  settings.residents.list = [{ id: 'default' }, { id: 'mochi' }, { id: 'momo' }];
   settings.configDraft = { WEB_FETCH_MODEL: 'model-a' };
   const calls = [];
   const notes = [];
@@ -212,21 +272,21 @@ assert.match(html, /applyConfigToAll\(meta\)/);
   const originalConfirm = context.confirm;
   context.confirm = (text) => { asked = text; return true; };
   try {
-    await settings.applyConfigToAll(meta);
+    await settings.applySection();
     assert.equal(calls.length, 2);
     assert.equal(calls[0][0], '/web/residents/apply-all?key=WEB_FETCH_MODEL');
     assert.equal(calls[0][1], undefined);
     assert.deepEqual(JSON.parse(JSON.stringify(calls[1])), ['/web/residents/apply-all', { key: 'WEB_FETCH_MODEL' }]);
-    assert.match(asked, /会覆盖这些住户自己的设置：麻薯/);
-    assert.match(asked, /会新增到：默默/);
-    assert.match(asked, /之后各住户各自独立/);
-    assert.match(notes[0], /已应用到全部 2 个其他住户/);
+    assert.match(asked, /现有设置将被覆盖：麻薯/);
+    assert.match(asked, /新增到：默默/);
+    assert.match(asked, /网页摘要模型/);
+    assert.match(notes[0], /已应用到其他 2 个住户/);
 
     calls.length = 0;
     settings.configDraft.WEB_FETCH_MODEL = 'unsaved-model';
-    await settings.applyConfigToAll(meta);
+    await settings.applySection();
     assert.equal(calls.length, 0, 'an unsaved draft is not copied');
-    assert.match(notes[1], /先保存这一项/);
+    assert.match(notes[1], /请先保存更改/);
   } finally {
     context.confirm = originalConfirm;
   }
@@ -239,15 +299,62 @@ console.log('PASS apply to all residents: the confirmation lists who is overwrit
   const show = (gpt, on = 'on') => { settings.config = { fields: ['GPT_PRO', 'GPT_FLEX'].map((key) => ({ key, kind: 'choice', value: on, fromWorker: '', choices: ['off', 'on'] })), gpt }; };
   show({ model: 'openrouter/openai/gpt-6.2-sol', pro: true, flex: false, refused: false });
   assert.equal(settings.idleNote(pro), '');
-  assert.equal(settings.idleNote(flex), '现在用的 openrouter/openai/gpt-6.2-sol 没有这个，照平常发。');
+  assert.equal(settings.idleNote(flex), '当前模型不支持，按普通模式发送');
   assert.equal(settings.idleNote(effort), '');
   show({ model: 'openrouter/openai/gpt-5.6-sol-pro', pro: false, flex: true, refused: false });
-  assert.match(settings.idleNote(pro), /本来就是 pro/);
+  assert.match(settings.idleNote(pro), /已是 Pro 版本/);
   show({ model: 'custom-x/gpt-5.6-sol', pro: true, flex: true, refused: true });
-  assert.match(settings.idleNote(pro), /custom-x\/gpt-5\.6-sol 这条中转没接住/);
+  assert.match(settings.idleNote(pro), /中转服务未响应/);
   show({ model: 'anthropic/claude-opus-5.6', pro: false, flex: false, refused: false }, 'off');
   assert.equal(settings.idleNote(pro), '', 'nothing to say about a setting that is off');
   settings.config = { fields: [] };
   assert.equal(settings.idleNote(pro), '');
 }
 console.log('PASS a GPT setting that is on says when the model in use cannot take it');
+
+{
+  // How hard to think: a slider with the levels the model takes, on its own default until it is moved.
+  const settings = vm.runInContext('testPage()', context);
+  const meta = settings.metaOf('THINKING_EFFORT');
+  const levels = ['low', 'medium', 'high', 'xhigh', 'max'];
+  const set = (value, efforts = levels) => { settings.config = { fields: [{ key: meta.key, kind: 'choice', value, fromWorker: '', choices: ['auto', 'none', 'minimal', ...levels] }], efforts }; };
+  const at = () => [settings.stepSet(meta), settings.stepAt(meta), settings.stepLabel(meta)];
+  set('');
+  assert.deepEqual([settings.shown(meta), settings.controlOf(meta), ...at()], [true, 'steps', false, 2, '模型默认']);
+  set('xhigh');
+  assert.deepEqual(at(), [true, 3, '超高']);
+  set('xhigh', ['low', 'medium', 'high']);
+  assert.deepEqual(at(), [true, 2, '高'], 'a level this model lacks shows as the nearest below');
+  set('none');
+  assert.deepEqual(at(), [true, 0, '低']);
+  set('high', []);
+  assert.equal(settings.shown(meta), false, 'not there for a model without one');
+  const saved = [];
+  settings.saveConfig = async (key, value) => { saved.push([key, value]); };
+  set('');
+  settings.stepTo(meta, '0');
+  settings.stepTo(meta, '1');
+  settings.stepTo(meta, '2');
+  assert.deepEqual(at(), [true, 2, '高'], 'follows the finger');
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  assert.deepEqual([saved, settings.sliding], [[['THINKING_EFFORT', 'high']], null], 'saved once it rests, the middle too');
+  // Moved while another save is under way: kept, and saved after it.
+  settings.configBusy = 'WEB_PUSH';
+  settings.stepTo(meta, '4');
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  assert.deepEqual([saved.length, ...at()], [1, true, 4, '最高']);
+  settings.configBusy = '';
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  assert.deepEqual([saved.at(-1), settings.sliding], [['THINKING_EFFORT', 'max'], null]);
+  // Another resident by then: not saved there.
+  settings.stepTo(meta, '0');
+  settings.resident = 'two';
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  assert.equal(saved.length, 2);
+  settings.resident = 'default';
+  settings.sliding = null;
+  set('high');
+  settings.stepReset(meta);
+  assert.deepEqual(saved.at(-1), ['THINKING_EFFORT', '']);
+}
+console.log('PASS how hard to think is a slider over the levels the model takes');

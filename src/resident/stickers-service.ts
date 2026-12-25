@@ -324,7 +324,7 @@ export class StickerService {
   summary(): string {
     const on = this.store().view().filter((pack) => pack.enabled);
     const count = on.reduce((sum, pack) => sum + pack.stickers.length, 0);
-    return on.length ? `${on.length} 个包 ${count} 张` : "还没有包（它自己画的会放进「它自己画的」）";
+    return on.length ? `${on.length} 个包 ${count} 张` : "暂无表情包";
   }
 
   webStickers(): { on: boolean; packs: PackView[]; left: number; skipped?: string[] } {
@@ -333,7 +333,7 @@ export class StickerService {
 
   /** A pack from a zip uploaded on the settings page (or fetched from a link). `name` names a pack without a pack.json. */
   async webImportStickerZip(bytes: Uint8Array, name: string): Promise<{ on: boolean; packs: PackView[]; left: number; skipped?: string[] } | { error: string }> {
-    if (bytes.length > MAX_ZIP_BYTES) return { error: `压缩包最多 ${MAX_ZIP_BYTES / 1024 / 1024} MB` };
+    if (bytes.length > MAX_ZIP_BYTES) return { error: `ZIP 文件最多 ${MAX_ZIP_BYTES / 1024 / 1024} MB` };
     let files: Map<string, Uint8Array>;
     try {
       files = await unzip(bytes);
@@ -349,32 +349,32 @@ export class StickerService {
 
   /** A Telegram sticker pack by its link (t.me/addstickers/…), or a zip by its https address. */
   async webImportStickerLink(link: string): Promise<{ on: boolean; packs: PackView[]; left: number; skipped?: string[] } | { error: string }> {
-    if (isEmojiPackLink(link)) return { error: "这是 Telegram 的表情符号包（addemoji），不是贴纸包，机器人发不了；要 t.me/addstickers/… 的链接" };
+    if (isEmojiPackLink(link)) return { error: "不支持 Telegram 表情符号包（addemoji），请使用 t.me/addstickers/… 链接" };
     const setName = telegramSetName(link);
     if (setName) return this.importTelegramSet(setName);
     let url: URL;
     try {
       url = new URL(link.trim());
     } catch {
-      return { error: "认不出这个链接：要 Telegram 贴纸包的 t.me/addstickers/…，或者压缩包的 https 网址" };
+      return { error: "链接无效，请使用 t.me/addstickers/… 或 ZIP 文件的 https 网址" };
     }
-    if (url.protocol !== "https:") return { error: "压缩包的网址要 https" };
+    if (url.protocol !== "https:") return { error: "ZIP 文件的网址需为 https" };
     // Like web_fetch: no local or private addresses, checked again at every redirect.
     const dns = new Map<string, Promise<string[]>>();
     let current = url.href;
     let response: Response | null = null;
     for (let hop = 0; ; hop += 1) {
       const check = await validateUrlWithDns(current, dns);
-      if (!check.valid) return { error: `这个网址不能读：${check.error}` };
+      if (!check.valid) return { error: `无法访问此网址：${check.error}` };
       response = await fetch(current, { redirect: "manual", signal: AbortSignal.timeout(30_000) }).catch(() => null);
       const location = response && [301, 302, 303, 307, 308].includes(response.status) ? response.headers.get("location") : null;
       if (!location) break;
       await response?.body?.cancel();
-      if (hop === 5) return { error: "跳转太多次了" };
+      if (hop === 5) return { error: "重定向次数过多" };
       current = new URL(location, current).href;
     }
-    if (!response?.ok || !response.body) return { error: `下载不了（${response?.status ?? "连不上"}）` };
-    if (Number(response.headers.get("content-length") ?? 0) > MAX_ZIP_BYTES) return { error: `压缩包最多 ${MAX_ZIP_BYTES / 1024 / 1024} MB` };
+    if (!response?.ok || !response.body) return { error: `下载失败（${response?.status ?? "无法连接"}）` };
+    if (Number(response.headers.get("content-length") ?? 0) > MAX_ZIP_BYTES) return { error: `ZIP 文件最多 ${MAX_ZIP_BYTES / 1024 / 1024} MB` };
     const reader = response.body.getReader();
     const chunks: Uint8Array[] = [];
     let total = 0;
@@ -384,7 +384,7 @@ export class StickerService {
       total += value.length;
       if (total > MAX_ZIP_BYTES) {
         await reader.cancel();
-        return { error: `压缩包最多 ${MAX_ZIP_BYTES / 1024 / 1024} MB` };
+        return { error: `ZIP 文件最多 ${MAX_ZIP_BYTES / 1024 / 1024} MB` };
       }
       chunks.push(value);
     }
@@ -406,10 +406,10 @@ export class StickerService {
   }
 
   private async importTelegramSet(name: string): Promise<{ on: boolean; packs: PackView[]; left: number; skipped?: string[] } | { error: string }> {
-    if (!this.host.cfg().TG_BOT_TOKEN?.trim()) return { error: "要先在设置页「聊天渠道」接好 Telegram 机器人，才能导 Telegram 的贴纸包" };
+    if (!this.host.cfg().TG_BOT_TOKEN?.trim()) return { error: "添加 Telegram 贴纸包前，请先在「聊天渠道」中连接 Telegram" };
     const set = await getStickerSet(this.host.telegramConfig(), name).catch((error) => ({ error: String(error) }));
-    if ("error" in set) return { error: `Telegram 说找不到这个贴纸包：${set.error.slice(0, 200)}` };
-    if (set.sticker_type === "custom_emoji") return { error: "这是表情符号包，不是贴纸包，机器人发不了" };
+    if ("error" in set) return { error: `未找到此贴纸包：${set.error.slice(0, 200)}` };
+    if (set.sticker_type === "custom_emoji") return { error: "不支持表情符号包，请使用贴纸包" };
     const stickers: RemoteSticker[] = set.stickers.slice(0, MAX_STICKERS_PER_PACK).map((sticker, index) => ({
       name: String(index + 1),
       emoji: emojiOf(sticker.emoji),
@@ -418,12 +418,12 @@ export class StickerService {
       webRemote: (sticker.is_animated ? sticker.thumbnail?.file_id : sticker.file_id) ?? "",
       webType: sticker.is_video ? "video/webm" : "image/webp"
     }));
-    if (!stickers.length) return { error: "这个贴纸包是空的" };
+    if (!stickers.length) return { error: "贴纸包为空" };
     const info = { id: slug(set.name, 24) || "telegram", name: set.title || set.name, description: "", author: "", license: "", homepage: `https://t.me/addstickers/${set.name}` };
     const added = this.store().addPack(info, "telegram", stickers);
     if ("error" in added) return added;
     const over = set.stickers.length - stickers.length;
-    return { ...this.webStickers(), ...(over > 0 ? { skipped: [`一个包最多 ${MAX_STICKERS_PER_PACK} 张，后面 ${over} 张没导`] } : {}) };
+    return { ...this.webStickers(), ...(over > 0 ? { skipped: [`一个包最多 ${MAX_STICKERS_PER_PACK} 张，后面 ${over} 张未添加`] } : {}) };
   }
 
   webStickerPack(id: string, on: boolean): { on: boolean; packs: PackView[]; left: number } {
@@ -438,8 +438,8 @@ export class StickerService {
 
   webEditSticker(key: string, when: string, emoji: string | undefined): { on: boolean; packs: PackView[]; left: number } | { error: string } {
     const mark = emoji === undefined ? null : emojiOf(emoji);
-    if (emoji?.trim() && !mark) return { error: "emoji 只能填一个表情符号" };
-    if (!this.store().edit(key, when.trim().slice(0, 160), mark)) return { error: "这张已经不在了" };
+    if (emoji?.trim() && !mark) return { error: "只能填写一个 Emoji" };
+    if (!this.store().edit(key, when.trim().slice(0, 160), mark)) return { error: "表情不存在" };
     return this.webStickers();
   }
 

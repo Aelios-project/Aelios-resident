@@ -223,44 +223,44 @@ export function localStepProgress(toolName: string, input: unknown): string | nu
   if (toolName === "report_progress" || toolName === "report_result") return null;
   if (toolName === "web_search") {
     const query = oneLine(args.query, 80);
-    return query ? `正在搜：${query}` : "正在搜网页";
+    return query ? `正在搜索：${query}` : "正在搜索";
   }
   if (toolName === "web_fetch") {
     const url = oneLine(args.url, 120);
-    return url ? `正在读：${url}` : "正在读网页";
+    return url ? `正在读取：${url}` : "正在读取网页";
   }
   if (toolName === "http_request") {
     // Host and path only: what follows ? is not shown.
     const url = oneLine(args.url, 200).split(/[?#]/)[0].replace(/^https?:\/\//, "").slice(0, 100);
-    if (args.wait_until) return url ? `在等结果：${url}` : "在等结果";
-    return url ? `正在调接口：${url}` : "正在调接口";
+    if (args.wait_until) return url ? `等待结果：${url}` : "等待结果";
+    return url ? `正在调用接口：${url}` : "正在调用接口";
   }
   if (toolName === "memory_recall") {
     const query = oneLine(args.query, 80);
-    return query ? `正在查记忆：${query}` : "正在查记忆";
+    return query ? `正在查询记忆：${query}` : "正在查询记忆";
   }
-  if (toolName === "memory_remember") return "正在记下新内容";
+  if (toolName === "memory_remember") return "正在保存记忆";
   if (toolName === "memory_notebook") {
     const action = oneLine(args.action, 20);
     const name = oneLine(args.name, 60);
-    if (action === "list") return "正在翻小本本目录";
-    if (action === "write" || action === "append") return name ? `正在写小本本：${name}` : "正在写小本本";
-    return name ? `正在看小本本：${name}` : "正在看小本本";
+    if (action === "list") return "正在查看小本本目录";
+    if (action === "write" || action === "append") return name ? `正在编辑小本本：${name}` : "正在编辑小本本";
+    return name ? `正在查看小本本：${name}` : "正在查看小本本";
   }
   if (toolName === "memory_journal") {
     const action = oneLine(args.action, 20);
-    if (action === "write") return "正在写手记";
-    if (action === "search") return "正在搜手记";
-    if (action === "delete") return "正在删手记";
-    return "正在翻手记";
+    if (action === "write") return "正在保存手记";
+    if (action === "search") return "正在搜索手记";
+    if (action === "delete") return "正在删除手记";
+    return "正在查看手记";
   }
   // The thread's own file tools (@cloudflare/computer's).
-  if (toolName === "write" || toolName === "edit") return path ? `正在写文件：${path}` : "正在写文件";
-  if (toolName === "read") return path ? `正在看文件：${path}` : "正在看文件";
-  if (toolName === "delete") return path ? `正在删文件：${path}` : "正在删文件";
-  if (toolName === "ls" || toolName === "find" || toolName === "grep") return "正在翻文件";
-  if (toolName.startsWith("mcp_")) return `正在用工具：${oneLine(toolName.slice(4), 60)}`;
-  return `正在用工具：${oneLine(toolName, 60)}`;
+  if (toolName === "write" || toolName === "edit") return path ? `正在写入文件：${path}` : "正在写入文件";
+  if (toolName === "read") return path ? `正在查看文件：${path}` : "正在查看文件";
+  if (toolName === "delete") return path ? `正在删除文件：${path}` : "正在删除文件";
+  if (toolName === "ls" || toolName === "find" || toolName === "grep") return "正在查看文件";
+  if (toolName.startsWith("mcp_")) return `正在使用工具：${oneLine(toolName.slice(4), 60)}`;
+  return `正在使用工具：${oneLine(toolName, 60)}`;
 }
 
 /** https links mentioned in a text summary, when the thread finished without calling report_result. */

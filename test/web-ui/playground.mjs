@@ -13,17 +13,17 @@ page.playground = {
   ],
   max: 8
 };
-assert.equal(page.sectionSummary('mcp'), 'demo、共读室');
+assert.equal(page.rowText('mcp'), '');
 assert.ok(!page.sectionNeeds('mcp'));
-assert.equal(page.sectionSummary('playground'), '还空着');
+assert.equal(page.rowText('playground'), '');
 page.works = [{}, {}];
-assert.equal(page.sectionSummary('playground'), '2 个玩法');
+assert.equal(page.rowText('playground'), '2');
 page.works = [];
-assert.equal(page.playgroundText(page.playground.packages[0]), '关着 · 3 条记忆（1 个瞬间）');
-assert.equal(page.playgroundText(page.playground.packages[1]), '开着 · 2 个工具 · 0 条记忆');
+assert.equal(page.playgroundText(page.playground.packages[0]), '已关闭 · 3 条记录');
+assert.equal(page.playgroundText(page.playground.packages[1]), '2 个工具 · 0 条记录');
 page.playground.packages[1].state = 'failed';
 assert.ok(page.sectionNeeds('mcp'));
-assert.match(page.playgroundText(page.playground.packages[1]), /连不上/);
+assert.match(page.playgroundText(page.playground.packages[1]), /连接失败/);
 console.log('PASS play packages show with the MCP servers, and the playground says how many works it has');
 
 // Install: a pasted manifest wins; a repository is the other way; bad JSON is refused before any call.
@@ -42,7 +42,7 @@ assert.deepEqual(copy(page.playgroundDraft), { repo: '', commit: '', key: '', ma
 
 page.playgroundDraft = { repo: '', commit: '', key: '', manifest: '{not json' };
 await page.installPlayground();
-assert.equal(page.playgroundError, '清单不是 JSON');
+assert.equal(page.playgroundError, '清单不是有效的 JSON');
 assert.equal(calls.length, 1, 'no request was made');
 
 page.playgroundDraft = { repo: 'https://github.com/meowmana/coread', commit: '38c5345', key: '', manifest: '' };
@@ -83,10 +83,9 @@ page.playgroundMementos.keep.n1 = true;
 await page.uninstallPlayground(page.playground.packages[0], true);
 assert.deepEqual(uninstall, [{ id: 'x', keep: ['n1'] }]);
 assert.equal(page.playgroundOpen, '');
-assert.match(page.playgroundResult, /留下 1 条纪念/);
-assert.match(page.playgroundResult, /notes 0、tools 0、packages 0/);
+assert.equal(page.playgroundResult, '已卸载，1 条记录已存入长期记忆');
 assert.deepEqual(copy(page.playground.packages), []);
-console.log('PASS uninstall keeps only the ticked mementos and shows the empty read-back');
+console.log('PASS uninstall keeps only the ticked mementos, and says when something was left behind');
 
 // ---- the works ----
 const kept = [];
@@ -105,7 +104,7 @@ const line = {
   ]
 };
 assert.deepEqual(copy(page.playCards(line)).map(({ name, sub, work }) => [name, sub, work ?? null]), [
-  ['五子棋', '改到第 2 版了', 'w_000000000001'], ['五子棋', '在游乐园里', 'w_000000000001'], ['小 & 店', '可以放进游乐园', null]
+  ['五子棋', '已更新到第 2 版', 'w_000000000001'], ['五子棋', '已在游乐园', 'w_000000000001'], ['小 & 店', '可添加到游乐园', null]
 ]);
 assert.deepEqual(copy(page.bubblesOf(line)).map((bubble) => bubble.text), ['写好啦', '开一局？', '```js\nlet a = 1;\n```'], 'a whole page is a card, other code stays in the words');
 const writing = { id: 'm2', role: 'assistant', pending: true, text: '等我写\n```html\n<!doctype html>\n<html><body>' };
@@ -142,9 +141,10 @@ console.log('PASS keeping a page sends it as it is and asks when the name is tak
 
 // Written by another AI: the prompt goes out with the guide in it, and what comes back is found in whatever was copied.
 page.api = async (path) => { assert.equal(path, '/web/works/guide'); return { guide: '# 指南' }; };
-Object.assign(page.park, { open: true, same: null, adding: false, idea: '', error: '', busy: '' });
-await page.addToPark();
-assert.deepEqual([page.park.adding, page.park.guided], [true, true]);
+Object.assign(page.park, { same: null, idea: '', error: '', busy: '' });
+page.configSection = 'playground';
+await page.addHere();
+assert.deepEqual([page.sectionAdd, page.park.guided], [true, true]);
 const copied = [];
 const hadNavigator = context.navigator;
 context.navigator = { clipboard: { writeText: async (text) => { copied.push(text); } } };
@@ -173,16 +173,16 @@ await paste('```html\n' + fenced + '\n```');
 assert.equal(brought.pop()[1], fenced, 'a fence inside the page does not cut it');
 assert.equal(await paste('还在打字'), '还在打字');
 await paste(words + whole.slice(0, -8));
-assert.match(page.park.error, /没贴全/);
+assert.match(page.park.error, /内容不完整/);
 await paste(words.repeat(4));
-assert.match(page.park.error, /没看到网页代码/);
+assert.match(page.park.error, /未识别到网页代码/);
 assert.deepEqual(brought, []);
 console.log('PASS the prompt for another AI carries the guide, and a page is found in what was copied back');
 
 // The window: which classes the shell gets, and what goes along with a message.
 page.authed = true;
 page.view = 'chat';
-page.game = { id: 'w_000000000001', mode: 'split', chat: false, tell: true, version: 1 };
+page.game = { id: 'w_000000000001', mode: 'split', chat: false, version: 1 };
 page.gameSide = false;
 const on = () => Object.entries(page.gameClass()).filter(([, value]) => value).map(([name]) => name);
 assert.deepEqual(on(), ['with-game', 'game-over']);
@@ -199,17 +199,17 @@ page.tookWorks({ works: [] });
 assert.equal(page.game, null, 'a removed work closes');
 console.log('PASS the window follows where the page is and what happens to its work');
 
-// Closed: the resident is asked for its note only when it may play, and is told when the chat is not to hear of it.
+// Closed: the resident is asked for its note only when it may play.
 const closes = [];
 kept.length = 0;
-page.api = async (path, options) => { closes.push([path, copy(options.body)]); return { writing: options.body.tell }; };
-for (const [play, tell] of [['ask', true], ['on', true], ['on', false]]) {
-  page.game = { id: 'w_000000000001', mode: 'split', play, tell };
+page.api = async (path, options) => { closes.push([path, copy(options.body)]); return { writing: true }; };
+for (const play of ['off', 'on']) {
+  page.game = { id: 'w_000000000001', mode: 'split', play };
   await page.closeGame();
   assert.equal(page.game, null);
 }
-assert.deepEqual(closes, [['/web/works/close', { id: 'w_000000000001', tell: true }], ['/web/works/close', { id: 'w_000000000001', tell: false }]]);
-assert.deepEqual(kept, ['收起来了，小满在记这一局']);
+assert.deepEqual(closes, [['/web/works/close', { id: 'w_000000000001' }]]);
+assert.deepEqual(kept, ['小满正在整理这一局的记录']);
 const hadLines = page.lines;
 const at = new Date(2026, 11, 24, 20, 33).getTime();
 page.lines = [
@@ -217,7 +217,7 @@ page.lines = [
   { id: 'played_1', role: 'assistant', kind: 'played', text: '我赢了', at, via: null, played: { name: '五子棋', icon: '⚫', from: at - 23 * 60_000, to: at } }
 ];
 assert.deepEqual(copy(page.rows()).map((row) => row.type), ['day', 'line', 'played']);
-assert.equal(page.playedWhen(page.lines[1]), '一起玩的 · 20:10 – 20:33');
+assert.equal(page.playedWhen(page.lines[1]), '20:10 – 20:33');
 assert.deepEqual([page.takeBackable(page.lines[0]), page.takeBackable(page.lines[1])], [false, true]);
 page.lines = hadLines;
 console.log('PASS a game put away leaves a card in the chat, which can be deleted while it is the last thing there');

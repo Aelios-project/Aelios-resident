@@ -92,14 +92,14 @@ export class BoxRegistry {
     // A wrong code is counted outside the transaction below: a failure inside it would roll the count back.
     const now = Date.now();
     this.sql`DELETE FROM res_box_tries WHERE at < ${now - TRIES_MS}`;
-    if (this.sql<{ n: number }>`SELECT COUNT(*) AS n FROM res_box_tries`[0].n >= TRIES) fail(429, "TOO_MANY_TRIES", "试了太多次，等几分钟再来");
+    if (this.sql<{ n: number }>`SELECT COUNT(*) AS n FROM res_box_tries`[0].n >= TRIES) fail(429, "TOO_MANY_TRIES", "尝试次数过多，请几分钟后再试");
     const [found] = this.sql<{ expires_at: number }>`SELECT expires_at FROM res_box_code WHERE code_hash = ${codeHash}`;
     if (!found || found.expires_at < now) {
       this.sql`INSERT INTO res_box_tries VALUES (${now})`;
-      fail(403, "BAD_CODE", "配对码不对或过期了，在设置页重新生成一个");
+      fail(403, "BAD_CODE", "配对码错误或已过期，请重新生成");
     }
     return this.atomic(() => {
-      if (this.sql<{ n: number }>`SELECT COUNT(*) AS n FROM res_box WHERE revoked_at IS NULL`[0].n >= MAX_BOXES) fail(409, "TOO_MANY_BOXES", `最多配 ${MAX_BOXES} 台盒子，先撤销一台`);
+      if (this.sql<{ n: number }>`SELECT COUNT(*) AS n FROM res_box WHERE revoked_at IS NULL`[0].n >= MAX_BOXES) fail(409, "TOO_MANY_BOXES", `最多配对 ${MAX_BOXES} 台盒子，请先撤销一台`);
       this.sql`DELETE FROM res_box_code WHERE code_hash = ${codeHash}`;
       this.sql`INSERT INTO res_box VALUES (${id}, ${tokenHash}, ${name}, ${"[]"}, ${"{}"}, ${now}, ${null}, ${null}, ${null})`;
       return { boxId: id, token };
@@ -140,7 +140,7 @@ export class BoxRegistry {
   /** Revoked: the token answers nothing from now on, and what it served falls back to the default. */
   revoke(id: string): void {
     this.atomic(() => {
-      if (!this.sql<Row>`SELECT * FROM res_box WHERE id = ${id} AND revoked_at IS NULL`.length) fail(404, "UNKNOWN_BOX", "没有这台盒子");
+      if (!this.sql<Row>`SELECT * FROM res_box WHERE id = ${id} AND revoked_at IS NULL`.length) fail(404, "UNKNOWN_BOX", "未找到此盒子");
       this.sql`UPDATE res_box SET revoked_at = ${Date.now()} WHERE id = ${id}`;
       this.sql`DELETE FROM res_box_serve WHERE box_id = ${id}`;
       this.sql`DELETE FROM res_box_quota WHERE box_id = ${id}`;
@@ -154,7 +154,7 @@ export class BoxRegistry {
       if (!PLUG_NAME.test(plug)) fail(400, "INVALID_PLUG", "no such plug");
       if (!id) return void this.sql`DELETE FROM res_box_serve WHERE plug = ${plug}`;
       const [row] = this.sql<Row>`SELECT * FROM res_box WHERE id = ${id} AND revoked_at IS NULL`;
-      if (!row || !plugsOf(row).includes(plug)) fail(400, "NOT_OFFERED", "这台盒子没有这个插头");
+      if (!row || !plugsOf(row).includes(plug)) fail(400, "NOT_OFFERED", "此盒子不支持该订阅");
       this.sql`INSERT OR REPLACE INTO res_box_serve VALUES (${plug}, ${id})`;
     });
   }

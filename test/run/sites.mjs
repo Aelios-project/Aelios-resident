@@ -26,12 +26,12 @@ export async function sites() {
 
   await step("what cannot be a site or a key is refused", async () => {
     for (const [site, key, said] of [
-      ["http://plain.example", "t", /只给 https/],
-      ["localhost", "t", /不能读/],
-      ["127.0.0.1:9999", "t", /不能读/],
-      ["ok.example", "", /要填钥匙/],
-      ["ok.example", "Host: other.example", /Host 不能/],
-      ["ok.example", "a: 1\nwords", /名字: 值/]
+      ["http://plain.example", "t", /仅支持 https/],
+      ["localhost", "t", /无法访问/],
+      ["127.0.0.1:9999", "t", /无法访问/],
+      ["ok.example", "", /请填写密钥/],
+      ["ok.example", "Host: other.example", /不能使用请求头 Host/],
+      ["ok.example", "a: 1\nwords", /名称: 值/]
     ]) {
       const response = await add(site, key);
       assert.equal(response.status, 400, site);
@@ -41,7 +41,7 @@ export async function sites() {
 
   await step("/status lists the sites with a key; one is taken off on the settings page", async () => {
     assert.ok(!(await add("raw.githubusercontent.com", "github_pat_test")).error);
-    assert.match(await ask("/status"), /带钥匙的网站：gated\.example、raw\.githubusercontent\.com/);
+    assert.match(await ask("/status"), /网站密钥：gated\.example、raw\.githubusercontent\.com/);
     const removed = await web("/web/sites/remove", KEY, { host: "gated.example" });
     assert.deepEqual((await removed.json()).sites, [{ host: "raw.githubusercontent.com", names: ["Authorization"] }]);
     assert.match(await ask("读网页怎么说"), /key for raw\.githubusercontent\.com,/);

@@ -132,11 +132,11 @@ await test("a zip unpacks, stored or deflated, without folders, Mac forks or hid
   assert.deepEqual(Buffer.from(files.get("pack/开心.png")), PNG);
   const small = await m.unzip(new Uint8Array(bytes), 100);
   assert.ok(!small.has("pack/b.txt"), "a file over the limit is left out");
-  await assert.rejects(() => m.unzip(new Uint8Array(Buffer.from("not a zip at all, just text"))), /不是 zip/);
+  await assert.rejects(() => m.unzip(new Uint8Array(Buffer.from("not a zip at all, just text"))), /不是有效的 ZIP/);
   // 开心 in GBK, as a zip made on Chinese Windows names it.
   const gbk = await m.unzip(new Uint8Array(zip([{ name: "", raw: [0xbf, 0xaa, 0xd0, 0xc4, 0x2e, 0x67, 0x69, 0x66], data: GIF }])));
   assert.deepEqual([...gbk.keys()], ["开心.gif"]);
-  await assert.rejects(() => m.unzip(new Uint8Array(zip([{ name: "a.gif", data: GIF, flags: 0x801 }]))), /密码/);
+  await assert.rejects(() => m.unzip(new Uint8Array(zip([{ name: "a.gif", data: GIF, flags: 0x801 }]))), /已加密/);
   // Small zipped, large unpacked: stops before it fills the memory.
   const bomb = zip(Array.from({ length: 6 }, (_, i) => ({ name: `${i}.bin`, data: Buffer.alloc(1000), deflate: true })));
   await assert.rejects(() => m.unzip(new Uint8Array(bomb), 1000, 4500), /超过/);
@@ -174,7 +174,7 @@ await test("a pack.json says what each sticker is for", async () => {
   assert.equal(read.skipped.length, 1);
   assert.match(read.skipped[0], /gone\.gif/);
   const wrong = m.readPack(new Map([["pack.json", new TextEncoder().encode(JSON.stringify({ format: "other/2", stickers: [] }))]]), "f");
-  assert.match(wrong.error, /认不得/);
+  assert.match(wrong.error, /不受支持/);
   assert.match(m.readPack(new Map([["pack.json", new TextEncoder().encode("{")]]), "f").error, /JSON/);
 });
 

@@ -38,7 +38,7 @@ export async function tasks(phase) {
       await set({ CLOUD_TASK_GITHUB_TOKEN: "good-token" });
       assert.ok(!JSON.stringify(await (await web("/web/config", KEY)).json()).includes("good-token"), "the token is not sent back");
       assert.match(await ask("云端工具有哪些"), /没有 cloud_task/);
-      assert.match(await ask("/status"), /后台帮忙：关/);
+      assert.match(await ask("/status"), /线程：关/);
       assert.deepEqual([(await tasks()).on, (await tasks()).configured], [false, false]);
       await set({ CLOUD_TASKS: "on" });
       assert.match(await ask("云端工具有哪些"), /有 cloud_task。也能找旧线程和聊天记录。能出文件。/);
@@ -58,10 +58,10 @@ export async function tasks(phase) {
       await set({ CLOUD_TASK_GITHUB_TOKEN: "no-workflow-token" });
       const refused = await web("/web/tasks/github", KEY, {});
       assert.equal(refused.status, 400);
-      assert.match((await refused.json()).error, /写不了工作流文件/);
+      assert.match((await refused.json()).error, /无权写入工作流文件/);
       const bad = await tasks();
       assert.deepEqual([bad.github.on, bad.github.repo], [true, ""]);
-      assert.match(bad.github.problem, /写不了工作流文件/);
+      assert.match(bad.github.problem, /无权写入工作流文件/);
 
       await set({ CLOUD_TASK_GITHUB_TOKEN: "good-token" });
       const setUp = await web("/web/tasks/github", KEY, {});
@@ -191,7 +191,7 @@ export async function tasks(phase) {
     await step("a GitHub token that is not accepted says why, and nothing is kept", async () => {
       const today = (await tasks()).today;
       await set({ CLOUD_TASK_GITHUB_TOKEN: "bad-token" });
-      assert.match(await ask("Actions派活"), /GitHub 不认这个 token/);
+      assert.match(await ask("Actions派活"), /GitHub Token 无效或已过期/);
       await set({ CLOUD_TASK_GITHUB_TOKEN: "good-token" });
       assert.equal((await tasks()).today, today);
     });
@@ -201,22 +201,22 @@ export async function tasks(phase) {
       const response = await web("/web/tasks/test", KEY, {});
       assert.equal(response.status, 200, await response.clone().text());
       const card = (await response.json()).tasks[0];
-      assert.deepEqual([card.title, card.status, card.test], ["接通测试", "sent", true]);
+      assert.deepEqual([card.title, card.status, card.test], ["连接测试", "sent", true]);
       const fire = (await fires()).at(-1);
-      assert.match(fire.body.text, /title: 接通测试\n\nThis is a test from the resident's settings page/);
+      assert.match(fire.body.text, /title: 连接测试\n\nThis is a test from the resident's settings page/);
       const { id, code } = sentJob(fire);
       assert.equal(id, card.id);
       const before = (await sent()).length;
-      assert.equal((await report(id, "progress", code, { line: "收到了" })).status, 200);
-      assert.equal((await report(id, "result", code, { status: "done", summary: "接通了" })).status, 200);
+      assert.equal((await report(id, "progress", code, { line: "已收到" })).status, 200);
+      assert.equal((await report(id, "result", code, { status: "done", summary: "连接成功" })).status, 200);
       await sleep(2000);
       assert.equal((await sent()).length, before, "nothing said on Telegram");
       const shown = (await tasks()).tasks[0];
-      assert.deepEqual([shown.status, shown.summary], ["done", "接通了"]);
+      assert.deepEqual([shown.status, shown.summary], ["done", "连接成功"]);
     });
 
     await step("/status says it is set up and how many went out", async () => {
-      assert.match(await ask("/status"), /后台帮忙：开，交给自己的线程，要跑命令的交给 GitHub Actions；24 小时内派了 8 单，在干的 2 单/);
+      assert.match(await ask("/status"), /线程：开，运行代码时使用 GitHub Actions；24 小时内 8 次任务，2 次进行中/);
     });
 
     await step("a thread on GitHub Actions opens on the web page with what was asked and what came back; it is not written to here", async () => {
@@ -228,20 +228,20 @@ export async function tasks(phase) {
       assert.ok(!JSON.stringify(thread).includes(first.code), "no code on the page");
       const said = await web("/web/thread/say", KEY, { id: first.id, text: "再改改" });
       assert.equal(said.status, 400);
-      assert.match((await said.json()).error, /不在住户这里/);
+      assert.match((await said.json()).error, /不在住户中运行/);
       assert.equal((await web("/web/thread?id=t_0000000000", KEY)).status, 404);
       assert.equal((await web("/web/thread?id=nope", KEY)).status, 404);
       assert.equal((await fetch(`${WORKER}/web/thread?id=${first.id}`)).status, 401, "not without the web key");
       const listed = (await (await web("/web/threads", KEY)).json()).threads;
       assert.ok(listed.some((item) => item.id === first.id && item.tasks === 4), JSON.stringify(listed));
-      assert.ok(!listed.some((item) => item.title === "接通测试"), "tests are not threads");
+      assert.ok(!listed.some((item) => item.title === "连接测试"), "tests are not threads");
     });
 
     await step("without a GitHub token, jobs go to the resident's own threads and report back", async () => {
       await set({ CLOUD_TASK_GITHUB_TOKEN: "" });
       const localState = await tasks();
       assert.deepEqual([localState.on, localState.configured, localState.mode], [true, true, "local"]);
-      assert.match(await ask("/status"), /后台帮忙：开，交给自己的线程；24 小时内派了 8 单，在干的 2 单/);
+      assert.match(await ask("/status"), /线程：开；24 小时内 8 次任务，2 次进行中/);
 
       const firesBefore = (await fires()).length;
       const out = await ask("派活");
@@ -256,7 +256,7 @@ export async function tasks(phase) {
       assert.ok(!reportOut.includes("Session:"), "no session link in a note about a thread here");
       const card = (await tasks()).tasks.find((t) => t.id === id);
       assert.deepEqual([card.status, card.sessionUrl, card.links, card.runs, card.thread], ["done", "", ["https://example.com/note"], "local", id]);
-      assert.equal(card.progress, "正在看小本本：经济师进度");
+      assert.equal(card.progress, "正在查看小本本：经济师进度");
       const worker = (await (await web("/web/usage", KEY)).json()).rows.filter((row) => row.kind === "worker");
       assert.ok(worker.length >= 2, "the thread's calls are in the usage timeline as its own kind");
     });
@@ -266,7 +266,7 @@ export async function tasks(phase) {
       assert.deepEqual([opened.runs, opened.canSay, opened.status], ["local", true, "done"]);
       assert.deepEqual(opened.lines.map((line) => line.role), ["user", "assistant", "result"]);
       assert.match(opened.lines[0].text, /^把 README 里/, "the brief shows as the job, without its header");
-      assert.ok(opened.lines[1].steps.includes("正在看小本本：经济师进度"), JSON.stringify(opened.lines[1]));
+      assert.ok(opened.lines[1].steps.includes("正在查看小本本：经济师进度"), JSON.stringify(opened.lines[1]));
       const today = (await tasks()).today;
       const before = (await sent()).length;
       const said = await web("/web/thread/say", KEY, { id: localThread, text: "标题再短一点" });
@@ -284,7 +284,7 @@ export async function tasks(phase) {
       const [answer, result] = thread.lines.slice(-2);
       assert.equal(answer.role, "assistant");
       assert.match(answer.text, /改好了，在 \/page\.html：标题再短一点/);
-      assert.ok(answer.steps.includes("正在写文件：/page.html"), JSON.stringify(answer));
+      assert.ok(answer.steps.includes("正在写入文件：/page.html"), JSON.stringify(answer));
       assert.deepEqual([result.role, result.status, result.text], ["result", "done", ""], "its last words are not shown twice");
       assert.deepEqual(thread.files.map((file) => file.path), ["/page.html"]);
       assert.equal(thread.files[0].size, new TextEncoder().encode("<h1>短标题</h1>").length);
@@ -306,7 +306,7 @@ export async function tasks(phase) {
       assert.ok(found.includes(`"id":"${localThread}"`) && found.includes('"files":["/page.html"]'), found);
       assert.ok(!found.includes(`"id":"${first.id}"`), "a thread without those words is left out");
       assert.ok(found.includes('"where":"local"') && found.includes('"tasks":2'), found);
-      assert.ok(!found.includes("接通测试"), "tests are not threads");
+      assert.ok(!found.includes("连接测试"), "tests are not threads");
       // Words from the job of each: both threads, the newest first, and its id is all a follow-up needs.
       const both = await ask("找找线程 README recieve");
       assert.ok(both.indexOf(`"id":"${localThread}"`) >= 0 && both.indexOf(`"id":"${localThread}"`) < both.indexOf(`"id":"${first.id}"`), both);
@@ -424,10 +424,10 @@ export async function tasks(phase) {
       assert.equal(ghCard.sessionUrl, `https://github.com/octo/resident-hands/actions/runs/${dispatches.length}`);
       assert.equal(ghDispatch.repo, "octo/resident-hands");
       assert.deepEqual([ghDispatch.body.ref, ghDispatch.body.return_run_details, ghDispatch.body.inputs.resident], ["main", true, WORKER]);
-      assert.match(ghDispatch.body.inputs.job, /title: 接通测试/);
+      assert.match(ghDispatch.body.inputs.job, /title: 连接测试/);
       assert.ok(!/^model:/m.test(ghDispatch.body.inputs.job), "the resident picks the model, not the job");
       assert.equal((await log()).filter((e) => e.kind === "github.create").length, 1, "set up once");
-      assert.match(await ask("/status"), /后台帮忙：开，交给自己的线程，要跑命令的交给 GitHub Actions/);
+      assert.match(await ask("/status"), /线程：开，运行代码时使用 GitHub Actions/);
 
       // The run, as public/hands.mjs does it: the GitHub token, model steps through the resident, the result.
       const [, id, code] = ghDispatch.body.inputs.job.match(/^task: (t_[0-9a-f]{10})\ncode: ([0-9a-f]{32})\n/);
@@ -444,10 +444,10 @@ export async function tasks(phase) {
           headers: { authorization: `Bearer ${bearer}`, "content-type": "application/json" },
           body: JSON.stringify({ model: "resident", messages, tools })
         });
-      const brief = [{ role: "system", content: "You are the resident's background hands for small jobs." }, { role: "user", content: "title: 接通测试\n\nsay hi" }];
+      const brief = [{ role: "system", content: "You are the resident's background hands for small jobs." }, { role: "user", content: "title: 连接测试\n\nsay hi" }];
       assert.equal((await think(brief, "0".repeat(32))).status, 403);
       // A step the model takes too long over is a 504 that says so, which the run tries once more.
-      const slow = await think([brief[0], { role: "user", content: "title: 接通测试\n\n模型超时" }]);
+      const slow = await think([brief[0], { role: "user", content: "title: 连接测试\n\n模型超时" }]);
       assert.deepEqual([slow.status, await slow.json()], [504, { error: { message: "the model did not answer within 5 minutes" } }]);
       const first = await (await think(brief)).json();
       assert.equal(first.object, "chat.completion");
@@ -469,7 +469,7 @@ export async function tasks(phase) {
       assert.deepEqual(await (await lend(code)).json(), { github_token: "good-token" });
       assert.deepEqual([(await card()).status, (await card()).summary], ["working", ""]);
       assert.equal((await think(brief)).status, 200);
-      assert.equal((await report({ status: "done", summary: "接通了" })).status, 200);
+      assert.equal((await report({ status: "done", summary: "连接成功" })).status, 200);
       assert.equal((await card()).status, "done");
       assert.equal((await think(brief)).status, 409, "a finished task cannot use the model any more");
       // A re-run of one that is done is told so, and the card stays done.
@@ -495,7 +495,7 @@ export async function tasks(phase) {
       assert.deepEqual((await tasks()).roles.map((role) => [role.name, role.model]), [["coder", ""], ["reviewer", ""], ["researcher", ""]]);
       const bad = await web("/web/tasks/roles", KEY, { name: "测试", template: "x" });
       assert.equal(bad.status, 400);
-      assert.match((await bad.json()).error, /小写英文字母开头/);
+      assert.match((await bad.json()).error, /小写字母开头/);
       assert.equal((await fetch(`${WORKER}/web/tasks/roles`, { method: "POST", body: "{}" })).status, 401);
       // The threads' own model is one that cannot run; the role's own (the fake one) does the work.
       await set({ CLOUD_TASK_MODEL: "@cf/no/such-model" });

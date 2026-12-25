@@ -144,7 +144,7 @@ await step("done: the thread is woken in a new turn with the answer, its files s
   assert.match(path, /^\/files\/.*\.mp4$/);
   assert.deepEqual(bytes, MP4);
   assert.ok(brief.includes(`Saved as ${path}`));
-  assert.deepEqual(host.lines, ["等到结果了，叫醒线程"]);
+  assert.deepEqual(host.lines, ["已获取结果，线程继续"]);
   // Once woken, the look booked for safety does nothing.
   await look(host);
   assert.equal(host.woken.length, 1);
@@ -171,7 +171,7 @@ await step("after 15 minutes it stops and wakes the thread with the last answer"
   now += w.WAIT_MINUTES * 60_000;
   await look(host);
   assert.match(host.woken[0].brief, /had not reached status=completed\|failed after 15 minutes \(1 check\)[\s\S]*queued/);
-  assert.deepEqual(host.lines, ["等了 15 分钟还没好，叫醒线程"]);
+  assert.deepEqual(host.lines, ["等待超过 15 分钟，线程继续"]);
 });
 
 await step("a task no longer at work is not woken, and a task waits four times at most", async () => {
@@ -214,7 +214,7 @@ await step("the first wake fails: the next look wakes the thread exactly once, w
   assert.equal(host.turns.size, 1, "one turn, though the failed wake had reached the thread");
   wait = host.waits.get(TASK.id);
   assert.deepEqual([wait.pending, wait.brief, wait.checks], [false, undefined, 1]);
-  assert.deepEqual(host.lines, ["等到结果了，叫醒线程"]);
+  assert.deepEqual(host.lines, ["已获取结果，线程继续"]);
   await look(host);
   assert.equal(host.woken.length, 1);
 });

@@ -5,8 +5,8 @@ import { html, context, page, copy } from "./harness.mjs";
 // Threads: a file is fetched as bytes and shown by its kind; a page only inside a sandboxed frame.
 assert.ok(html.includes('<iframe class="file-page" sandbox="allow-scripts"'), 'a page runs apart from this one');
 assert.ok(!/sandbox="[^"]*allow-same-origin/.test(html));
-assert.equal(page.runsText('local'), '在住户这里干');
-assert.equal(page.runsText('linux'), '在 GitHub Actions 上干');
+assert.equal(page.runsText('local'), 'Cloudflare');
+assert.equal(page.runsText('linux'), 'GitHub Actions');
 assert.equal(page.sizeText(512), '512 B');
 assert.equal(page.sizeText(2048), '2.0 KB');
 page.thread = { ...page.thread, id: 't_0123456789', loaded: true };
@@ -150,7 +150,7 @@ assert.equal(voicePage.playing, '', 'a cancelled request cannot start playing la
   callPage.poll = () => {};
   await callPage.startCall();
   assert.equal(callPage.calling, null, 'no call while it cannot speak');
-  assert.match(notes.at(-1), /还不会说话/);
+  assert.match(notes.at(-1), /尚未设置语音/);
   assert.deepEqual(stopped.splice(0), ['context'], 'nothing left open');
   config = { voice: { gap: null } };
   await callPage.startCall();
@@ -439,11 +439,11 @@ assert.equal(voicePage.playing, '', 'a cancelled request cannot start playing la
   // A failure, or an answer without a translation, is said in a notice rather than doing nothing.
   const notices = [];
   multi.notify = message => notices.push(message);
-  multi.api = async () => { throw new Error('翻译失败：模型 90 秒内没有译完，请再试一次'); };
+  multi.api = async () => { throw new Error('翻译失败：模型 90 秒内未完成翻译，请重试'); };
   await multi.translateVoice(line, line.voices[3]);
   multi.api = async () => ({});
   await multi.translateVoice(line, line.voices[3]);
-  assert.deepEqual(notices, ['翻译失败：模型 90 秒内没有译完，请再试一次', '没有拿到译文，请再试一次']);
+  assert.deepEqual(notices, ['翻译失败：模型 90 秒内未完成翻译，请重试', '未获取到译文，请重试']);
   assert.equal(multi.translationOf(line.voices[3]), '');
   assert.equal(multi.translating.v4, undefined, 'the button can be pressed again');
 }
@@ -507,7 +507,6 @@ page.goBack();
 assert.deepEqual([page.view, page.fileView.path, page.fileView.key], ['chat', '', '']);
 page.closeFile();
 assert.equal(page.fileView.path, '');
-assert.equal(page.backText(), '回到聊天');
 
 // The same native PDF preview opens a user's attachment and a PDF from the resident.
 assert.match(html, /@click="openChatFile\(f, true\)" :disabled="!f.key"/);
@@ -536,6 +535,5 @@ assert.match(html, /@click="saveReadingNote\(\)"/);
 assert.match(html, /x-text="note\.note"/);
 
 page.view = 'thread';
-assert.equal(page.backText(), '回到线程');
 page.view = 'chat';
 console.log('PASS threads: files come as bytes and show as text, a picture, or a page in a sandboxed frame');

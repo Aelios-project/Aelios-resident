@@ -43,7 +43,7 @@ async function readAttachment(context: MessengerContext, attachment: MessengerAt
   const name = safeName(attachment.name || "file");
   const label = `${ATTACH_MARK}"${name}"]`;
   const limit = context.messengerId === "telegram" ? "超过 Telegram 20 MB 下载上限" : "超过 20 MB 上限";
-  const tooLarge = `${label} 文件太大，没收下（${limit}）。`;
+  const tooLarge = `${label} 文件过大，未接收（${limit}）。`;
   if ((attachment.size ?? 0) > MESSENGER_FILE_MAX_BYTES) return tooLarge;
   let bytes: Uint8Array;
   try {
@@ -52,7 +52,7 @@ async function readAttachment(context: MessengerContext, attachment: MessengerAt
     bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
   } catch (error) {
     // A Bot API error may include the file URL and credentials. Only inspect it to classify the limit refusal.
-    return /file is too big|file too (?:big|large)|\b413\b/i.test(String(error)) ? tooLarge : `${label} 未收下：附件下载失败。`;
+    return /file is too big|file too (?:big|large)|\b413\b/i.test(String(error)) ? tooLarge : `${label} 未接收：附件下载失败。`;
   }
   if (bytes.length > MESSENGER_FILE_MAX_BYTES) return tooLarge;
   const type = sniff(bytes);
@@ -64,14 +64,14 @@ async function readAttachment(context: MessengerContext, attachment: MessengerAt
       ? { model: reader.model, read: (_: typeof image, signal: AbortSignal) => reader.read({ bytes: smaller, type: sniff(smaller) ?? type }, signal) }
       : reader;
     const captured = await capturePicture(readers.media(), view, image, AbortSignal.timeout(40_000));
-    return captured?.text ?? `${label} 未收下：图片未能保存。`;
+    return captured?.text ?? `${label} 未接收：图片未能保存。`;
   }
   const file = loadFileBytes(name, bytes, { maxBytes: MESSENGER_FILE_MAX_BYTES, mediaType: attachment.mediaType ?? "" });
-  if ("error" in file) return `${label} 未收下：${file.error}`;
+  if ("error" in file) return `${label} 未接收：${file.error}`;
   const { text, summary } = await extractAndSummarizeFile({ ai: readers.ai, aux: readers.aux() }, file);
   const media = readers.media();
   const saved = media.put("file", file.type, file.bytes);
-  if ("error" in saved) return `${label} 未收下：${saved.error}`;
+  if ("error" in saved) return `${label} 未接收：${saved.error}`;
   if (text) media.putText(saved.key, text);
   return chatLine(file, saved.key, summary).text;
 }

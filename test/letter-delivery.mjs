@@ -83,12 +83,12 @@ test("network failures and aborts use safe text and disclose duplicate risk", as
 });
 
 test("write failure, no older chat and pending recovery are distinct user-facing states", () => {
-  assert.match(letterWriteStatus({ state: "empty", at: 1 }), /没有.*旧聊天/);
-  assert.match(letterWriteStatus({ state: "failed", at: 2, error: "模型失败" }), /写信失败/);
+  assert.match(letterWriteStatus({ state: "empty", at: 1 }), /暂无需要整理/);
+  assert.match(letterWriteStatus({ state: "failed", at: 2, error: "模型失败" }), /整理失败：模型失败/);
   assert.match(letterWriteStatus({ state: "recovering", at: 3 }), /恢复/);
-  assert.match(letterWriteStatus({ state: "writing", at: 4 }), /正在写/);
-  assert.match(letterWriteStatus({ state: "written", at: 5 }), /已写好/);
-  assert.match(letterWriteStatus(null), /还没/);
+  assert.match(letterWriteStatus({ state: "writing", at: 4 }), /正在整理/);
+  assert.match(letterWriteStatus({ state: "written", at: 5 }), /已完成/);
+  assert.match(letterWriteStatus(null), /尚未/);
 });
 
 test("delivery status keeps local success separate from pending remote delivery", () => {

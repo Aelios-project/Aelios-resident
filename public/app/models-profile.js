@@ -18,8 +18,8 @@ function residentModelsPage(FAVORITES) {
     PERSONA_MAX: PERSONA_MAX,
     nameEdit: { open: false, text: '', busy: false },
     avatarBusy: false,
-    // On the persona page, not in a settings section: whether it may change its own persona (edit_persona).
-    PERSONA_EDIT_META: { key: 'PERSONA_EDIT', label: '让它自己改', def: 'off' },
+    wallpaper: '',
+    wallpaperBusy: false,
     search: freshSearch(),
     persona: { text: '', at: null, fallback: '', versions: [] },
     model: { model: '', removed: '', at: null, fallback: '', recent: [], lastUsage: null, memoryOff: false },
@@ -38,12 +38,6 @@ function residentModelsPage(FAVORITES) {
       this.model = await this.api('/web/model');
     },
     currentModel() { return this.model.model || this.model.fallback || ''; },
-    dotFor(id) {
-      return !id || id.charAt(0) === '@' || id === 'fake' ? '' : 'gateway';
-    },
-    tagFor(id) {
-      return id === 'fake' ? '测试' : '从 Aelios 过';
-    },
     markFor(item) {
       var id = item.id || '';
       if (id.charAt(0) === '@') return 'CF';
@@ -98,14 +92,13 @@ function residentModelsPage(FAVORITES) {
     },
     pickerNote() {
       // Said out loud: half the Aelios settings filled in looks connected, but the chat has nowhere to go.
-      if (!this.aelios) return '没连 Aelios，聊天没有模型可用：设置页的 AELIOS_URL 和 AELIOS_API_KEY 两项都要填，或者改用 Claude 盒子、Kiro 盒子。';
-      if (this.model.removed) return '之前选的 ' + this.model.removed + '（自己的供应商）已经不支持了，现在用默认模型。';
+      if (!this.aelios) return '未连接 Aelios。请在「长期记忆」中填写地址和 API Key，或使用盒子中的模型。';
+      if (this.model.removed) return '之前选择的 ' + this.model.removed + ' 已不受支持，当前使用默认模型。';
       var list = this.aeliosModels;
-      if (!list.loaded) return '正在取 Aelios 的模型清单…';
-      if (list.error) return 'Aelios 的模型清单没取到（' + list.error + '），先用自带的目录。';
+      if (!list.loaded) return '正在加载模型列表…';
+      if (list.error) return '模型列表加载失败（' + list.error + '），当前显示内置列表。';
       if (!list.items.length) return '';
-      if (list.curated) return '这是你在 Aelios 里存的模型清单。要加新的，去 Aelios 设置 → 供应商 → 模型清单，或者上面直接填完整 id。';
-      if (list.items.length > BROWSE_MAX) return 'Aelios 上游一共 ' + list.items.length + ' 个模型，不一一列出，搜一下。想只看常用的，在 Aelios 设置 → 供应商 → 模型清单里选好。';
+      if (!list.curated && list.items.length > BROWSE_MAX) return '共 ' + list.items.length + ' 个模型，请输入名称搜索。';
       return '';
     },
     async loadAeliosModels() {
@@ -140,8 +133,8 @@ function residentModelsPage(FAVORITES) {
       var mode = this.pickerMode();
       var q = this.picker.q.trim().toLowerCase();
       if (!q) {
-        group('正在用', [this.entry(this.currentModel())]);
-        group('最近用过', (this.model.recent || []).map(function (id) { return self.entry(id); }));
+        group('当前使用', [this.entry(this.currentModel())]);
+        group('最近使用', (this.model.recent || []).map(function (id) { return self.entry(id); }));
         if (mode === 'aelios') {
           // A favourite Aelios lists, under the id Aelios lists it by: that is the one sent.
           group('常用', FAVORITES.map(function (id) { return self.aeliosEntry(id); }).filter(Boolean).map(function (listed) { return self.entry(listed.id); }));
@@ -182,8 +175,8 @@ function residentModelsPage(FAVORITES) {
       hits.sort(function (a, b) { return rank(a) - rank(b) || literal(a) - literal(b) || a.id.length - b.id.length; });
       var raw = this.picker.q.trim();
       var exact = hits.some(function (item) { return self.same(item.id, raw); });
-      if (!exact && /^\S+\/\S+$/.test(raw)) group('目录里没有', [{ id: raw, name: raw, provider: '', desc: '', custom: true }]);
-      group('搜到的', hits.slice(0, RESULTS_MAX).map(function (item) { return mode === 'aelios' ? self.describe(item) : item; }));
+      if (!exact && /^\S+\/\S+$/.test(raw)) group('自定义', [{ id: raw, name: raw, provider: '', desc: '', custom: true }]);
+      group('搜索结果', hits.slice(0, RESULTS_MAX).map(function (item) { return mode === 'aelios' ? self.describe(item) : item; }));
       return groups;
     },
     flatPicker() {
@@ -208,7 +201,10 @@ function residentModelsPage(FAVORITES) {
       this.picker.active = 0;
       this.picker.error = '';
       this.picker.open = true;
+      this.helpOpen = {};
       this.$nextTick(function () { if (matchMedia('(pointer: fine)').matches) { var el = document.querySelector('.search input'); if (el) el.focus(); } });
+      // What goes with the model in use is set beside it (settingRows in views/sheets.js).
+      if (!this.config.fields.length) this.loadConfig();
       this.loadModel().catch(function () {});
       this.loadAeliosModels();
     },
@@ -227,7 +223,8 @@ function residentModelsPage(FAVORITES) {
         if (saved.error) throw new Error(saved.error);
         this.model = saved;
         this.picker.open = false;
-        this.notify('换好了，下一句开始用 ' + this.shortName(this.currentModel()));
+        this.notify('已切换到 ' + this.shortName(this.currentModel()));
+        this.loadConfig();
         this.refresh().catch(function () {});
       } catch (error) {
         // The page is on another resident by now: its picker is not this trial's.
@@ -240,7 +237,6 @@ function residentModelsPage(FAVORITES) {
     },
     optionSub(item) {
       var bits = [];
-      if (this.same(item.id, this.currentModel())) bits.push('正在用');
       if (item.provider) bits.push(item.provider);
       if (item.desc) bits.push(item.desc);
       if (!bits.length) bits.push(item.id);
@@ -276,8 +272,8 @@ function residentModelsPage(FAVORITES) {
     },
     searchSummary() {
       var n = this.search.results.length;
-      if (!n) return this.search.next ? '最近这一段没找到「' + this.search.asked + '」，可以接着往前翻。' : '没找到「' + this.search.asked + '」。';
-      return '找到 ' + n + (this.search.next ? '+' : '') + ' 条带「' + this.search.asked + '」的，新的在前。点一条看前后。';
+      if (!n) return this.search.next ? '最近的记录中未找到「' + this.search.asked + '」，可加载更早内容' : '未找到「' + this.search.asked + '」';
+      return '找到 ' + n + (this.search.next ? '+' : '') + ' 条结果';
     },
     async toggleHit(hit) {
       var search = this.search;
@@ -336,36 +332,27 @@ function residentModelsPage(FAVORITES) {
       }, 60);
     },
 
+    // The resident's page. Beside what is opened from it on a wide screen (`paned`), which then starts with something.
     async openProfile() {
       this.view = 'profile';
+      this.panel = '';
       this.nameEdit.open = false;
-      this.loadPersona().catch(function () {});
-      this.loadModel().catch(function () {});
-      this.loadAlarms().catch(function () {});
-      this.loadTasks().catch(function () {});
-      this.loadLetter().catch(function () {});
-      if (this.peekQuota) this.peekQuota();
-      try { this.config = await this.api('/web/config'); this.fillDrafts(); } catch (e) {}
+      if (this.paned) this.openRow(this.lastRow || 'playground');
+      var quietly = (load) => { if (this[load]) Promise.resolve(this[load](false)).catch(function () {}); };
+      ['loadPersona', 'loadModel', 'loadTasks', 'loadLetter', 'loadWorks', 'loadPlayground', 'loadPushState', 'peekQuota'].forEach(quietly);
+      if (!this.miniApp) quietly('loadUpdate');
+      await this.loadConfig();
       try { var usage = await this.api('/web/usage'); this.usage = { loaded: true, busy: false, totals: usage.totals, rows: usage.rows, more: usage.more, keepDays: usage.keepDays }; } catch (e) {}
-    },
-    memoryPill() {
-      if (!this.aelios) return { text: '没接记忆', cls: '' };
-      return this.model.memoryOff ? { text: '记不住', cls: 'warn' } : { text: '记得你', cls: 'ok' };
     },
     // A GPT setting that is on while the model in use cannot take it: said without having to open the help.
     idleNote(meta) {
       var gpt = this.config.gpt;
       var needs = { GPT_PRO: 'pro', GPT_FLEX: 'flex' }[meta.key];
       if (!gpt || !needs || this.inEffect(meta) !== 'on') return '';
-      if (needs === 'pro' && /gpt.*-pro(?![a-z])/i.test(gpt.model)) return '现在用的 ' + gpt.model + ' 本来就是 pro，不用开这个。';
-      if (!gpt[needs]) return '现在用的 ' + gpt.model + ' 没有这个，照平常发。';
-      if (gpt.refused) return '现在用的 ' + gpt.model + ' 这条中转没接住，先照平常发，过一阵会自己再试。';
+      if (needs === 'pro' && /gpt.*-pro(?![a-z])/i.test(gpt.model)) return '当前模型已是 Pro 版本，无需开启';
+      if (!gpt[needs]) return '当前模型不支持，按普通模式发送';
+      if (gpt.refused) return '当前中转服务未响应，暂按普通模式发送';
       return '';
-    },
-    voicePill() {
-      var voice = this.config.voice || {};
-      if (voice.gap === 'off' || voice.gap === undefined) return '';
-      return voice.gap ? '声音还差一步' : '会说话';
     },
     // The avatar: a square from the picture she picks, made 512 pixels.
     async pickAvatar(event) {
@@ -373,19 +360,55 @@ function residentModelsPage(FAVORITES) {
       event.target.value = '';
       if (!file || this.avatarBusy) return;
       this.avatarBusy = true;
+      var on = this.resident;
       try {
         var blob = await shrinkPicture(file, 512, true);
+        // Made small for the resident it was picked for: not for one switched to meanwhile.
+        if (on !== this.resident || !this.authed) return;
         this.identity = await this.api('/web/avatar', { method: 'POST', raw: blob, type: blob.type });
-        this.notify('头像换好了');
+        this.notify('头像已更新');
       } catch (error) {
-        this.notify(error.message);
+        if (!error.moved) this.notify(error.message);
       } finally {
         this.avatarBusy = false;
       }
     },
     async removeAvatar() {
-      if (!confirm('不用头像了？')) return;
-      try { this.identity = await this.api('/web/avatar/remove', { method: 'POST', body: {} }); } catch (error) { this.notify(error.message); }
+      if (!confirm('移除头像？')) return;
+      try { this.identity = await this.api('/web/avatar/remove', { method: 'POST', body: {} }); } catch (error) { if (!error.moved) this.notify(error.message); }
+    },
+    // ---- the wallpaper: a picture of theirs behind this resident's chat ----
+    async loadWallpaper() { this.hangWallpaper(await this.api('/web/wallpaper', { blob: true })); },
+    // Behind the chat only: a page of text and switches stays readable.
+    hung() { return this.authed && Boolean(this.wallpaper) && (this.view === 'chat' || this.view === 'group'); },
+    // An empty answer: there is none.
+    hangWallpaper(blob) {
+      if (this.wallpaper) URL.revokeObjectURL(this.wallpaper);
+      this.wallpaper = blob && blob.size ? URL.createObjectURL(blob) : '';
+    },
+    async pickWallpaper(event) {
+      var file = event.target.files && event.target.files[0];
+      event.target.value = '';
+      if (!file || this.wallpaperBusy) return;
+      this.wallpaperBusy = true;
+      var on = this.resident;
+      try {
+        var blob = await shrinkPicture(file, 2048, false);
+        if (blob.size > 2 * 1024 * 1024) blob = await shrinkPicture(blob, 1440, false);
+        if (on !== this.resident || !this.authed) return;
+        await this.api('/web/wallpaper', { method: 'POST', raw: blob, type: blob.type });
+        this.hangWallpaper(blob);
+      } catch (error) {
+        if (!error.moved) this.notify(error.message || '图片无法读取');
+      } finally {
+        this.wallpaperBusy = false;
+      }
+    },
+    async removeWallpaper() {
+      try {
+        await this.api('/web/wallpaper/remove', { method: 'POST', body: {} });
+        this.hangWallpaper(null);
+      } catch (error) { if (!error.moved) this.notify(error.message); }
     },
     startName() {
       this.nameEdit = { open: true, text: this.identity.name, busy: false };
@@ -419,7 +442,7 @@ function residentModelsPage(FAVORITES) {
         return;
       }
       // Its switch (PERSONA_EDIT) is a setting: opened from the chat, the settings may not be read yet.
-      if (!this.field('PERSONA_EDIT')) try { this.config = await this.api('/web/config'); this.fillDrafts(); } catch (e) {}
+      if (!this.field('PERSONA_EDIT')) await this.loadConfig();
       this.personaDraft = this.persona.text;
       this.view = 'persona';
       this.$nextTick(function () {
@@ -428,8 +451,7 @@ function residentModelsPage(FAVORITES) {
       });
     },
     closeSettings() {
-      if (this.personaDirty && !confirm('改的还没保存，不要了吗？')) return;
-      this.view = 'profile';
+      if (this.leaveView()) this.view = 'profile';
     },
     async savePersona() {
       if (this.savingPersona) return;
@@ -437,18 +459,13 @@ function residentModelsPage(FAVORITES) {
       try {
         this.persona = await this.api('/web/persona', { method: 'POST', body: { text: this.personaDraft } });
         this.personaDraft = this.persona.text;
-        this.notify(this.persona.text ? '人设存好了，下一句就按这个说' : '清空了，先用默认的一句');
-        this.view = 'profile';
+        this.notify(this.persona.text ? '已保存，下一条消息起生效' : '已清空，使用默认人设');
+        if (!this.paned) this.view = 'profile';
       } catch (error) {
         this.notify(error.message);
       } finally {
         this.savingPersona = false;
       }
-    },
-    usageText(usage) {
-      if (!usage) return '';
-      var share = usage.input ? Math.round(usage.cacheRead / usage.input * 100) : 0;
-      return '上一次调用：输入 ' + usage.input + ' token，其中缓存读 ' + usage.cacheRead + '（' + share + '%），输出 ' + usage.output + '（' + this.fmt(usage.at) + '）';
     },
   };
 }
