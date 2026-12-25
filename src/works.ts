@@ -229,7 +229,7 @@ export function playInput(ask: PlayAsk, work: string, log: readonly string[], af
 export function wrapInput(work: string, when: string, log: readonly string[], state: string): string {
   return `${NOTE_PREFIX}: 「${work}」 from your playground is put away, and the two of you go back to the chat.) The chat heard little of what went on there (${when}): write down for yourself what it takes to go on from there.
 
-What happened, in order ("you" is you):
+What happened, in order ("you" is you; the other lines are what the page told, and with none of yours you only looked on):
 ${log.join("\n")}${state ? `\n\nHow it stood at the end: ${plain(state, 1200)}` : ""}
 
 Answer with {"note": "…"} and nothing around it. The note is one short paragraph, 60 to 200 characters in Chinese or as much in your language, in the first person and your own voice: how it went and how it ended, or where you two left off; the moment or the line worth remembering, quoted as it was said; anything promised or left hanging. Only what the lines above say: no move, score or words that are not there. They can read it in the chat too.`;

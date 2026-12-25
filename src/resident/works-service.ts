@@ -64,6 +64,8 @@ type PlayFailure = { code: "denied" | "limit" | "busy" | "timeout" | "cancelled"
 const PLAYS_DEFAULT = 100;
 const PLAYS_A_MINUTE = 20;
 const PLAY_TIMEOUT_MS = 120_000;
+/** What a page tells this soon after it was opened is its own beginning, not something they did. */
+const OPENING_MS = 10_000;
 /** Longer than any page's source kept twice over; the oldest versions go first. */
 const VERSIONS_BYTES = 6 * 1024 * 1024;
 const LOG_LINES = 8;
@@ -347,14 +349,19 @@ export class WorksService {
     return { work: this.one(row.id)! };
   }
 
-  /** Something happened in it. Kept beside the work; no model is called. */
-  event(id: unknown, raw: unknown): { ok: true } | Failure {
+  /**
+   * Something happened in it. Kept beside the work; no model is called. The two of them sit at it from then on, also
+   * when the page never asks the resident for its part: they get their note of it. By itself a page left open gets one
+   * such note at most, however much it goes on telling: the next takes somebody who opens or closes it.
+   */
+  async event(id: unknown, raw: unknown): Promise<{ ok: true } | Failure> {
     const row = this.row(id);
     const event = eventIn(raw);
     if (!row || !event) return failed("event 要有 text 或 state");
     if (event.text) this.host.notes().add(row.id, event.moment ? "moment" : "event", event.text);
     if (event.state) this.sql`UPDATE playground_works SET state = ${event.state} WHERE id = ${row.id}`;
-    this.#sittings.stir(row.id);
+    if (this.untold(row) && this.#sittings.ended(row.id) < row.opened_at) await this.#sittings.at(row.id, row.opened_at);
+    else this.#sittings.stir(row.id);
     return { ok: true };
   }
 
@@ -427,6 +434,9 @@ export class WorksService {
     if (this.#playing) return { code: "busy", error: "上一步尚未完成" };
     const ask = playAsk(raw);
     if ("error" in ask) return { code: "failed", error: ask.error };
+    // None are allowed: there is no sitting either, whose note would be a call.
+    const none = this.playsADay() ? null : this.overLimit();
+    if (none) return none;
     const abort = new AbortController();
     const mine = { work: row.id, call: String(call ?? ""), abort };
     this.#playing = mine;
@@ -468,14 +478,14 @@ export class WorksService {
     };
   }
 
-  private async ask(row: WorkRow, input: (afterChat: boolean) => string, keys: readonly string[], signal: AbortSignal, limited = true): Promise<{ answer: Record<string, unknown> } | PlayFailure> {
+  private async ask(row: WorkRow, input: (afterChat: boolean) => string, keys: readonly string[], signal: AbortSignal, limited = true, warm = false): Promise<{ answer: Record<string, unknown> } | PlayFailure> {
     const count = () => this.sql`INSERT INTO playground_plays (at, work) VALUES (${Date.now()}, ${row.id})`;
     const more: ModelMessage[] = [];
     let request: Request | null = null;
     for (let tries = 0; ; tries++) {
       const over = limited && this.overLimit();
       if (over) return over;
-      request ??= await this.request(row, input, !limited);
+      request ??= await this.request(row, input, warm);
       const { tools } = request;
       count();
       const text = await this.said({
@@ -516,18 +526,26 @@ export class WorksService {
   /** The page was closed. */
   async putAway(id: unknown): Promise<{ writing: boolean }> {
     const row = this.row(id);
-    if (!row || row.play < 0 || !this.#sittings.putAway(row.id)) return { writing: false };
+    if (!row || row.play < 0) return { writing: false };
+    if (this.untold(row)) await this.#sittings.at(row.id, row.opened_at);
+    if (!this.#sittings.putAway(row.id)) return { writing: false };
     await this.host.wake(1);
-    return { writing: this.playedIn(this.lately(row.id)) };
+    const notes = this.lately(row.id);
+    return { writing: notes.some((note) => note.kind === "played") || (notes.length > 0 && this.overLimit()?.code !== "limit") };
+  }
+
+  /**
+   * Nobody sits at it, and yet something happened since it was opened that no note has told. What a page tells as it
+   * opens is its own beginning; with its part turned off, or no calls allowed, there is no note to write.
+   */
+  private untold(row: WorkRow): boolean {
+    if (row.play < 0 || !this.playsADay() || this.#sittings.began(row.id)) return false;
+    return this.lately(row.id, Math.max(row.opened_at + OPENING_MS, this.#sittings.ended(row.id))).length > 0;
   }
 
   /** What happened since they sat down, newest first. */
   private lately(id: string, began = this.#sittings.began(id)) {
     return this.host.notes().recent(id, WRAP_LINES, began);
-  }
-
-  private playedIn(notes: ReturnType<WorksService["lately"]>): boolean {
-    return notes.some((note) => note.kind === "played");
   }
 
   /** Writes the notes that are due: for works put away, or left for half an hour. */
@@ -540,19 +558,21 @@ export class WorksService {
 
   /**
    * A sitting becomes one short note in the chat, in the resident's own words, so that it goes on from there on every
-   * door. It costs one call, also past the day's limit: a sitting that ran into the limit has the most to tell.
+   * door. It costs one call, also past the day's limit when the resident played: a sitting that ran into the limit has
+   * the most to tell. One it only looked on at keeps to the limit, so that no page gets calls beyond it by itself.
    */
   private async wrap(due: Sitting): Promise<void> {
     const at = Date.now();
     const row = this.row(due.work);
-    if (!row || row.play < 0 || due.tries >= TRIES || !this.playedIn(this.lately(due.work, due.began))) return this.#sittings.over(due, at);
+    if (!row || row.play < 0 || !this.playsADay() || due.tries >= TRIES || !this.lately(due.work, due.began).length) return this.#sittings.over(due, at);
     const sitting = this.#sittings.trying(due);
     const notes = this.lately(row.id, sitting.began);
     const [from, to] = [notes.at(-1)!.created_at, notes[0].created_at];
     const clock = (time: number) => stamp(new Date(time), this.host.timeZone());
     const when = `${clock(from)} to ${clock(to)}`;
     const told = wrapInput(row.name, when, this.log(row.id, WRAP_LINES, sitting.began), row.state);
-    const read = await this.ask(row, () => told, ["note"], new AbortController().signal, false);
+    const played = notes.some((note) => note.kind === "played");
+    const read = await this.ask(row, () => told, ["note"], new AbortController().signal, !played, true);
     const note = "answer" in read && typeof read.answer.note === "string" ? plain(read.answer.note, NOTE_CHARS) : "";
     if (!note) return;
     const { icon } = this.view(row);

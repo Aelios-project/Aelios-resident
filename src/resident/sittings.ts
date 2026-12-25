@@ -1,7 +1,7 @@
-// A sitting: the time the two of them spend at one of the playground's works, from the first time it asks the resident
-// to play until it is put away. The resident goes back to the chat with a note of what went on, written as itself
-// (WorksService.wrapUp). What the page asks in between never goes into the chat: every move would wait its turn with
-// their messages.
+// A sitting: the time the two of them spend at one of the playground's works, from the first time something happens in
+// it, or it asks the resident to play, until it is put away. The resident goes back to the chat with a note of what
+// went on, written as itself (WorksService.wrapUp). What the page asks in between never goes into the chat: every move
+// would wait its turn with their messages.
 import type { UIMessage } from "ai";
 import { withoutPicSummaries } from "../pic-summaries";
 import { SKIP, isNote } from "../prompts";
@@ -52,13 +52,22 @@ export class Sittings {
     return this.row(work)?.began ?? 0;
   }
 
-  /** The resident is asked for its part: the sitting goes on, or begins now if nobody sat at the work. */
+  /** When the last note about it was written, or it was found that there is none to write. */
+  ended(work: string): number {
+    return this.row(work)?.ended ?? 0;
+  }
+
+  /** The resident is asked for its part, or something happened: the sitting goes on, or begins now if nobody sat at the work. */
   async at(work: string, openedAt: number): Promise<void> {
     const now = Date.now();
-    const before = this.row(work);
+    const known = this.row(work);
     // Before the row is there or moved on: without a wake-up planned, a page left open would never get its note.
-    if (!before?.began || before.due < now) await this.host.wake(QUIET_MS / 1000);
+    if (!known?.began || known.due < now) await this.host.wake(QUIET_MS / 1000);
+    // As it is by now: the window may have been closed, or the note written, while that was planned.
+    const before = this.row(work);
     if (before?.began) {
+      // On its way when the window was closed: the note is due, and this does not put it off. Opened again, it goes on.
+      if (before.away && openedAt - 1 <= before.began) return;
       this.sql`UPDATE playground_sittings SET due = ${now + QUIET_MS}, away = 0, tries = 0 WHERE work = ${work}`;
       return;
     }
