@@ -76,7 +76,7 @@ await step("the chat rules point diary-style notes to memory_journal; progress l
   for (const rules of [chatRules(true), chatRules(false)]) {
     assert.match(rules, /save one line of it with memory_remember; your own reflections on the day and diary-style notes go in memory_journal\./);
   }
-  assert.equal(localStepProgress("memory_journal", { action: "write" }), "正在写手记");
+  assert.equal(localStepProgress("memory_journal", { action: "write" }), "正在保存手记");
   assert.equal(localStepProgress("memory_journal", { action: "search", query: "x" }), "正在搜索手记");
   assert.equal(localStepProgress("memory_journal", { action: "list" }), "正在查看手记");
 });

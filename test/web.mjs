@@ -667,7 +667,7 @@ await step("non-X failures and X without XAI_API_KEY do not call Grok; Grok erro
     xaiReply = previous;
   }
 
-  assert.match(webFetchVia({ compressor: null, xai }), /X 链接用 Grok/);
+  assert.match(webFetchVia({ compressor: null, xai }), /X 链接使用 Grok/);
   assert.doesNotMatch(webFetchVia({ compressor: null }), /Grok/);
 });
 

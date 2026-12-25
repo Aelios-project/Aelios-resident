@@ -311,3 +311,35 @@ console.log('PASS apply to all residents: the confirmation lists who is overwrit
   assert.equal(settings.idleNote(pro), '');
 }
 console.log('PASS a GPT setting that is on says when the model in use cannot take it');
+
+{
+  // How hard to think: a slider with the levels the model takes, on its own default until it is moved.
+  const settings = vm.runInContext('testPage()', context);
+  const meta = settings.metaOf('THINKING_EFFORT');
+  const levels = ['low', 'medium', 'high', 'xhigh', 'max'];
+  const set = (value, efforts = levels) => { settings.config = { fields: [{ key: meta.key, kind: 'choice', value, fromWorker: '', choices: ['auto', 'none', 'minimal', ...levels] }], efforts }; };
+  const at = () => [settings.stepSet(meta), settings.stepAt(meta), settings.stepLabel(meta)];
+  set('');
+  assert.deepEqual([settings.shown(meta), settings.controlOf(meta), ...at()], [true, 'steps', false, 2, '模型默认']);
+  set('xhigh');
+  assert.deepEqual(at(), [true, 3, '超高']);
+  set('xhigh', ['low', 'medium', 'high']);
+  assert.deepEqual(at(), [true, 2, '高'], 'a level this model lacks shows as the nearest below');
+  set('none');
+  assert.deepEqual(at(), [true, 0, '低']);
+  set('high', []);
+  assert.equal(settings.shown(meta), false, 'not there for a model without one');
+  const saved = [];
+  settings.saveConfig = async (key, value) => { saved.push([key, value]); };
+  set('');
+  settings.stepTo(meta, '0');
+  settings.stepTo(meta, '1');
+  settings.stepTo(meta, '2');
+  assert.deepEqual(at(), [true, 2, '高'], 'follows the finger');
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  assert.deepEqual([saved, settings.sliding], [[['THINKING_EFFORT', 'high']], null], 'saved once it rests, the middle too');
+  set('high');
+  settings.stepReset(meta);
+  assert.deepEqual(saved.at(-1), ['THINKING_EFFORT', '']);
+}
+console.log('PASS how hard to think is a slider over the levels the model takes');

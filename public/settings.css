@@ -32,6 +32,22 @@ button.set-name { padding: 0; border: 0; background: none; color: var(--text-1);
 .pick::after { content: ""; position: absolute; right: 2px; top: 50%; width: 14px; height: 14px; margin-top: -7px; background: var(--text-4); -webkit-mask: var(--i-updown) center / contain no-repeat; mask: var(--i-updown) center / contain no-repeat; pointer-events: none; }
 .pick select:hover, .pick select:focus-visible { background: var(--line-soft); color: var(--text-1); }
 .hours { gap: 16px; }
+/* A slider: the filled part ends under the knob, a dot for every level. */
+.step-now { flex: none; display: inline-flex; align-items: center; gap: 2px; }
+.step-now b { font-size: 15px; font-weight: 600; color: var(--text-3); }
+.step-now b.on { color: var(--accent-text); }
+.slide { --knob: 30px; position: relative; height: var(--knob); margin: 0 0 8px; border-radius: 999px; background: var(--line-soft); }
+.slide::before { content: ""; position: absolute; inset: 0 auto 0 0; width: calc(var(--knob) + (100% - var(--knob)) * var(--at)); border-radius: inherit; background: var(--accent); opacity: 0; transition: width .16s ease-out, opacity .16s; }
+.slide.on::before { opacity: 1; }
+.slide > i { position: absolute; top: 50%; left: calc(var(--knob) / 2 + (100% - var(--knob)) * var(--dot)); width: 5px; height: 5px; margin: -2.5px; border-radius: 50%; background: var(--text-4); opacity: .55; }
+.slide > i.on { background: #fff; opacity: .75; }
+.slide input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; background: none; cursor: pointer; touch-action: pan-y; appearance: none; -webkit-appearance: none; border-radius: inherit; }
+.slide input::-webkit-slider-runnable-track { height: var(--knob); background: none; }
+.slide input::-moz-range-track { height: var(--knob); background: none; }
+.slide input::-webkit-slider-thumb { -webkit-appearance: none; width: var(--knob); height: var(--knob); border: 0; border-radius: 50%; background: #fff; box-shadow: 0 1px 5px rgba(0, 0, 0, .28); }
+.slide input::-moz-range-thumb { width: var(--knob); height: var(--knob); border: 0; border-radius: 50%; background: #fff; box-shadow: 0 1px 5px rgba(0, 0, 0, .28); }
+.slide:not(.on) input::-webkit-slider-thumb { background: var(--sheet-bg); box-shadow: 0 0 0 1px var(--line-dash) inset; }
+.slide:not(.on) input::-moz-range-thumb { background: var(--sheet-bg); box-shadow: 0 0 0 1px var(--line-dash) inset; }
 .type { flex: 1 1 0; min-width: 0; display: flex; align-items: center; justify-content: flex-end; gap: 4px; }
 .type input { flex: 1; min-width: 0; height: 36px; padding: 0 8px; border: 1px solid transparent; border-radius: 10px; background: transparent; color: var(--text-1); font-size: 15px; text-align: right; text-overflow: ellipsis; outline: 0; }
 .type input::placeholder { color: var(--text-4); }

@@ -12,6 +12,7 @@ import { DEFAULT_PERSONA } from "../prompts";
 import { DEFAULT_RESIDENT, residentEnv, residentPrefix } from "../residents";
 import type { Sql } from "../sticker-store";
 import { sniff } from "../stickers";
+import { effortLevels, type Effort } from "../thinking";
 import { listModels, type AeliosModel } from "../via-aelios";
 import { hearsBy, keyFromGateway, speakingGap } from "../voice";
 import { isVoiceProfileKey, migrateLegacyVoice, parseVoiceOwner, parseVoiceProfiles, voiceProfileEnv, voiceProfileSettingKey,
@@ -439,11 +440,13 @@ export class ConfigService {
     fields: ConfigField[];
     voice: { hears: "scribe" | "whisper" | null; gap: string | null; keyFrom: string | null; callBargeIn: boolean; realtimeStt: boolean; smartTurn: boolean };
     gpt: GptTakes;
+    efforts: readonly Effort[];
     telegram: TelegramState;
     wecom: WecomState;
   }> {
     // What the voice settings still need, which the page cannot tell by itself (whether there is an AI binding), and
-    // the AI Gateway whose stored key voice relies on; what the model in use takes of the GPT settings; how Telegram
+    // the AI Gateway whose stored key voice relies on; what the model in use takes of the GPT settings and
+    // of how hard to think; how Telegram
     // and WeCom stand.
     const [telegram, wecom, gpt] = await Promise.all([this.host.telegramState(), this.host.wecomState(), this.host.gptTakes()]);
     const { env, saved } = this.resolvedConfig();
@@ -454,6 +457,7 @@ export class ConfigService {
       voice: { hears, gap: speakingGap(cfg), keyFrom: keyFromGateway(cfg),
         callBargeIn: cfg.CALL_BARGE_IN?.trim().toLowerCase() === "on", realtimeStt: hears === "scribe", smartTurn: Boolean(cfg.AI) },
       gpt,
+      efforts: effortLevels(this.savedModel() || this.defaultModel),
       telegram,
       wecom
     };

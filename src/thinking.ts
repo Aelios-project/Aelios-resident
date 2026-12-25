@@ -105,6 +105,22 @@ function geminiEfforts(slug: string): readonly ReasoningEffort[] | undefined {
   return flash && minor !== "8" ? MINIMAL_EFFORTS : STANDARD_EFFORTS;
 }
 
+/** The levels THINKING_EFFORT can ask of a model, by its name in the picker. Empty: it has no such setting, or its name says the level. */
+export function effortLevels(model: string): readonly Effort[] {
+  const plug = /^(kiro|codex|agy|claude-code)\//.exec(model)?.[1];
+  if (plug === "kiro" || plug === "codex") return [];
+  if (plug === "agy" && /-(?:none|minimal|low|medium|high|xhigh|max|ultra)$/i.test(model)) return [];
+  const claude = claudeOf(model);
+  if (claude) {
+    if (!takesEffort(claude)) return [];
+    if (claude.version >= 4.7) return MAX_EFFORTS;
+    return claude.version >= 4.6 ? [...STANDARD_EFFORTS, "max"] : STANDARD_EFFORTS;
+  }
+  if (plug === "claude-code") return MAX_EFFORTS;
+  const slug = modelSlug(model);
+  return gptEfforts(slug) ?? geminiEfforts(slug) ?? (plug === "agy" ? STANDARD_EFFORTS : []);
+}
+
 /** Fit the requested level to the chat model's range, including models behind a relay prefix. */
 export function reasoningEffortFor(model: string, effort: Effort): ReasoningEffort | null {
   const slug = modelSlug(model);

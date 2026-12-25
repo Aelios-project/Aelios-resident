@@ -29,6 +29,9 @@ function settingRows(list) {
           <template x-if="controlOf(meta) === 'hours'">
             <button class="switch" type="button" role="switch" :aria-checked="String(hoursOn(meta))" :aria-label="meta.label" :disabled="Boolean(configBusy)" @click="flipHours(meta)"></button>
           </template>
+          <template x-if="controlOf(meta) === 'steps'">
+            <span class="step-now"><button class="icon-btn sm" type="button" x-show="stepSet(meta)" @click="stepReset(meta)" title="恢复默认" aria-label="恢复默认"><i class="i i-undo" aria-hidden="true"></i></button><b :class="stepSet(meta) && 'on'" x-text="stepLabel(meta)"></b></span>
+          </template>
           <template x-if="controlOf(meta) === 'text'">
             <span class="type">
               <input x-model="configDraft[meta.key]" :type="field(meta.key).kind === 'secret' ? 'password' : 'text'" :placeholder="placeholderFor(meta)" :list="picksFor(meta).length ? 'picks-' + meta.key : null" autocomplete="off" autocapitalize="off" spellcheck="false" :aria-label="meta.label" @keydown.enter.prevent="configDirty(meta.key) && saveConfig(meta.key, configDraft[meta.key])">
@@ -38,6 +41,12 @@ function settingRows(list) {
             </span>
           </template>
         </div>
+        <template x-if="controlOf(meta) === 'steps'">
+          <div class="slide" :class="stepSet(meta) && 'on'" :style="'--at:' + stepAt(meta) / Math.max(1, stepsOf(meta).length - 1)">
+            <template x-for="(one, i) in stepsOf(meta)" :key="one"><i aria-hidden="true" :class="stepSet(meta) && i < stepAt(meta) && 'on'" :style="'--dot:' + i / Math.max(1, stepsOf(meta).length - 1)"></i></template>
+            <input type="range" min="0" step="1" :max="stepsOf(meta).length - 1" :value="stepAt(meta)" :aria-label="meta.label" :aria-valuetext="stepLabel(meta)" @input="stepTo(meta, $event.target.value)" @pointerup="stepTo(meta, $event.target.value)">
+          </div>
+        </template>
         <template x-if="controlOf(meta) === 'hours' && hoursOn(meta)">
           <div class="line hours">
             <template x-for="end in ['start', 'end']" :key="end">

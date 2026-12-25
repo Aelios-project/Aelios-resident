@@ -1,14 +1,14 @@
 // What can be set, as the settings pages list it. `sub` is the line under a name, only for what must be known before
 // touching it; `help` opens when the name is tapped. A field marked `more` waits behind 更多. `labels` names a choice in
 // words; `helps`, `defs` and `picks` depend on the voice provider picked. `needs` hides a field until another one is on,
-// `only` and `gpt` until the model in use is one it is for. Defaults are the code's (README, 设置).
+// `only`, `gpt` and `steps` until the model in use is one it is for. `steps` is a slider with the model's own levels. Defaults are the code's (README, 设置).
 function residentSettingsFields() {
   var ON_OFF = { on: '开', off: '关' };
   var EFFORT = { auto: '模型默认', none: '关闭', minimal: '最低', low: '低', medium: '中', high: '高', xhigh: '超高', max: '最高' };
   var CONFIG_GROUPS = [
     // Beside the model they belong to: in the picker, under the one in use.
     { id: 'model', title: '模型', fields: [
-      { key: 'THINKING_EFFORT', label: '思考强度', def: 'auto', labels: EFFORT,
+      { key: 'THINKING_EFFORT', label: '思考强度', steps: true, def: 'auto', labels: EFFORT,
         help: '名称带档位的 agy 模型（如 agy/gemini-4-neon-high）以名称为准。Claude 切换强度后，下一条消息会重新写入缓存。' },
       { key: 'CACHE_TTL', label: '缓存时长', only: /claude/i, def: '1h', labels: { '1h': '1 小时', '5m': '5 分钟' },
         help: '1 小时的写入单价较高，适合间隔较长的对话。' },

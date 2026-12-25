@@ -5,6 +5,7 @@ function residentSettingsPage(getEpoch, invalidateDoor) {
   var DOOR_STEPS = parts.DOOR_STEPS;
   // The rows of the resident's page that are pages of their own; the others are sections here.
   var PAGES = { search: 'openSearch', threads: 'openThreads', kept: 'openKept', persona: 'openSettings', usage: 'openUsage' };
+  var slideTimer = 0;
 
   return {
     CONFIG_GROUPS: CONFIG_GROUPS,
@@ -24,6 +25,7 @@ function residentSettingsPage(getEpoch, invalidateDoor) {
     voiceDesignError: '',
     helpOpen: {},
     stepOpen: {},
+    sliding: null,
     // ---- settings ----
     field(key) {
       for (var i = 0; i < this.config.fields.length; i++) if (this.config.fields[i].key === key) return this.config.fields[i];
@@ -64,6 +66,7 @@ function residentSettingsPage(getEpoch, invalidateDoor) {
     shown(meta) {
       if (meta.only && !meta.only.test(this.currentModel())) return false;
       if (meta.gpt && !(this.config.gpt && this.config.gpt[meta.gpt])) return false;
+      if (meta.steps && !this.stepsOf(meta).length) return false;
       if (!meta.needs) return true;
       var f = this.field(meta.needs);
       return Boolean(f) && (f.value || f.fromWorker.toLowerCase() || 'off') !== 'off';
@@ -74,6 +77,7 @@ function residentSettingsPage(getEpoch, invalidateDoor) {
       var f = this.field(meta.key);
       if (!f) return '';
       if (meta.hours) return 'hours';
+      if (meta.steps) return 'steps';
       if (f.kind === 'choice') return f.choices.length === 2 && f.choices.indexOf('on') >= 0 && f.choices.indexOf('off') >= 0 ? 'switch' : 'choice';
       return meta.choose ? 'choice' : 'text';
     },
@@ -112,6 +116,31 @@ function residentSettingsPage(getEpoch, invalidateDoor) {
     pickLabel(meta, pick) {
       return (meta.pickLabels && meta.pickLabels[pick]) || pick;
     },
+    // ---- a slider: the levels the model takes, least first; what is set is the nearest of them ----
+    stepsOf() { return this.config.efforts || []; },
+    stepSet(meta) { return this.sliding !== null || this.inEffect(meta) !== meta.def; },
+    stepAt(meta) {
+      if (this.sliding !== null) return this.sliding;
+      var steps = this.stepsOf(meta);
+      var all = Object.keys(meta.labels);
+      var rank = all.indexOf(this.inEffect(meta));
+      // On the default nothing is picked: the knob waits in the middle.
+      if (this.inEffect(meta) === meta.def) return Math.floor((steps.length - 1) / 2);
+      return Math.max(0, steps.findLastIndex(function (step) { return all.indexOf(step) <= rank; }));
+    },
+    stepLabel(meta) { return meta.labels[this.stepSet(meta) ? this.stepsOf(meta)[this.stepAt(meta)] : meta.def]; },
+    // Saved once the knob rests; the arrow keys pass over the ones between.
+    stepTo(meta, at) {
+      this.sliding = Number(at);
+      var epoch = getEpoch();
+      clearTimeout(slideTimer);
+      slideTimer = setTimeout(() => {
+        if (epoch !== getEpoch()) { this.sliding = null; return; }
+        var pick = this.stepsOf(meta)[this.sliding];
+        Promise.resolve(pick && this.pickChoice(meta, pick)).finally(() => { this.sliding = null; });
+      }, 300);
+    },
+    stepReset(meta) { clearTimeout(slideTimer); this.sliding = null; return this.pickChoice(meta, meta.def); },
     // Quiet hours: two whole hours, or off. The draft behind them holds "00:00-08:00"; off shows the default.
     hoursOn(meta) { return this.textInEffect(meta) !== 'off'; },
     flipHours(meta) { return this.pickText(meta, this.hoursOn(meta) ? 'off' : meta.def); },
