@@ -24,6 +24,8 @@ function playgroundPage(getEpoch) {
   var restarts = [];
   var guide = '';
 
+  // Not Alpine's $refs and $root: they look from the button that was clicked, which may be off the page once an answer is back.
+  function onPage(name) { return document.querySelector(name); }
   var freshSheet = function () { return { open: false, busy: '', error: '', more: '', versions: [], notes: null, keep: {}, same: null, adding: false, idea: '', prompt: '', guided: Boolean(guide) }; };
   function split() { try { return JSON.parse(localStorage.getItem(SPLIT) || '{}') || {}; } catch (e) { return {}; } }
   function isPage(name) { return /\.x?html?$/i.test(name || ''); }
@@ -331,7 +333,7 @@ function playgroundPage(getEpoch) {
       return Object.keys(one.set).length || Object.keys(one.drop).length ? { rev: one.rev, saves: one.saves, set: one.set, drop: one.drop } : null;
     },
     startFrame(source) {
-      var stage = this.$refs.gameStage;
+      var stage = onPage('.game-frame');
       var mine = run;
       var frame = document.createElement('iframe');
       // Scripts, and forms for their submit event (the policy sends none anywhere). Not its own origin, windows, dialogs, downloads or the top page.
@@ -626,7 +628,7 @@ function playgroundPage(getEpoch) {
     },
     /** Beside the chat on a screen that is wide for its height (a computer, an open foldable, a phone on its side), else above it. */
     sizeGame(share) {
-      var shell = this.$root;
+      var shell = onPage('.shell');
       if (!shell || !shell.style) return;
       if (!this.gameShown()) { this.fitGame(); return; }
       var rail = shell.classList.contains('has-rail') && !shell.classList.contains('rail-folded') && this.wideScreen() ? 268 : 0;
@@ -652,7 +654,7 @@ function playgroundPage(getEpoch) {
      * keeps its size and only the drawing changes, so the page is not laid out again at every step.
      */
     fitGame() {
-      var stage = this.$refs.gameStage;
+      var stage = onPage('.game-frame');
       if (!run || !run.frame || !stage || !this.game) return;
       var width = stage.clientWidth;
       var height = stage.clientHeight;
@@ -690,7 +692,7 @@ function playgroundPage(getEpoch) {
     },
     dragGame(event) {
       var handle = event.currentTarget;
-      var shell = this.$root;
+      var shell = onPage('.shell');
       var side = this.gameSide;
       var box = shell.getBoundingClientRect();
       var share = 0;
@@ -718,8 +720,9 @@ function playgroundPage(getEpoch) {
       var step = { ArrowUp: -0.05, ArrowDown: 0.05, ArrowLeft: 0.05, ArrowRight: -0.05 }[event.key];
       if (!step || this.gameSide !== /Left|Right/.test(event.key)) return;
       event.preventDefault();
-      var box = this.$root.getBoundingClientRect();
-      var now = parseFloat(this.$root.style.getPropertyValue('--game-size')) / (this.gameSide ? box.width : box.height);
+      var shell = onPage('.shell');
+      var box = shell.getBoundingClientRect();
+      var now = parseFloat(shell.style.getPropertyValue('--game-size')) / (this.gameSide ? box.width : box.height);
       var share = Math.min(0.85, Math.max(0.15, now + step));
       try { localStorage.setItem(SPLIT, JSON.stringify(Object.assign(split(), { [this.gameSide ? 'side' : 'over']: share }))); } catch (e) {}
       this.sizeGame();

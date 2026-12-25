@@ -19,7 +19,7 @@
         <button class="icon-btn sm" type="button" @click="closeGame()" title="关掉" aria-label="关掉"><i class="i i-x" aria-hidden="true"></i></button>
       </div>
       <div class="game-stage">
-        <div class="game-frame" x-ref="gameStage"></div>
+        <div class="game-frame"></div>
         <p class="game-load" x-show="game.loading" role="status">打开中…</p>
         <div class="game-load" x-show="game.error"><p x-text="game.error"></p><button class="btn small" type="button" @click="runGame(game.id)">再试一次</button></div>
         <button class="game-say" type="button" x-show="game.say" x-transition.opacity @click="game.say = ''" title="收起">
