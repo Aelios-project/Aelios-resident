@@ -167,7 +167,7 @@ document.addEventListener('alpine:init', function () {
         <button class="btn primary" type="submit" title="登录" aria-label="登录"><i class="i i-enter" aria-hidden="true"></i></button>
         <span class="safe"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>仅保存在此设备</span>
       </form>
-      <button class="icon-btn sm" x-show="(miniApp || opening) && loginError" type="button" @click="window.location.reload()" title="重新连接" aria-label="重新连接"><i class="i i-refresh" aria-hidden="true"></i></button>
+      <button class="icon-btn sm" x-show="miniApp ? loginError : opening" :class="!loginError && 'later'" type="button" @click="window.location.reload()" title="重新连接" aria-label="重新连接"><i class="i i-refresh" aria-hidden="true"></i></button>
       <p class="error" x-show="loginError" x-text="loginError"></p>
     </div>
   </template>

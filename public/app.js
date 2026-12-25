@@ -87,7 +87,7 @@ function resident() {
     keyInput: '',
     showKey: false,
     authed: false,
-    // Coming in with the key kept on this device: nothing to type unless it is refused.
+    // On the way in with the key kept on this device: nothing to type unless it is refused.
     opening: Boolean(readKey()),
     loginError: '',
     aelios: false,
@@ -135,8 +135,10 @@ function resident() {
         try { id = new URL(open, location.origin).searchParams.get('r') || ''; } catch (e) {}
         id = RESIDENT_ID.test(id) ? id : 'default';
         // Not in yet: it opens on that resident once the key is entered.
-        if (!self.authed) self.resident = id;
-        else self.switchResident(id);
+        if (self.authed) return void self.switchResident(id);
+        var again = self.opening && (id !== self.resident || self.loginError);
+        self.resident = id;
+        if (again) self.check(self.key);
       });
       fetch('/models.json').then(function (r) { return r.ok ? r.json() : null; }).then(function (data) {
         if (!data) return;
@@ -247,6 +249,7 @@ function resident() {
       var epoch = doorEpoch;
       this.key = key;
       this.opening = Boolean(key) && key === readKey();
+      this.loginError = '';
       this.wearKept();
       try {
         if (this.miniApp && !this.miniToken) await this.miniSession(false);
@@ -258,6 +261,7 @@ function resident() {
         this.lines = this.took(messages) || [];
         this.draft = this.loadTextDraft('chat', this.resident, '');
         this.authed = true;
+        this.opening = false;
         this.loaded = true;
         this.fit();
         if (!this.miniApp) writeKey(key);
@@ -286,7 +290,6 @@ function resident() {
       }
     },
     login() {
-      this.loginError = '';
       if (this.keyInput.trim()) this.check(this.keyInput.trim());
     },
     // ---- the residents (src/residents.ts): one avatar each in the sidebar ----

@@ -41,6 +41,7 @@ const server = createServer(async (request, response) => {
   if (api === "gone") return request.socket.destroy();
   if (api === "waits") await new Promise((resolve) => waiting.push(resolve));
   if (request.headers["x-web-key"] !== "k") return response.writeHead(401).end("{}");
+  if (path.startsWith("/r/gone/")) return response.writeHead(404).end("{}");
   response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(answers[path.replace(/^\/r\/two/, "")] ?? {}));
 });
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -55,6 +56,12 @@ async function test(name, fn) {
   asked = [];
   try { await fn(); console.log(`PASS ${name}`); } catch (error) { console.log(`FAIL ${name}: ${error.stack}`); process.exitCode = 1; }
 }
+
+await test("with no key here nothing is asked for", async () => {
+  const page = await open();
+  await until("it asks for the key", () => shown(page, "#web-key"));
+  assert.equal(asked.some((path) => path.includes("/web/")), false);
+});
 
 await test("the scripts are asked for together, and the conversation before app.js is here, once", async () => {
   hold = true;
@@ -83,9 +90,9 @@ await test("a kept key is not asked for again while it is tried, or when the res
   api = "waits";
   let page = await open({ "resident.key": "k" });
   await until("it says it is connecting", async () => (await words(page)) === "正在连接…");
-  assert.deepEqual([await shown(page, "#web-key"), await shown(page, ".login > .icon-btn")], [false, false]);
+  assert.equal(await shown(page, "#web-key"), false);
   api = "answers";
-  for (const go of waiting) go();
+  for (const go of waiting.splice(0)) go();
   await until("the chat", () => page.eval(`${app}.authed`));
 
   api = "gone";
@@ -102,10 +109,30 @@ await test("a kept key is not asked for again while it is tried, or when the res
   await until("the chat", () => page.eval(`${app}.authed`));
 });
 
-await test("with no key here nothing is asked for", async () => {
-  const page = await open();
+await test("signing out after coming in with a kept key leaves a place to type one", async () => {
+  const page = await open({ "resident.key": "k" });
+  await until("the chat", () => page.eval(`!!window.Alpine && ${app}.authed`));
+  await page.eval(`void ${app}.logout()`);
   await until("it asks for the key", () => shown(page, "#web-key"));
-  assert.equal(asked.some((path) => path.includes("/web/")), false);
+  assert.equal(await words(page), "输入网页密钥登录");
+});
+
+await test("a notification tapped while it is still connecting opens the resident it is from; one deleted since goes to the first", async () => {
+  api = "waits";
+  let page = await open({ "resident.key": "k" });
+  await until("it is connecting", async () => (await words(page)) === "正在连接…");
+  assert.equal(await page.eval("getComputedStyle(document.querySelector('.login > .icon-btn')).visibility"), "hidden", "opening it again is offered only later");
+  await page.eval("void navigator.serviceWorker.dispatchEvent(new MessageEvent('message', { data: { open: location.origin + '/?r=two' } }))");
+  await until("the other one is asked for", async () => count("/r/two/web/check") === 1);
+  api = "answers";
+  for (const go of waiting.splice(0)) go();
+  await until("the chat", () => page.eval(`${app}.authed`));
+  assert.equal(await page.eval(`${app}.resident`), "two");
+
+  asked = [];
+  page = await open({ "resident.key": "k", "resident.current": "gone" });
+  await until("the chat", () => page.eval(`!!window.Alpine && ${app}.authed`));
+  assert.deepEqual([await page.eval(`${app}.resident`), count("/r/gone/web/check"), count("/web/check")], ["default", 1, 1]);
 });
 
 chrome.close();
