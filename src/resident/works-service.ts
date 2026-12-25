@@ -64,6 +64,8 @@ type PlayFailure = { code: "denied" | "limit" | "busy" | "timeout" | "cancelled"
 const PLAYS_DEFAULT = 100;
 const PLAYS_A_MINUTE = 20;
 const PLAY_TIMEOUT_MS = 120_000;
+/** What a page tells this soon after it was opened is its own beginning, not something they did. */
+const OPENING_MS = 10_000;
 /** Longer than any page's source kept twice over; the oldest versions go first. */
 const VERSIONS_BYTES = 6 * 1024 * 1024;
 const LOG_LINES = 8;
@@ -347,14 +349,19 @@ export class WorksService {
     return { work: this.one(row.id)! };
   }
 
-  /** Something happened in it. Kept beside the work; no model is called. */
-  event(id: unknown, raw: unknown): { ok: true } | Failure {
+  /**
+   * Something happened in it. Kept beside the work; no model is called. The two of them sit at it from then on, also
+   * when the page never asks the resident for its part: they get their note of it. By itself a page left open gets one
+   * such note at most, however much it goes on telling: the next takes somebody who opens or closes it.
+   */
+  async event(id: unknown, raw: unknown): Promise<{ ok: true } | Failure> {
     const row = this.row(id);
     const event = eventIn(raw);
     if (!row || !event) return failed("event 要有 text 或 state");
     if (event.text) this.host.notes().add(row.id, event.moment ? "moment" : "event", event.text);
     if (event.state) this.sql`UPDATE playground_works SET state = ${event.state} WHERE id = ${row.id}`;
-    this.#sittings.stir(row.id);
+    if (this.untold(row) && this.#sittings.ended(row.id) < row.opened_at) await this.#sittings.at(row.id, row.opened_at);
+    else this.#sittings.stir(row.id);
     return { ok: true };
   }
 
@@ -516,18 +523,25 @@ export class WorksService {
   /** The page was closed. */
   async putAway(id: unknown): Promise<{ writing: boolean }> {
     const row = this.row(id);
-    if (!row || row.play < 0 || !this.#sittings.putAway(row.id)) return { writing: false };
+    if (!row || row.play < 0) return { writing: false };
+    if (this.untold(row)) await this.#sittings.at(row.id, row.opened_at);
+    if (!this.#sittings.putAway(row.id)) return { writing: false };
     await this.host.wake(1);
-    return { writing: this.playedIn(this.lately(row.id)) };
+    return { writing: this.lately(row.id).length > 0 };
+  }
+
+  /**
+   * Nobody sits at it, and yet something happened since it was opened that no note has told. What a page tells as it
+   * opens is its own beginning; with its part turned off, or no calls allowed, there is no note to write.
+   */
+  private untold(row: WorkRow): boolean {
+    if (row.play < 0 || !this.playsADay() || this.#sittings.began(row.id)) return false;
+    return this.lately(row.id, Math.max(row.opened_at + OPENING_MS, this.#sittings.ended(row.id))).length > 0;
   }
 
   /** What happened since they sat down, newest first. */
   private lately(id: string, began = this.#sittings.began(id)) {
     return this.host.notes().recent(id, WRAP_LINES, began);
-  }
-
-  private playedIn(notes: ReturnType<WorksService["lately"]>): boolean {
-    return notes.some((note) => note.kind === "played");
   }
 
   /** Writes the notes that are due: for works put away, or left for half an hour. */
@@ -545,7 +559,7 @@ export class WorksService {
   private async wrap(due: Sitting): Promise<void> {
     const at = Date.now();
     const row = this.row(due.work);
-    if (!row || row.play < 0 || due.tries >= TRIES || !this.playedIn(this.lately(due.work, due.began))) return this.#sittings.over(due, at);
+    if (!row || row.play < 0 || due.tries >= TRIES || !this.lately(due.work, due.began).length) return this.#sittings.over(due, at);
     const sitting = this.#sittings.trying(due);
     const notes = this.lately(row.id, sitting.began);
     const [from, to] = [notes.at(-1)!.created_at, notes[0].created_at];

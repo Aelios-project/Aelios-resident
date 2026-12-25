@@ -309,14 +309,14 @@ await test("a model that cannot be sent the chat gets the persona, the letter an
   assert.ok(system().content.endsWith("They: 你快点嘛"), "the chat as it is by now");
 });
 
-await test("put away, the sitting becomes one note in the chat; nothing is written of one it had no part in, or was turned off for", async () => {
+await test("put away, the sitting becomes one note in the chat; nothing is written of one only opened, or turned off for", async () => {
   const { works, calls, told, wakes, usage, state } = service({ answers: ['{"move":"I8","say":"承让"}', '{"note":"赢了她一盘，\\n她说下回要我让三子。"}'], cfg: { PLAYGROUND_PLAYS: "1" } });
   const { id } = works.create({ source: page("", '<meta name="resident-window" content="icon=⚫">'), maker: "user" }).work;
   works.open(id);
-  works.event(id, { text: "第 1 局开始" });
-  assert.deepEqual(await works.putAway(id), { writing: false }, "nobody played");
+  await works.event(id, { text: "第 1 局开始" });
+  assert.deepEqual(await works.putAway(id), { writing: false }, "only opened");
   assert.equal((await works.play(id, "1", { instruction: "x", reply: { move: "I8" } })).answer.move, "I8");
-  works.event(id, { text: "白棋赢了", state: { winner: "white" } });
+  await works.event(id, { text: "白棋赢了", state: { winner: "white" } });
   assert.equal(works.noteFor(undefined), "", "still open: only the page that has it says so");
   assert.deepEqual(await works.putAway(id), { writing: true });
   assert.equal(wakes.at(-1), 1);
@@ -344,6 +344,76 @@ await test("put away, the sitting becomes one note in the chat; nothing is writt
   assert.equal(other.works.noteFor(undefined), "");
   await other.works.wrapUp();
   assert.deepEqual([other.calls.length, other.told.length], [1, 0]);
+});
+
+await test("a game gets its note when the resident never got to answer, or was never asked", async (now = Date.now) => {
+  let at = now();
+  Date.now = () => at;
+  try {
+    // Asked for its last word, and the window closed before it came.
+    const hang = ({ abortSignal }) => new Promise((_, reject) => abortSignal.addEventListener("abort", () => reject(abortSignal.reason)));
+    const { works, calls, told, wakes } = service({ answers: [hang, '{"note":"她赢了就跑，话都没让我说完。"}'] });
+    const { id } = works.create({ source: page(), maker: "resident" }).work;
+    works.open(id);
+    at += 60_000;
+    await works.event(id, { state: { round: 1 } });
+    assert.deepEqual(await works.putAway(id), { writing: false }, "how it stands is not something that happened");
+    await works.event(id, { text: "第三回合，她领先" });
+    assert.deepEqual(wakes, [1800], "left like this, it is put away after half an hour");
+    at += 60_000;
+    await works.event(id, { text: "她赢了", moment: true });
+    const last = works.play(id, "1", { instruction: "说点什么" });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    works.stop(id);
+    assert.deepEqual(await works.putAway(id), { writing: true });
+    assert.equal((await last).code, "cancelled");
+    // One still on its way when the window closed does not put the note off.
+    await works.event(id, { text: "晚到的一句" });
+    await works.wrapUp();
+    assert.equal(calls.length, 2);
+    assert.match(calls[1].prompt.at(-1).content[0].text, /第三回合，她领先[\s\S]*她赢了[\s\S]*晚到的一句/);
+    assert.equal(told.at(-1).parts[0].text, "她赢了就跑，话都没让我说完。");
+    // Opened again and closed: nothing new to write.
+    at += 60_000;
+    works.open(id);
+    at += 24_000;
+    assert.deepEqual(await works.putAway(id), { writing: false });
+    await works.wrapUp();
+    assert.deepEqual([calls.length, told.length], [2, 2]);
+
+    // A page left open that goes on telling by itself: one note, and no call after that until somebody closes it.
+    const pet = service({ answers: ['{"note":"它饿了一次。"}', '{"note":"后来又饿了三次。"}'] });
+    const petId = pet.works.create({ source: page(), maker: "resident" }).work.id;
+    pet.works.open(petId);
+    for (let hour = 0; hour < 4; hour++) {
+      at += 3_600_000;
+      await pet.works.wrapUp();
+      at += 1000;
+      await pet.works.event(petId, { text: `饿了 ${hour}` });
+    }
+    at += 3_600_000;
+    await pet.works.wrapUp();
+    assert.deepEqual([pet.calls.length, pet.told.length], [1, 2]);
+    assert.deepEqual(await pet.works.putAway(petId), { writing: true });
+    await pet.works.wrapUp();
+    assert.deepEqual([pet.calls.length, pet.told.length], [2, 4]);
+    assert.match(pet.calls[1].prompt.at(-1).content[0].text, /饿了 1[\s\S]*饿了 3/);
+    assert.doesNotMatch(pet.calls[1].prompt.at(-1).content[0].text, /饿了 0/);
+
+    // No calls allowed at all, or its part turned off: no note either.
+    for (const none of [service({ cfg: { PLAYGROUND_PLAYS: "0" } }), service()]) {
+      const mine = none.works.create({ source: page(), maker: "resident" }).work.id;
+      none.works.open(mine);
+      if (none.works.playsADay()) none.works.allow(mine, { play: false });
+      at += 60_000;
+      await none.works.event(mine, { text: "赢了" });
+      assert.deepEqual(await none.works.putAway(mine), { writing: false });
+      await none.works.wrapUp();
+      assert.deepEqual([none.calls.length, none.wakes.length], [0, 0]);
+    }
+  } finally {
+    Date.now = now;
+  }
 });
 
 await test("a page left open is put away after half an hour, a failed note is tried again, and going on meanwhile loses nothing", async (now = Date.now) => {

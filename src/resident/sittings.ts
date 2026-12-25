@@ -1,7 +1,7 @@
-// A sitting: the time the two of them spend at one of the playground's works, from the first time it asks the resident
-// to play until it is put away. The resident goes back to the chat with a note of what went on, written as itself
-// (WorksService.wrapUp). What the page asks in between never goes into the chat: every move would wait its turn with
-// their messages.
+// A sitting: the time the two of them spend at one of the playground's works, from the first time something happens in
+// it, or it asks the resident to play, until it is put away. The resident goes back to the chat with a note of what
+// went on, written as itself (WorksService.wrapUp). What the page asks in between never goes into the chat: every move
+// would wait its turn with their messages.
 import type { UIMessage } from "ai";
 import { withoutPicSummaries } from "../pic-summaries";
 import { SKIP, isNote } from "../prompts";
@@ -52,7 +52,12 @@ export class Sittings {
     return this.row(work)?.began ?? 0;
   }
 
-  /** The resident is asked for its part: the sitting goes on, or begins now if nobody sat at the work. */
+  /** When the last note about it was written, or it was found that there is none to write. */
+  ended(work: string): number {
+    return this.row(work)?.ended ?? 0;
+  }
+
+  /** The resident is asked for its part, or something happened: the sitting goes on, or begins now if nobody sat at the work. */
   async at(work: string, openedAt: number): Promise<void> {
     const now = Date.now();
     const before = this.row(work);
