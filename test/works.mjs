@@ -187,8 +187,21 @@ await test("the resident plays only when allowed, one at a time, with its person
     assert.equal(works.allow(other, { hears: !hears }).work.hears, !hears);
     await works.play(other, "6", request);
     assert.equal(JSON.stringify(calls.at(-1).prompt).includes("你让让我嘛"), !hears);
-    assert.equal(works.update(other, { source: page("again"), maker: "user" }).work.hears, false, "what was given was for the page as it was");
+    assert.equal(works.update(other, { source: page("again"), maker: "user" }).work.hears, !hears, "what they said stays when they bring its next version");
   }
+});
+
+await test("the chat can be let in with the same yes as the playing, and that yes is never passed on to another page", () => {
+  const { works } = service();
+  const { id } = works.create({ source: page("outside"), maker: "user" }).work;
+  assert.deepEqual([works.allow(id, { play: true, hears: true }).work.play, works.one(id).hears], ["on", true]);
+  works.allow(id, { host: "https://cdn.example.com", on: true });
+  assert.deepEqual([works.one(id).play, works.one(id).hears], ["on", false]);
+  assert.equal(works.update(id, { source: page("newer"), maker: "user" }).work.hears, false, "the site had taken the chat away: it does not come back unasked");
+  const mine = works.create({ source: page("mine"), maker: "resident" }).work.id;
+  works.allow(mine, { hears: false });
+  assert.equal(works.allow(mine, { hears: true }).work.hears, true);
+  assert.equal(works.update(mine, { source: page("theirs"), maker: "user" }).work.hears, false, "that was said about its own page");
 });
 
 await test("an answer that cannot be read is asked for once more; a stop, a timeout and a failure say which", async () => {

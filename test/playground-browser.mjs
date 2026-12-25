@@ -44,7 +44,7 @@ const answers = {
     return { rev: ++rev };
   },
   "POST /web/works/play": (body) => (plays.push(body.request), { answer: { move: "I8", say: "轮到我了" } }),
-  "POST /web/works/allow": (body) => ({ work: Object.assign(work, { play: body.play ? "on" : "off" }) }),
+  "POST /web/works/allow": (body) => ({ work: Object.assign(work, { play: body.play ? "on" : "off", hears: body.hears === true }) }),
   "POST /web/works/event": () => ({ ok: true })
 };
 const server = createServer(async (request, response) => {
@@ -120,15 +120,17 @@ await test("what it asks the window for is checked, and a page that is not in th
   assert.equal(await inside("resident.storage.set('big', 'x'.repeat(600 * 1024)).catch((e) => e.code)"), "full");
 });
 
-await test("before it plays the user is asked, once", async () => {
+await test("before it plays the user is asked, once, and says there whether it comes with the chat", async () => {
   const ask = "resident.play({ instruction: 'x', reply: { move: 'I8' } }).then((a) => a.move, (e) => e.code)";
   await inside(`void (window.moved = ${ask})`);
   await until("the question", async () => (await page.eval(`${app}.game.ask`)) === "play");
   assert.equal(plays.length, 0);
+  assert.equal(await page.eval("(() => { const box = document.querySelector('.game-note .check input'); const was = box.checked; box.click(); return was; })()"), false);
   await page.eval(`void ${app}.answerGame(true)`);
   assert.equal(await inside("window.moved"), "I8");
   assert.equal(await inside(ask), "I8");
   assert.equal(plays.length, 2);
+  assert.equal(work.hears, true);
 });
 
 await test("its saves are kept, and a page that loads itself again goes on from them", async () => {
