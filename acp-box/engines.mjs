@@ -190,8 +190,8 @@ export function reachCheck(check, { failedTurn = NETWORK } = {}) {
 
 /**
  * What a helper's own local check said last (null: it runs here). Only the start of the box waits for it: a reconnect,
- * which every update of the resident causes, says hello at once with what is known and looks behind it, so no helper
- * keeps the box offline. The timer looks again at one that did not run, so a machine that was only slow, or got its
+ * which every update of the resident causes, says hello with what is known and looks behind it, so a helper that is slow
+ * to start does not keep the box offline. The timer looks again at one that did not run, so a machine that was only slow, or got its
  * helper later, offers it within minutes instead of at the next lost connection; one that runs starts no process. A
  * helper that ran before and is late now is slow, not gone: it stays offered.
  */
