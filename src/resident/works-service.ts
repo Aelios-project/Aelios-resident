@@ -434,6 +434,9 @@ export class WorksService {
     if (this.#playing) return { code: "busy", error: "上一步尚未完成" };
     const ask = playAsk(raw);
     if ("error" in ask) return { code: "failed", error: ask.error };
+    // None are allowed: there is no sitting either, whose note would be a call.
+    const none = this.playsADay() ? null : this.overLimit();
+    if (none) return none;
     const abort = new AbortController();
     const mine = { work: row.id, call: String(call ?? ""), abort };
     this.#playing = mine;
@@ -475,14 +478,14 @@ export class WorksService {
     };
   }
 
-  private async ask(row: WorkRow, input: (afterChat: boolean) => string, keys: readonly string[], signal: AbortSignal, limited = true): Promise<{ answer: Record<string, unknown> } | PlayFailure> {
+  private async ask(row: WorkRow, input: (afterChat: boolean) => string, keys: readonly string[], signal: AbortSignal, limited = true, warm = false): Promise<{ answer: Record<string, unknown> } | PlayFailure> {
     const count = () => this.sql`INSERT INTO playground_plays (at, work) VALUES (${Date.now()}, ${row.id})`;
     const more: ModelMessage[] = [];
     let request: Request | null = null;
     for (let tries = 0; ; tries++) {
       const over = limited && this.overLimit();
       if (over) return over;
-      request ??= await this.request(row, input, !limited);
+      request ??= await this.request(row, input, warm);
       const { tools } = request;
       count();
       const text = await this.said({
@@ -554,19 +557,21 @@ export class WorksService {
 
   /**
    * A sitting becomes one short note in the chat, in the resident's own words, so that it goes on from there on every
-   * door. It costs one call, also past the day's limit: a sitting that ran into the limit has the most to tell.
+   * door. It costs one call, also past the day's limit when the resident played: a sitting that ran into the limit has
+   * the most to tell. One it only looked on at keeps to the limit, so that no page gets calls beyond it by itself.
    */
   private async wrap(due: Sitting): Promise<void> {
     const at = Date.now();
     const row = this.row(due.work);
-    if (!row || row.play < 0 || due.tries >= TRIES || !this.lately(due.work, due.began).length) return this.#sittings.over(due, at);
+    if (!row || row.play < 0 || !this.playsADay() || due.tries >= TRIES || !this.lately(due.work, due.began).length) return this.#sittings.over(due, at);
     const sitting = this.#sittings.trying(due);
     const notes = this.lately(row.id, sitting.began);
     const [from, to] = [notes.at(-1)!.created_at, notes[0].created_at];
     const clock = (time: number) => stamp(new Date(time), this.host.timeZone());
     const when = `${clock(from)} to ${clock(to)}`;
     const told = wrapInput(row.name, when, this.log(row.id, WRAP_LINES, sitting.began), row.state);
-    const read = await this.ask(row, () => told, ["note"], new AbortController().signal, false);
+    const played = notes.some((note) => note.kind === "played");
+    const read = await this.ask(row, () => told, ["note"], new AbortController().signal, !played, true);
     const note = "answer" in read && typeof read.answer.note === "string" ? plain(read.answer.note, NOTE_CHARS) : "";
     if (!note) return;
     const { icon } = this.view(row);

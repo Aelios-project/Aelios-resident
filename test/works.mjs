@@ -64,7 +64,7 @@ function service({ answers = [], cfg = {}, chat = [], beside = null } = {}) {
     persona: () => "PERSONA", messages: () => chat, cacheUsed: () => { state.cacheUsed += 1; },
     // The chat's own request with one message more (turn-lifecycle-service.ts), or null: a box with a session of its own.
     beside: async (said, warm) => state.warm.push(warm) && beside && { model, instructions: "THE CHAT", messages: [...chat.map(({ role, parts }) => ({ role, content: parts[0].text })), { role: "user", content: said }], tools: beside },
-    tell: async (messages) => { told.push(...messages); chat.push(...messages); }, wake: async (seconds) => { wakes.push(seconds); },
+    tell: async (messages) => { told.push(...messages); chat.push(...messages); }, wake: async (seconds) => { wakes.push(seconds); await state.waking?.(); },
     model: () => model, recordUsage: (step, label) => usage.push(label), turn: () => state.turn
   });
   return { db, works, notes, told, wakes, calls, usage, state, files, tool: (input) => worksTools(works).playground.execute(input, { toolCallId: "c", messages: [] }) };
@@ -400,6 +400,21 @@ await test("a game gets its note when the resident never got to answer, or was n
     assert.match(pet.calls[1].prompt.at(-1).content[0].text, /饿了 1[\s\S]*饿了 3/);
     assert.doesNotMatch(pet.calls[1].prompt.at(-1).content[0].text, /饿了 0/);
 
+    // One it only looked on at keeps to the day's limit.
+    const spent = service({ answers: ['{"say":"一"}', '{"note":"下过一步。"}'], cfg: { PLAYGROUND_PLAYS: "1" } });
+    const [first, second] = ["甲", "乙"].map((name) => spent.works.create({ source: page(), name, maker: "resident", fresh: true }).work.id);
+    spent.works.open(first);
+    await spent.works.play(first, "1", { instruction: "x" });
+    spent.works.open(second);
+    at += 60_000;
+    await spent.works.event(second, { text: "她自己赢了" });
+    await spent.works.putAway(second);
+    await spent.works.wrapUp();
+    assert.deepEqual([spent.calls.length, spent.told.length], [1, 0]);
+    await spent.works.putAway(first);
+    await spent.works.wrapUp();
+    assert.deepEqual([spent.calls.length, spent.told.length], [2, 2], "one it played at is told past it");
+
     // No calls allowed at all, or its part turned off: no note either.
     for (const none of [service({ cfg: { PLAYGROUND_PLAYS: "0" } }), service()]) {
       const mine = none.works.create({ source: page(), maker: "resident" }).work.id;
@@ -407,10 +422,56 @@ await test("a game gets its note when the resident never got to answer, or was n
       if (none.works.playsADay()) none.works.allow(mine, { play: false });
       at += 60_000;
       await none.works.event(mine, { text: "赢了" });
+      assert.ok(["limit", "denied"].includes((await none.works.play(mine, "1", { instruction: "x" })).code));
       assert.deepEqual(await none.works.putAway(mine), { writing: false });
       await none.works.wrapUp();
       assert.deepEqual([none.calls.length, none.wakes.length], [0, 0]);
     }
+  } finally {
+    Date.now = now;
+  }
+});
+
+await test("a request still on its way when the window is closed neither puts the note off nor has it written twice", async (now = Date.now) => {
+  let at = now();
+  Date.now = () => at;
+  try {
+    const { works, calls, told, state, db } = service({ answers: ['{"note":"一局。"}', '{"say":"晚了"}', '{"say":"再来"}', '{"note":"又一局。"}'] });
+    const sitting = () => db.prepare("SELECT * FROM playground_sittings").get();
+    const { id } = works.create({ source: page(), maker: "resident" }).work;
+    works.open(id);
+    at += 60_000;
+    // The last thing it tells is held up; the window is closed and the note written before it goes on.
+    const held = Promise.withResolvers();
+    state.waking = () => held.promise;
+    const late = works.event(id, { text: "她赢了", moment: true });
+    state.waking = undefined;
+    assert.deepEqual(await works.putAway(id), { writing: true });
+    await works.wrapUp();
+    assert.deepEqual([calls.length, told.length], [1, 2]);
+    held.resolve();
+    await late;
+    at += 31 * 60_000;
+    await works.wrapUp();
+    assert.deepEqual([calls.length, told.length], [1, 2], "told once");
+
+    // Asked for its part just as the window closes: the note is still due at once.
+    works.open(id);
+    at += 60_000;
+    await works.event(id, { text: "第二局" });
+    await works.putAway(id);
+    const due = sitting().due;
+    await works.play(id, "1", { instruction: "x" });
+    assert.deepEqual([sitting().due, sitting().away], [due, 1]);
+    // Opened again before it is written: they are still at it.
+    at += 1000;
+    works.open(id);
+    await works.play(id, "2", { instruction: "x" });
+    assert.deepEqual([sitting().away, sitting().due], [0, at + 30 * 60_000]);
+    await works.putAway(id);
+    await works.wrapUp();
+    assert.match(calls.at(-1).prompt.at(-1).content[0].text, /第二局[\s\S]*「再来」/);
+    assert.equal(told.at(-1).parts[0].text, "又一局。");
   } finally {
     Date.now = now;
   }
