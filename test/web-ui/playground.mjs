@@ -210,7 +210,7 @@ assert.deepEqual([kept, act.label], [['小满正在写这一局的小结'], '取
 // Whichever the server took it for, a game or a look, the other is one tap away; nothing is offered after that.
 for (const [answer, label, then, note, said] of [
   [{ writing: true }, '取消', { writing: false, dropped: true }, false, '已取消'],
-  [{ writing: true }, '取消', { writing: false, dropped: false }, false, '小结已写入聊天'],
+  [{ writing: true }, '取消', { writing: false, dropped: false }, false, '已无法取消'],
   [{ writing: false, short: true }, '写小结', { writing: true }, true, '小满正在写这一局的小结'],
   [{ writing: false, short: true }, '写小结', { writing: false }, true, '无法写小结']
 ]) {

@@ -146,7 +146,7 @@ function playgroundPage(getEpoch) {
         if (this.game?.id === id) return;
         if (data.writing) this.notify(this.identity.name + '正在写这一局的小结', asked ? null : { label: '取消', run: () => this.putAwayGame(id, false) });
         else if (data.short) this.notify('时间较短，未写小结', { label: '写小结', run: () => this.putAwayGame(id, true) });
-        else if (asked) this.notify(note ? '无法写小结' : data.dropped ? '已取消' : '小结已写入聊天');
+        else if (asked) this.notify(note ? '无法写小结' : data.dropped ? '已取消' : '已无法取消');
       } catch (error) {
         if (asked && !error.moved) this.notify(error.message);
       }

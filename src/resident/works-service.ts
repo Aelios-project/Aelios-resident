@@ -88,6 +88,8 @@ export class WorksService {
   /** One at a time for the whole resident: a page cannot have several answers paid for at once. */
   #playing: { work: string; call: string; abort: AbortController } | null = null;
   readonly #sittings: Sittings;
+  /** The work whose note is on its way into the chat, which waits for a turn to end: too late to do without it. */
+  #telling = "";
 
   constructor(private readonly host: WorksHost) {
     this.#sittings = new Sittings(host);
@@ -535,8 +537,8 @@ export class WorksService {
   async putAway(id: unknown, note?: unknown): Promise<{ writing: boolean; short?: true; dropped?: boolean }> {
     const row = this.row(id);
     if (!row || row.play < 0) return { writing: false };
-    if (note === false) return { writing: false, dropped: this.#sittings.drop(row.id) };
-    if (this.untold(row)) await this.#sittings.at(row.id, row.opened_at);
+    if (note === false) return { writing: false, dropped: this.#telling !== row.id && this.#sittings.drop(row.id) };
+    if (note !== true && this.untold(row)) await this.#sittings.at(row.id, row.opened_at);
     const sitting = await this.#sittings.putAway(row.id, note === true);
     const notes = sitting ? this.lately(row.id, sitting.began) : [];
     if (!sitting || !notes.length || (this.overLimit()?.code === "limit" && !notes.some(({ kind }) => kind === "played"))) return { writing: false };
@@ -600,10 +602,11 @@ export class WorksService {
     const { icon } = this.view(row);
     // The same ids if this is done twice: added once.
     const key = `${row.id}_${sitting.began}`;
+    this.#telling = row.id;
     await this.host.tell([
       { id: `played_u_${key}`, role: "user", parts: [{ type: "text", text: wrapLine(row.name, when) }], metadata: { at } },
       { id: `played_${key}`, role: "assistant", parts: [{ type: "text", text: note }], metadata: { at, played: { name: row.name, icon, from, to } satisfies PlayedMeta } }
-    ]);
+    ]).finally(() => { this.#telling = ""; });
     this.told(row.id, at);
     this.#sittings.over(sitting, at);
   }

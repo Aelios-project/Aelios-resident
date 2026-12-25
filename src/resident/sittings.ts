@@ -85,12 +85,13 @@ export class Sittings {
     this.sql`UPDATE playground_sittings SET due = ${Date.now() + QUIET_MS} WHERE work = ${work} AND began > 0 AND away = 0`;
   }
 
-  /** The page was closed, or they asked for the note after that (`wanted`). Null when nobody sat at it. */
+  /** The page was closed, or they asked for the note after that (`wanted`). Null when nobody sat at it, or it is open again. */
   async putAway(work: string, wanted: boolean): Promise<Sitting | null> {
     const wait = wanted ? 0 : AWAY_MS;
-    this.sql`UPDATE playground_sittings SET due = ${Date.now() + wait}, away = ${wanted ? 2 : 1} WHERE work = ${work} AND began > 0`;
+    const known = this.row(work);
+    if (!known?.began || (wanted && !known.away)) return null;
+    this.sql`UPDATE playground_sittings SET due = ${Date.now() + wait}, away = ${wanted ? 2 : Math.max(1, known.away)} WHERE work = ${work}`;
     const row = this.row(work);
-    if (!row?.began) return null;
     await this.host.wake(Math.max(1, wait / 1000));
     return row;
   }

@@ -64,7 +64,7 @@ function service({ answers = [], cfg = {}, chat = [], beside = null } = {}) {
     persona: () => "PERSONA", messages: () => chat, cacheUsed: () => { state.cacheUsed += 1; },
     // The chat's own request with one message more (turn-lifecycle-service.ts), or null: a box with a session of its own.
     beside: async (said, warm) => state.warm.push(warm) && beside && { model, instructions: "THE CHAT", messages: [...chat.map(({ role, parts }) => ({ role, content: parts[0].text })), { role: "user", content: said }], tools: beside },
-    tell: async (messages) => { told.push(...messages); chat.push(...messages); }, wake: async (seconds) => { wakes.push(seconds); await state.waking?.(); },
+    tell: async (messages) => { await state.telling?.(); told.push(...messages); chat.push(...messages); }, wake: async (seconds) => { wakes.push(seconds); await state.waking?.(); },
     model: () => model, recordUsage: (step, label) => usage.push(label), turn: () => state.turn
   });
   return { db, works, notes, told, wakes, calls, usage, state, files, tool: (input) => worksTools(works).playground.execute(input, { toolCallId: "c", messages: [] }) };
@@ -406,6 +406,9 @@ await test("a look at how a game turned out leaves no note, unless they ask for 
     await sit(slip, same, [[60_000, { text: "上半场" }], [90_000, { text: "中场" }]]);
     assert.deepEqual(await slip.works.putAway(same), { writing: true });
     at += 3000;
+    slip.works.open(same);
+    for (const note of [true, false]) assert.ok(!(await slip.works.putAway(same, note)).writing, "a tap that comes after that does nothing");
+    assert.deepEqual([slip.db.prepare("SELECT away FROM playground_sittings").get().away, slip.wakes.at(-1)], [0, 10]);
     await sit(slip, same, [[2000, { text: "下半场" }]]);
     assert.deepEqual(await later(slip), [0, 0]);
     assert.deepEqual(await slip.works.putAway(same), { writing: true });
@@ -430,6 +433,7 @@ await test("a look at how a game turned out leaves no note, unless they ask for 
     assert.deepEqual(await later(two, 60 * 60_000), [1, 0], "and not tried again");
     await sit(two, mine, game);
     await two.works.putAway(mine);
+    two.state.telling = async () => assert.deepEqual(await two.works.putAway(mine, false), { writing: false, dropped: false }, "on its way into the chat");
     assert.deepEqual(await later(two), [2, 2]);
     assert.doesNotMatch(two.calls[1].prompt.at(-1).content[0].text, /开始[\s\S]*开始/, "what they wanted no note of is not in the next one");
     assert.deepEqual(await two.works.putAway(mine, false), { writing: false, dropped: false }, "too late");
