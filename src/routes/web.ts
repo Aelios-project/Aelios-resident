@@ -127,8 +127,7 @@ export async function handleWeb(request: Request, env: Env, url: URL, at: At): P
       : {};
   switch (`${request.method} ${url.pathname}`) {
     case "GET /web/check":
-      await agent.noteOrigin(at.base);
-      return Response.json({ ok: true, aelios: await agent.hasMemory(), via: who.via, ...(await agent.webIdentity()) });
+      return Response.json({ ok: true, via: who.via, ...(await agent.webCheck(at.base)) });
     case "GET /web/messages":
       // ?since=<version>: { same } while nothing has changed, without reading the conversation.
       return Response.json(await agent.webLook(url.searchParams.get("since")), { headers: NO_STORE });

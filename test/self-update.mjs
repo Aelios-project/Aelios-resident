@@ -53,7 +53,7 @@ function makeRelease(version, { tamper, key = privateKey, migrations = MIGRATION
       main_module: "index.js",
       bindings: [{ name: "RESIDENT", type: "durable_object_namespace", class_name: "Resident" }],
       keep_bindings: ["plain_text", "json", "secret_text", "secret_key"],
-      assets: { config: { run_worker_first: ["/web/*"] } }
+      assets: { config: { run_worker_first: ["/web/*"], _headers: "/\n  Content-Security-Policy: frame-src blob:\n" } }
     },
     migrations,
     modules: [{ name: "index.js", type: "application/javascript+module", ...place(code) }],
@@ -205,7 +205,7 @@ await test("install uploads only the files Cloudflare lacks, keeps bindings, add
   assert.equal(w.state.uploads[0].type, "text/javascript; charset=utf-8");
   const { metadata, modules } = w.state.put;
   assert.equal(metadata.assets.jwt, "assets-done");
-  assert.deepEqual(metadata.assets.config, { run_worker_first: ["/web/*"] });
+  assert.deepEqual(metadata.assets.config, r.manifest.metadata.assets.config, "with what public/_headers adds: the page's policy lives there");
   assert.deepEqual(metadata.keep_bindings, ["plain_text", "json", "secret_text", "secret_key"]);
   assert.deepEqual(metadata.migrations, { old_tag: "v2", new_tag: "v3", steps: [{ renamed_classes: [{ from: "ClaudeBox", to: "BoxHub" }] }] });
   assert.equal(metadata.annotations["workers/tag"], "v1.1.0");

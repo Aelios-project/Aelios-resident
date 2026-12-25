@@ -201,6 +201,9 @@ if (process.argv[2] === "worker") {
   const WORKER = process.env.WORKER_URL || "http://127.0.0.1:8787";
   const KEY = "test-web-key";
   const post = (path, body) => fetch(WORKER + path, { method: "POST", headers: { "x-web-key": KEY, "content-type": "application/json" }, body: JSON.stringify(body) });
+  for (const path of ["/", "/?r=homeapp"]) {
+    assert.equal((await fetch(WORKER + path)).headers.get("content-security-policy"), "frame-src blob:", "the page comes with what public/_headers adds");
+  }
   const first0 = await (await fetch(`${WORKER}/manifest.webmanifest`)).json();
   assert.deepEqual([first0.id, first0.start_url, first0.scope, first0.display], ["/", "/?r=default", "/", "standalone"], "the first resident's app keeps its id and opens on it");
   assert.equal(await openedOn(first0.start_url, "homeapp"), "default", "after another resident was open, its icon still opens on it");

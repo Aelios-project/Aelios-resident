@@ -153,6 +153,9 @@ a.pill { text-decoration: none; overflow: hidden; text-overflow: ellipsis; min-w
 .login .field-box:focus-within { border-color: var(--accent); box-shadow: 0 0 0 4px var(--accent-soft); }
 .login input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; font-size: 17px; }
 .login .btn.primary { height: 50px; border-radius: 16px; font-size: 16px; }
+/* Still connecting: opening it again is offered once it has been a while (an app on the home screen has no reload). */
+.login .later { animation: later 0s 8s backwards; }
+@keyframes later { from { visibility: hidden; } }
 .login .safe { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-3); }
 .login .safe svg { width: 13px; height: 13px; }
 

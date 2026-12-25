@@ -125,6 +125,11 @@ const assets = Object.entries(seen.manifest).map(([path, { hash, size }]) => {
 });
 for (const key of ["migrations", "annotations"]) delete metadata[key];
 if (metadata.assets) delete metadata.assets.jwt;
+// What keeps a playground work from going to an address comes from public/_headers: no release without it.
+if (!metadata.assets?.config?._headers?.includes("frame-src blob:")) {
+  console.error("wrangler did not send public/_headers: the page would open without its policy");
+  process.exit(1);
+}
 
 const { unstable_readConfig } = await import("wrangler");
 const config = unstable_readConfig({ config: "wrangler.jsonc" }, { hideWarnings: true });

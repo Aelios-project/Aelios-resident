@@ -3,9 +3,8 @@
 // cannot go on asking the resident by itself. Usage: CHROME=/path/to/chrome node test/playground-browser.mjs
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { readFile } from "node:fs/promises";
-import { extname, join } from "node:path";
 import { openChrome, until } from "./support/chrome.mjs";
+import { sendPublic } from "./support/public-files.mjs";
 
 const chrome = await openChrome();
 if (!chrome) {
@@ -13,7 +12,6 @@ if (!chrome) {
   process.exit(0);
 }
 
-const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".json": "application/json", ".png": "image/png" };
 const PAGE = `<!doctype html>
 <html><head><title>探针</title></head><body style="margin:0">
 <button id="go" style="width:100%;height:100vh" onclick="window.clicked = (window.clicked || 0) + 1">go</button>
@@ -64,8 +62,7 @@ const server = createServer(async (request, response) => {
     response.writeHead(200, { "content-type": "application/json", "access-control-allow-origin": "*" }).end(JSON.stringify(answer ? answer(/^text\/html/.test(request.headers["content-type"]) ? text : text ? JSON.parse(text) : null, searchParams) : {}));
     return;
   }
-  const bytes = await readFile(join("public", path === "/" ? "index.html" : path)).catch(() => null);
-  response.writeHead(bytes ? 200 : 404, { "content-type": TYPES[extname(path)] ?? "text/html" }).end(bytes ?? "");
+  await sendPublic(path, response);
 });
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 const origin = `http://127.0.0.1:${server.address().port}`;

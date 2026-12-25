@@ -491,7 +491,8 @@ export class Resident extends Think<Env> {
   updateConnect(running: Running, token: string) { return this.#services.update().connect(running, token); }
   updateForget(): Promise<void> { return this.#services.update().forget(); }
   updateStart(running: Running) { return this.#services.update().start(running); }
-  hasMemory(): boolean { return this.#services.hasMemory(); }
+  /** What the web page opens with, in one call: each call is a trip to wherever the resident lives, and the page waits. */
+  async webCheck(origin: string) { await this.noteOrigin(origin); return { aelios: this.#services.hasMemory(), ...this.webIdentity() }; }
   async webPin(content: string): Promise<boolean> { return this.#services.webPin(content); }
   async noteOrigin(origin: string): Promise<void> { return this.#services.noteOrigin(origin); }
 

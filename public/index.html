@@ -4,9 +4,6 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="theme-color" content="#070a16">
-<!-- Frames in this page hold pages somebody else wrote (a file, a playground work). They come as text or a blob, so a
-     frame may never go to an address: a page inside could otherwise take what it knows along by opening one. -->
-<meta http-equiv="Content-Security-Policy" content="frame-src blob:">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -21,6 +18,22 @@
   try { saved = localStorage.getItem('resident.theme'); } catch (e) {}
   var dark = saved === 'dark' || (saved !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches);
   document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+})();
+</script>
+<script>
+// Ask for the conversation now, while the scripts are still on their way: api() in app.js takes these answers over.
+// Which resident, as start() there finds it; one it does not ask for is left alone.
+(function () {
+  try {
+    var key = localStorage.getItem('resident.key');
+    if (!key || /(?:^#|[&#])tgWebAppData=/.test(location.hash)) return;
+    var id = [new URLSearchParams(location.search).get('r'), localStorage.getItem('resident.current')].find(function (one) { return /^[a-z][a-z0-9-]{0,23}$/.test(one || ''); });
+    window.asked = { key: key };
+    ['/web/check', '/web/messages'].forEach(function (path) {
+      path = (id && id !== 'default' ? '/r/' + id : '') + path;
+      window.asked[path] = fetch(path, { headers: { 'x-web-key': key } }).catch(function () { return null; });
+    });
+  } catch (e) {}
 })();
 </script>
 <script>
@@ -142,8 +155,8 @@ document.addEventListener('alpine:init', function () {
     <div class="login">
       <span class="avatar" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><circle cx="12" cy="9" r="3.5"/><path d="M5.5 19.5c1.3-3.1 3.7-4.7 6.5-4.7s5.2 1.6 6.5 4.7"/></svg></span>
       <h1>住户</h1>
-      <p x-text="miniApp ? '正在验证 Telegram 身份…' : '输入网页密钥登录'"></p>
-      <form x-show="!miniApp" @submit.prevent="login()">
+      <p x-text="miniApp ? '正在验证 Telegram 身份…' : !opening ? '输入网页密钥登录' : loginError ? '无法连接' : '正在连接…'"></p>
+      <form x-show="!miniApp && !opening" @submit.prevent="login()">
         <label for="web-key">网页密钥</label>
         <div class="field-box">
           <input id="web-key" x-model="keyInput" :type="showKey ? 'text' : 'password'" autocomplete="current-password" autocapitalize="off" spellcheck="false">
@@ -154,7 +167,7 @@ document.addEventListener('alpine:init', function () {
         <button class="btn primary" type="submit" title="登录" aria-label="登录"><i class="i i-enter" aria-hidden="true"></i></button>
         <span class="safe"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>仅保存在此设备</span>
       </form>
-      <button class="icon-btn sm" x-show="miniApp && loginError" type="button" @click="window.location.reload()" title="重新连接" aria-label="重新连接"><i class="i i-refresh" aria-hidden="true"></i></button>
+      <button class="icon-btn sm" x-show="miniApp ? loginError : opening" :class="!loginError && 'later'" type="button" @click="window.location.reload()" title="重新连接" aria-label="重新连接"><i class="i i-refresh" aria-hidden="true"></i></button>
       <p class="error" x-show="loginError" x-text="loginError"></p>
     </div>
   </template>

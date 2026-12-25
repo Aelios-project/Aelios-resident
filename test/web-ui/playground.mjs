@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
-import { html, page, copy, context } from './harness.mjs';
+import { page, copy, context } from './harness.mjs';
+import { headersOf } from '../support/public-files.mjs';
 
 page.notify = () => {};
 page.config = { fields: [{}] };
@@ -228,7 +229,7 @@ assert.equal(made.match(/<\/script>/g).length, 1, 'what is saved cannot end the 
 const lines = Number(/"lines":(\d+)/.exec(made)[1]);
 assert.equal(made.split('\n')[lines + 2], '<html lang="zh"><head><title>x</title></head></html>', 'a line of an error is a line of the page');
 assert.ok(make('<canvas></canvas>', boot, []).startsWith('<meta charset'), 'a page without a doctype stays without one');
-assert.ok(html.includes('<meta http-equiv="Content-Security-Policy" content="frame-src blob:">'), 'a frame can never go to an address');
+assert.equal(headersOf('/')['content-security-policy'], 'frame-src blob:', 'a frame can never go to an address');
 console.log('PASS the frame gets its policy first, and nothing it saved can break out of the script');
 page.works = [];
 page.worksLoaded = false;
