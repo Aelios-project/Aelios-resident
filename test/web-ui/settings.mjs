@@ -235,12 +235,16 @@ assert.equal(page.placeholderFor(page.metaOf('AI_GATEWAY_ID')), 'default');
   settings.config.fields[2].value = '7';
   assert.deepEqual(copy(settings.optionsOf(settings.metaOf('HEARTBEAT'))), ['0', '1', '3', '5', '10', '7'], 'a value set by hand is in the list too');
   // What is set for a model shows only while such a model is in use.
-  settings.config = { fields: ['CACHE_TTL', 'IMAGE_GENERATION', 'GEMINI_FRAMING', 'GPT_PRO'].map((key) => field(key, 'choice', ['on', 'off'])), gpt: { pro: false, flex: false } };
+  settings.config = { fields: ['CACHE_TTL', 'IMAGE_GENERATION', 'GEMINI_FRAMING', 'GPT_PRO', 'GPT_ASIDE'].map((key) => field(key, 'choice', ['on', 'off'])), gpt: { pro: false, flex: false } };
   const shown = (model) => { settings.model.model = model; return copy(settings.plainFields(settings.groupOf('model')).map((meta) => meta.key)); };
   assert.deepEqual(shown('anthropic/claude-opus-5.6'), ['CACHE_TTL']);
   assert.deepEqual(shown('chatgpt/gpt-6.3-astra'), ['IMAGE_GENERATION']);
   assert.deepEqual(shown('google/gemini-4-pro'), ['GEMINI_FRAMING']);
   assert.deepEqual(shown('agy/gemini-4-neon-high'), []);
+  settings.config.gpt = { model: 'chatgpt/gpt-6.3-astra', aside: true };
+  assert.deepEqual(shown('chatgpt/gpt-6.3-astra'), ['GPT_ASIDE', 'IMAGE_GENERATION']);
+  assert.equal(settings.controlOf(settings.metaOf('GPT_ASIDE')), 'switch');
+  assert.deepEqual(shown('custom-x/deepseek-chat'), [], 'no stale GPT switch while the next config is loading');
   settings.config.gpt.pro = true;
   assert.deepEqual(shown('openai/gpt-5.6-sol'), ['GPT_PRO']);
 }

@@ -52,9 +52,10 @@ try {
         for await (const chunk of result.toUIMessageStream()) applyChunkToParts(parts, chunk);
         await live;
         assert.ok(requests.every(body => body.stream_options?.include_usage === true));
-        const activity = activityOf(JSON.parse(JSON.stringify(parts)));
-        assert.equal(activity.filter(part => part.type === "reasoning").map(part => part.text).join(""), summary ? reasoning + reasoning : "");
-        assert.equal(activityOf(draft.parts).some(part => part.type === "reasoning"), summary);
+        const activity = activityOf(JSON.parse(JSON.stringify(parts)), { gpt: plan });
+        assert.equal(activity.filter(part => part.type === "reasoning").map(part => part.text).join(""), summary && !plan ? reasoning + reasoning : "");
+        assert.equal(activityOf(draft.parts, { gpt: plan }).some(part => part.type === "reasoning"), summary && !plan);
+        assert.equal(activity.filter(part => part.type === "tool").length, 1);
       }
       assert.equal(await result.text, "OK");
       assert.equal(requests.length, 2);

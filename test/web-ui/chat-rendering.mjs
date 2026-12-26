@@ -40,6 +40,12 @@ for (const binding of ['x-markdown="b.text"', 'x-text="busyOf(row.line).label"',
 }
 console.log('PASS thoughts and tools fold into one line under the reply, counted per call, kept whole and bound as text');
 assert.equal(page.busyOf({ activity: [] }), null);
+const withAside = { ...line, activity: [{ type: 'aside', text: '差一点说漏嘴。' }, line.activity[1]] };
+assert.equal(page.busyOf(withAside).label, '心声 · 使用工具 1 次');
+assert.equal(page.busyOf({ ...withAside, pending: true }).items[0].what, '心声');
+assert.equal(page.busyOf(withAside).items[0].body[0].text, '差一点说漏嘴。');
+assert.deepEqual(copy(page.bubblesOf(withAside)), copy(page.bubblesOf(line)));
+assert.equal(page.busyOf({ activity: [{ type: 'aside', text: '' }] }), null);
 assert.equal(page.busyOf({ ...line, activity: [line.activity[0]], pending: true }).label, '正在思考…');
 assert.equal(page.busyOf({ ...line, pending: true }).label, '思考过程 · 使用工具 2 次 · 进行中');
 assert.equal(page.busyOf({ ...line, pending: true }).live, true);

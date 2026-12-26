@@ -66,6 +66,8 @@ function residentSettingsPage(getEpoch, invalidateDoor) {
     shown(meta) {
       if (meta.only && !meta.only.test(this.currentModel())) return false;
       if (meta.gpt && !(this.config.gpt && this.config.gpt[meta.gpt])) return false;
+      // While the new model's config is loading, don't offer the previous model's switch.
+      if (meta.gpt === 'aside' && this.config.gpt.model !== this.currentModel()) return false;
       if (meta.steps && !this.stepsOf(meta).length) return false;
       if (!meta.needs) return true;
       var f = this.field(meta.needs);

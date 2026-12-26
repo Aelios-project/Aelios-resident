@@ -273,6 +273,7 @@ pair letter-restart "node test/letter-failures.mjs restart-1" "node test/letter-
 fresh letter-failures "node test/letter-failures.mjs"
 pair voice-design-recovery "node test/run.mjs voice-design-recovery-1" "node test/run.mjs voice-design-recovery-2"
 pair cache-history-worker "node test/cache-history-worker.mjs first" "node test/cache-history-worker.mjs restart"
+pair gpt-aside-worker "node test/gpt-aside-worker.mjs first" "node test/gpt-aside-worker.mjs restart" --var DEBOUNCE_SECONDS:0.1
 pair gpt-session-worker "node test/gpt-session-worker.mjs first" "node test/gpt-session-worker.mjs restart"
 fresh heartbeat "node test/run.mjs heartbeat" --var LETTER_IDLE_MINUTES:0.05 --var LETTER_TOKEN_THRESHOLD:100000 --var ALARM_MINUTE_SECONDS:0.05
 fresh checkin "node test/run.mjs checkin" --var "CHECKIN_SCHEDULE:every 1 minute"

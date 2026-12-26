@@ -25,6 +25,7 @@ interface Env {
   // How much Claude thinks (thinking.ts): auto (its own default), low, medium, high, xhigh or max.
   THINKING_EFFORT?: string;
   // OpenAI's own GPT through Aelios (gpt-run.ts), off unless on: pro mode, and flex processing at half price.
+  GPT_ASIDE?: string;
   GPT_PRO?: string;
   GPT_FLEX?: string;
   // Gemini turn guards (gemini-guards.ts, gemini-continue.ts), all off unless set: a minimum output budget

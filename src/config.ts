@@ -86,6 +86,7 @@ export const FIELDS: readonly Field[] = [
   { key: "LETTER_TOKEN_THRESHOLD", kind: "text", check: letterThreshold },
   { key: "THINKING_EFFORT", kind: "choice", choices: ["auto", ...EFFORTS] },
   // OpenAI's own GPT through Aelios (gpt-run.ts); off by default.
+  { key: "GPT_ASIDE", kind: "choice", choices: ["off", "on"] },
   { key: "GPT_PRO", kind: "choice", choices: ["off", "on"] },
   { key: "GPT_FLEX", kind: "choice", choices: ["off", "on"] },
   // Gemini turn guards (gemini-guards.ts, gemini-continue.ts); they only touch Gemini models reached through Aelios.

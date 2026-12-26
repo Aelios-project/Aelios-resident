@@ -14,7 +14,7 @@ import { noModel } from "../no-model";
 import { capturePicture, pictureTools } from "../picture-summary";
 import type { Sql } from "../sticker-store";
 import { geminiGuardsOf } from "../gemini-guards";
-import { GPT_RUN_STALL_MS, gptRunFor, gptRunOf, isRelayed, relayKnown, type GptTakes } from "../gpt-run";
+import { GPT_RUN_STALL_MS, gptRunFor, gptRunOf, isGptChat, isRelayed, relayKnown, type GptTakes } from "../gpt-run";
 import { effortOf, type Effort } from "../thinking";
 import { USAGE_KEEP_DAYS, UsageStore, creditsEntry, entryOf, usageSpans, type StepLike, type UsageLabel, type UsageRow, type UsageTotals } from "../usage";
 import { MEMORY_HEADER, aeliosModel, onMessages, type Thinking } from "../via-aelios";
@@ -338,16 +338,18 @@ export class ModelService {
    * What a turn runs with besides the picked model. One whose box is not connected runs on the default model, and the
    * chat says so; a call has its own thinking; GPT in pro mode or on flex gets longer before it counts as stuck.
    */
-  async turnModel(call = false): Promise<{ model?: ThinkModel; chatStreamStallTimeoutMs?: number }> {
+  async turnModel(call = false): Promise<{ gpt: boolean; model?: ThinkModel; chatStreamStallTimeoutMs?: number }> {
     const id = this.host.currentModel();
     if ((await boxOnline(this.host.env, this.host.residentId(), id)) === false) {
       this.host.addNotice(BOX_OFFLINE_NOTICE(id));
-      return { model: this.chatModel(this.host.defaultModel(), { call }) };
+      const fallback = this.host.defaultModel();
+      return { gpt: isGptChat(fallback), model: this.chatModel(fallback, { call }) };
     }
     const run = gptRunFor(id, gptRunOf(this.host.cfg()));
     const slow = (run.pro || run.flex) && !(await this.relayRefused(id));
-    if (call) return slow || this.thinkingEffort(true) !== this.thinkingEffort(false) ? { model: this.chatModel(id, { call }) } : {};
-    return slow ? { chatStreamStallTimeoutMs: Math.max(GPT_RUN_STALL_MS, Number(this.host.cfg().CHAT_STALL_SECONDS) * 1000 || 0) } : {};
+    const gpt = isGptChat(id);
+    if (call) return slow || this.thinkingEffort(true) !== this.thinkingEffort(false) ? { gpt, model: this.chatModel(id, { call }) } : { gpt };
+    return slow ? { gpt, chatStreamStallTimeoutMs: Math.max(GPT_RUN_STALL_MS, Number(this.host.cfg().CHAT_STALL_SECONDS) * 1000 || 0) } : { gpt };
   }
 
   /** Whether a relay's GPT was asked for pro mode or flex and does not have the API for it. */
@@ -358,7 +360,7 @@ export class ModelService {
   /** For the settings page. */
   async gptTakes(): Promise<GptTakes> {
     const model = this.host.currentModel();
-    return { model, ...gptRunFor(model, { pro: true, flex: true }), refused: await this.relayRefused(model) };
+    return { model, aside: isGptChat(model), ...gptRunFor(model, { pro: true, flex: true }), refused: await this.relayRefused(model) };
   }
 
   private thinkingEffort(call: boolean) {

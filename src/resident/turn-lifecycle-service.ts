@@ -6,6 +6,7 @@ import { aeliosConfig, ingest } from "../aelios";
 import { quietAfterTools } from "../after-tools";
 import type { CacheControl } from "../cache-window";
 import { taskOfNote } from "../cloud-tasks";
+import { ASIDE_PROMPT, splitAside, type ReplyDisplay } from "../gpt-aside";
 import { GROUP_HEAD } from "../group";
 import type { MadeFiles } from "../made-files";
 import type { MediaStore } from "../media-store";
@@ -331,6 +332,7 @@ export class TurnLifecycleService {
     const onCall = !ctx.messenger && !proactive && !voiceDesign && !this.host.letters().writing() && lastSaid?.call === true
       && /\[voice(?: \d+:\d\d)?(?:, could not be heard)?, on a call\]/.test(askedForThisTurn);
     const call = onCall ? { callId: lastSaid?.callId, callTurnId: lastSaid?.callTurnId } : undefined;
+    const display: ReplyDisplay = {};
     const callTurnId = call?.callTurnId;
     this.host.voice().startTurn(callTurnId);
     // A turn in a group chat shows on the group's page, not in this chat.
@@ -348,7 +350,7 @@ export class TurnLifecycleService {
       // activeTurn is async-context-local; a separate history RPC must check it inside the captured turn.
       const withinTurn = AsyncLocalStorage.snapshot();
       const active = () => withinTurn(() => this.host.activeTurn()?.requestId === ctx.requestId);
-      webHistory.startDraft(ctx.requestId, via, prefix, () => voiceDesign ? undefined : this.host.voice().webSpeech(Boolean(lastSaid?.voice), onCall, callTurnId, call?.callId), active, call);
+      webHistory.startDraft(ctx.requestId, via, prefix, () => voiceDesign ? undefined : this.host.voice().webSpeech(Boolean(lastSaid?.voice), onCall, callTurnId, call?.callId), active, call, display);
       this.host.webChat().startTurn(ctx.requestId, active, call);
       this.host.webChanged();
     }
@@ -391,13 +393,25 @@ export class TurnLifecycleService {
     const context = await this.context(ctx.system, ctx.messages, letterTurn ? { letter: this.host.cache().letterCache() } : { chat: chatCache }, letterTurn ? null : chatCache);
     // Only our own tools: Think's workspace file tools would cost tokens every turn and do nothing here.
     const own = Object.keys(this.host.getTools());
+    const { gpt, ...turn } = await this.host.models().turnModel(onCall);
+    display.gpt = gpt;
+    // Only a direct conversation. Beside calls, structured jobs and tool agents don't use this prompt.
+    const aside = gpt && this.host.cfg().GPT_ASIDE?.trim().toLowerCase() === "on" && requestId && lastUser &&
+      (ctx.trigger === "programmatic" || ctx.trigger === "ws-chat" || ctx.trigger === "recovery-retry" || (ctx.trigger === "rpc" && ctx.messenger)) &&
+      !ctx.continuation && !letterTurn && !voiceDesign && !onCall && !lastSaid?.group && !isNote(askedForThisTurn) &&
+      !GROUP_HEAD.test(askedForThisTurn.replace(STAMP_PREFIX, "")) && !askedForThisTurn.includes(GAME_NOTE);
+    if (aside) context.instructions += `\n\n${ASIDE_PROMPT}`;
     return {
-      ...(await this.host.models().turnModel(onCall)),
+      ...turn,
       ...context,
+      messageMetadata: ({ part }) => {
+        if (part.type === "start") return { at: Date.now(), gpt };
+        if (part.type === "text-end" && display.aside?.trim()) return { aside: display.aside };
+      },
       activeTools: Object.keys(ctx.tools).filter((name) => own.includes(name)),
       ...(voiceDesign ? { maxSteps: 1 } : {}),
       // Words after tools that only repeat the reply, or say there is nothing to say, never go out (after-tools.ts).
-      experimental_transform: quietAfterTools()
+      experimental_transform: aside ? [splitAside(display), quietAfterTools()] : quietAfterTools()
     };
   }
 
