@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The WeCom relay for Aelios-resident.
+"""The WeCom relay for Apt 127.
 
 WeCom only takes API calls from the "trusted IPs" of an app, and a Cloudflare Worker has no fixed address. This runs
 on a machine that has one and passes the resident's calls on to qyapi.weixin.qq.com, so WeCom sees this machine.

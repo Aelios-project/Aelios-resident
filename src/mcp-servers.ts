@@ -25,7 +25,7 @@ const TOOL_NAME_MAX = 64;
 export function mcpClientMetadata(base: string) {
   return {
     client_id: `${base}${MCP_CLIENT_METADATA_PATH}`,
-    client_name: "Aelios Resident",
+    client_name: "Apt 127",
     client_uri: `${new URL(base).origin}/`,
     redirect_uris: [`${base}${MCP_CALLBACK_PATH}`],
     grant_types: ["authorization_code", "refresh_token"],

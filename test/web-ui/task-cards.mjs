@@ -48,7 +48,7 @@ const taskFields = (on) => [
   { key: 'CLOUD_TASK_MODEL', kind: 'text', value: '', fromWorker: '' }
 ];
 assert.deepEqual(Array.from(taskGroup.fields, (field) => field.key), ['CLOUD_TASKS', 'CLOUD_TASK_MODEL', 'CLOUD_TASK_HTTP', 'CLOUD_TASK_GITHUB_TOKEN']);
-const github = { on: false, repo: '', url: '', problem: '', tokenPage: 'https://github.com/settings/tokens/new?scopes=repo,workflow&description=Aelios-resident' };
+const github = { on: false, repo: '', url: '', problem: '', tokenPage: 'https://github.com/settings/tokens/new?scopes=repo,workflow&description=Apt-127' };
 page.config = { fields: taskFields('') };
 page.cloud = { on: false, configured: false, origin: 'https://r.example', github, today: 0, limit: 10, tasks: [] };
 assert.equal(page.inEffect(taskField('CLOUD_TASKS')), 'off', 'off unless turned on');

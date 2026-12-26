@@ -3,7 +3,7 @@
 这份说明是写给 AI 看的。你用 Claude Code、Codex、Cursor 这类能跑命令的 AI，把下面这段话发给它就行：
 
 ```text
-帮我装好、配好 Aelios-resident（住在我 Cloudflare 账号里的 AI 伴侣）。先读 https://git.dan9.si/Aelios-project/Aelios-resident/raw/branch/main/docs/setup-with-ai.md ，照着做。需要我在浏览器里点、或者需要我自己填 key 的时候，停下来告诉我去哪儿填。
+帮我装好、配好 127号公寓（住在我 Cloudflare 账号里的 AI 伴侣）。先读 https://git.dan9.si/Aelios-project/Apt-127/raw/branch/main/docs/setup-with-ai.md ，照着做。需要我在浏览器里点、或者需要我自己填 key 的时候，停下来告诉我去哪儿填。
 ```
 
 从零开始也行，已经装过、只想配好的也行。装完你会有：
@@ -86,8 +86,8 @@ npx wrangler login
 ## 2. 部署（没装过才做）
 
 ```bash
-git clone https://git.dan9.si/Aelios-project/Aelios-resident.git
-cd Aelios-resident
+git clone https://git.dan9.si/Aelios-project/Apt-127.git
+cd Apt-127
 git remote rename origin dan9
 npm ci
 npm run deploy
@@ -95,7 +95,7 @@ npm run deploy
 
 用户有 GitHub 账号：请用户在 GitHub 新建一个空仓库（私有也行，别勾 README），把地址告诉你，你再 `git remote add origin <地址>` 和 `git push -u origin main`。有 gh 的话 `gh repo create <名字> --private --source . --remote origin --push` 一步做完。没有 GitHub 账号也能用，只是以后更新要在这个目录里手动拉（见第 12 步）。
 
-输出最后的 `https://aelios-resident.<子域>.workers.dev` 就是住户地址，记下来。Worker 的名字是 `aelios-resident`，同一个账号里已经有叫这个名字的 Worker 的话，先停下来问用户：那多半是用户以前装的住户，再部署会覆盖它的代码（聊天记录不会丢，但用户可能改过代码）。
+输出最后的 `https://aelios-resident.<子域>.workers.dev` 就是住户地址，记下来。Worker 的名字是 `aelios-resident`（改名前的名字，别改），同一个账号里已经有叫这个名字的 Worker 的话，先停下来问用户：那多半是用户以前装的住户，再部署会覆盖它的代码（聊天记录不会丢，但用户可能改过代码）。
 
 常见卡点：
 

@@ -189,7 +189,7 @@ if (!token) {
   process.exit(1);
 }
 const forge = (process.env.FORGEJO_URL ?? "https://git.dan9.si").replace(/\/$/, "");
-const repo = process.env.FORGEJO_REPO ?? "Aelios-project/Aelios-resident";
+const repo = process.env.FORGEJO_REPO ?? "Aelios-project/Apt-127";
 const api = async (path, init = {}) => {
   const response = await fetch(`${forge}/api/v1/repos/${repo}${path}`, { ...init, headers: { authorization: `token ${token}`, ...init.headers } });
   const text = await response.text();

@@ -1,6 +1,10 @@
-# Aelios-resident
+<p align="center"><img src="docs/images/icon.png" width="104" alt=""></p>
 
-[English](README.md) | **简体中文**
+<h1 align="center">127号公寓</h1>
+
+<p align="center">Apt 127 · 原名 Aelios-resident</p>
+
+<p align="center"><a href="README.md">English</a> | <b>简体中文</b></p>
 
 <p align="center">
   <img src="docs/images/hero.webp" width="880" alt="网页门上的三个时刻：深夜，它记得你在准备面试，给你定了闹钟；早上，它先来找你，用自己的声音说话；中午，它把查资料的活交给后台线程，做完了再回来讲给你听">
@@ -13,11 +17,11 @@
   不用为每一个装一个 app，也不用跟着厂商搬家。
 </p>
 
-<p align="center"><sub>图里是真实界面，对话是示例。</sub></p>
+<p align="center"><sub>名字来自 127.0.0.1：在每台电脑上，它都指向自己。图里是真实界面，对话是示例。</sub></p>
 
 AI 越来越多：这家一个 app，那家一个 app，同一家隔几个月又换个新地方，每换一次你都得搬一次家。
 
-Aelios-resident 是一个家，你的每一个 AI 都是住在里面的住户。家在**你自己的 Cloudflare 账号**里，一天二十四小时都在。每个住户用它自己的模型，有它自己的名字、样子、脾气和记忆，谁也不顶替谁。网页上、Telegram 上、微信里，你在哪儿找它，都是同一段对话。它记得你上个月说过的事；你太久没动静，它会来问一句；交代给它的活，它交给后台去做，做完了再来告诉你。
+127号公寓是一个家，你的每一个 AI 都是住在里面的住户。家在**你自己的 Cloudflare 账号**里，一天二十四小时都在。每个住户用它自己的模型，有它自己的名字、样子、脾气和记忆，谁也不顶替谁。网页上、Telegram 上、微信里，你在哪儿找它，都是同一段对话。它记得你上个月说过的事；你太久没动静，它会来问一句；交代给它的活，它交给后台去做，做完了再来告诉你。
 
 不用租服务器，也不用会写代码：把一段话发给会装软件的 AI，十来分钟后就能跟它说上话。Cloudflare 的免费档就够它住。**[现在就让它住进来 →](#上线)**
 
@@ -90,7 +94,7 @@ Aelios-resident 是一个家，你的每一个 AI 都是住在里面的住户。
 用 Claude Code、Codex 这类能跑命令的 AI 的话，把下面这段话发给它。部署、接 Aelios（要 Telegram 的话也接上）、选模型都交给它，你只要在浏览器里点几下；要 Telegram 的再建个 bot：
 
 ```text
-帮我装好、配好 Aelios-resident（住在我 Cloudflare 账号里的 AI 伴侣）。先读 https://git.dan9.si/Aelios-project/Aelios-resident/raw/branch/main/docs/setup-with-ai.md ，照着做。需要我在浏览器里点、或者需要我自己填 key 的时候，停下来告诉我去哪儿填。
+帮我装好、配好 127号公寓（住在我 Cloudflare 账号里的 AI 伴侣）。先读 https://git.dan9.si/Aelios-project/Apt-127/raw/branch/main/docs/setup-with-ai.md ，照着做。需要我在浏览器里点、或者需要我自己填 key 的时候，停下来告诉我去哪儿填。
 ```
 
 ### 自己在后台点着装
@@ -98,7 +102,7 @@ Aelios-resident 是一个家，你的每一个 AI 都是住在里面的住户。
 要准备：一个 Cloudflare 账号（免费档就行），和一个已经部署好的 [Aelios](https://git.dan9.si/Aelios-project/Aelios)。住户一定要接 Aelios 才能用，还没有的话先照 Aelios 的说明装一个。Telegram 和企业微信都是选装的，都在设置页里接：不要 Telegram 就跳过第 1 步；企业微信装好以后再接，见「企业微信」。
 
 1. **建 bot**（只有 Telegram 要）：在 Telegram 里找 @BotFather，发 `/newbot`，起好名字，记下 token。
-2. **部署**：先把住户搬到你自己的 GitHub 仓库：打开 <https://github.com/new/import>，源地址填 `https://git.dan9.si/Aelios-project/Aelios-resident.git`，起个名字（设成私有也行）。再到 Cloudflare 后台 → Workers & Pages → Create → Import a repository，选这个仓库。项目名填 `aelios-resident`，要跟 `wrangler.jsonc` 里的 `name` 一样，其余用默认。以后推到 main 就自动更新；更省事的是在设置页点「更新」（见下面「一键更新」）。
+2. **部署**：先把住户搬到你自己的 GitHub 仓库：打开 <https://github.com/new/import>，源地址填 `https://git.dan9.si/Aelios-project/Apt-127.git`，起个名字（设成私有也行）。再到 Cloudflare 后台 → Workers & Pages → Create → Import a repository，选这个仓库。项目名填 `aelios-resident`，要跟 `wrangler.jsonc` 里的 `name` 一样（Worker 沿用改名前的名字），其余用默认。以后推到 main 就自动更新；更省事的是在设置页点「更新」（见下面「一键更新」）。
 3. **填 Secret**：Worker → Settings → Variables and Secrets。只有 `WEB_KEY` 在这里填，别的（连 bot token 在内）都在网页上填。
    - `WEB_KEY`：网页门的钥匙，自己编一串长的。拿到它的人能看全部对话、改所有设置，别截图、别外发；怀疑漏了就在这里换一个。不填的话，普通浏览器进不去，只能从 Telegram 的 Mini App 进。
 4. **在网页上填设置**：打开 `https://aelios-resident.<你的子域>.workers.dev/`，填 `WEB_KEY` 进门，点右上角的「···」（设置）：
@@ -115,13 +119,13 @@ Aelios-resident 是一个家，你的每一个 AI 都是住在里面的住户。
 
 ### 用 GitHub 仓库部署的怎么更新
 
-住户的代码放在 [git.dan9.si/Aelios-project/Aelios-resident](https://git.dan9.si/Aelios-project/Aelios-resident)。你的仓库会一直停在搬过来时的版本，下面两种办法都是把上游的 `main` 合进你的 `main`，推上去以后 Cloudflare 自动重新部署。聊天记录、设置和 Secret 都存在你的 Cloudflare 里，更新不会动它们。
+住户的代码放在 [git.dan9.si/Aelios-project/Apt-127](https://git.dan9.si/Aelios-project/Apt-127)。你的仓库会一直停在搬过来时的版本，下面两种办法都是把上游的 `main` 合进你的 `main`，推上去以后 Cloudflare 自动重新部署。聊天记录、设置和 Secret 都存在你的 Cloudflare 里，更新不会动它们。
 
 - **在 GitHub 上点一下**：仓库的 **Actions** 页 → **Sync from dan9** → **Run workflow**。能快进就快进，不能就合并；有冲突时什么都不推，运行摘要里会写清冲突的文件和怎么处理。Actions 被关着的（新 fork 默认关）先点启用。想每周自动同步，在 **Settings → Secrets and variables → Actions → Variables** 加 `AELIOS_AUTO_SYNC`，值填 `true`。上游改了 `.github/workflows/` 里的文件时，GitHub 不让默认令牌推，运行会停下并告诉你加一个 `AELIOS_SYNC_TOKEN`（带 workflow 权限的令牌）。
 - **手动**：在你仓库的本地克隆里运行
 
   ```bash
-  git remote add dan9 https://git.dan9.si/Aelios-project/Aelios-resident.git   # 只要第一次
+  git remote add dan9 https://git.dan9.si/Aelios-project/Apt-127.git   # 只要第一次
   git pull --no-rebase dan9 main
   git push
   ```
@@ -314,7 +318,7 @@ Telegram（选装）──▶ Worker（验 secret、白名单、命令）──�
 - 交接信、定时找你、换模型时的试调都不是你说的话，会标出来，Aelios 不会当成你说的记。
 - 搜过网的那一轮回完以后，它挑出最多 3 条过几个月还成立的知识，存成 Aelios 的世界知识，下次不用再搜。不想要就把「搜索结果存入长期记忆」关掉（`WEB_LEARN`）。
 
-Aelios-resident 是为 Aelios 做的，一定要接 Aelios 才能用。不打算用 Aelios 当记忆库的话，外面不带记忆库的个人 agent 有很多，选一个别的会更合适。
+127号公寓是为 Aelios 做的，一定要接 Aelios 才能用。不打算用 Aelios 当记忆库的话，外面不带记忆库的个人 agent 有很多，选一个别的会更合适。
 
 ### 交接信
 

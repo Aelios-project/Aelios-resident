@@ -57,8 +57,8 @@ Kiro 的试连不带钥匙，启动和重连时试，复查里只在连不上时
 ### 在自己的电脑或任何机器上直接跑
 
 ```sh
-git clone --depth 1 https://git.dan9.si/Aelios-project/Aelios-resident.git
-cd Aelios-resident/acp-box
+git clone --depth 1 https://git.dan9.si/Aelios-project/Apt-127.git
+cd Apt-127/acp-box
 npm ci                         # 只用 kiro 的话 npm ci --omit=optional，不下载 Claude 的 SDK
 node main.mjs --resident https://<你的 Worker 地址> --code ABCD-EFGH
 ```
@@ -74,7 +74,7 @@ KIRO_API_KEY=ksk_… CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat… node main.mjs
 ### Linux 加 systemd，装成服务
 
 ```sh
-cd Aelios-resident/acp-box
+cd Apt-127/acp-box             # 改名前克隆的，文件夹叫 Aelios-resident
 KIRO_API_KEY=ksk_… CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat… sudo -E ./install.sh --resident https://<你的 Worker 地址> --code ABCD-EFGH
 ```
 

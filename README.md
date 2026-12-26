@@ -1,6 +1,10 @@
-# Aelios-resident
+<p align="center"><img src="docs/images/icon.png" width="104" alt=""></p>
 
-**English** | [简体中文](README.zh-CN.md)
+<h1 align="center">Apt 127</h1>
+
+<p align="center">127号公寓 · formerly Aelios-resident</p>
+
+<p align="center"><b>English</b> | <a href="README.zh-CN.md">简体中文</a></p>
 
 <p align="center">
   <img src="docs/images/hero.webp" width="880" alt="Three moments on the web door: late at night it remembers you are preparing for an interview and sets an alarm; in the morning it reaches out first, in its own voice; at noon it hands the research to a background thread and comes back to tell you what it found">
@@ -13,11 +17,11 @@
   No row of apps to install, and no moving house every time a company launches something new.
 </p>
 
-<p align="center"><sub>The screens are the real interface; the conversation is an example.</sub></p>
+<p align="center"><sub>There’s no place like 127.0.0.1. The screens are the real interface; the conversation is an example.</sub></p>
 
 There are more AIs all the time: one app here, another there, and the same company moves you somewhere new every few months. Each time, you move house.
 
-Aelios-resident is a home, and every AI you love is a resident in it. The home is in **your own Cloudflare account**, around the clock. Each resident runs on its own model, with its own name, face, temper and memories; none stands in for another. On the web, on Telegram or in WeChat, it is one conversation wherever you find it. It remembers what you told it last month; when you have been quiet for a while, it checks in; and when you hand it something to do, it passes the work to a background thread and comes back to tell you once it is done.
+Apt 127 is a home, and every AI you love is a resident in it. The home is in **your own Cloudflare account**, around the clock. Each resident runs on its own model, with its own name, face, temper and memories; none stands in for another. On the web, on Telegram or in WeChat, it is one conversation wherever you find it. It remembers what you told it last month; when you have been quiet for a while, it checks in; and when you hand it something to do, it passes the work to a background thread and comes back to tell you once it is done.
 
 No server to rent and no code to write: send one message to an AI that can run commands, and in ten minutes or so you are talking to it. Cloudflare's free plan is enough for it to live on. **[Move it in now →](#getting-started)**
 
@@ -92,7 +96,7 @@ If you already have them, running it again upgrades in place; conversations, set
 If you use an AI that can run commands, such as Claude Code or Codex, send it the message below. It deploys the resident, connects Aelios (and Telegram, if you want it) and picks a model; you only click a few things in the browser, and create a bot if you want Telegram. The guide it reads is in Chinese, which these assistants follow fine.
 
 ```text
-Set up and configure Aelios-resident for me (an AI companion that lives in my Cloudflare account). First read https://git.dan9.si/Aelios-project/Aelios-resident/raw/branch/main/docs/setup-with-ai.md and follow it. Whenever I need to click something in the browser or enter a key myself, stop and tell me where. Talk to me in English.
+Set up and configure Apt 127 for me (an AI companion that lives in my Cloudflare account). First read https://git.dan9.si/Aelios-project/Apt-127/raw/branch/main/docs/setup-with-ai.md and follow it. Whenever I need to click something in the browser or enter a key myself, stop and tell me where. Talk to me in English.
 ```
 
 ### Set it up yourself in the dashboard
@@ -100,7 +104,7 @@ Set up and configure Aelios-resident for me (an AI companion that lives in my Cl
 You need a Cloudflare account (the free plan is enough) and an [Aelios](https://git.dan9.si/Aelios-project/Aelios) already deployed. The resident does not work without Aelios; if you have none yet, set one up first with its own guide. Telegram and WeCom are both optional and both set up on the settings page: without Telegram, skip step 1; WeCom is set up afterwards, see [WeCom (WeChat)](#wecom-wechat).
 
 1. **Create the bot** (Telegram only): in Telegram, message @BotFather, send `/newbot`, choose a name and note the token.
-2. **Deploy**: first copy the resident into a GitHub repository of your own: open <https://github.com/new/import>, enter `https://git.dan9.si/Aelios-project/Aelios-resident.git` as the source and pick a name (private is fine). Then Cloudflare dashboard → Workers & Pages → Create → Import a repository, and pick that repository. Name the project `aelios-resident`, the same as `name` in `wrangler.jsonc`, and keep the other defaults. From then on, every push to main updates it; after that, **Update** on the settings page installs new versions (see [One-click update](#one-click-update)).
+2. **Deploy**: first copy the resident into a GitHub repository of your own: open <https://github.com/new/import>, enter `https://git.dan9.si/Aelios-project/Apt-127.git` as the source and pick a name (private is fine). Then Cloudflare dashboard → Workers & Pages → Create → Import a repository, and pick that repository. Name the project `aelios-resident`, the same as `name` in `wrangler.jsonc` (the Worker keeps the project's earlier name), and keep the other defaults. From then on, every push to main updates it; after that, **Update** on the settings page installs new versions (see [One-click update](#one-click-update)).
 3. **Add the secret**: Worker → Settings → Variables and Secrets. Only `WEB_KEY` goes here; everything else, the bot token included, is set on the web.
    - `WEB_KEY`: the key to the web door, a long string you make up. Whoever has it can read the whole conversation and change every setting, so don't screenshot or share it; if you think it leaked, replace it here. Without it, an ordinary browser cannot get in; only the Telegram Mini App can.
 4. **Fill in the settings on the web**: open `https://aelios-resident.<your-subdomain>.workers.dev/`, enter `WEB_KEY`, and tap **···** (settings) at the top right:
@@ -117,13 +121,13 @@ Tap the three dots at the top right for the settings: **Update** (「更新」),
 
 ### Updating a deployment built from GitHub
 
-The resident's code lives at [git.dan9.si/Aelios-project/Aelios-resident](https://git.dan9.si/Aelios-project/Aelios-resident). Your repository stays at the version you copied until you pull the upstream. Both ways below merge the upstream `main` into yours; after the push, Cloudflare redeploys. Conversations, settings and secrets live in your Cloudflare account and are not touched.
+The resident's code lives at [git.dan9.si/Aelios-project/Apt-127](https://git.dan9.si/Aelios-project/Apt-127). Your repository stays at the version you copied until you pull the upstream. Both ways below merge the upstream `main` into yours; after the push, Cloudflare redeploys. Conversations, settings and secrets live in your Cloudflare account and are not touched.
 
 - **One click on GitHub**: your repository's **Actions** tab → **Sync from dan9** → **Run workflow**. It fast-forwards when it can and merges otherwise; on a conflict it pushes nothing and the run summary lists the files and the fix. If Actions is disabled (new forks start that way), enable it first. For a weekly sync, add the repository variable `AELIOS_AUTO_SYNC` with the value `true` under **Settings → Secrets and variables → Actions → Variables**. When the upstream changes files in `.github/workflows/`, GitHub's default token cannot push them; the run stops and asks for an `AELIOS_SYNC_TOKEN` secret (a token with the workflow permission).
 - **By hand**: in a local clone of your repository, run
 
   ```bash
-  git remote add dan9 https://git.dan9.si/Aelios-project/Aelios-resident.git   # first time only
+  git remote add dan9 https://git.dan9.si/Aelios-project/Apt-127.git   # first time only
   git pull --no-rebase dan9 main
   git push
   ```
@@ -316,7 +320,7 @@ With Aelios connected, the chat goes through Aelios' own model endpoint (`https:
 - Letters, check-ins and the trial call when switching models are not your words; they are marked as such, so Aelios does not record them as yours.
 - After a turn that searched the web, it picks up to 3 facts that will still hold in a few months and saves them as world knowledge in Aelios, so it need not search again. To turn this off, switch off 「搜索结果存入长期记忆」 (`WEB_LEARN`).
 
-Aelios-resident is made for Aelios and needs it to work. If you do not want Aelios as your memory store, there are plenty of personal agents without one, and one of those will suit you better.
+Apt 127 is made for Aelios and needs it to work. If you do not want Aelios as your memory store, there are plenty of personal agents without one, and one of those will suit you better.
 
 ### Handoff letters
 

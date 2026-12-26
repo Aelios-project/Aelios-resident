@@ -20,8 +20,8 @@
 在那台机器上（Debian、Ubuntu 这类用 apt 的，要有 systemd）：
 
 ```sh
-git clone https://git.dan9.si/Aelios-project/Aelios-resident.git
-cd Aelios-resident/relay/wecom
+git clone https://git.dan9.si/Aelios-project/Apt-127.git
+cd Apt-127/relay/wecom
 sudo ./install.sh            # 文字和图片
 sudo ./install.sh --media    # 再加语音条和贴纸转码（会装 ffmpeg 和 libavcodec-extra）
 ```

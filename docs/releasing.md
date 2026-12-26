@@ -1,6 +1,6 @@
 # 发版（给维护的人）
 
-住户设置页的「更新」装的是 git.dan9.si 上 `Aelios-project/Aelios-resident` **最新一个正式发布**里的三个文件。想让大家更新，就发一个版本：
+住户设置页的「更新」装的是 git.dan9.si 上 `Aelios-project/Apt-127` **最新一个正式发布**里的三个文件。想让大家更新，就发一个版本：
 
 ```bash
 git switch main && git pull

@@ -53,7 +53,7 @@ interface Env {
   // Stickers (stickers.ts): on (default) or off, which takes send_sticker and make_sticker away.
   STICKERS?: string;
   WEB_FETCH_MODEL?: string;
-  // Where the one-click update looks for releases (self-update.ts); default git.dan9.si/Aelios-project/Aelios-resident.
+  // Where the one-click update looks for releases (self-update.ts); default git.dan9.si/Aelios-project/Apt-127.
   RESIDENT_UPSTREAM_URL?: string;
   // A Cloudflare token (Workers Scripts: Edit) for the one-click update, as a secret; install.dan9.si sets it.
   RESIDENT_UPDATE_CLOUDFLARE_TOKEN?: string;

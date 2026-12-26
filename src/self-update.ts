@@ -19,7 +19,9 @@
 // deployment is the version running this code (the CF_VERSION binding). A token that cannot see that never updates
 // some other Worker.
 
-export const UPSTREAM = "https://git.dan9.si/Aelios-project/Aelios-resident";
+// The repository was Aelios-resident until v1.0.46; homes that have not updated since still ask there, and Forgejo
+// redirects them as long as nothing new takes that name.
+export const UPSTREAM = "https://git.dan9.si/Aelios-project/Apt-127";
 /** Public keys whose signatures a release may carry, base64 of the raw 32 bytes. The private key stays with saki. */
 export const RELEASE_KEYS = ["4/zGMQBS1afDbn0tKwesjs5LRcJYQdqMntqpUYkscEY="];
 export const RELEASE_FILES = {
@@ -33,7 +35,7 @@ export const TOKEN_PAGE =
   "https://dash.cloudflare.com/?to=/:account/api-tokens&permissionGroupKeys=" +
   encodeURIComponent(JSON.stringify([{ key: "workers_scripts", type: "edit" }])) +
   "&name=" +
-  encodeURIComponent("Aelios-resident update");
+  encodeURIComponent("Apt 127 update");
 
 const API = "https://api.cloudflare.com/client/v4";
 const MANIFEST_MAX = 2 * 1024 * 1024;
@@ -322,7 +324,7 @@ export async function install(c: Cloudflare, target: Target, release: Release, p
     ...manifest.metadata,
     assets: { ...assets, jwt: assetsJwt },
     ...(migrations ? { migrations } : {}),
-    annotations: { "workers/tag": manifest.version, "workers/message": `Aelios-resident ${manifest.version}（一键更新）` }
+    annotations: { "workers/tag": manifest.version, "workers/message": `127号公寓 ${manifest.version}（一键更新）` }
   };
   const form = new FormData();
   form.set("metadata", JSON.stringify(metadata));

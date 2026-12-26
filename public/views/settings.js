@@ -209,7 +209,7 @@
     <template x-if="configSection === 'boxes'">
       <div class="section">
         <div class="empty" x-show="boxes.loaded && !boxes.list.length && !boxes.code"><p>在自己的机器上安装盒子后，可使用 Claude、Kiro、agy、Codex 订阅对话</p>
-          <a class="btn small" href="https://github.com/wusaki0723/Aelios-resident/blob/main/docs/claude-box.md" target="_blank" rel="noopener noreferrer">安装说明</a></div>
+          <a class="btn small" href="https://git.dan9.si/Aelios-project/Apt-127/src/branch/main/docs/claude-box.md" target="_blank" rel="noopener noreferrer">安装说明</a></div>
         <div class="card section" x-show="boxes.code"><p class="hint">在目标机器的 acp-box 目录中运行，10 分钟内有效</p><code class="copy" x-text="boxCommand()"></code></div>
         <div class="list" x-show="boxes.list.length">
           <template x-for="box in boxes.list" :key="box.id">
