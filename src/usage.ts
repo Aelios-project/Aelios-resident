@@ -9,6 +9,7 @@
 
 import type { LanguageModelUsage } from "ai";
 import { GPT_RUN_HEADER } from "./gpt-run";
+import { CACHE_HEADER } from "./kimi-cache";
 import { FLEX_RATE, KIRO_USD_PER_CREDIT, LONG_PROMPTS, PRICE_DAYS, costAt, priceFor } from "./prices";
 import { noteKind } from "./prompts";
 import type { Sql } from "./sticker-store";
@@ -104,7 +105,8 @@ function runOf(step: StepLike): string {
 
 /**
  * The row for a step; null when the provider reported no tokens. Anthropic says how much of a cache write went to
- * the one-hour cache; when a provider does not, the Claude cache setting supplies the fallback.
+ * the one-hour cache; when a provider does not, the cache setting supplies the fallback for Claude, and for Kimi what
+ * the call asked for (kimi-cache.ts).
  */
 export function entryOf(step: StepLike, label: UsageLabel, at: number, ttl: "5m" | "1h"): UsageEntry | null {
   const usage = step.usage;
@@ -123,8 +125,8 @@ export function entryOf(step: StepLike, label: UsageLabel, at: number, ttl: "5m"
   const creation = (usage.raw as { cache_creation?: { ephemeral_1h_input_tokens?: unknown } } | undefined)?.cache_creation;
   const told = creation && typeof creation.ephemeral_1h_input_tokens === "number";
   const model = String(step.model?.modelId || step.response?.modelId || "").slice(0, 200);
-  const claudeTtl = ttl === "1h" && !rawWrites && /claude/i.test(model);
-  const cacheWrite1h = Math.min(cacheWrite, told ? count(creation.ephemeral_1h_input_tokens) : claudeTtl ? cacheWrite : 0);
+  const anHour = (ttl === "1h" && !rawWrites && /claude/i.test(model)) || step.response?.headers?.[CACHE_HEADER] === "1h";
+  const cacheWrite1h = Math.min(cacheWrite, told ? count(creation.ephemeral_1h_input_tokens) : anHour ? cacheWrite : 0);
   const run = runOf(step);
   const tools = [...new Set((step.toolCalls ?? []).map((call) => String(call?.toolName ?? "").slice(0, 60)).filter(Boolean))].slice(0, 12);
   return {
@@ -248,6 +250,16 @@ export class UsageStore {
       this.#prunedAt = e.at;
       this.sql`DELETE FROM res_usage WHERE at < ${e.at - USAGE_KEEP_DAYS * DAY_MS}`;
     }
+  }
+
+  /**
+   * Whether the latest turn of this kind since `since` found less than half of its prompt in the cache. Its first call
+   * says so: the ones after a tool read what the first one wrote. False when there was no such turn.
+   */
+  beganCold(kind: string, since: number): boolean {
+    const [first] = this.sql<Pick<Row, "input" | "cache_read" | "cache_write">>`SELECT input, cache_read, cache_write FROM res_usage
+      WHERE at >= ${since} AND kind = ${kind} AND step = ${0} ORDER BY id DESC LIMIT 1`;
+    return Boolean(first) && first.cache_read < first.input + first.cache_write;
   }
 
   /** Sums since a time. Priced per model, prompt length and the prices of the day, as each call was billed. */

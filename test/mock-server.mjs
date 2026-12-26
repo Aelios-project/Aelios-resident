@@ -550,7 +550,8 @@ const server = http.createServer(async (req, res) => {
     res.end();
   };
   const chat = (text, headers = {}) => {
-    const usage = { prompt_tokens: 20, completion_tokens: 5, total_tokens: 25 };
+    // custom-warm/ still has the conversation in its cache when it is asked again.
+    const usage = { prompt_tokens: 20, completion_tokens: 5, total_tokens: 25, ...(json.model.startsWith("custom-warm/") ? { prompt_tokens_details: { cached_tokens: 18 } } : {}) };
     if (!json.stream) {
       res.writeHead(200, { "content-type": "application/json", ...headers });
       return res.end(JSON.stringify({ id: "c1", object: "chat.completion", created: 0, model: json.model, choices: [{ index: 0, message: { role: "assistant", content: text }, finish_reason: "stop" }], usage }));

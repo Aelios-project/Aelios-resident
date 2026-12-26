@@ -171,6 +171,36 @@ export async function heartbeat() {
     assert.deepEqual(await waitForSends(mark + 2, 1), ["闹钟响了：晚点再问问她"]);
     assert.equal((await alarmsUntil((l) => l.alarms.length === 0)).alarms.length, 0, "a one-time alarm is gone after it rings");
   });
+  await step("Kimi is asked too, on its own one-hour cache; one whose cache did not last is not asked again", async () => {
+    const choose = (text) => web("/web/model", KEY, { text });
+    await web("/web/config", KEY, { key: "ALARMS", text: "off" });
+    assert.equal((await web("/web/config", KEY, { key: "HEARTBEAT", text: "2" })).status, 200);
+    try {
+      for (const [model, times] of [["custom-warm/k3.2-flash", 2], ["custom-cold/k3.2-flash", 1]]) {
+        assert.equal((await choose(model)).status, 200);
+        const mark = (await sent()).length;
+        const from = (await log()).length;
+        await post("我出门啦");
+        await waitForSends(mark, 1 + times);
+        await sleep(9000);
+        const calls = (await log()).slice(from).filter((e) => e.kind === "aelios.chat");
+        assert.deepEqual(calls.map((e) => [e.purpose, e.body.prompt_cache_options]),
+          [null, ...Array(times).fill("auxiliary")].map((purpose) => [purpose, { mode: "implicit", ttl: "1h" }]), model);
+      }
+      // With five minutes it would be gone by then: not asked at all.
+      assert.equal((await web("/web/config", KEY, { key: "CACHE_TTL", text: "5m" })).status, 200);
+      await choose("custom-warm/k3.2-flash");
+      const mark = (await sent()).length;
+      const from = (await log()).length;
+      await post("我又出门啦");
+      await waitForSends(mark, 1);
+      await sleep(9000);
+      assert.deepEqual((await log()).slice(from).filter((e) => e.kind === "aelios.chat").map((e) => e.body.prompt_cache_options.ttl), ["5m"]);
+    } finally {
+      await web("/web/config", KEY, { key: "CACHE_TTL", text: "" });
+      assert.equal((await choose("fake")).status, 200);
+    }
+  });
 }
 
 export async function alarms() {

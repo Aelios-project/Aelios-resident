@@ -217,6 +217,11 @@ const kimi = u.entryOf({ ...openai, model: { modelId: "custom-kc/k3.2-flash" }, 
   ...openai.usage, inputTokenDetails: { noCacheTokens: 250, cacheReadTokens: 600, cacheWriteTokens: 150 }
 } }, label, 1, "1h");
 assert.deepEqual([kimi.input, kimi.cacheRead, kimi.cacheWrite, kimi.cacheWrite1h], [250, 600, 150, 0]);
+// Asked for an hour (kimi-cache.ts), the write is priced as one: $0.60 per million on K3.2 Flash, twice the input.
+const kimiHour = u.entryOf({ ...openai, model: { modelId: "custom-kc/k3.2-flash" }, response: { headers: { "x-resident-cache-ttl": "1h" } },
+  usage: { ...openai.usage, raw: { prompt_tokens_details: { cached_tokens: 600, cache_write_tokens: 150 } } } }, label, 1, "1h");
+assert.deepEqual([kimiHour.input, kimiHour.cacheRead, kimiHour.cacheWrite, kimiHour.cacheWrite1h], [250, 600, 150, 150]);
+near(u.costOf(kimiHour.model, kimiHour), (250 * 0.3 + 600 * 0.006 + 150 * 0.6 + 20 * 1.2) / 1e6);
 // Nothing reported, nothing recorded.
 assert.equal(u.entryOf({ usage: { inputTokens: undefined, inputTokenDetails: {}, outputTokens: undefined, outputTokenDetails: {} } }, label, 1, "1h"), null);
 assert.equal(u.entryOf({}, label, 1, "1h"), null);
@@ -267,6 +272,23 @@ assert.equal(next.rows.length, 2);
 assert.equal(next.more, false);
 assert.equal(next.rows[0].cost, null);
 assert.deepEqual(next.rows[0].tools, []);
+// A turn began cold when its first call found little in the cache, whatever the calls after its tools read.
+const beats = new DatabaseSync(":memory:");
+const beatStore = new u.UsageStore((strings, ...values) => {
+  const statement = beats.prepare(strings.join("?"));
+  if (statement.columns().length) return statement.all(...values);
+  statement.run(...values);
+  return [];
+});
+const beat = (at, step, input, cacheRead, kind = "heartbeat") => beatStore.add({ ...entry, kind, at, step, input, cacheRead, cacheWrite: 0, cacheWrite1h: 0 });
+beat(t0, 0, 9_000, 0, "chat");
+assert.equal(beatStore.beganCold("heartbeat", t0), false, "none yet");
+beat(t0 + 1, 0, 300, 9_000);
+assert.equal(beatStore.beganCold("heartbeat", t0), false);
+beat(t0 + 2, 0, 9_300, 0);
+beat(t0 + 3, 1, 100, 9_300);
+assert.equal(beatStore.beganCold("heartbeat", t0), true);
+assert.equal(beatStore.beganCold("heartbeat", t0 + 3), false, "of an earlier quiet time");
 // Kiro reports credits, not tokens: a row of credits is priced at $20 for 1,000, and a table made before the column existed gains it.
 const before = store.totals(spans.today).cost;
 store.add(u.creditsEntry(0.25, "kiro/auto", label, t0 - 1000));

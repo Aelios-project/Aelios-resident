@@ -1,4 +1,4 @@
-// Claude's prompt cache holds the request in order: the tools, then the system prompt, then the messages. The
+// Claude's prompt cache (and Kimi's, kimi-cache.ts) holds the request in order: the tools, then the system prompt, then the messages. The
 // cache marker sits at the end, so a change anywhere in the tools or the system prompt makes the next turn write
 // the whole conversation into the cache again, at twice the input price for the one-hour cache.
 //

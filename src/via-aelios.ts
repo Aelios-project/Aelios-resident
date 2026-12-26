@@ -6,6 +6,7 @@
 //                 still read from the cache.
 //   openai/gpt-…  from GPT-5.4 on the Responses API, which it needs for tools with thinking (gpt-run.ts).
 //   a relay's GPT the same with GPT_PRO or GPT_FLEX on, when the relay has that API; otherwise chat completions.
+//   Kimi          chat completions, from K3 on with its own form of Claude's cache marker (kimi-cache.ts).
 //   anything else chat completions.
 // The model goes under the name Aelios lists it by, or the one typed in, as it is: the resident is one more client of
 // Aelios, and how a provider spells a version (claude-opus-5.5 or 5-5) is Aelios' business. Only the resident's own
@@ -32,6 +33,7 @@ import { framingApplies, NO_GEMINI_GUARDS, withFraming, withOutputFloor, type Ge
 import { isGeminiModel, isThoughtSignatureError, prepareGeminiSignatures, stripGeminiSignaturesOnError } from "./gemini-signatures";
 import { bytesOf } from "./base64";
 import { gptOnResponses, gptRunFor, isRelayed, onResponses, PLAIN_RUN, relayOnResponses, relayQuestion, thinksUnseen, withGptRun, type GptRun, type RelayNotes } from "./gpt-run";
+import { kimiCaches, withKimiCache, withKimiMarker } from "./kimi-cache";
 import { isNote } from "./prompts";
 import { afterEffortRefusal, noteEffort, reasoningEffortFor, withReasoningEffort, withThinking, type Effort } from "./thinking";
 
@@ -361,7 +363,8 @@ export function aeliosModel(
   const plan = /^chatgpt\//i.test(name);
   const sent = sender(false, auxiliary, report, thinking, redo, takesCompletionTokens(name), plan ? session : undefined, undefined, undefined, plan ? images : undefined);
   const relayed = isRelayed(name) && (run.pro || run.flex);
-  const fetch = run.flex && !relayed ? withGptRun(sent, name, () => run) : sent;
+  const kimi = kimiCaches(name);
+  const fetch = run.flex && !relayed ? withGptRun(sent, name, () => run) : kimi ? withKimiCache(sent) : sent;
   // The compatible adapter also emits video_url parts for video input. On the ChatGPT plan Aelios asks for a summary of
   // the thinking by itself; it is dropped here, as every GPT's is.
   const quiet = <M extends LanguageModelV4>(model: M) => thinksUnseen(name) ? wrapLanguageModel({ model, middleware: withoutThoughts }) : model;
@@ -371,6 +374,7 @@ export function aeliosModel(
   // Other providers' thinking comes in the same field; it is read beside the strict adapter, which keeps their
   // requests and errors as they are.
   const chat = quiet(withChatReasoning(createOpenAI({ baseURL, apiKey: memory.key, name: "aelios", fetch }).chat(name)));
+  if (kimi) return wrapLanguageModel({ model: chat, middleware: withKimiMarker });
   if (!relayed || !relays) return chat;
   const ask = (signal: AbortSignal) => sender(false, true)(`${baseURL}/responses`, { method: "POST", signal, body: relayQuestion(name),
     headers: { "content-type": "application/json", authorization: `Bearer ${memory.key}` } });
