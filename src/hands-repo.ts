@@ -9,7 +9,7 @@ export const HANDS_WORKFLOW = "resident-hands.yml";
 const WORKFLOW_PATH = `.github/workflows/${HANDS_WORKFLOW}`;
 const GITHUB_API = "https://api.github.com";
 // Where the token is made: a classic token with these two scopes does everything the hands need.
-export const TOKEN_PAGE = "https://github.com/settings/tokens/new?scopes=repo,workflow&description=Aelios-resident";
+export const TOKEN_PAGE = "https://github.com/settings/tokens/new?scopes=repo,workflow&description=Apt%20127";
 
 /** The workflow the resident keeps in the repository. Its inputs go through env, never into the script text. */
 export const WORKFLOW = `name: Resident Hands
@@ -145,7 +145,7 @@ export async function setUpHands(token: string, apiBase?: string): Promise<Hands
       name: HANDS_REPO,
       private: true,
       auto_init: true,
-      description: "Aelios-resident runs jobs here on GitHub Actions. Keep it private."
+      description: "Apt 127 runs jobs here on GitHub Actions. Keep it private."
     }, apiBase);
     if ("error" in repo) return repo;
     if (repo.status === 422) return { error: `已存在名为 ${HANDS_REPO} 的仓库，但 Token 无权访问。请为 Token 添加权限，或重命名该仓库。` };

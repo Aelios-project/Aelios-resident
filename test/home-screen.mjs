@@ -134,7 +134,8 @@ function browser({ ua = "Mozilla/5.0 (Linux; Android 14) Chrome/150", standalone
   b.page.resident = "default";
   b.page.identity = { name: "住户", avatar: null };
   b.page.followHome();
-  assert.deepEqual([b.links.manifest.href, b.links["apple-touch-icon"].href], ["/manifest.webmanifest", "/icon-192.png"], "back to the first one");
+  assert.deepEqual([b.links.manifest.href, b.links["apple-touch-icon"].href, b.document.title], ["/manifest.webmanifest", "/icon-192.png", "127号公寓"],
+    "back to the first one, which has no name yet: the tab carries the product's");
   console.log("PASS the home screen's icon, name and app follow the resident on the page");
 }
 

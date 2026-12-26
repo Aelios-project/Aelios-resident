@@ -144,8 +144,8 @@ a.pill { text-decoration: none; overflow: hidden; text-overflow: ellipsis; min-w
 
 /* ---- the way in ---- */
 .login { margin: auto; width: min(360px, calc(100% - 48px)); display: flex; flex-direction: column; align-items: center; gap: 4px; padding-bottom: 6vh; }
-.login .avatar { width: 96px; height: 96px; margin-bottom: 14px; box-shadow: 0 0 0 1px var(--line), 0 0 44px rgba(139, 124, 246, .3); }
-.login h1 { margin: 0; font-family: var(--serif); font-size: 30px; letter-spacing: .12em; }
+.login .mark { width: 88px; height: 88px; margin-bottom: 14px; border-radius: 20px; }
+.login h1 { margin: 0; font-family: var(--serif); font-size: 28px; letter-spacing: .04em; }
 .login > p { margin: 0 0 28px; font-size: 14px; color: var(--text-3); }
 .login form { align-self: stretch; display: flex; flex-direction: column; gap: 10px; }
 .login label { font-size: 13px; color: var(--text-2); }

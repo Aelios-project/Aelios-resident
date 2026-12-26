@@ -7,7 +7,7 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<title>住户</title>
+<title>127号公寓</title>
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" href="/icon-192.png">
 <link rel="apple-touch-icon" href="/icon-192.png">
@@ -111,7 +111,7 @@ document.addEventListener('alpine:init', function () {
   <div class="rail-scrim" x-show="residents.open" x-transition.opacity @click="residents.open = false" @keydown.escape.window="residents.open = false"></div>
   <nav class="rail" x-show="authed && !miniApp && residents.list.length" :class="residents.open && 'open'" aria-label="住户列表">
     <div class="rail-head">
-      <span class="rail-brand"><img src="/icon-192.png" alt="" aria-hidden="true"><span>住户</span></span>
+      <span class="rail-brand"><img src="/icon-192.png" alt="" aria-hidden="true"><span>127号公寓</span></span>
       <button class="icon-btn sm" type="button" @click="foldRail()" aria-label="收起侧栏" title="收起侧栏">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="3"/><path d="M9.5 4.5v15"/></svg>
       </button>
@@ -153,8 +153,8 @@ document.addEventListener('alpine:init', function () {
   <!-- ===== the way in ===== -->
   <template x-if="!authed">
     <div class="login">
-      <span class="avatar" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><circle cx="12" cy="9" r="3.5"/><path d="M5.5 19.5c1.3-3.1 3.7-4.7 6.5-4.7s5.2 1.6 6.5 4.7"/></svg></span>
-      <h1>住户</h1>
+      <img class="mark" src="/icon-192.png" alt="" aria-hidden="true">
+      <h1>127号公寓</h1>
       <p x-text="miniApp ? '正在验证 Telegram 身份…' : !opening ? '输入网页密钥登录' : loginError ? '无法连接' : '正在连接…'"></p>
       <form x-show="!miniApp && !opening" @submit.prevent="login()">
         <label for="web-key">网页密钥</label>

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Installs the WeCom relay for Aelios-resident on this machine (systemd; apt for the optional ffmpeg).
+# Installs the WeCom relay for Apt 127 on this machine (systemd; apt for the optional ffmpeg).
 #
 #   sudo ./install.sh              the relay alone: text and pictures
 #   sudo ./install.sh --media      also voice messages and video stickers (installs ffmpeg)
@@ -129,7 +129,7 @@ chmod 600 "$env_file"
 
 cat > "$unit" <<EOF
 [Unit]
-Description=WeCom relay for Aelios-resident (127.0.0.1 only)
+Description=WeCom relay for Apt 127 (127.0.0.1 only)
 After=network-online.target
 Wants=network-online.target
 

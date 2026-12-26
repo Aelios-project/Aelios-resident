@@ -57,8 +57,8 @@ Kiro 的试连不带钥匙，启动和重连时试，复查里只在连不上时
 ### 在自己的电脑或任何机器上直接跑
 
 ```sh
-git clone --depth 1 https://git.dan9.si/Aelios-project/Aelios-resident.git
-cd Aelios-resident/acp-box
+git clone --depth 1 https://git.dan9.si/Aelios-project/Apt-127.git
+cd Apt-127/acp-box
 npm ci                         # 只用 kiro 的话 npm ci --omit=optional，不下载 Claude 的 SDK
 node main.mjs --resident https://<你的 Worker 地址> --code ABCD-EFGH
 ```
@@ -74,11 +74,11 @@ KIRO_API_KEY=ksk_… CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat… node main.mjs
 ### Linux 加 systemd，装成服务
 
 ```sh
-cd Aelios-resident/acp-box
+cd Apt-127/acp-box
 KIRO_API_KEY=ksk_… CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat… sudo -E ./install.sh --resident https://<你的 Worker 地址> --code ABCD-EFGH
 ```
 
-它建一个 `aelios-box` 用户，把盒子放进 `/opt/aelios-box`，钥匙写进 `/etc/aelios-box/env`（权限 0600），配对一次，再起服务 `aelios-box`。想改钥匙就编辑那个文件，然后 `sudo systemctl restart aelios-box`。再跑一次 `install.sh` 就是更新，配对和钥匙都留着。看日志：`journalctl -u aelios-box -f`。卸载：`sudo ./install.sh --uninstall`（再去设置页撤销这台盒子）。
+它建一个 `aelios-box` 用户，把盒子放进 `/opt/aelios-box`，钥匙写进 `/etc/aelios-box/env`（权限 0600），配对一次，再起服务 `aelios-box`。想改钥匙就编辑那个文件，然后 `sudo systemctl restart aelios-box`。再跑一次 `install.sh` 就是更新，配对和钥匙都留着（以前克隆的，文件夹还叫 `Aelios-resident`，照旧用）。看日志：`journalctl -u aelios-box -f`。卸载：`sudo ./install.sh --uninstall`（再去设置页撤销这台盒子）。
 
 用 systemd 跑 `agy` 时，确保 `aelios-box` 用户能执行这个二进制文件。可以在 `/etc/aelios-box/env` 里用 `AGY_BIN` 指定绝对路径。运行 `sudo -H -u aelios-box agy acp --login`，如果设置了 `AGY_BIN`，把命令里的 `agy` 换成那个路径。登录后重启服务。
 

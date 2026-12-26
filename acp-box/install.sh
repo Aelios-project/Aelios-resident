@@ -87,7 +87,7 @@ elif [ ! -f "$home/config/box.json" ]; then
 fi
 
 cat > "$unit" <<EOF
-# Made by Aelios-resident acp-box/install.sh
+# Made by Apt 127 acp-box/install.sh
 [Unit]
 Description=Aelios box
 After=network-online.target

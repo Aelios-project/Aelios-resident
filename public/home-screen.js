@@ -66,7 +66,9 @@ function homeScreenPage() {
       // Safari takes this one over the manifest's icons.
       var icon = document.querySelector('link[rel="apple-touch-icon"]');
       if (icon) icon.setAttribute('href', (this.identity && this.identity.avatar) || '/icon-192.png');
-      if (this.identity && this.identity.name) document.title = this.identity.name;
+      // Before anyone is let in, and for a resident not named yet, the tab carries the product's name.
+      var name = this.identity && this.identity.name;
+      document.title = name && name !== '住户' ? name : '127号公寓';
     }
   };
 }
