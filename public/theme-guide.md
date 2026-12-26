@@ -63,9 +63,29 @@
 - `.md` 里是正文的排版：`.md code`、`.md pre`、`.md blockquote`、`.md a`、`.md table`。
 - `.typing span`：「正在输入」的三个点。
 - `.divider`：居中的日期和提示。`.window-divider`：一段聊天结束的分隔线。`.nudge`：可以点的提示。
-- `.busy > button`：「用了什么工具」那个小胶囊，展开是 `.busy-list`。
+- `.busy`：回复上面那一行「思考过程 · 使用工具 2 次」，点开是 `.busy-list`。换说法、换成别的样子，看下面「思考和工具那一行」。
 - `.voice`：语音条，`.voice .play` 是播放键，`.wave i` 是波形。
 - `.ccard`：聊天里的卡片（闹钟、线程）。有请求等用户批准的时候，页面只留下你的变量，别的规则先收起来，批完再回来。`.letter-card`：交接信。`.page-card`：网页和文件。`.pics button`：图片。
+
+**思考和工具那一行**
+
+收着的时候是 `.busy > button`，正在进行时多一个 `.live`。里面从左到右三样：
+
+- `.mark`：小图标。换成自己的：`.busy > button .mark { display: none; }`，再给 `.busy > button::before` 画一个。
+- `.say`：那几个词。
+- `.chev`：箭头，展开时转 90 度。
+
+词用变量换，写在 `:root` 里，**引号不能少**。没写的照旧。次数写成 `counter(n)`：
+
+| 变量 | 什么时候 | 原来 |
+| --- | --- | --- |
+| `--word-thinking` | 正在想 | `"正在思考…"` |
+| `--word-thought` | 想完了 | `"思考过程"` |
+| `--word-aside` | 心声 | `"心声"` |
+| `--word-tools` | 用了几次工具 | `"使用工具 " counter(n) " 次"` |
+| `--word-live` | 还在用工具 | `"进行中"` |
+
+点开以后，`.busy-list` 里按先后一条一条排，每条是 `.busy-item`，想的是 `.busy-item.thought`，心声是 `.busy-item.aside`，工具是 `.busy-item.tool`；前两种的字在 `p` 里，工具那行里是 `.what`、`.detail`、`.state`。想做成时间线，就用 `.busy-item::before` 画图标、`.busy-item::after` 画竖线，最后的「完成」用 `.busy-list::after`。
 
 **输入区**
 - `.compose`：底部整条。`.field`：输入框外框，字在 `.field textarea`。

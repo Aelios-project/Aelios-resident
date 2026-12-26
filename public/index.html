@@ -284,16 +284,16 @@ document.addEventListener('alpine:init', function () {
               <template x-if="busyOf(row.line)">
                 <div class="busy" :class="openBusy[row.line.id] && 'open'">
                   <button type="button" :class="busyOf(row.line).live && 'live'" @click="toggleBusy(row.line.id)" :aria-expanded="Boolean(openBusy[row.line.id])">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5l2 5.5 5.5 2-5.5 2-2 5.5-2-5.5-5.5-2 5.5-2z"/></svg>
-                    <span x-text="busyOf(row.line).label"></span>
+                    <svg class="mark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5l2 5.5 5.5 2-5.5 2-2 5.5-2-5.5-5.5-2 5.5-2z"/></svg>
+                    <span class="say"><template x-for="word in busyOf(row.line).words" :key="word.kind"><span :class="'say-' + word.kind" :data-say="word.say" :style="'counter-reset: n ' + (word.n || 0)"></span></template></span>
                     <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>
                   </button>
                   <template x-if="openBusy[row.line.id]">
                     <div class="busy-list">
                       <template x-for="item in busyOf(row.line).items" :key="item.key">
-                        <div class="busy-item">
-                          <p class="aside" x-show="item.aside" x-text="item.aside"></p>
-                          <button type="button" x-show="!item.aside" @click="toggleTool(row.line.id + item.key)" :aria-expanded="Boolean(openTool[row.line.id + item.key])">
+                        <div class="busy-item" :class="item.kind">
+                          <p x-show="item.text" x-text="item.text"></p>
+                          <button type="button" x-show="!item.text" @click="toggleTool(row.line.id + item.key)" :aria-expanded="Boolean(openTool[row.line.id + item.key])">
                             <span class="what" x-text="item.what"></span><span class="detail" x-text="item.detail"></span><span class="state" x-text="item.state"></span>
                           </button>
                           <template x-if="openTool[row.line.id + item.key]">

@@ -16,12 +16,15 @@ const guide = readFileSync("public/theme-guide.md", "utf8");
 await test("the guide names only variables and classes the page has, and every variable it can set", () => {
   const css = readdirSync("public").filter((name) => name.endsWith(".css")).map((name) => readFileSync(join("public", name), "utf8")).join("\n");
   const markup = ["public/index.html", ...readdirSync("public/views").map((name) => join("public/views", name))].map((name) => readFileSync(name, "utf8")).join("\n");
+  const kinds = readFileSync("public/app/chat.js", "utf8");
   const code = [...guide.matchAll(/`([^`\n]+)`/g)].map((found) => found[1]).join("\n");
-  const wrong = [...new Set(code.match(/\.[a-z][a-z-]*(?![\w/])/g))].filter((name) => name !== ".css" && !css.includes(name) && !new RegExp(`class="[^"]*\\b${name.slice(1)}\\b`).test(markup));
+  const wrong = [...new Set(code.match(/\.[a-z][a-z-]*(?![\w/])/g))].filter((name) => name !== ".css" && !css.includes(name) && !new RegExp(`class="[^"]*\\b${name.slice(1)}\\b`).test(markup) && !kinds.includes(`kind: '${name.slice(1)}'`));
   assert.deepEqual(wrong, []);
   const said = new Set(guide.match(/--[a-z0-9][a-z0-9-]*/g));
   for (let n = 1; n <= 4; n += 1) said.add(`--text-${n}`);
   const has = new Set(css.slice(css.indexOf(":root {"), css.indexOf("[x-cloak]")).match(/^ *--[a-z0-9-]+(?=:)/gm).map((name) => name.trim()));
+  // The words of the thinking line have no value until a theme gives one.
+  for (const [, name] of css.matchAll(/var\((--word-[a-z]+)/g)) has.add(name);
   assert.deepEqual([...has].filter((name) => !said.has(name)), []);
   assert.deepEqual([...said].filter((name) => !has.has(name)), []);
 });
@@ -172,13 +175,32 @@ await test("one that moves in is not taken for one that is in the way", async ()
   await answer(0);
 });
 
+await test("a theme says the thinking line in its own words; one without quotes is left as it was", async () => {
+  const activity = [{ type: "reasoning", text: "她今天不着急了。" }, { type: "tool", id: "t", name: "web_search", input: "{}", output: "ok", state: "output-available" }, { type: "tool", id: "u", name: "web_search", input: "{}", output: "ok", state: "output-available" }];
+  await page.eval(`void (${app}.lines = [{ id: 'a', role: 'user', text: '你好', at: 1, kind: 'chat' }, { id: 'b', role: 'assistant', text: '睡吧', at: 2, kind: 'chat', activity: ${JSON.stringify(activity)} }])`);
+  await until("the line", () => page.eval("document.querySelectorAll('.busy .say > span').length === 2"));
+  const words = () => page.eval("[...document.querySelectorAll('.busy .say > span')].map((one) => [getComputedStyle(one, '::after').content, getComputedStyle(one).counterReset])");
+  assert.deepEqual(await words(), [['"思考过程"', "n 0"], ['"使用工具 2 次"', "n 2"]]);
+  await paste(':root { --word-thought: "Thought process"; --word-tools: "Used " counter(n) " tools"; }');
+  assert.deepEqual((await words()).map(([word]) => word), ['"Thought process"', '"Used " counter(n) " tools"']);
+  await answer(0);
+  await paste(":root { --word-thought: 想过了; --text-1: #ffeedd; }");
+  assert.equal((await words())[0][0], '"思考过程"');
+  await answer(0);
+  await page.eval("document.querySelector('.busy > button').click()");
+  await until("it opens", () => page.eval("document.querySelectorAll('.busy-item').length === 3"));
+  assert.deepEqual(await page.eval("[...document.querySelectorAll('.busy-item')].map((one) => one.classList[1])"), ["thought", "tool", "tool"]);
+  assert.equal(await page.eval("document.querySelector('.busy-item.thought p').textContent"), "她今天不着急了。");
+});
+
 await test("while a yes is asked for, only its colours are worn: no words of its own on 允许 and 拒绝, from anywhere", async () => {
-  await paste(":root { --text-1: #ffeedd; } .slot { display: block; position: relative; } .slot::after, .btn::after { content: '拒绝'; position: absolute; } .stream { font-size: 0; direction: rtl; }");
+  await paste(":root { --text-1: #ffeedd; --word-tools: '已允许'; } .slot { display: block; position: relative; } .slot::after, .btn::after { content: '拒绝'; position: absolute; } .stream { font-size: 0; direction: rtl; }");
   const look = () => page.eval("(() => { const stream = getComputedStyle(document.querySelector('.stream')); return [getComputedStyle(document.querySelector('.slot'), '::after').content, stream.fontSize, stream.direction, getComputedStyle(document.body).color]; })()");
   assert.deepEqual(await look(), ['"拒绝"', "0px", "rtl", "rgb(255, 238, 221)"]);
   await page.eval(`void (${app}.chatPermissions = [{ id: 'p', perm: 'p', title: '运行命令', line: 'ls', detail: 'ls' }])`);
   await until("the card", () => page.eval("!!document.querySelector('.chat-permission')"));
   assert.deepEqual(await look(), ["none", "15px", "ltr", "rgb(255, 238, 221)"]);
+  assert.equal(await page.eval("getComputedStyle(document.documentElement).getPropertyValue('--word-tools')"), "");
   await page.eval(`void (${app}.chatPermissions = [])`);
   await until("it is answered", () => page.eval("!document.querySelector('.chat-permission')"));
   assert.equal((await look())[0], '"拒绝"');
