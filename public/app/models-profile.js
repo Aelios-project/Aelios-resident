@@ -346,8 +346,9 @@ function residentModelsPage(FAVORITES) {
       await this.loadConfig();
       try { var usage = await this.api('/web/usage'); this.usage = { loaded: true, busy: false, totals: usage.totals, rows: usage.rows, more: usage.more, keepDays: usage.keepDays }; } catch (e) {}
     },
-    // A GPT setting that is on while the model in use cannot take it: said without having to open the help.
+    // A setting that is on while the model in use cannot take it: said without having to open the help.
     idleNote(meta) {
+      if (meta.key === 'THINKING_EFFORT') return this.config.effortRefused && this.inEffect(meta) !== 'auto' ? '当前模型不支持，按默认强度发送' : '';
       var gpt = this.config.gpt;
       var needs = { GPT_PRO: 'pro', GPT_FLEX: 'flex' }[meta.key];
       if (!gpt || !needs || this.inEffect(meta) !== 'on') return '';

@@ -684,6 +684,7 @@ const server = http.createServer(async (req, res) => {
       return messages(`Aelios 收到 ${json.messages.length} 条，缓存标记${cached()}，旧思考块 ${thinkingCount()} 个`, headers);
     }
     // A relay with chat completions only.
+    if (json.model.startsWith("custom-stiff/") && json.reasoning_effort !== undefined) return reply({ error: { message: "Extra inputs are not permitted" } }, 400);
     if (gateway[2] === "responses" && json.model.startsWith("custom-old/")) return reply({ error: { message: "Invalid URL (POST /v1/responses)" } }, 404);
     if (gateway[2] === "responses") return responses(`Aelios（${json.model}）想了几遍`, headers);
     return chat(`Aelios（${json.model}）收到：${said()}`, headers);

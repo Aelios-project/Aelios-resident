@@ -415,6 +415,10 @@ console.log('PASS a GPT setting that is on says when the model in use cannot tak
   assert.deepEqual(at(), [true, 0, '低']);
   set('high', []);
   assert.equal(settings.shown(meta), false, 'not there for a model without one');
+  set('high');
+  assert.equal(settings.idleNote(meta), '');
+  settings.config.effortRefused = true;
+  assert.equal(settings.idleNote(meta), '当前模型不支持，按默认强度发送');
   const saved = [];
   settings.saveConfig = async (key, value) => { saved.push([key, value]); };
   set('');

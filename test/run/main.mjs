@@ -474,6 +474,16 @@ export async function main() {
         const chat = await lastChat();
         assert.deepEqual([chat.body.model, chat.body.reasoning_effort, chat.purpose], [model, top, null]);
       }
+      // One nobody listed is asked too. It minds: found out as it is picked, said on the page, and her message goes without.
+      assert.equal((await choose("custom-stiff/some-new-one")).status, 200);
+      const page = await (await web("/web/config", "test-web-key")).json();
+      assert.deepEqual([page.efforts, page.effortRefused], [["low", "medium", "high", "max"], true]);
+      const mark = (await log()).length;
+      const before = (await sent()).length;
+      await post("新来的也认真想想");
+      await waitForSends(before, 1);
+      const asked = (await log()).slice(mark).filter((entry) => entry.kind === "aelios.chat");
+      assert.deepEqual(asked.map((entry) => entry.body.reasoning_effort), [undefined]);
     } finally {
       await config("THINKING_EFFORT", "");
       await choose("@cf/test/glm");
