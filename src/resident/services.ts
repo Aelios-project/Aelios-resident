@@ -153,7 +153,7 @@ export class ResidentServices {
       messages: () => this.host.messages,
       herThread: () => this.herThread(),
       deliverNotice: this.host.deliverNotice,
-      webChanged: () => this.webHistory().webChanged(),
+      updateMessage: (message) => this.host.updateMessageInHistory(message), webChanged: () => this.webHistory().webChanged(),
       waitUntil: (work) => this.host.ctx.waitUntil(work),
       toMessengerUserMessage,
       shrinkWith,

@@ -42,8 +42,8 @@ console.log('PASS thoughts and tools fold into one line under the reply, counted
 assert.equal(page.busyOf({ activity: [] }), null);
 const withAside = { ...line, activity: [{ type: 'aside', text: '差一点说漏嘴。' }, line.activity[1]] };
 assert.equal(page.busyOf(withAside).label, '心声 · 使用工具 1 次');
-assert.equal(page.busyOf({ ...withAside, pending: true }).items[0].what, '心声');
-assert.equal(page.busyOf(withAside).items[0].body[0].text, '差一点说漏嘴。');
+assert.equal(page.busyOf({ ...withAside, pending: true }).items[0].aside, '差一点说漏嘴。');
+assert.ok(html.includes('<p class="aside" x-show="item.aside" x-text="item.aside"></p>'), 'read in full once opened, as text');
 assert.deepEqual(copy(page.bubblesOf(withAside)), copy(page.bubblesOf(line)));
 assert.equal(page.busyOf({ activity: [{ type: 'aside', text: '' }] }), null);
 assert.equal(page.busyOf({ ...line, activity: [line.activity[0]], pending: true }).label, '正在思考…');

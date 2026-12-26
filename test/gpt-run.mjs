@@ -103,7 +103,7 @@ try {
     for (const { url, body, headers } of sent) {
       assert.equal(url, RESPONSES);
       assert.equal(body.model, SOL, "the name Aelios lists it by");
-      assert.deepEqual(body.reasoning, { mode: "pro", summary: "auto", effort: "high" });
+      assert.deepEqual(body.reasoning, { mode: "pro", effort: "high" });
       assert.equal(body.service_tier, "flex");
       // Aelios turns down requests that lean on what OpenAI kept.
       assert.equal(body.store, false);
@@ -124,10 +124,12 @@ try {
     const [seal, asked, got] = sent[1].body.input.slice(-3);
     assert.deepEqual([seal.type, seal.encrypted_content, asked.type, got.type, got.call_id], ["reasoning", "SEALED", "function_call", "function_call_output", "call_1"]);
     assert.equal(reported, "injected");
-    assert.equal(result.steps[0].reasoningText, "Weighed it.");
+    // Never asked for, and dropped when it comes all the same.
+    assert.equal(result.steps[0].reasoningText ?? "", "");
+    assert.ok(!JSON.stringify([result.steps, sent[1].body]).includes("Weighed it."));
     const row = entryOf(result.steps[1], { kind: "chat", via: "web" }, 0, "1h");
     assert.deepEqual([row.model, row.run, row.input, row.cacheRead, row.output, row.reasoning], [SOL, "pro flex", 7_800, 5_700, 290, 200]);
-    console.log(`PASS ${stream ? "streamed" : "whole"}: a pro turn on flex, its tool call, its summary and its row`);
+    console.log(`PASS ${stream ? "streamed" : "whole"}: a pro turn on flex, its tool call, its sealed thinking and its row`);
   }
 
   const say = (options, prompt = "你好") => async () => generateText({ model: aeliosModel(memory, SOL, options), prompt, maxRetries: 0 });
@@ -142,9 +144,9 @@ try {
   let plain;
   const whole = (body) => responsesAnswer(body.stream, [words]);
   ({ sent } = await sending(whole, say({ gpt: { pro: false, flex: true }, thinking: { effort: "max" } })));
-  assert.deepEqual([sent[0].url, sent[0].body.service_tier, sent[0].body.reasoning], [RESPONSES, "flex", { summary: "auto", effort: "max" }]);
+  assert.deepEqual([sent[0].url, sent[0].body.service_tier, sent[0].body.reasoning], [RESPONSES, "flex", { effort: "max" }]);
   ({ sent, result: plain } = await sending(whole, say({ thinking: { effort: null } })));
-  assert.deepEqual([sent[0].url, sent[0].body.service_tier, sent[0].body.reasoning], [RESPONSES, undefined, { summary: "auto" }], "the model's own effort");
+  assert.deepEqual([sent[0].url, sent[0].body.service_tier, sent[0].body.reasoning], [RESPONSES, undefined, undefined], "the model's own effort");
   assert.equal(entryOf(plain.steps[0], { kind: "chat", via: "web" }, 0, "1h").run, undefined);
   ({ sent } = await sending(whole, say({ auxiliary: true })));
   assert.deepEqual([sent[0].url, sent[0].body.reasoning, sent[0].body.store], [RESPONSES, undefined, false], "work outside the conversation keeps the model's own way");
@@ -185,13 +187,12 @@ try {
 
   // ---- what a model turns down ----
   for (const [name, error, left] of [
-    ["mode", { param: "reasoning.mode", message: "Unsupported value: 'pro' is not supported with this model." }, { summary: "auto", effort: "xhigh" }],
-    ["summary", { param: "reasoning.summary", message: "Your organization must be verified to generate reasoning summaries." }, { mode: "pro", effort: "xhigh" }],
-    ["effort", { param: "reasoning.effort", message: "Unsupported value: 'xhigh' is not supported with this model." }, { mode: "pro", summary: "auto", effort: "high" }]
+    ["mode", { param: "reasoning.mode", message: "Unsupported value: 'pro' is not supported with this model." }, { effort: "xhigh" }],
+    ["effort", { param: "reasoning.effort", message: "Unsupported value: 'xhigh' is not supported with this model." }, { mode: "pro", effort: "high" }]
   ]) {
     forgetHeld();
     ({ sent } = await sending((body, before) => (before ? responsesAnswer(body.stream, [words]) : refusal(400, error)), say({ gpt: both, thinking: { effort: "xhigh" } })));
-    assert.deepEqual(sent.map(({ body }) => body.reasoning), [{ mode: "pro", summary: "auto", effort: "xhigh" }, left], name);
+    assert.deepEqual(sent.map(({ body }) => body.reasoning), [{ mode: "pro", effort: "xhigh" }, left], name);
     ({ sent } = await sending((body) => responsesAnswer(body.stream, [words]), say({ gpt: both, thinking: { effort: "xhigh" } })));
     assert.equal(sent.length, 1);
     if (name !== "effort") assert.deepEqual(sent[0].body.reasoning, left, `${name} is not asked for again at once`);
@@ -224,7 +225,7 @@ try {
   assert.deepEqual(sent.map(({ url, headers }) => [url, headers.get("x-aelios-purpose")]), [[RESPONSES, "auxiliary"], [RESPONSES, null], [RESPONSES, null]]);
   assert.ok(!JSON.stringify(sent[0].body).includes("你好"));
   assert.equal(sent[0].headers.get("authorization"), "Bearer fixture");
-  for (const { body } of sent.slice(1)) assert.deepEqual([body.model, body.reasoning, body.service_tier, body.store], [OR, { mode: "pro", summary: "auto", effort: "high" }, "flex", false]);
+  for (const { body } of sent.slice(1)) assert.deepEqual([body.model, body.reasoning, body.service_tier, body.store], [OR, { mode: "pro", effort: "high" }, "flex", false]);
   assert.deepEqual([rowOf(result).model, rowOf(result).run], [OR, "pro flex"]);
   ({ sent } = await sending((body) => responsesAnswer(body.stream, [words]), relay({ gpt: both, relays: notes })));
   assert.equal(sent.length, 1, "it is not asked again");
@@ -260,7 +261,7 @@ try {
   const yes = async (id) => { const kept = notesOf(); await kept.put(`gpt_relay:${id}`, { ok: true, until: Date.now() + 60_000 }); return kept; };
   forgetHeld();
   ({ sent } = await sending((body) => body.reasoning?.mode ? refusal(400, { message: "unknown field" }) : responsesAnswer(body.stream, [words]), relay({ gpt: both, relays: await yes(OR) })));
-  assert.deepEqual(sent.map(({ url, body }) => [url, body.reasoning, body.service_tier]), [[RESPONSES, { mode: "pro", summary: "auto", effort: "high" }, "flex"], [RESPONSES, { effort: "high" }, undefined]]);
+  assert.deepEqual(sent.map(({ url, body }) => [url, body.reasoning, body.service_tier]), [[RESPONSES, { mode: "pro", effort: "high" }, "flex"], [RESPONSES, { effort: "high" }, undefined]]);
   ({ sent } = await sending((body) => responsesAnswer(body.stream, [words]), relay({ gpt: both, relays: await yes(OR) })));
   assert.deepEqual([sent.length, sent[0].body.reasoning, sent[0].body.service_tier], [1, { effort: "high" }, undefined], "a relay that does not know service_tier is not sent it");
   // No room on flex, whatever it calls that.
@@ -293,6 +294,6 @@ try {
   }
   forgetHeld();
   ({ sent } = await sending((body) => responsesAnswer(body.stream, [words]), relay({ gpt: both, relays: await yes(OR) })));
-  assert.deepEqual(sent[0].body.reasoning, { mode: "pro", summary: "auto", effort: "high" }, "and what it did not mind is still asked for");
+  assert.deepEqual(sent[0].body.reasoning, { mode: "pro", effort: "high" }, "and what it did not mind is still asked for");
   console.log("PASS a relay's GPT takes both settings when it has the Responses API, and goes the old way when it does not");
 } finally { globalThis.fetch = realFetch; }

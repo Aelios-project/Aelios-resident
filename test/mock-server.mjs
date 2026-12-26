@@ -556,6 +556,13 @@ const server = http.createServer(async (req, res) => {
       return res.end(JSON.stringify({ id: "c1", object: "chat.completion", created: 0, model: json.model, choices: [{ index: 0, message: { role: "assistant", content: text }, finish_reason: "stop" }], usage }));
     }
     const chunk = (delta, finish, extra = {}) => ({ id: "c1", object: "chat.completion.chunk", created: 0, model: json.model, choices: [{ index: 0, delta, finish_reason: finish }], ...extra });
+    if (/aside-after-tool$/.test(textOf(json.messages.findLast((m) => m.role === "user")?.content))) {
+      res.writeHead(200, { "content-type": "text/event-stream", ...headers });
+      const emit = (delta, finish = null) => res.write(`data: ${JSON.stringify(chunk(delta, finish))}\n\n`);
+      if (json.messages.at(-1).role === "tool") { emit({ role: "assistant", content: "<aside>早就想查了。</aside>查到了，明天下雨。" }); emit({}, "stop"); }
+      else { emit({ role: "assistant", content: "我看看。" }); emit({ tool_calls: [{ index: 0, id: "c_aside", type: "function", function: { name: "find", arguments: JSON.stringify({ query: "天气" }) } }] }); emit({}, "tool_calls"); }
+      return res.end("data: [DONE]\n\n");
+    }
     if (said().endsWith("aside-fixture")) {
       res.writeHead(200, { "content-type": "text/event-stream", ...headers });
       const emit = (delta, finish = null) => res.write(`data: ${JSON.stringify(chunk(delta, finish))}\n\n`);

@@ -4,6 +4,31 @@
 // sent back: the adapter leaves it out, and some providers refuse the field.
 
 import type { LanguageModelV4, LanguageModelV4CallOptions, LanguageModelV4Prompt, LanguageModelV4StreamPart } from "@ai-sdk/provider";
+import type { LanguageModelMiddleware } from "ai";
+
+/**
+ * A GPT's answer without its thinking: OpenAI gives a summary of it at best, and the owner wants none. The Responses API
+ * also hands the thinking back sealed; that stays, as a part without words, because the turn sends it back after a tool.
+ */
+export const withoutThoughts: LanguageModelMiddleware = {
+  specificationVersion: "v4",
+  wrapGenerate: async ({ doGenerate }) => {
+    const result = await doGenerate();
+    return { ...result, content: result.content.filter((part) => part.type !== "reasoning" || part.providerMetadata).map((part) => part.type === "reasoning" ? { ...part, text: "" } : part) };
+  },
+  wrapStream: async ({ doStream }) => {
+    const result = await doStream();
+    const sealed = new Set<string>();
+    return { ...result, stream: result.stream.pipeThrough(new TransformStream<LanguageModelV4StreamPart, LanguageModelV4StreamPart>({
+      transform(part, controller) {
+        if (part.type === "reasoning-delta") return;
+        if (part.type === "reasoning-start" && part.providerMetadata) sealed.add(part.id);
+        if ((part.type === "reasoning-start" || part.type === "reasoning-end") && !sealed.has(part.id)) return;
+        controller.enqueue(part);
+      }
+    })) };
+  }
+};
 
 /** The thinking in one choice's message or delta, or "". */
 function reasoningIn(raw: unknown, key: "message" | "delta"): string {
