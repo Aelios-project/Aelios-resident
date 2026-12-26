@@ -14,7 +14,7 @@ function proactiveCallPage() {
   function setTitle(page, ringing) {
     if (typeof document === 'undefined') return;
     var name = (page.identity && page.identity.name) || '住户';
-    document.title = ringing ? '来电 · ' + name : name;
+    document.title = ringing ? '来电 · ' + name : name === '住户' ? '127号公寓' : name;
   }
 
   function ensureChannel(page) {
