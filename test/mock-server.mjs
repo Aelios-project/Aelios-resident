@@ -556,6 +556,18 @@ const server = http.createServer(async (req, res) => {
       return res.end(JSON.stringify({ id: "c1", object: "chat.completion", created: 0, model: json.model, choices: [{ index: 0, message: { role: "assistant", content: text }, finish_reason: "stop" }], usage }));
     }
     const chunk = (delta, finish, extra = {}) => ({ id: "c1", object: "chat.completion.chunk", created: 0, model: json.model, choices: [{ index: 0, delta, finish_reason: finish }], ...extra });
+    if (said().endsWith("aside-fixture")) {
+      res.writeHead(200, { "content-type": "text/event-stream", ...headers });
+      const emit = (delta, finish = null) => res.write(`data: ${JSON.stringify(chunk(delta, finish))}\n\n`);
+      emit({ role: "assistant", reasoning_content: "Designing pixel sticker" });
+      const enabled = json.messages.some((m) => m.role === "system" && textOf(m.content).includes("<aside>"));
+      if (enabled) for (const content of ["<as", "ide>", "想", "你", "</a"]) emit({ content });
+      return setTimeout(() => {
+        emit({ content: enabled ? "side>回来了。" : "回来了。" });
+        emit({}, "stop");
+        res.end("data: [DONE]\n\n");
+      }, enabled ? 1100 : 0);
+    }
     return sse([[null, chunk({ role: "assistant", content: text }, null)], [null, chunk({}, "stop", { usage })], [null, "[DONE]"]], headers);
   };
   // OpenAI's Responses API, with a thinking summary and the sealed thinking a stateless request asks for.

@@ -88,12 +88,13 @@ const { historyCutoff, historyAnchor, historyForWindow, ResidentWindowHarness, t
           boot: () => this.boot(),
         }),
         getTools: () => this.getTools(),
-        models: () => ({ labelTurn() {}, turnModel: async () => ({}) }),
+        models: () => ({ labelTurn() {}, turnModel: async () => ({ gpt: this.gpt }) }),
         mediaLifecycle: () => ({ markBeforeSwapped: async (messages) => messages }),
         stickers: () => ({ startTurn() {}, promptList: () => this.stickerList() }),
         voiceDesign: () => ({ markDesignTurn() {}, async isRecoveredDesignTurn() { return false; } }),
         voice: () => ({ startTurn() {} }),
         webHistory: () => ({ resetTurn() {}, startDraft() {} }),
+        webChanged() {},
         webChat: () => ({ startTurn() {} }),
         tasks: () => ({ startTurn() {} }),
         proactiveCall: () => ({ startTurn() {} }),
@@ -246,6 +247,32 @@ test("Resident assembles the same prefix for different turns and marks only the 
   assert.equal(letter.providerOptions, undefined);
   assert.deepEqual(letter.messages, [...second.messages.slice(0, -1), { ...group, providerOptions: first.providerOptions }, letterPrompt]);
   assert.equal("providerOptions" in group, false);
+});
+
+test("the optional GPT aside is appended only to a direct chat, never the shared instructions", async (t) => {
+  const { resident } = sqliteFixture(t);
+  resident.boot = async () => "";
+  resident.getTools = () => ({});
+  const chat = "[11-23 周一 12:34] hello";
+  const prompt = async (changes = {}, content = chat) => (await resident.beforeTurn({
+    system: "persona", tools: {}, requestId: "chat", trigger: "programmatic", messages: [{ role: "user", content }], ...changes
+  })).instructions;
+  resident.gpt = true;
+  assert.equal(await prompt(), "persona");
+  resident.cfg.GPT_ASIDE = "on";
+  const on = await prompt();
+  assert.ok(on.startsWith("persona\n\n你可以在正式回复之前，用 <aside> 和 </aside>"));
+  assert.equal(await prompt({ trigger: "rpc", messenger: { messengerId: "telegram" } }), on);
+  for (const trigger of ["agent-tool", "submission", "scheduled", "auto-continuation", "recovery-continue", "rpc"]) {
+    assert.equal(await prompt({ trigger }), "persona", trigger);
+  }
+  assert.equal(await prompt({ requestId: "voice_design_1" }), "persona");
+  assert.equal(await prompt({ continuation: true }), "persona");
+  for (const input of [LETTER_PREFIX, "(Not from them: a heartbeat)", '[group chat "test"]\nhello', chat + "<game-reminder>work"]) {
+    assert.equal(await prompt({}, input), "persona", input);
+  }
+  resident.gpt = false;
+  assert.equal(await prompt(), "persona");
 });
 
 test("fixed cutoff preserves the entire serialized prefix after 8+ appended messages and multiple turns", () => {

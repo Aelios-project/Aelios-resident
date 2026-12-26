@@ -241,7 +241,8 @@ Telegram（选装）──▶ Worker（验 secret、白名单、命令）──�
 - 以前存的自己的供应商模型（`custom/…`）不再支持：会用默认模型，选择器里有一行说明旧的选择已经去掉了。
 - Claude 填 `anthropic/claude-opus-5.5` 这种写法。每轮都带缓存标记，缓存默认留 1 小时（`CACHE_TTL`）。Claude 5 以后的模型每轮都会想，想的内容以摘要形式显示在「思考过程」里。
 - **这个模型自己的设置**就在选择器里，正在用的那个下面：思考强度，和只对它有用的那几项（Claude 的缓存时长，GPT 的 Pro 和 Flex，Gemini 的续写……）。换了模型，列出来的也跟着换。
-- ChatGPT 套餐模型（`chatgpt/…`）收到 Aelios 返回的思考摘要时，会显示在「思考过程」里。用量中的 `think` token 数可以存在而没有可读摘要；GPT-6.2 默认思考强度下请求摘要，需要配合支持它的 Aelios 版本。这条线路会用住户的 Durable Object ID 作为稳定的 `x-aelios-session-id`。支持它的 Aelios 版本会按身份隔离，并用于上游缓存路由。
+- GPT 的原生推理摘要不在聊天里显示，思考强度和用量照旧。想看角色偶尔写给你的内心独白，可以在模型选择器里打开「心声」。它和正文分开保存，点开回复前的「心声」就能看，不会被念出来，也不随聊天记录传回模型。
+- ChatGPT 套餐模型（`chatgpt/…`）这条线路会用住户的 Durable Object ID 作为稳定的 `x-aelios-session-id`。支持它的 Aelios 版本会按身份隔离，并用于上游缓存路由。
 - 走 Aelios 的模型用 Aelios 那边配好的 key。`claude-code/…`、`kiro/…`、`agy/…` 和 `codex/…` 用你在[盒子](#盒子用自己的-claude-订阅和-kiro-额度)上自己的账号。
 
 ### 人设
@@ -661,6 +662,7 @@ GitHub 那边接着做时，每次都是新开的，上一单的结果只是参�
 | `CACHE_TTL` | `1h` | Claude 的缓存留多久：`1h` 或 `5m` |
 | `PATH_CACHE` | `on` | 把走过的聊天存着，醒来和每一轮只读新说的那一段，不整段读（Cloudflare 按读到的行数算）；`off` 什么都不存，每次醒来和每一轮都把整段聊天走一遍：多长都读得对，不退回 SDK 只读 1 万条的读法，但满 10 万条时每次约读 50 万行（估算）。无论此项如何设置，若保存记录失败会退回每次整段重走（5 分钟后重试保存）；若住户自己的走分支查询失败，会暂时退回 SDK 只读 1 万条的读法（5 分钟后重试） |
 | `THINKING_EFFORT` | `auto` | 支持调档的 Claude、GPT（o 系列和 GPT-5 起）、Gemini API（2.5 起）和 `agy` 基础模型的思考强度。可选 `none`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`。`auto` 用模型默认档。实际档位按模型支持的范围调整。Claude 换档后第一句会重写缓存 |
+| `GPT_ASIDE` | `off` | 仅在 GPT 普通私聊里邀请角色在正文前写一小段「心声」，不额外调用模型。切换到其他模型后暂停，切回时沿用上次的选择 |
 | `GPT_PRO` | `off` | 对经 Aelios 的 GPT-5.6 到 6.2 有效，按名字认：官方的（`openai/…`）、OpenRouter 的（`openrouter/openai/…`）、别的中转的（`custom-…`）都算，`chatgpt/…` 订阅除外。`on` 用 pro 模式聊天：每句反复想几遍再答，token 是平时的好几倍，字一次出来。通话时，还有它自己醒来的时候（签到、心跳、写交接信）不用。中转要支持 Responses 接口：住户先用一句很短的话问它，不支持就照平常发，设置页会写明 |
 | `GPT_FLEX` | `off` | 对经 Aelios 的 GPT-5 到 6.1 有效，认法和中转的条件同 `GPT_PRO`。`on` 走 flex：半价，会慢一些；没位子时那一句改按原价发。官方的要用自己的 OpenAI key，走 Cloudflare 代付（Unified Billing）时照原价跑。可以和 `GPT_PRO` 一起开，通话时不用。用量页会标出走了 flex 的调用，中转没说走的是哪一档时按原价算 |
 | `GEMINI_OUTPUT_FLOOR` | `off` | 只对经 Aelios 的 Gemini 模型有效。填 token 数（256 到 65536）：Gemini 请求的输出预算低于它时抬到它。Gemini 的思考也从输出预算里扣，太小会让长回复提前结束。`off` 是不保底 |

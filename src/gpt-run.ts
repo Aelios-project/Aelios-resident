@@ -21,8 +21,8 @@ import type { LanguageModelMiddleware } from "ai";
 import { fallbackReasoningEffort, isReasoningEffortError, reasoningEffortFor, type Effort } from "./thinking";
 
 export type GptRun = { pro: boolean; flex: boolean };
-/** Which of the two the model in use can take, and whether its relay has turned them down. */
-export type GptTakes = GptRun & { model: string; refused: boolean };
+/** Picker capabilities. An aside is independent of Responses, pro, flex and relay availability. */
+export type GptTakes = GptRun & { model: string; refused: boolean; aside: boolean };
 export const PLAIN_RUN: GptRun = { pro: false, flex: false };
 
 /** On an answer: how it was run ("pro", "flex", "pro flex"), for the usage timeline. */
@@ -63,6 +63,16 @@ function gptOf(name: string): { version: number; variant: string } | null {
   const variant = match[4] ?? "";
   if (/(?:^|-)(?:chat|image|audio|realtime|search|transcribe|tts)(?:-|$)/.test(variant)) return null;
   return { version: Number(match[1]) * 100 + Number(match[2] || match[3] || 0), variant };
+}
+
+/** Identify the chat family, not the API format. Unlike pro/flex this includes chat variants, 4o and the plan. */
+export function isGptChat(name: string): boolean {
+  const slug = name.toLowerCase().split("/").pop()!;
+  const plan = /^(?:chatgpt|codex)\//i.test(name);
+  if (plan && /^(?:default|auto|latest)$/.test(slug)) return true;
+  if ((OWN_WAY.test(name) && !plan) || /^anthropic\//i.test(name)) return false;
+  if (/(?:^|[-_])(?:image|audio|realtime|transcribe|tts)(?:[-_:]|$)/.test(slug)) return false;
+  return RELAYED_GPT.test(slug) || /^chatgpt-\d/.test(slug);
 }
 
 /** A GPT that someone passes on, and that is asked first whether it takes what the owner turned on. */

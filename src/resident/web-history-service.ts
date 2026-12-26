@@ -19,7 +19,7 @@ import { SENT_STICKER, withoutStickerMarks } from "../sticker-marks";
 import type { Sql } from "../sticker-store";
 import { branchIds } from "../path-cache";
 import { VOICE_MARK } from "../voice";
-import { activityOf, taskIdsOf, WebDraft, type Activity } from "../web/history";
+import { activityOf, historyActivity, taskIdsOf, WebDraft, type Activity } from "../web/history";
 import type { ReplyVoice, VoicePlayback } from "../web/reply-voice";
 import { isShareContext } from "../web/share-context";
 import { isGameNote, isWrapLine, type PlayedMeta } from "../works";
@@ -197,9 +197,9 @@ export class WebHistoryService {
 
   startDraft(
     id: string, via: "web" | "telegram" | "wecom" | "checkin", prefix: string,
-    speechForTurn: () => ReplyVoice | undefined, active: () => boolean, call?: Pick<WebSaidMeta, "callId" | "callTurnId">
+    speechForTurn: () => ReplyVoice | undefined, active: () => boolean, call?: Pick<WebSaidMeta, "callId" | "callTurnId">, display?: WebDraft["display"]
   ): void {
-    const draft = new WebDraft(`live_${id}`, Date.now(), via);
+    const draft = new WebDraft(`live_${id}`, Date.now(), via, display);
     if (prefix) draft.chunk({ type: "text-delta", text: prefix });
     this.#drafts.set(id, draft);
     if (via === "web") {
@@ -311,6 +311,7 @@ export class WebHistoryService {
     let about: string | null = null;
     const messages = this.host.fullHistory ? await this.host.fullHistory()
       : (await this.host.session().getRecentHistory(this.host.hydrationByteBudget())).messages;
+    const savedActivity = historyActivity(this.host.sql, messages);
     for (const message of await this.withWindowDividers(messages)) {
       if ("window" in message) {
         const { id, at } = message.window;
@@ -380,7 +381,7 @@ export class WebHistoryService {
         continue;
       }
       if (message.role !== "assistant") continue;
-      const activity = activityOf(message.parts);
+      const activity = savedActivity(message);
       const stickers = this.host.stickers().sentStickers(message.parts as never);
       const said = withoutStickerMarks(text);
       const { played } = (message.metadata ?? {}) as { played?: PlayedMeta };
@@ -486,7 +487,7 @@ export class WebHistoryService {
       const partialIndex = lines.findIndex((line, i) => i > finalUser && line.role === "assistant" && line.kind === "chat");
       const turn = this.#webTurns.get(requestId);
       const voice = turn?.speech?.live();
-      const activity = activityOf(draft.parts);
+      const activity = activityOf(draft.parts, draft.display);
       const text = withoutStickerMarks(textOf({ parts: draft.parts }), true);
       const stickers = this.host.stickers().sentStickers(draft.parts);
       const tasks = this.host.tasks().cards(taskIdsOf(draft.parts, null));

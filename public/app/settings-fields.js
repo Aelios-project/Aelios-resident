@@ -12,6 +12,7 @@ function residentSettingsFields() {
         help: '名称带档位的 agy 模型（如 agy/gemini-4-neon-high）以名称为准。Claude 切换强度后，下一条消息会重新写入缓存。' },
       { key: 'CACHE_TTL', label: '缓存时长', only: /claude/i, def: '1h', labels: { '1h': '1 小时', '5m': '5 分钟' },
         help: '1 小时的写入单价较高，适合间隔较长的对话。' },
+      { key: 'GPT_ASIDE', label: '心声', gpt: 'aside', def: 'off', labels: ON_OFF },
       { key: 'GPT_PRO', label: 'Pro 模式', gpt: 'pro', sub: '思考更充分，用量增加数倍', def: 'off', labels: ON_OFF,
         help: '回复在思考完成后一次性显示。通话、定时联系和写交接信时不使用。使用中转服务时会先发送一条测试请求，不支持则按普通模式发送。' },
       { key: 'GPT_FLEX', label: 'Flex 模式', gpt: 'flex', sub: '价格减半，响应较慢', def: 'off', labels: ON_OFF,

@@ -520,7 +520,7 @@ export async function main() {
       const since = async (work) => { const before = (await log()).length; await work(); return (await log()).slice(before).filter((entry) => /^aelios\.(?:chat|responses)$/.test(entry.kind)).map((entry) => [entry.kind, entry.purpose]); };
       await config("GPT_PRO", "on");
       await web("/web/model", "test-web-key", { text: "openrouter/openai/gpt-5.6-sol" });
-      assert.deepEqual(await takes(), { model: "openrouter/openai/gpt-5.6-sol", pro: true, flex: true, refused: false });
+      assert.deepEqual(await takes(), { model: "openrouter/openai/gpt-5.6-sol", aside: true, pro: true, flex: true, refused: false });
       assert.deepEqual(await since(async () => { ({ reply, call } = await say("走中转想一想")); }), [["aelios.responses", "auxiliary"], ["aelios.responses", null]]);
       assert.match(reply, /想了几遍/);
       assert.deepEqual([call.body.model, call.body.reasoning.mode], ["openrouter/openai/gpt-5.6-sol", "pro"]);
@@ -529,7 +529,7 @@ export async function main() {
       assert.deepEqual(await since(async () => { ({ reply, call } = await say("老中转也要回")); }), [["aelios.responses", "auxiliary"], ["aelios.chat", null]], "what she said goes out once");
       assert.match(reply, /老中转也要回/);
       assert.equal(call.body.reasoning_effort, "high");
-      assert.deepEqual(await takes(), { model: "custom-old/gpt-5.6-sol", pro: true, flex: true, refused: true });
+      assert.deepEqual(await takes(), { model: "custom-old/gpt-5.6-sol", aside: true, pro: true, flex: true, refused: true });
     } finally {
       for (const key of ["GPT_PRO", "GPT_FLEX", "THINKING_EFFORT"]) await config(key, "");
       await web("/web/model", "test-web-key", { text: "@cf/test/glm" });

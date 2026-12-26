@@ -161,14 +161,14 @@ function residentChatPage(getEpoch, pollMs) {
     // What it was busy with in a reply: one dashed line, and what is behind it.
     busyOf(line) {
       var activity = line.activity || [];
-      var thoughts = activity.filter(function (item) { return item.type === 'reasoning' && item.text; });
+      var thoughts = activity.filter(function (item) { return (item.type === 'reasoning' || item.type === 'aside') && item.text; });
       var tools = activity.filter(function (item) { return item.type === 'tool'; });
       if (!thoughts.length && !tools.length) return null;
       var bits = [];
-      if (thoughts.length) bits.push(line.pending && !tools.length ? '正在思考…' : '思考过程');
+      if (thoughts.length) bits.push(thoughts[0].type === 'aside' ? '心声' : line.pending && !tools.length ? '正在思考…' : '思考过程');
       if (tools.length) bits.push('使用工具 ' + tools.length + ' 次' + (line.pending ? ' · 进行中' : ''));
       var items = [];
-      thoughts.forEach(function (item, index) { items.push({ key: 'r' + index, what: '思考过程', detail: item.text.replace(/\s+/g, ' ').slice(0, 80), state: '', body: [{ label: '', text: item.text }] }); });
+      thoughts.forEach(function (item, index) { items.push({ key: 'r' + index, what: item.type === 'aside' ? '心声' : '思考过程', detail: item.text.replace(/\s+/g, ' ').slice(0, 80), state: '', body: [{ label: '', text: item.text }] }); });
       tools.forEach(function (item) {
         var input = parsed(item.input);
         var detail = input && typeof input === 'object' ? String(input.query || input.url || input.note || input.title || (item.name === 'playground' && input.action) || input.sticker || input.name || input.text || '') : String(item.input || '');
