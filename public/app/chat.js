@@ -161,27 +161,26 @@ function residentChatPage(getEpoch, pollMs) {
     // What it was busy with in a reply: one dashed line, and what is behind it.
     busyOf(line) {
       var activity = line.activity || [];
-      var thoughts = activity.filter(function (item) { return (item.type === 'reasoning' || item.type === 'aside') && item.text; });
+      var thoughts = activity.filter(function (item) { return (item.type === 'reasoning' || item.type === 'aside') && item.text && item.text.trim(); });
       var tools = activity.filter(function (item) { return item.type === 'tool'; });
       if (!thoughts.length && !tools.length) return null;
-      var bits = [];
-      if (thoughts.length) bits.push(thoughts[0].type === 'aside' ? '心声' : line.pending && !tools.length ? '正在思考…' : '思考过程');
-      if (tools.length) bits.push('使用工具 ' + tools.length + ' 次' + (line.pending ? ' · 进行中' : ''));
-      var items = [];
-      thoughts.forEach(function (item, index) {
-        // Written for them to read: there in full as soon as the line is opened.
-        if (item.type === 'aside') items.push({ key: 'r' + index, aside: item.text.trim(), body: [] });
-        else items.push({ key: 'r' + index, what: '思考过程', detail: item.text.replace(/\s+/g, ' ').slice(0, 80), state: '', body: [{ label: '', text: item.text }] });
-      });
-      tools.forEach(function (item) {
+      // The line in words, a kind each: the stylesheet writes them, so a theme can say them its own way (--word-…).
+      var words = [];
+      if (thoughts.length) words.push(thoughts[0].type === 'aside' ? { kind: 'aside', say: '心声' } : line.pending && !tools.length ? { kind: 'thinking', say: '正在思考…' } : { kind: 'thought', say: '思考过程' });
+      if (tools.length) words.push({ kind: 'tools', say: '使用工具 ' + tools.length + ' 次', n: tools.length });
+      if (tools.length && line.pending) words.push({ kind: 'live', say: '进行中' });
+      // In the order it went. What it thought is there in full as soon as the line is opened; what a tool was given and
+      // gave back is one more tap away.
+      var items = activity.filter(function (item) { return thoughts.indexOf(item) >= 0 || tools.indexOf(item) >= 0; }).map(function (item, index) {
+        if (item.type !== 'tool') return { key: 'r' + index, kind: item.type === 'aside' ? 'aside' : 'thought', text: item.text.trim(), body: [] };
         var input = parsed(item.input);
         var detail = input && typeof input === 'object' ? String(input.query || input.url || input.note || input.title || (item.name === 'playground' && input.action) || input.sticker || input.name || input.text || '') : String(item.input || '');
         var state = { 'output-available': '', 'output-error': '失败', 'output-denied': '未执行', 'input-streaming': '准备中' }[item.state];
         var what = TOOL_WORDS[item.name] || (item.name.indexOf('mcp_') === 0 ? '使用工具 ' + item.name.slice(4) : item.name);
-        items.push({ key: 't' + item.id, what: what, detail: detail.replace(/\s+/g, ' ').slice(0, 80), state: state === undefined ? '进行中' : state,
-          body: [{ label: '参数', text: item.input || '（无）' }].concat(item.output !== undefined ? [{ label: '结果', text: item.output }] : []) });
+        return { key: 't' + item.id, kind: 'tool', what: what, detail: detail.replace(/\s+/g, ' ').slice(0, 80), state: state === undefined ? '进行中' : state,
+          body: [{ label: '参数', text: item.input || '（无）' }].concat(item.output !== undefined ? [{ label: '结果', text: item.output }] : []) };
       });
-      return { label: bits.join(' · '), live: Boolean(line.pending), items: items };
+      return { words: words, live: Boolean(line.pending), items: items };
     },
     // Pages it read in a reply, as cards to open.
     pagesOf(line) {

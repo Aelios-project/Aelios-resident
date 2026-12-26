@@ -23,10 +23,13 @@ const line = { id: 'quoted"<>', role: 'assistant', text: '答复<script>unsafe</
   { type: 'tool', id: 'one', name: 'web_fetch', input: '{"url":"https://example.com"}', output: '# Example Domain\n</pre><script>unsafe()</script>', state: 'output-available' },
   { type: 'tool', id: 'two', name: 'memory_recall', input: '{"query":"猫"}', output: '小橘', state: 'output-available' }
 ] };
+const said = (one) => page.busyOf(one).words.map((word) => word.say).join(' · ');
 const busy = page.busyOf(line);
-assert.equal(busy.label, '思考过程 · 使用工具 2 次');
+assert.equal(said(line), '思考过程 · 使用工具 2 次');
 assert.equal(busy.live, false);
-assert.deepEqual(copy(busy.items.map((item) => [item.what, item.detail, item.state])), [['思考过程', '<img src=x onerror=unsafe()>', ''], ['读取网页', 'https://example.com', ''], ['检索记忆', '猫', '']]);
+assert.deepEqual(copy(busy.items.map((item) => [item.kind, item.what || item.text, item.detail || '', item.state || ''])), [['thought', '<img src=x onerror=unsafe()>', '', ''], ['tool', '读取网页', 'https://example.com', ''], ['tool', '检索记忆', '猫', '']]);
+assert.deepEqual(copy(busy.words.map((word) => [word.kind, word.n || 0])), [['thought', 0], ['tools', 2]]);
+assert.deepEqual(copy(page.busyOf({ activity: [line.activity[1], line.activity[0]] }).items.map((item) => item.kind)), ['tool', 'thought'], 'in the order it went');
 assert.deepEqual(copy(busy.items[1].body), [{ label: '参数', text: '{"url":"https://example.com"}' }, { label: '结果', text: '# Example Domain\n</pre><script>unsafe()</script>' }], 'the full arguments and result are kept, to be shown as text');
 assert.deepEqual(copy(page.openBusy), {}, 'folded until tapped');
 page.toggleBusy(line.id);
@@ -35,19 +38,18 @@ page.toggleBusy(line.id);
 assert.equal(page.openBusy[line.id], false);
 assert.deepEqual(copy(page.bubblesOf(line)), [{ text: '答复<script>unsafe</script>', first: true, last: true }]);
 assert.equal(page.bubblesOf({ ...line, text: '一\n\n二' }).length, 2, 'a blank line starts a new bubble, as on Telegram');
-for (const binding of ['x-markdown="b.text"', 'x-text="busyOf(row.line).label"', 'x-text="item.what"', 'x-text="item.detail"', 'x-text="part.text"', 'x-text="p.title"', 'x-text="taskTitle(task)"', 'x-text="taskPreview(task)"', 'x-text="row.line.text"']) {
+for (const binding of ['x-markdown="b.text"', ':data-say="word.say"', 'x-text="item.text"', 'x-text="item.what"', 'x-text="item.detail"', 'x-text="part.text"', 'x-text="p.title"', 'x-text="taskTitle(task)"', 'x-text="taskPreview(task)"', 'x-text="row.line.text"']) {
   assert.ok(markup.includes(binding), binding + ' is bound as text');
 }
 console.log('PASS thoughts and tools fold into one line under the reply, counted per call, kept whole and bound as text');
 assert.equal(page.busyOf({ activity: [] }), null);
 const withAside = { ...line, activity: [{ type: 'aside', text: '差一点说漏嘴。' }, line.activity[1]] };
-assert.equal(page.busyOf(withAside).label, '心声 · 使用工具 1 次');
-assert.equal(page.busyOf({ ...withAside, pending: true }).items[0].aside, '差一点说漏嘴。');
-assert.ok(html.includes('<p class="aside" x-show="item.aside" x-text="item.aside"></p>'), 'read in full once opened, as text');
+assert.equal(said(withAside), '心声 · 使用工具 1 次');
+assert.equal(page.busyOf({ ...withAside, pending: true }).items[0].text, '差一点说漏嘴。');
 assert.deepEqual(copy(page.bubblesOf(withAside)), copy(page.bubblesOf(line)));
-assert.equal(page.busyOf({ activity: [{ type: 'aside', text: '' }] }), null);
-assert.equal(page.busyOf({ ...line, activity: [line.activity[0]], pending: true }).label, '正在思考…');
-assert.equal(page.busyOf({ ...line, pending: true }).label, '思考过程 · 使用工具 2 次 · 进行中');
+for (const text of ['', ' \n']) assert.equal(page.busyOf({ activity: [{ type: 'aside', text }] }), null);
+assert.equal(said({ ...line, activity: [line.activity[0]], pending: true }), '正在思考…');
+assert.equal(said({ ...line, pending: true }), '思考过程 · 使用工具 2 次 · 进行中');
 assert.equal(page.busyOf({ ...line, pending: true }).live, true);
 assert.equal(page.busyOf({ ...line, activity: [{ type: 'reasoning', text: '' }] }), null, 'empty reasoning is not made up');
 assert.equal(page.busyOf({ ...line, activity: [{ type: 'tool', id: 'x', name: 'mcp_notion_search', input: '', state: 'input-available' }] }).items[0].what, '使用工具 notion_search');

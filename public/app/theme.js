@@ -65,7 +65,8 @@ function residentThemePage() {
     var colours = '';
     function said(rule) {
       return parts(rule.style.cssText, ';').filter(function (one) {
-        var out = OUTSIDE.test(bare(one));
+        // A word without its quotes would leave the line it stands for empty.
+        var out = OUTSIDE.test(bare(one)) || (/^--word-/.test(one) && !/["']/.test(one));
         if (out) left += 1;
         return !out;
         // Without !important: the page hides what is not on with a plain style, and that has to win.
@@ -83,7 +84,7 @@ function residentThemePage() {
         }
         var own = rule.style ? said(rule) : '';
         if (!inner && parts(head, ',').every(function (one) { return ROOT.test(one); })) {
-          colours += head + ' { ' + parts(own, ';').filter(function (one) { return /^(--|color-scheme)/.test(one); }).join('; ') + ' }\n';
+          colours += head + ' { ' + parts(own, ';').filter(function (one) { return /^(--(?!word-)|color-scheme)/.test(one); }).join('; ') + ' }\n';
         }
         var body = own + (rule.cssRules && rule.cssRules.length ? '\n' + written(rule.cssRules, true) : '');
         return body.trim() ? head + ' { ' + body + ' }\n' : '';
