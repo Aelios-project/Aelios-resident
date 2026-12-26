@@ -4,7 +4,7 @@
   "license": "AGPL-3.0-only",
   "type": "module",
   "version": "0.0.0",
-  "description": "The box: dials out to an Apt 127 and runs its turns through Kiro or Claude Code on this machine (see main.mjs)",
+  "description": "The box: dials out to an Apt 127 home and runs its turns through Kiro or Claude Code on this machine (see main.mjs)",
   "bin": { "aelios-box": "main.mjs" },
   "scripts": {
     "start": "node main.mjs"
