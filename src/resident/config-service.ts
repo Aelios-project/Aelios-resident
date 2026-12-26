@@ -12,8 +12,8 @@ import { DEFAULT_PERSONA } from "../prompts";
 import { DEFAULT_RESIDENT, residentEnv, residentPrefix } from "../residents";
 import type { Sql } from "../sticker-store";
 import { sniff } from "../stickers";
-import { effortLevels, type Effort } from "../thinking";
-import { listModels, type AeliosModel } from "../via-aelios";
+import { effortLevels, effortOf, effortTaken, reasoningEffortFor, type Effort } from "../thinking";
+import { aeliosName, listModels, type AeliosModel } from "../via-aelios";
 import { hearsBy, keyFromGateway, speakingGap } from "../voice";
 import { isVoiceProfileKey, migrateLegacyVoice, parseVoiceOwner, parseVoiceProfiles, voiceProfileEnv, voiceProfileSettingKey,
   VOICE_PROFILE_PREFIX, VOICE_WORKER_OWNER_KEY, withVoiceProfile } from "../voice-profiles";
@@ -479,6 +479,8 @@ export class ConfigService {
     voice: { hears: "scribe" | "whisper" | null; gap: string | null; keyFrom: string | null; callBargeIn: boolean; realtimeStt: boolean; smartTurn: boolean };
     gpt: GptTakes;
     efforts: readonly Effort[];
+    /** The model in use turned the chosen one down, so it goes without. */
+    effortRefused: boolean;
     telegram: TelegramState;
     wecom: WecomState;
   }> {
@@ -490,12 +492,16 @@ export class ConfigService {
     const { env, saved } = this.resolvedConfig();
     const cfg = withSaved(env, saved);
     const hears = hearsBy(cfg);
+    const model = this.savedModel() || this.defaultModel;
+    const effort = effortOf(cfg.THINKING_EFFORT);
+    const level = effort && reasoningEffortFor(model, effort);
     return {
       fields: describe(env, saved),
       voice: { hears, gap: speakingGap(cfg), keyFrom: keyFromGateway(cfg),
         callBargeIn: cfg.CALL_BARGE_IN?.trim().toLowerCase() === "on", realtimeStt: hears === "scribe", smartTurn: Boolean(cfg.AI) },
       gpt,
-      efforts: effortLevels(this.savedModel() || this.defaultModel),
+      efforts: effortLevels(model),
+      effortRefused: level !== null && effortTaken(aeliosName(model), level) === null,
       telegram,
       wecom
     };

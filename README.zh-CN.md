@@ -661,7 +661,7 @@ GitHub 那边接着做时，每次都是新开的，上一单的结果只是参�
 | `LETTER_IDLE_MINUTES` | `55`（`CACHE_TTL=5m` 时为 `4`） | 自动写信前要安静多少分钟，最多比缓存时长少 1 分钟；`off` 只靠手动 `/handoff` |
 | `CACHE_TTL` | `1h` | Claude 的缓存留多久：`1h` 或 `5m` |
 | `PATH_CACHE` | `on` | 把走过的聊天存着，醒来和每一轮只读新说的那一段，不整段读（Cloudflare 按读到的行数算）；`off` 什么都不存，每次醒来和每一轮都把整段聊天走一遍：多长都读得对，不退回 SDK 只读 1 万条的读法，但满 10 万条时每次约读 50 万行（估算）。无论此项如何设置，若保存记录失败会退回每次整段重走（5 分钟后重试保存）；若住户自己的走分支查询失败，会暂时退回 SDK 只读 1 万条的读法（5 分钟后重试） |
-| `THINKING_EFFORT` | `auto` | 支持调档的 Claude、GPT（o 系列和 GPT-5 起）、Gemini API（2.5 起）和 `agy` 基础模型的思考强度。可选 `none`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`。`auto` 用模型默认档。实际档位按模型支持的范围调整。Claude 换档后第一句会重写缓存 |
+| `THINKING_EFFORT` | `auto` | 聊天模型的思考强度：Claude、GPT（o 系列和 GPT-5 起）、Gemini（2.5 起）、Kimi（K3 起）和 `agy` 基础模型按各自支持的档位给；没列过的模型也照发，它不认就去掉这一项重发，一小时内不再试，设置页会写明。Kiro 和 Codex 盒子没有这一项。可选 `none`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`。`auto` 用模型默认档。实际档位按模型支持的范围调整。Claude 换档后第一句会重写缓存 |
 | `GPT_ASIDE` | `off` | 仅在 GPT 的主聊天里邀请角色在正文前写一小段「心声」，不额外调用模型。开着时这段说明在每次请求的开头都一样，陪玩、交接信照旧读得到聊天的缓存；开关一次会重写一次缓存。切换到其他模型后暂停，切回时沿用上次的选择 |
 | `GPT_PRO` | `off` | 对经 Aelios 的 GPT-5.6 到 6.2 有效，按名字认：官方的（`openai/…`）、OpenRouter 的（`openrouter/openai/…`）、别的中转的（`custom-…`）都算，`chatgpt/…` 订阅除外。`on` 用 pro 模式聊天：每句反复想几遍再答，token 是平时的好几倍，字一次出来。通话时，还有它自己醒来的时候（签到、心跳、写交接信）不用。中转要支持 Responses 接口：住户先用一句很短的话问它，不支持就照平常发，设置页会写明 |
 | `GPT_FLEX` | `off` | 对经 Aelios 的 GPT-5 到 6.1 有效，认法和中转的条件同 `GPT_PRO`。`on` 走 flex：半价，会慢一些；没位子时那一句改按原价发。官方的要用自己的 OpenAI key，走 Cloudflare 代付（Unified Billing）时照原价跑。可以和 `GPT_PRO` 一起开，通话时不用。用量页会标出走了 flex 的调用，中转没说走的是哪一档时按原价算 |

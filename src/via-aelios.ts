@@ -33,7 +33,7 @@ import { isGeminiModel, isThoughtSignatureError, prepareGeminiSignatures, stripG
 import { bytesOf } from "./base64";
 import { gptOnResponses, gptRunFor, isRelayed, onResponses, PLAIN_RUN, relayOnResponses, relayQuestion, thinksUnseen, withGptRun, type GptRun, type RelayNotes } from "./gpt-run";
 import { isNote } from "./prompts";
-import { fallbackReasoningEffort, isReasoningEffortError, withReasoningEffort, withThinking, type Effort } from "./thinking";
+import { afterEffortRefusal, noteEffort, reasoningEffortFor, withReasoningEffort, withThinking, type Effort } from "./thinking";
 
 export const PURPOSE_HEADER = "x-aelios-purpose";
 /** For a call that is not part of the conversation: Aelios passes it on without recalling or recording. */
@@ -274,7 +274,9 @@ function sender(messages: boolean, auxiliary: boolean, report?: MemoryReport, th
     let response = await send();
     let strippedSignatures = false;
     let effortRetries = 0;
-    while (response.status === 400 && (drawing || (geminiModel && !strippedSignatures) || (addedEffort && effortRetries < 3))) {
+    // 422 is how some servers say that they do not know a field.
+    while ((response.status === 400 && (drawing || (geminiModel && !strippedSignatures) || (addedEffort && effortRetries < 3))) ||
+      (response.status === 422 && addedEffort && effortRetries < 3)) {
       const detail = await response.clone().text().catch(() => "");
       if (drawing && refusesImageTool(detail, (body.tools as unknown[]).findIndex(isImageTool))) {
         // The same request again without the tool. Aelios keeps her message by the conversation it ends, not by the
@@ -290,8 +292,8 @@ function sender(messages: boolean, auxiliary: boolean, report?: MemoryReport, th
         if (!retry.changed) break;
         strippedSignatures = true;
         body = retry.body;
-      } else if (addedEffort && effortRetries < 3 && isReasoningEffortError(detail)) {
-        const retryBody = fallbackReasoningEffort(body);
+      } else if (addedEffort && effortRetries < 3) {
+        const retryBody = afterEffortRefusal(body, detail);
         if (!retryBody) break;
         effortRetries += 1;
         body = retryBody;
@@ -300,6 +302,8 @@ function sender(messages: boolean, auxiliary: boolean, report?: MemoryReport, th
       }
       response = await send();
     }
+    const asked = effortRetries && response.ok && effort ? reasoningEffortFor(model, effort) : null;
+    if (asked) noteEffort(model, asked, (body.reasoning_effort as Effort | undefined) ?? null);
     const status = response.headers.get(MEMORY_HEADER);
     if (hers && status && report) report(status);
     return drawing && images ? withoutPictures(response, images.picture) : response;

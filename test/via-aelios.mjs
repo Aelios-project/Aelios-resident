@@ -10,7 +10,7 @@ const dir = mkdtempSync(join("node_modules/.cache", "resident-via-aelios-"));
 const out = join(dir, "via-aelios.mjs");
 await build({ entryPoints: ["src/via-aelios.ts", "src/thinking.ts"], bundle: true, platform: "node", format: "esm", outdir: dir, outExtension: { ".js": ".mjs" }, logLevel: "error" });
 const { aeliosBase, aeliosModel, aeliosName, isAuxiliary, listModels, modelsOf, onMessages, refusesImageTool, takesCompletionTokens } = await import(pathToFileURL(join(process.cwd(), out)).href);
-const { claudeEffort, claudeOf, effortLevels, effortOf, reasoningEffortFor, withReasoningEffort, withThinking } = await import(pathToFileURL(join(process.cwd(), dir, "thinking.mjs")).href);
+const { claudeEffort, claudeOf, effortLevels, effortOf, effortTaken, noteEffort, reasoningEffortFor, withReasoningEffort, withThinking } = await import(pathToFileURL(join(process.cwd(), dir, "thinking.mjs")).href);
 rmSync(dir, { recursive: true, force: true });
 
 // One at a time: the async ones swap globalThis.fetch.
@@ -160,7 +160,10 @@ test("the levels a model can be asked for, by its name in the picker", () => {
   assert.deepEqual(effortLevels("anthropic/claude-sonnet-4.6"), ["low", "medium", "high", "max"]);
   assert.deepEqual(effortLevels("openrouter/openai/gpt-5.6-sol"), ["none", ...all]);
   assert.deepEqual(effortLevels("agy/gemini-4-neon"), ["low", "medium", "high", "xhigh"]);
-  for (const model of ["agy/gemini-4-neon-high", "kiro/claude-opus-5.6", "codex/default", "custom-kc/k3.2-flash", "@cf/zai-org/glm-4.7-flash", "anthropic/claude-haiku-4.5"]) assert.deepEqual(effortLevels(model), [], model);
+  for (const model of ["custom-kc/k3.2-flash", "moonshot/kimi-k3.2-flash"]) assert.deepEqual(effortLevels(model), all, model);
+  for (const model of ["custom-kc/k3.1-pro", "moonshotai/kimi-k3"]) assert.deepEqual(effortLevels(model), ["low", "high", "max"], model);
+  for (const model of ["@cf/zai-org/glm-4.7-flash", "deepseek/deepseek-v4", "custom-x/some-new-one"]) assert.deepEqual(effortLevels(model), ["low", "medium", "high", "max"], `${model}: not listed, so asked`);
+  for (const model of ["agy/gemini-4-neon-high", "kiro/claude-opus-5.6", "codex/default", "moonshot/kimi-k2.6", "openai/gpt-4o", "custom-x/claude-latest", "anthropic/claude-haiku-4.5"]) assert.deepEqual(effortLevels(model), [], model);
 });
 
 test("Claude 4.6 requests a summary through Aelios and the adapter returns it as reasoning", async () => {
@@ -213,13 +216,16 @@ test("thinking: low and high settings use levels the selected model supports", (
     for (const model of models) assert.deepEqual(effort.map(level => reasoningEffortFor(model, level)), levels, model);
   }
   for (const model of ["openai/gpt-5-chat-latest", "openai/gpt-4.1", "openai/gpt-4o", "openai/gpt-5.4-tts",
-    "google/gemini-2.0-flash", "google/gemini-3-pro-image", "google/gemini-4-argon-live", "workers-ai/@cf/zai-org/glm-4.7-flash", "deepseek/deepseek-v4"]) {
+    "google/gemini-2.0-flash", "google/gemini-3-pro-image", "google/gemini-4-argon-live", "moonshot/kimi-k2.7-code"]) {
     const body = { model };
     assert.equal(withReasoningEffort(body, "high"), body);
   }
   const body = { model: "openai/gpt-5.4", reasoning_effort: "low" };
   assert.equal(withReasoningEffort(body, "high"), body);
   assert.deepEqual(withReasoningEffort({ model: body.model }, "max"), { ...body, reasoning_effort: "xhigh" });
+  noteEffort("custom-x/noted", "high", null);
+  assert.deepEqual([effortTaken("custom-x/noted", "high"), effortTaken("custom-x/noted", "low")], [null, undefined]);
+  assert.deepEqual(withReasoningEffort({ model: "custom-x/noted" }, "high"), { model: "custom-x/noted" });
 });
 
 const reasoningMemory = { url: "https://a.example", key: "k", namespace: "default", identity: "res" };
@@ -252,6 +258,47 @@ test("GPT and Gemini requests carry the selected effort, while default and backg
         [[top, null], [undefined, null], [undefined, "auxiliary"], ["low", "auxiliary"]]);
       sent.length = 0;
     }
+  } finally { globalThis.fetch = real; }
+});
+
+test("a model nobody listed is asked for the effort, and one that turns it down gets the message without; it is remembered", async () => {
+  const real = globalThis.fetch;
+  try {
+    const say = (id, effort) => aeliosModel(reasoningMemory, id, { thinking: { effort } }).doGenerate({ prompt: reasoningPrompt });
+    let sent = [];
+    const takes = (levels, refusal) => {
+      sent = [];
+      globalThis.fetch = async (_url, init) => {
+        const { reasoning_effort: level } = JSON.parse(init.body);
+        sent.push(level);
+        return level === undefined || levels.includes(level) ? chatReply() : refusal();
+      };
+    };
+    // In words of its own, or with the status for a field it does not know: without it at once.
+    for (const [id, status, message] of [["custom-x/plain-one", 400, "Extra inputs are not permitted"], ["custom-x/strict-one", 422, "extra_forbidden"]]) {
+      takes([], () => Response.json({ error: { message } }, { status }));
+      await say(id, "high");
+      assert.deepEqual(sent, ["high", undefined], id);
+      await say(id, "high");
+      assert.deepEqual(sent, ["high", undefined, undefined], "not asked for again at once");
+    }
+    // One that says it is about the effort: the highest it takes, which is asked for from then on.
+    takes(["low", "medium", "high"], () => Response.json({ error: { message: "unsupported", param: "reasoning_effort" } }, { status: 400 }));
+    await say("custom-x/gpt-oss-120b", "max");
+    await say("custom-x/gpt-oss-120b", "max");
+    assert.deepEqual(sent, ["max", "xhigh", "high", "high"]);
+    // Something else was wrong: tried once more without, and what it says then is what they are told. Nothing is noted.
+    sent = [];
+    globalThis.fetch = async (_url, init) => { sent.push(JSON.parse(init.body).reasoning_effort); return Response.json({ error: { message: "too long" } }, { status: 400 }); };
+    await assert.rejects(say("custom-x/long-one", "low"), /too long/);
+    assert.deepEqual(sent, ["low", undefined]);
+    takes(["low"], () => Response.json({}, { status: 400 }));
+    await say("custom-x/long-one", "low");
+    assert.deepEqual(sent, ["low"]);
+    // Kimi's own levels, each as it is.
+    takes(["low", "high", "max"], () => Response.json({ error: { message: "bad" } }, { status: 400 }));
+    for (const level of ["low", "medium", "high", "max"]) await say("moonshot/kimi-k3.1-pro", level);
+    assert.deepEqual(sent, ["low", "low", "high", "max"]);
   } finally { globalThis.fetch = real; }
 });
 
