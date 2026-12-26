@@ -131,10 +131,11 @@ try {
   assert.deepEqual(assistants(sent[0]).map(message => signatureOf(message.tool_calls[0])), [placeholder, "fresh-channel-b-sig"]);
   console.log("PASS corrupted history is cleared for one retry and later turns preserve fresh signatures");
 
-  const effortModel = aeliosModel(memory, "google-ai-studio/gemini-4-hydrogen", { thinking: { effort: "max" } });
   const effortError = { error: { message: "Unsupported thinking_level", param: "thinking_level" } };
   for (const signatureFirst of [true, false]) {
     sent.length = 0;
+    // A model each: what one took in the end is remembered.
+    const effortModel = aeliosModel(memory, `google-ai-studio/gemini-4-${signatureFirst ? "neon" : "hydrogen"}`, { thinking: { effort: "max" } });
     const oldSignature = signatureFirst ? "signature-before-effort" : "signature-after-effort";
     const combined = history({ id: "combined", signatures: [oldSignature, null], text: "earlier reasoning" });
     const errors = signatureFirst ? [crossChannelError, effortError] : [effortError, crossChannelError];
