@@ -139,6 +139,11 @@ await step("the Worker side: thought lines become a thinking block before the te
   assert.match(streamed, /"type":"thinking"[\s\S]*thinking_delta[\s\S]*content_block_stop[\s\S]*"type":"text"/);
   const thoughtOnly = await (await ask([{ thought: "Hm" }, { done: { credits: null } }], false)).json();
   assert.deepEqual(thoughtOnly.content, [{ signature: "", type: "thinking", thinking: "Hm" }]);
+  // A GPT's thoughts are not kept, and a reply of nothing else still ends as one.
+  const gpt = (lines, stream) => worker.kiroFetch(reply(lines))("x", { method: "POST", body: JSON.stringify({ model: "gpt-5.6", stream, system: "SYS", messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }] }) });
+  assert.deepEqual((await (await gpt(lines, false)).json()).content, [{ type: "text", text: "Hi" }]);
+  assert.ok(!/think|see\./.test(await (await gpt(lines, true)).text()));
+  assert.deepEqual((await (await gpt([{ thought: "Hm" }, { done: { credits: null } }], false)).json()).content, []);
   // The probe on the model picker is a whole reply through the AI SDK: a model that thinks must still pass it.
   const { generateText } = await import("ai");
   const tried = await generateText({ model: worker.kiroModel("kiro/amazon-ergo", reply(lines)), prompt: "x", maxOutputTokens: 64 });

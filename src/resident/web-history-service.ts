@@ -15,11 +15,12 @@ import { isCheckin, isNote, SKIP, STAMP_PREFIX } from "../prompts";
 import { isProactiveCallNote, placedProactiveCall, type IncomingCallView } from "../proactive-call";
 import { REFUSED_PICTURE } from "../refused-pictures";
 import { residentPrefix } from "../residents";
+import { spokenIn } from "../gpt-aside";
 import { SENT_STICKER, withoutStickerMarks } from "../sticker-marks";
 import type { Sql } from "../sticker-store";
 import { branchIds } from "../path-cache";
 import { VOICE_MARK } from "../voice";
-import { activityOf, historyActivity, taskIdsOf, WebDraft, type Activity } from "../web/history";
+import { activityOf, taskIdsOf, WebDraft, type Activity } from "../web/history";
 import type { ReplyVoice, VoicePlayback } from "../web/reply-voice";
 import { isShareContext } from "../web/share-context";
 import { isGameNote, isWrapLine, type PlayedMeta } from "../works";
@@ -148,7 +149,7 @@ function attachedFiles(message: { parts: readonly { type: string; text?: string 
 export function textOf(message: { parts?: readonly { type: string; text?: string }[] } | undefined): string {
   return (message?.parts ?? [])
     .filter((part) => part.type === "text")
-    .map((part) => part.text ?? "")
+    .map((part) => spokenIn(part.text ?? ""))
     .join("");
 }
 
@@ -311,7 +312,6 @@ export class WebHistoryService {
     let about: string | null = null;
     const messages = this.host.fullHistory ? await this.host.fullHistory()
       : (await this.host.session().getRecentHistory(this.host.hydrationByteBudget())).messages;
-    const savedActivity = historyActivity(this.host.sql, messages);
     for (const message of await this.withWindowDividers(messages)) {
       if ("window" in message) {
         const { id, at } = message.window;
@@ -381,7 +381,7 @@ export class WebHistoryService {
         continue;
       }
       if (message.role !== "assistant") continue;
-      const activity = savedActivity(message);
+      const activity = activityOf(message.parts, message.metadata ?? {});
       const stickers = this.host.stickers().sentStickers(message.parts as never);
       const said = withoutStickerMarks(text);
       const { played } = (message.metadata ?? {}) as { played?: PlayedMeta };
@@ -594,7 +594,7 @@ export class WebHistoryService {
    */
   private plainLine(message: UIMessage, createdAt: number): (ChatLine & { search: string }) | null {
     if (message.id.startsWith("compaction_") || (message.role !== "user" && message.role !== "assistant")) return null;
-    const parts = message.parts.flatMap((part) => (part.type === "text" ? [part.text ?? ""] : []));
+    const parts = message.parts.flatMap((part) => (part.type === "text" ? [spokenIn(part.text ?? "")] : []));
     const text = parts.join("").trim();
     const meta = message.metadata as { at?: number; messenger?: { message?: { createdAt?: string } } } | undefined;
     const sentAt = meta?.messenger?.message?.createdAt;

@@ -248,7 +248,8 @@ a.pill { text-decoration: none; overflow: hidden; text-overflow: ellipsis; min-w
 .busy.open > button .chev { transform: rotate(90deg); }
 .busy-list { display: flex; flex-direction: column; width: min(340px, 78vw); padding: 6px 12px; border-radius: 14px; background: var(--panel-strong); border: 1px solid var(--line); font-size: 12px; line-height: 1.5; }
 .busy-item { border-top: 1px solid var(--line-soft); }
-.busy-item:first-child { border-top: 0; }
+.busy-item:first-of-type { border-top: 0; }
+.busy-item .aside { margin: 0; padding: 6px 0; font-size: 14px; line-height: 1.7; color: var(--text-1); white-space: pre-wrap; overflow-wrap: anywhere; }
 .busy-item > button { display: flex; gap: 8px; width: 100%; padding: 6px 0; border: 0; background: none; text-align: left; color: var(--text-2); }
 .busy-item .what { flex: none; color: var(--text-1); }
 .busy-item .detail { flex: 1; min-width: 0; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

@@ -27,12 +27,14 @@ function answer(stream, first, summary) {
 }
 const realFetch = globalThis.fetch;
 try {
-  for (const id of ["chatgpt/gpt-6.2-sol", "chatgpt/gpt-6.2-astra", "custom-kc/k3.2-flash", "deepseek/deepseek-chat"]) {
+  for (const id of ["chatgpt/gpt-6.2-sol", "chatgpt/gpt-6.2-astra", "openai/gpt-5.2", "custom-x/gpt-5.6-sol", "custom-kc/k3.2-flash", "deepseek/deepseek-chat"]) {
     const plan = id.startsWith("chatgpt/");
     for (const stream of [false, true]) {
       const requests = [];
       // Astra reproduces the observed upstream response: usage contains reasoning but summary is empty.
       const summary = !id.endsWith("astra");
+      // A GPT's is dropped as it comes in, on the plan and through a relay alike.
+      const shown = !/gpt-/.test(id);
       globalThis.fetch = async (url, init) => {
         assert.equal(String(url), "https://memory.example/test/v1/chat/completions");
         const body = JSON.parse(init.body); requests.push(body);
@@ -52,22 +54,23 @@ try {
         for await (const chunk of result.toUIMessageStream()) applyChunkToParts(parts, chunk);
         await live;
         assert.ok(requests.every(body => body.stream_options?.include_usage === true));
-        const activity = activityOf(JSON.parse(JSON.stringify(parts)), { gpt: plan });
-        assert.equal(activity.filter(part => part.type === "reasoning").map(part => part.text).join(""), summary && !plan ? reasoning + reasoning : "");
-        assert.equal(activityOf(draft.parts, { gpt: plan }).some(part => part.type === "reasoning"), summary && !plan);
+        const activity = activityOf(JSON.parse(JSON.stringify(parts)));
+        assert.equal(activity.filter(part => part.type === "reasoning").map(part => part.text).join(""), shown ? reasoning + reasoning : "");
+        assert.equal(activityOf(draft.parts).some(part => part.type === "reasoning"), shown);
+        if (!shown) assert.ok(!JSON.stringify(parts).includes("reasoning"), "nothing of it is kept");
         assert.equal(activity.filter(part => part.type === "tool").length, 1);
       }
       assert.equal(await result.text, "OK");
       assert.equal(requests.length, 2);
       const steps = await result.steps;
-      assert.equal(steps[0].reasoningText ?? "", summary ? reasoning : "");
+      assert.equal(steps[0].reasoningText ?? "", shown ? reasoning : "");
       assert.equal((await result.totalUsage).outputTokenDetails.reasoningTokens, 60);
       assert.equal(steps[0].usage.inputTokenDetails.cacheReadTokens, 1024);
       assert.equal(steps[0].usage.raw.prompt_tokens_details.cache_write_tokens, 1536);
       const row = entryOf(steps[0], { kind: "chat", via: "web" }, 0, "1h");
       // The resident's one-hour setting is Claude's: these writes are not counted as one-hour ones.
       assert.deepEqual([row.input, row.cacheRead, row.cacheWrite, row.cacheWrite1h, row.reasoning], [440, 1024, 1536, 0, 30]);
-      console.log(`PASS ${id} ${stream ? "stream" : "generate"}: summary, tool continuation, saved web activity, and token usage`);
+      console.log(`PASS ${id} ${stream ? "stream" : "generate"}: thinking, tool continuation, saved web activity, and token usage`);
     }
   }
   assert.equal(aeliosModel(memory, "openai/gpt-5").provider, "aelios.chat");

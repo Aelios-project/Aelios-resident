@@ -6,7 +6,7 @@ import { aeliosConfig, ingest } from "../aelios";
 import { quietAfterTools } from "../after-tools";
 import type { CacheControl } from "../cache-window";
 import { taskOfNote } from "../cloud-tasks";
-import { ASIDE_PROMPT, splitAside, type ReplyDisplay } from "../gpt-aside";
+import { ASIDE_PROMPT, splitAside, tellNotNow, withAside, withoutAsides, type ReplyDisplay } from "../gpt-aside";
 import { GROUP_HEAD } from "../group";
 import type { MadeFiles } from "../made-files";
 import type { MediaStore } from "../media-store";
@@ -51,6 +51,7 @@ interface TurnLifecycleHost {
   herThread(): Promise<string | null>;
   deliverNotice: Think<Env>["deliverNotice"];
   webChanged(): void;
+  updateMessage?: (message: UIMessage) => Promise<unknown>;
   waitUntil(work: Promise<unknown>): void;
   toMessengerUserMessage: typeof toMessengerUserMessage;
   shrinkWith: typeof shrinkWith;
@@ -61,7 +62,7 @@ interface TurnLifecycleHost {
   cache(): Pick<CacheWindowService, "historyControl" | "windowHistory" | "boot" | "letterCache">;
   channels(): Pick<ChannelsService, "download">;
   letters(): LettersService;
-  models(): Pick<ModelService, "prepareIncoming" | "compressor" | "attachmentPictureReader" | "labelTurn" | "turnModel" | "clearTurn" | "throughAelios" | "besideModel">;
+  models(): Pick<ModelService, "prepareIncoming" | "compressor" | "attachmentPictureReader" | "labelTurn" | "turnModel" | "clearTurn" | "throughAelios" | "besideModel" | "chatIsGpt">;
   mediaLifecycle(): Pick<MediaLifecycleService, "markBeforeSwapped" | "swapPictures" | "noteOpenedPictures" | "learn">;
   voice(): Pick<VoiceService, "noteHeardVoice" | "startTurn" | "webSpeech" | "speakTo" | "setFinishingVoice" | "isFinishingVoice" | "clearTurnVoice" | "dropWebVoice" | "consumeTurnVoice" | "rememberMessengerReply" | "finishWebVoice">
     & Partial<Pick<VoiceService, "emitCallEvent">>;
@@ -390,36 +391,38 @@ export class TurnLifecycleService {
     }
     const chatCache = promptCache(this.host.cfg()).anthropic.cacheControl;
     const letterTurn = this.host.letters().writing();
-    const context = await this.context(ctx.system, ctx.messages, letterTurn ? { letter: this.host.cache().letterCache() } : { chat: chatCache }, letterTurn ? null : chatCache);
+    const { gpt, ...turn } = await this.host.models().turnModel(onCall);
+    const context = await this.context(ctx.system, ctx.messages, gpt, letterTurn ? { letter: this.host.cache().letterCache() } : { chat: chatCache }, letterTurn ? null : chatCache);
     // Only our own tools: Think's workspace file tools would cost tokens every turn and do nothing here.
     const own = Object.keys(this.host.getTools());
-    const { gpt, ...turn } = await this.host.models().turnModel(onCall);
-    display.gpt = gpt;
-    // Only a direct conversation. Beside calls, structured jobs and tool agents don't use this prompt.
-    const aside = gpt && this.host.cfg().GPT_ASIDE?.trim().toLowerCase() === "on" && requestId && lastUser &&
-      (ctx.trigger === "programmatic" || ctx.trigger === "ws-chat" || ctx.trigger === "recovery-retry" || (ctx.trigger === "rpc" && ctx.messenger)) &&
-      !ctx.continuation && !letterTurn && !voiceDesign && !onCall && !lastSaid?.group && !isNote(askedForThisTurn) &&
-      !GROUP_HEAD.test(askedForThisTurn.replace(STAMP_PREFIX, "")) && !askedForThisTurn.includes(GAME_NOTE);
-    if (aside) context.instructions += `\n\n${ASIDE_PROMPT}`;
+    // Asides are for the main chat. Anywhere else the turn is told what is going on and not to write one.
+    const elsewhere = letterTurn ? "writing the handoff letter" : voiceDesign ? "designing a voice" : onCall ? "on a voice call"
+      : lastSaid?.group || GROUP_HEAD.test(askedForThisTurn.replace(STAMP_PREFIX, "")) ? "in a group chat"
+      : askedForThisTurn.includes(GAME_NOTE) ? "playing a game" : isNote(askedForThisTurn) ? "handling a system note" : null;
+    if (elsewhere && this.asides(gpt)) context.messages = tellNotNow(context.messages, elsewhere);
     return {
       ...turn,
       ...context,
       messageMetadata: ({ part }) => {
-        if (part.type === "start") return { at: Date.now(), gpt };
-        if (part.type === "text-end" && display.aside?.trim()) return { aside: display.aside };
+        if (part.type === "start") return { at: Date.now() };
+        if ((part.type === "text-end" || part.type === "finish-step") && display.aside?.trim()) return { aside: display.aside };
       },
       activeTools: Object.keys(ctx.tools).filter((name) => own.includes(name)),
       ...(voiceDesign ? { maxSteps: 1 } : {}),
       // Words after tools that only repeat the reply, or say there is nothing to say, never go out (after-tools.ts).
-      experimental_transform: aside ? [splitAside(display), quietAfterTools()] : quietAfterTools()
+      experimental_transform: this.asides(gpt) ? [splitAside(elsewhere ? {} : display), quietAfterTools()] : quietAfterTools()
     };
   }
 
+  private asides(gpt: boolean): boolean {
+    return gpt && this.host.cfg().GPT_ASIDE?.trim().toLowerCase() === "on";
+  }
+
   /** What every request of the conversation begins with: the fixed instructions, then the history as this cache window shows it. */
-  private async context(system: string, history: ModelMessage[], cache: { chat: CacheControl } | { letter: CacheControl | null }, swapped: CacheControl | null, beside = false) {
-    const messages = await this.host.mediaLifecycle().markBeforeSwapped(withoutOpenedPictures(this.host.cache().windowHistory(history, beside)).messages, swapped);
+  private async context(system: string, history: ModelMessage[], gpt: boolean, cache: { chat: CacheControl } | { letter: CacheControl | null }, swapped: CacheControl | null, beside = false) {
+    const messages = await this.host.mediaLifecycle().markBeforeSwapped(withoutOpenedPictures(this.host.cache().windowHistory(this.asides(gpt) ? history : withoutAsides(history), beside)).messages, swapped);
     const boot = await this.host.cache().boot();
-    return buildContext({ stableInstructions: [withoutThinkBlock(system), this.host.stickers().promptList(), boot && `[长期记忆开机包]\n${boot}`], messages, cache });
+    return buildContext({ stableInstructions: [withoutThinkBlock(system), this.host.stickers().promptList(), this.asides(gpt) ? ASIDE_PROMPT : "", boot && `[长期记忆开机包]\n${boot}`], messages, cache });
   }
 
   /**
@@ -439,8 +442,8 @@ export class TurnLifecycleService {
     const told = all.slice(0, Math.max(0, end)).map((message) => (message.role === "system" ? { ...message, role: "user" as const } : message));
     const history = await convertToModelMessages(told, { tools, ignoreIncompleteToolCalls: true });
     const cache = promptCache(this.host.cfg()).anthropic.cacheControl;
-    const { instructions, messages } = await this.context(this.host.getSystemPrompt().trimEnd(), [...history, { role: "user", content: said }], { letter: cache }, cache, true);
-    return { model, instructions, messages, tools: toolsAsListed(tools) };
+    const { instructions, messages } = await this.context(this.host.getSystemPrompt().trimEnd(), [...history, { role: "user", content: said }], this.host.models().chatIsGpt(), { letter: cache }, cache, true);
+    return { model, instructions, messages: this.asides(this.host.models().chatIsGpt()) ? tellNotNow(messages, "playing a game") : messages, tools: toolsAsListed(tools) };
   }
 
   /**
@@ -556,6 +559,9 @@ export class TurnLifecycleService {
         if (result.requestId) this.host.stickers().discardRequest(result.requestId);
         return;
       }
+      // Its aside is kept as part of what it said (gpt-aside.ts).
+      const kept = withAside(this.host.messages().find((message) => message.id === result.message.id) ?? result.message);
+      if (kept) await this.host.updateMessage?.(kept);
       await this.host.mediaLifecycle().swapPictures(result.message);
       await this.host.mediaLifecycle().noteOpenedPictures(result.message);
       // A sticker it sent with a mark is not part of what it said (sticker-marks.ts).

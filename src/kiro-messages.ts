@@ -6,6 +6,7 @@
 import { ATTACH_MARK, attachedFileOf, safeName } from "./attachments";
 import { base64 } from "./base64";
 import { blocksOf, saidIn, sha256, type Block, type Message } from "./claude-code";
+import { withoutNotNow } from "./gpt-aside";
 import { isNote } from "./prompts";
 
 export const BOX_FILE_MAX_BYTES = 10 * 1024 * 1024;
@@ -121,7 +122,7 @@ export async function boxMessages(
     // Text-only marks stay compatible. Changed media invalidates what the live session has seen.
     const pictureMark = images?.length ? `\n${await sha256(JSON.stringify(images))}` : "";
     const fileMark = files?.length ? `\n${await sha256(JSON.stringify(files))}` : "";
-    entry.mark = mark = await sha256(`${mark}\n${who}\n${text}${pictureMark}${fileMark}`);
+    entry.mark = mark = await sha256(`${mark}\n${who}\n${withoutNotNow(text)}${pictureMark}${fileMark}`);
   }
   return entries;
 }

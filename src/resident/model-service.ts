@@ -14,7 +14,7 @@ import { noModel } from "../no-model";
 import { capturePicture, pictureTools } from "../picture-summary";
 import type { Sql } from "../sticker-store";
 import { geminiGuardsOf } from "../gemini-guards";
-import { GPT_RUN_STALL_MS, gptRunFor, gptRunOf, isGptChat, isRelayed, relayKnown, type GptTakes } from "../gpt-run";
+import { GPT_RUN_STALL_MS, gptRunFor, gptRunOf, isGptChat, isRelayed, relayKnown, thinksUnseen, type GptTakes } from "../gpt-run";
 import { effortOf, type Effort } from "../thinking";
 import { USAGE_KEEP_DAYS, UsageStore, creditsEntry, entryOf, usageSpans, type StepLike, type UsageLabel, type UsageRow, type UsageTotals } from "../usage";
 import { MEMORY_HEADER, aeliosModel, onMessages, type Thinking } from "../via-aelios";
@@ -124,6 +124,9 @@ export class ModelService {
     const plug = plugOfModel(id);
     return plug && plug !== "claude" ? null : this.host.resolveModel(this.chatModel(id, { beside: true }));
   }
+
+  /** Whether the conversation runs on a GPT, for what its instructions hold (gpt-aside.ts). */
+  chatIsGpt(): boolean { return isGptChat(this.host.currentModel()); }
 
   /** Whether her turns' model goes through Aelios' gateway (chatModel), rather than to a box or the test's model. */
   throughAelios(): boolean {
@@ -336,7 +339,8 @@ export class ModelService {
 
   /**
    * What a turn runs with besides the picked model. One whose box is not connected runs on the default model, and the
-   * chat says so; a call has its own thinking; GPT in pro mode or on flex gets longer before it counts as stuck.
+   * chat says so; a call has its own thinking. A GPT is silent while it thinks (chat-reasoning.ts): in pro mode, on flex,
+   * at the two highest efforts and on the Codex box it gets longer before it counts as stuck.
    */
   async turnModel(call = false): Promise<{ gpt: boolean; model?: ThinkModel; chatStreamStallTimeoutMs?: number }> {
     const id = this.host.currentModel();
@@ -349,7 +353,8 @@ export class ModelService {
     const slow = (run.pro || run.flex) && !(await this.relayRefused(id));
     const gpt = isGptChat(id);
     if (call) return slow || this.thinkingEffort(true) !== this.thinkingEffort(false) ? { gpt, model: this.chatModel(id, { call }) } : { gpt };
-    return slow ? { gpt, chatStreamStallTimeoutMs: Math.max(GPT_RUN_STALL_MS, Number(this.host.cfg().CHAT_STALL_SECONDS) * 1000 || 0) } : { gpt };
+    const silent = slow || (thinksUnseen(id) && (isCodex(id) || /^(?:xhigh|max)$/.test(this.thinkingEffort(false) ?? "")));
+    return silent ? { gpt, chatStreamStallTimeoutMs: Math.max(GPT_RUN_STALL_MS, Number(this.host.cfg().CHAT_STALL_SECONDS) * 1000 || 0) } : { gpt };
   }
 
   /** Whether a relay's GPT was asked for pro mode or flex and does not have the API for it. */

@@ -7,6 +7,7 @@ import { createAnthropic } from "@ai-sdk/anthropic";
 import type { LanguageModel } from "ai";
 import { bytesOf } from "./base64";
 import { lines, messageOf, ownTools, recallContext, refusal, saidIn, sse, systemText, type ClaudeCodeTurn, type Message, type StreamEvent } from "./claude-code";
+import { thinksUnseen } from "./gpt-run";
 import { boxMessages, resultsIn, turnOf, type FileLoader } from "./kiro-messages";
 import type { Thinking } from "./via-aelios";
 
@@ -93,7 +94,8 @@ export const kiroError = (message: string) => acpError(message, "kiro");
 function replyEvents(model: string, plug: AcpPlug) {
   let opened = false;
   let index = -1;
-  // Agent thoughts become a thinking block, as on the Claude box.
+  // Agent thoughts become a thinking block, as on the Claude box. A GPT's only show that the reply has begun.
+  const unseen = thinksUnseen(`${plug}/${model}`);
   let block: "text" | "thinking" | null = null;
   let calls = 0;
   const out: StreamEvent[] = [];
@@ -123,7 +125,8 @@ function replyEvents(model: string, plug: AcpPlug) {
       piece("text", { type: "content_block_delta", delta: { type: "text_delta", text: chunk } });
     },
     thought(chunk: string) {
-      piece("thinking", { type: "content_block_delta", delta: { type: "thinking_delta", thinking: chunk } });
+      if (unseen) open();
+      else piece("thinking", { type: "content_block_delta", delta: { type: "thinking_delta", thinking: chunk } });
     },
     tool(use: { id?: unknown; name?: unknown; input?: unknown }) {
       open();

@@ -22,15 +22,16 @@
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { createOpenAI } from "@ai-sdk/openai";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
+import type { LanguageModelV4 } from "@ai-sdk/provider";
 import { wrapLanguageModel, type LanguageModel } from "ai";
 import type { AeliosConfig } from "./aelios";
 import { withoutOldThinkingIn } from "./claude-run";
-import { withChatReasoning } from "./chat-reasoning";
+import { withChatReasoning, withoutThoughts } from "./chat-reasoning";
 import { withContinuation } from "./gemini-continue";
 import { framingApplies, NO_GEMINI_GUARDS, withFraming, withOutputFloor, type GeminiGuards } from "./gemini-guards";
 import { isGeminiModel, isThoughtSignatureError, prepareGeminiSignatures, stripGeminiSignaturesOnError } from "./gemini-signatures";
 import { bytesOf } from "./base64";
-import { gptOnResponses, gptRunFor, isRelayed, onResponses, PLAIN_RUN, relayOnResponses, relayQuestion, withGptRun, type GptRun, type RelayNotes } from "./gpt-run";
+import { gptOnResponses, gptRunFor, isRelayed, onResponses, PLAIN_RUN, relayOnResponses, relayQuestion, thinksUnseen, withGptRun, type GptRun, type RelayNotes } from "./gpt-run";
 import { isNote } from "./prompts";
 import { fallbackReasoningEffort, isReasoningEffortError, withReasoningEffort, withThinking, type Effort } from "./thinking";
 
@@ -350,22 +351,22 @@ export function aeliosModel(
   const run = gptRunFor(name, gpt);
   const responses = () => {
     const fetch = withGptRun(sender(false, auxiliary, report, undefined, redo), name, (body) => ({ ...run, pro: run.pro && !isAuxiliary(body) }), () => thinking && effortNow(thinking));
-    return wrapLanguageModel({ model: createOpenAI({ baseURL, apiKey: memory.key, name: "aelios", fetch }).responses(name), middleware: onResponses });
+    return wrapLanguageModel({ model: createOpenAI({ baseURL, apiKey: memory.key, name: "aelios", fetch }).responses(name), middleware: [onResponses, withoutThoughts] });
   };
   if (gptOnResponses(name)) return responses();
   const plan = /^chatgpt\//i.test(name);
   const sent = sender(false, auxiliary, report, thinking, redo, takesCompletionTokens(name), plan ? session : undefined, undefined, undefined, plan ? images : undefined);
   const relayed = isRelayed(name) && (run.pro || run.flex);
   const fetch = run.flex && !relayed ? withGptRun(sent, name, () => run) : sent;
-  // Aelios translates plan reasoning summaries to reasoning_content, a Chat extension
-  // the strict OpenAI adapter discards even while retaining reasoning token usage.
-  // The compatible adapter also emits video_url parts for video input.
-  if (videoInput || /^chatgpt\//i.test(name)) {
-    return createOpenAICompatible({ baseURL, apiKey: memory.key, name: "aelios", fetch, includeUsage: true }).chatModel(name);
+  // The compatible adapter also emits video_url parts for video input. On the ChatGPT plan Aelios asks for a summary of
+  // the thinking by itself; it is dropped here, as every GPT's is.
+  const quiet = <M extends LanguageModelV4>(model: M) => thinksUnseen(name) ? wrapLanguageModel({ model, middleware: withoutThoughts }) : model;
+  if (videoInput || plan) {
+    return quiet(createOpenAICompatible({ baseURL, apiKey: memory.key, name: "aelios", fetch, includeUsage: true }).chatModel(name));
   }
   // Other providers' thinking comes in the same field; it is read beside the strict adapter, which keeps their
   // requests and errors as they are.
-  const chat = withChatReasoning(createOpenAI({ baseURL, apiKey: memory.key, name: "aelios", fetch }).chat(name));
+  const chat = quiet(withChatReasoning(createOpenAI({ baseURL, apiKey: memory.key, name: "aelios", fetch }).chat(name)));
   if (!relayed || !relays) return chat;
   const ask = (signal: AbortSignal) => sender(false, true)(`${baseURL}/responses`, { method: "POST", signal, body: relayQuestion(name),
     headers: { "content-type": "application/json", authorization: `Bearer ${memory.key}` } });

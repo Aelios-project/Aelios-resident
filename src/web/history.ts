@@ -1,8 +1,6 @@
 import type { ReplyDisplay } from "../gpt-aside";
-import { GPT_RUN_STALL_MS, isGptChat } from "../gpt-run";
-import type { Sql } from "../sticker-store";
 
-// A GPT aside is public writing, not a provider's reasoning summary.
+// Provider-returned reasoning, tool inputs/results and a GPT's aside (gpt-aside.ts) belong in the web activity view.
 // Never expose provider metadata (including signed thinking blocks), credentials, or raw requests.
 export type HistoryPart = {
   type: string;
@@ -42,45 +40,12 @@ export function detail(value: unknown): string {
   }
 }
 
-type StoredReply = { metadata?: unknown; role: string; parts: readonly HistoryPart[] };
-
-/** Old assistant rows have a start time but no model. Match the first recorded chat step before the next
- * reply, in one indexed batch on history load. Never guess from the current picker or the words themselves. */
-function legacyGptReplies(sql: Sql, messages: readonly StoredReply[]): Set<number> {
-  const ranges: [number, number][] = [];
-  let next = Infinity;
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const message = messages[i];
-    const meta = message.metadata as { at?: number; gpt?: boolean } | undefined;
-    if (message.role !== "assistant" || !meta?.at) continue;
-    if (meta.gpt === undefined && message.parts.some(p => p.type === "reasoning" && p.text)) {
-      ranges.push([meta.at, Math.min(next, meta.at + GPT_RUN_STALL_MS)]);
-    }
-    next = meta.at;
-  }
-  if (!ranges.length || !sql`SELECT 1 FROM sqlite_master WHERE name = 'res_usage'`.length) return new Set();
-  const rows = sql<{ start: number; model: string | null }>`
-    SELECT json_extract(r.value, '$[0]') AS start, (
-      SELECT model FROM res_usage WHERE at >= json_extract(r.value, '$[0]') AND at < json_extract(r.value, '$[1]')
-        AND step = 0 AND kind IN ('chat','checkin','heartbeat','alarm','task','note') ORDER BY at LIMIT 1
-    ) AS model FROM json_each(${JSON.stringify(ranges)}) AS r`;
-  return new Set(rows.filter(r => r.model && isGptChat(r.model)).map(r => r.start));
-}
-
-export function historyActivity(sql: Sql, messages: readonly StoredReply[]) {
-  const legacy = legacyGptReplies(sql, messages);
-  return (message: StoredReply) => {
-    const meta = (message.metadata ?? {}) as ReplyDisplay & { at?: number };
-    return activityOf(message.parts, meta.gpt === undefined && meta.at && legacy.has(meta.at) ? { gpt: true } : meta);
-  };
-}
-
 export function activityOf(parts: readonly HistoryPart[], display: ReplyDisplay = {}): Activity[] {
   const activity: Activity[] = [];
-  if (display.gpt && typeof display.aside === "string" && display.aside.trim()) activity.push({ type: "aside", text: display.aside });
+  if (typeof display.aside === "string" && display.aside.trim()) activity.push({ type: "aside", text: display.aside });
   const calls = new Map<string, Extract<Activity, { type: "tool" }>>();
   for (const part of parts) {
-    if (!display.gpt && part.type === "reasoning" && part.text?.trim()) {
+    if (part.type === "reasoning" && part.text?.trim()) {
       activity.push({ type: "reasoning", text: part.text });
     } else if (part.type.startsWith("tool-") || part.type === "dynamic-tool") {
       const id = part.toolCallId ?? `tool_${activity.length}`;

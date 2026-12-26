@@ -292,7 +292,8 @@ document.addEventListener('alpine:init', function () {
                     <div class="busy-list">
                       <template x-for="item in busyOf(row.line).items" :key="item.key">
                         <div class="busy-item">
-                          <button type="button" @click="toggleTool(row.line.id + item.key)" :aria-expanded="Boolean(openTool[row.line.id + item.key])">
+                          <p class="aside" x-show="item.aside" x-text="item.aside"></p>
+                          <button type="button" x-show="!item.aside" @click="toggleTool(row.line.id + item.key)" :aria-expanded="Boolean(openTool[row.line.id + item.key])">
                             <span class="what" x-text="item.what"></span><span class="detail" x-text="item.detail"></span><span class="state" x-text="item.state"></span>
                           </button>
                           <template x-if="openTool[row.line.id + item.key]">

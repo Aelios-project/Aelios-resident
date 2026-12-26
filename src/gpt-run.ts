@@ -6,8 +6,8 @@
 //   flex  GPT_FLEX, service_tier "flex": half price, slower, and at times OpenAI has no room for it (429 flex_unavailable, not
 //         billed). That turn then goes out at the standard price, so that a message is not left without a reply.
 // Pro is for GPT-5.6 up to 6.2 and flex for GPT-5 up to 6.1; the newer ones take neither (OpenAI's pages, 2026-12-24).
-// A model that turns down one of them, or the thinking summary, gets the same request without it and is not asked for
-// it again for an hour. Voice calls use neither: they wait for the first words (model-service.ts). The turns the
+// A model that turns down one of them gets the same request without it and is not asked for it again for an hour. What
+// GPT thinks is not asked for either: it gives a summary at best, and that is not wanted (chat-reasoning.ts). Voice calls use neither: they wait for the first words (model-service.ts). The turns the
 // resident starts itself (check-ins, heartbeats, letters) do not go in pro mode (via-aelios.ts): nobody asked, and most
 // of them end in saying nothing.
 //
@@ -75,6 +75,12 @@ export function isGptChat(name: string): boolean {
   return RELAYED_GPT.test(slug) || /^chatgpt-\d/.test(slug);
 }
 
+/**
+ * Whose thinking is dropped as it comes in (chat-reasoning.ts): everything with gpt or openai in its name, whoever passes
+ * it on, OpenAI's o-series and the Codex box. A relay's own name (custom-…/) says nothing of the model.
+ */
+export const thinksUnseen = (name: string): boolean => /gpt|openai|^codex\/|(?:^|\/)o\d/i.test(name.replace(/^custom-[^/]*\//i, ""));
+
 /** A GPT that someone passes on, and that is asked first whether it takes what the owner turned on. */
 export const isRelayed = (name: string): boolean => !isDirect(name) && gptOf(name) !== null;
 
@@ -112,7 +118,7 @@ export const onResponses: LanguageModelMiddleware = {
   })
 };
 
-type Ask = "mode" | "summary" | "flex";
+type Ask = "mode" | "flex";
 /** What a model is not asked for at the moment, and until when. */
 const held = new Map<string, number>();
 const hold = (name: string, ask: Ask, ms: number) => held.set(`${ask} ${name}`, Date.now() + ms);
@@ -121,14 +127,13 @@ const free = (name: string, ask: Ask) => (held.get(`${ask} ${name}`) ?? 0) <= Da
 export function forgetHeld(): void { held.clear(); }
 
 type Body = Record<string, unknown>;
-type Reasoning = { mode?: string; effort?: string; summary?: string };
+type Reasoning = { mode?: string; effort?: string };
 
-/** The Responses request in pro mode when asked, with its thinking shown and THINKING_EFFORT applied. */
+/** The Responses request in pro mode when asked, with THINKING_EFFORT applied. */
 function asResponses(body: Body, name: string, pro: boolean, thinking: Effort | null | undefined): Body {
   const level = thinking && reasoningEffortFor(name, thinking);
   const reasoning: Reasoning = {
     ...(pro && free(name, "mode") ? { mode: "pro" } : {}),
-    ...(thinking !== undefined && free(name, "summary") ? { summary: "auto" } : {}),
     ...(level ? { effort: level } : {})
   };
   // Responses makes every parameter of a tool required unless told not to; chat completions does not.
@@ -140,9 +145,9 @@ function asResponses(body: Body, name: string, pro: boolean, thinking: Effort | 
 
 /** The request with none of the extras, for a relay that turned it down in words of its own; null when it had none. */
 function withoutExtras(body: Body): { body: Body; asks: Ask[] } | null {
-  const { mode, summary, ...reasoning } = (body.reasoning ?? {}) as Reasoning;
+  const { mode, ...reasoning } = (body.reasoning ?? {}) as Reasoning;
   const flex = body.service_tier === "flex";
-  const asks: Ask[] = [...(mode ? ["mode" as const] : []), ...(summary ? ["summary" as const] : []), ...(flex ? ["flex" as const] : [])];
+  const asks: Ask[] = [...(mode ? ["mode" as const] : []), ...(flex ? ["flex" as const] : [])];
   return asks.length ? { asks, body: { ...body, reasoning: Object.keys(reasoning).length ? reasoning : undefined, service_tier: undefined } } : null;
 }
 
@@ -163,10 +168,6 @@ function withoutRefused(body: Body, name: string, response: Response, detail: st
   }
   const reasoning = body.reasoning as Reasoning | undefined;
   if (!reasoning) return null;
-  if (reasoning.summary && /reasoning\.summary|must be verified/i.test(about)) {
-    hold(name, "summary", REFUSED_MS);
-    return { ...body, reasoning: { ...reasoning, summary: undefined } };
-  }
   if (reasoning.mode && /reasoning\.mode/i.test(about)) {
     hold(name, "mode", REFUSED_MS);
     return { ...body, reasoning: { ...reasoning, mode: undefined } };

@@ -249,30 +249,39 @@ test("Resident assembles the same prefix for different turns and marks only the 
   assert.equal("providerOptions" in group, false);
 });
 
-test("the optional GPT aside is appended only to a direct chat, never the shared instructions", async (t) => {
+test("the GPT aside opens every request alike; outside the main chat the last message says not to write one", async (t) => {
   const { resident } = sqliteFixture(t);
   resident.boot = async () => "";
   resident.getTools = () => ({});
   const chat = "[11-23 周一 12:34] hello";
-  const prompt = async (changes = {}, content = chat) => (await resident.beforeTurn({
-    system: "persona", tools: {}, requestId: "chat", trigger: "programmatic", messages: [{ role: "user", content }], ...changes
-  })).instructions;
+  const earlier = { role: "assistant", content: [{ type: "text", text: "<aside>想你</aside>早。" }] };
+  const turn = async (changes = {}, content = chat) => await resident.beforeTurn({
+    system: "persona", tools: {}, requestId: "chat", trigger: "programmatic", messages: [{ role: "user", content: chat }, earlier, { role: "user", content }], ...changes
+  });
+  const last = (config) => JSON.stringify(config.messages.at(-1).content);
   resident.gpt = true;
-  assert.equal(await prompt(), "persona");
+  const off = await turn();
+  assert.equal(off.instructions, "persona");
+  assert.ok(!Array.isArray(off.experimental_transform));
+  assert.ok(!JSON.stringify(off.messages).includes("<aside>"), "a model not asked for asides is not shown the old ones");
   resident.cfg.GPT_ASIDE = "on";
-  const on = await prompt();
-  assert.ok(on.startsWith("persona\n\n你可以在正式回复之前，用 <aside> 和 </aside>"));
-  assert.equal(await prompt({ trigger: "rpc", messenger: { messengerId: "telegram" } }), on);
-  for (const trigger of ["agent-tool", "submission", "scheduled", "auto-continuation", "recovery-continue", "rpc"]) {
-    assert.equal(await prompt({ trigger }), "persona", trigger);
+  const on = await turn();
+  assert.ok(on.instructions.startsWith("persona\n\nBefore your reply you may write a short aside between <aside> and </aside>"));
+  assert.equal(on.experimental_transform.length, 2);
+  assert.ok(JSON.stringify(on.messages).includes("<aside>想你</aside>早。"), "it reads its own back");
+  assert.ok(!last(on).includes("aside-reminder"));
+  const door = await turn({ trigger: "rpc", messenger: { messengerId: "telegram" } });
+  assert.deepEqual([door.instructions, last(door)], [on.instructions, last(on)]);
+  for (const [input, state] of [["(Not from them: a heartbeat)", "handling a system note"], ['[group chat "test"]\nhello', "in a group chat"], [chat + "<game-reminder>work", "playing a game"]]) {
+    const config = await turn({}, input);
+    assert.equal(config.instructions, on.instructions, state);
+    assert.ok(last(config).includes(`<aside-reminder>You are ${state} now. Don't write an aside.</aside-reminder>`), state);
+    assert.deepEqual(config.messages.slice(0, -1), on.messages.slice(0, -1), "nothing before it changes");
   }
-  assert.equal(await prompt({ requestId: "voice_design_1" }), "persona");
-  assert.equal(await prompt({ continuation: true }), "persona");
-  for (const input of [LETTER_PREFIX, "(Not from them: a heartbeat)", '[group chat "test"]\nhello', chat + "<game-reminder>work"]) {
-    assert.equal(await prompt({}, input), "persona", input);
-  }
+  const design = await turn({ requestId: "voice_design_1" });
+  assert.match(last(design), /You are designing a voice now/);
   resident.gpt = false;
-  assert.equal(await prompt(), "persona");
+  assert.deepEqual([(await turn()).instructions, last(await turn({}, "(Not from them: a heartbeat)")).includes("aside")], ["persona", false]);
 });
 
 test("fixed cutoff preserves the entire serialized prefix after 8+ appended messages and multiple turns", () => {

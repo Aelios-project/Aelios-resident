@@ -496,7 +496,7 @@ export async function main() {
       await config("THINKING_EFFORT", "high");
       assert.equal((await web("/web/model", "test-web-key", { text: "openai/gpt-5.6-sol" })).status, 200);
       const trial = await last();
-      assert.deepEqual([trial.kind, trial.purpose, trial.body.reasoning, trial.body.service_tier], ["aelios.responses", "auxiliary", { summary: "auto", effort: "high" }, undefined], "a model is tried the quick way");
+      assert.deepEqual([trial.kind, trial.purpose, trial.body.reasoning, trial.body.service_tier], ["aelios.responses", "auxiliary", { effort: "high" }, undefined], "a model is tried the quick way");
       let { reply, call } = await say("反复想想再答");
       assert.match(reply, /想了几遍/);
       assert.deepEqual([call.kind, call.purpose, call.body.reasoning.mode, call.body.service_tier, call.body.store], ["aelios.responses", null, "pro", "flex", false]);
@@ -511,7 +511,7 @@ export async function main() {
       assert.ok(Math.abs(row.cost - 0.315) < 1e-9, String(row.cost));
       await config("GPT_PRO", "off");
       ({ call } = await say("只走半价"));
-      assert.deepEqual([call.kind, call.body.service_tier, call.body.reasoning], ["aelios.responses", "flex", { summary: "auto", effort: "high" }]);
+      assert.deepEqual([call.kind, call.body.service_tier, call.body.reasoning], ["aelios.responses", "flex", { effort: "high" }]);
       await config("GPT_FLEX", "");
       ({ call } = await say("都关了"));
       assert.deepEqual([call.kind, call.body.service_tier, call.body.store], ["aelios.responses", undefined, false]);
