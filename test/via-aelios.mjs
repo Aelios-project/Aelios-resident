@@ -302,6 +302,54 @@ test("a model nobody listed is asked for the effort, and one that turns it down 
   } finally { globalThis.fetch = real; }
 });
 
+test("Kimi from K3 on gets Claude's cache marker as its own field, and one whose route turns it down gets the message without", async () => {
+  const real = globalThis.fetch;
+  try {
+    let sent = [];
+    const mark = (ttl) => ({ anthropic: { cacheControl: { type: "ephemeral", ttl } } });
+    const call = (id, options = {}, effort = null) => aeliosModel(reasoningMemory, id, { thinking: { effort } }).doGenerate({ prompt: reasoningPrompt, ...options });
+    const takes = (refusal = () => null) => {
+      sent = [];
+      globalThis.fetch = async (_url, init) => {
+        const body = JSON.parse(init.body);
+        assert.equal(new Headers(init.headers).get("x-resident-cache-ttl"), null, "kept between the two halves");
+        assert.equal(body.cache_control, undefined);
+        sent.push(body.prompt_cache_options?.ttl);
+        return refusal(body) ?? chatReply();
+      };
+    };
+    takes();
+    for (const id of ["custom-kc/k3.2-flash", "moonshot/kimi-k3", "openrouter/moonshotai/kimi-k3.1-pro"]) {
+      const { response } = await call(id, { providerOptions: mark("1h") });
+      assert.equal(response.headers["x-resident-cache-ttl"], "1h", "the usage timeline prices the write by it");
+      await call(id, { providerOptions: mark("5m") });
+      await call(id);
+      // The letter's turn marks an earlier message instead of the request.
+      await call(id, { prompt: [{ ...reasoningPrompt[0], providerOptions: mark("1h") }, ...reasoningPrompt.slice(1)] });
+      assert.deepEqual(sent.splice(0), ["1h", "5m", undefined, "1h"], id);
+    }
+    for (const id of ["moonshot/kimi-k2.6", "@cf/moonshotai/kimi-k3", "custom-x/some-other", "openai/gpt-5"]) await call(id, { providerOptions: mark("1h") });
+    assert.deepEqual(sent, [undefined, undefined, undefined, undefined]);
+    // A route that does not know the field.
+    for (const [id, status] of [["custom-a/k3", 400], ["custom-b/k3", 422]]) {
+      takes((body) => body.prompt_cache_options && Response.json({ error: { message: "Extra inputs are not permitted" } }, { status }));
+      const { response } = await call(id, { providerOptions: mark("1h") });
+      assert.equal(response.headers["x-resident-cache-ttl"], undefined);
+      await call(id, { providerOptions: mark("1h") });
+      assert.deepEqual(sent, ["1h", undefined, undefined], "not asked for again at once");
+    }
+    // An older Aelios answers without having passed it on: the write is not taken for an hour's.
+    globalThis.fetch = async () => { const reply = chatReply(); reply.headers.set("x-aelios-normalized", "1"); return reply; };
+    assert.equal((await call("custom-kc/k3.2-flash", { providerOptions: mark("1h") })).response.headers["x-resident-cache-ttl"], undefined);
+    // Something else was wrong: they are told, and nothing is noted of the field.
+    takes(() => Response.json({ error: { message: "too long" } }, { status: 400 }));
+    await assert.rejects(call("custom-c/k3", { providerOptions: mark("1h") }), /too long/);
+    takes();
+    await call("custom-c/k3", { providerOptions: mark("1h") });
+    assert.deepEqual(sent, ["1h"]);
+  } finally { globalThis.fetch = real; }
+});
+
 test("only a rejected effort added by the resident gets a bounded step down", async () => {
   const real = globalThis.fetch;
   try {

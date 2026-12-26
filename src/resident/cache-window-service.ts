@@ -12,7 +12,7 @@ import type { Sql } from "../sticker-store";
 // Claude models ("anthropic/…") go out on Anthropic's Messages API, where this asks for prompt caching:
 // persona, rules, boot packet and the earlier turns are read from cache on the next turn, for an hour by
 // default (CACHE_TTL=5m for five minutes; an hour costs 2x the input price to write, five minutes 1.25x).
-// Other providers ignore options under "anthropic".
+// Kimi gets the same in its own words (kimi-cache.ts); other providers ignore options under "anthropic".
 export function promptCache(env: Env) {
   const ttl: "5m" | "1h" = env.CACHE_TTL?.trim() === "5m" ? "5m" : "1h";
   return { anthropic: { cacheControl: { type: "ephemeral" as const, ttl } } };

@@ -9,8 +9,8 @@ function residentSettingsFields() {
     // Beside the model they belong to: in the picker, under the one in use.
     { id: 'model', title: '模型', fields: [
       { key: 'THINKING_EFFORT', label: '思考强度', steps: true, def: 'auto', labels: EFFORT,
-        help: '名称带档位的 agy 模型（如 agy/gemini-4-neon-high）以名称为准。Claude 切换强度后，下一条消息会重新写入缓存。' },
-      { key: 'CACHE_TTL', label: '缓存时长', only: /claude/i, def: '1h', labels: { '1h': '1 小时', '5m': '5 分钟' },
+        help: '名称带档位的 agy 模型（如 agy/gemini-4-neon-high）以名称为准。Claude 和 Kimi 切换强度后，下一条消息会重新写入缓存。' },
+      { key: 'CACHE_TTL', label: '缓存时长', only: /claude|^(?!(?:@cf|workers-ai|agy|kiro|codex)\/)(?:.*\/)?(?:kimi-)?k[3-9](?:[.:-]|$)/i, def: '1h', labels: { '1h': '1 小时', '5m': '5 分钟' },
         help: '1 小时的写入单价较高，适合间隔较长的对话。' },
       { key: 'GPT_ASIDE', label: '心声', gpt: 'aside', def: 'off', labels: ON_OFF },
       { key: 'GPT_PRO', label: 'Pro 模式', gpt: 'pro', sub: '思考更充分，用量增加数倍', def: 'off', labels: ON_OFF,

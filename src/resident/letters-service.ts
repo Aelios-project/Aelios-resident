@@ -3,6 +3,7 @@ import type { UIMessage } from "ai";
 import { aeliosConfig, type AeliosConfig } from "../aelios";
 import { EffectiveHistoryError, type installEffectiveHistory } from "../effective-history";
 import { foldIntoLetter, letterTokenThreshold, olderRange, reachesLetterThreshold } from "../fold";
+import { kimiCaches } from "../kimi-cache";
 import { readAuxiliaryAnswer, removeAuxiliaryTurn } from "../letter-auxiliary";
 import { deliverLetter } from "../letter-delivery";
 import { resumeLetterCompaction } from "../letter-recovery";
@@ -12,6 +13,7 @@ import { HEARTBEATS, MAX_HEARTBEATS, LETTER_PREFIX, SKIP, heartbeatPrompt, lette
 import { inQuietHours, quietHoursInWords, quietHoursOf } from "../quiet-hours";
 import { PATH_CEILING, SESSIONS_CEILING, walkedBranchMeta } from "../path-cache";
 import type { Sql } from "../sticker-store";
+import { UsageStore } from "../usage";
 import { onMessages } from "../via-aelios";
 import type { LetterOutcome } from "./types";
 
@@ -568,7 +570,7 @@ export class LettersService {
    * The heartbeat (HEARTBEAT): when the quiet time ends but the automatic letter is not due yet, the
    * resident is asked whether it would like to reach out, and again each LETTER_IDLE_MINUTES after, up to HEARTBEAT
    * times (3 unless set) until they write. Each one reads the cache the one before kept warm, so each costs about
-   * one message. Only with the one-hour cache: with five minutes it would be gone by then.
+   * one message. Only with the one-hour cache, Claude's or Kimi's: with five minutes it would be gone by then.
    */
   heartbeatTimes(): number {
     const setting = this.host.cfg().HEARTBEAT?.trim().toLowerCase() ?? "";
@@ -580,7 +582,7 @@ export class LettersService {
 
   heartbeatOn(): boolean {
     const model = this.host.currentModel();
-    const cached = model === "fake" || onMessages(model);
+    const cached = model === "fake" || onMessages(model) || kimiCaches(model);
     return cached && this.heartbeatTimes() > 0 && this.host.cacheTtl() === "1h" && idleMinutes(this.host.cfg()) > 0;
   }
 
@@ -598,6 +600,12 @@ export class LettersService {
     // cache is long cold, so asking then would cost the whole conversation; their next message starts a new count.
     if (inQuietHours(quietHoursOf(this.host.cfg().QUIET_HOURS), at, this.host.timeZone())) {
       console.log("heartbeat: quiet hours, not asking", { n, times });
+      return;
+    }
+    // A route may keep Kimi's cache for five minutes whatever it was asked for. When the heartbeat before this one
+    // found little of the conversation there, each one after it would cost all of it: enough for this quiet time.
+    if (n > 1 && kimiCaches(this.host.currentModel()) && new UsageStore(this.host.sql).beganCold("heartbeat", lastFromThem)) {
+      console.log("heartbeat: the cache did not last, not asking again", { n, times });
       return;
     }
     const quiet = Math.max(1, Math.round((at - lastFromThem) / 60_000));

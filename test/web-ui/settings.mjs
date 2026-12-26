@@ -238,6 +238,8 @@ assert.equal(page.placeholderFor(page.metaOf('AI_GATEWAY_ID')), 'default');
   settings.config = { fields: ['CACHE_TTL', 'IMAGE_GENERATION', 'GEMINI_FRAMING', 'GPT_PRO', 'GPT_ASIDE'].map((key) => field(key, 'choice', ['on', 'off'])), gpt: { pro: false, flex: false } };
   const shown = (model) => { settings.model.model = model; return copy(settings.plainFields(settings.groupOf('model')).map((meta) => meta.key)); };
   assert.deepEqual(shown('anthropic/claude-opus-5.6'), ['CACHE_TTL']);
+  for (const kimi of ['custom-kc/k3.2-flash', 'moonshot/kimi-k3', 'openrouter/moonshotai/kimi-k3:floor']) assert.deepEqual(shown(kimi), ['CACHE_TTL'], kimi);
+  for (const other of ['moonshot/kimi-k2.6', '@cf/moonshotai/kimi-k3', 'agy/kimi-k3']) assert.deepEqual(shown(other), [], other);
   assert.deepEqual(shown('chatgpt/gpt-6.3-astra'), ['IMAGE_GENERATION']);
   assert.deepEqual(shown('google/gemini-4-pro'), ['GEMINI_FRAMING']);
   assert.deepEqual(shown('agy/gemini-4-neon-high'), []);

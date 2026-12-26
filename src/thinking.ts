@@ -119,12 +119,18 @@ function geminiEfforts(slug: string): readonly ReasoningEffort[] | undefined {
   return flash && minor !== "8" ? MINIMAL_EFFORTS : STANDARD_EFFORTS;
 }
 
+/** moonshotai/kimi-k3.1-pro, custom-x/k3.2-flash → 3.1, 3.2; null for anything else. */
+export function kimiOf(name: string): number | null {
+  const match = modelSlug(name).match(/^(?:kimi-)?k(\d(?:\.\d)?)(?:-|$)/);
+  return match && Number(match[1]);
+}
+
 /** platform.kimi.ai, API parameters (2026-12-26): K3 and K3.1 have three levels, K3.2 five, K2 none. */
 function kimiEfforts(slug: string): readonly ReasoningEffort[] | undefined {
-  const match = slug.match(/^(?:kimi-)?k(\d)(?:\.(\d+))?(?:-|$)/);
-  if (!match) return;
-  if (Number(match[1]) < 3) return NO_EFFORTS;
-  return Number(match[1]) > 3 || Number(match[2] ?? 0) >= 2 ? MAX_EFFORTS : KIMI_K3_EFFORTS;
+  const version = kimiOf(slug);
+  if (version === null) return;
+  if (version < 3) return NO_EFFORTS;
+  return version >= 3.2 ? MAX_EFFORTS : KIMI_K3_EFFORTS;
 }
 
 /** The levels a chat model is known to have; undefined for one that is not listed. */
