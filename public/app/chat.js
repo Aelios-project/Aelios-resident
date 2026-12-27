@@ -398,6 +398,37 @@ function residentChatPage(getEpoch, pollMs) {
       el.addEventListener('load', pin, true);
       el.addEventListener('loadeddata', pin, true);
     },
+    /**
+     * A phone's keyboard. Most browsers make the page shorter for it (interactive-widget, in index.html). Safari, and a
+     * page shown inside another app, lay it over the page: only what is left to see gets smaller, and the box typed in
+     * can be under the keyboard. Then the page is kept to what is left to see, until the keyboard is gone.
+     */
+    watchKeyboard() {
+      var view = window.visualViewport;
+      if (view) view.addEventListener('resize', () => {
+        if (this.miniApp || view.scale > 1.05) return;
+        var root = document.documentElement;
+        var hidden = root.clientHeight - view.height;
+        var field = document.activeElement;
+        if (!field || !/^(TEXTAREA|INPUT)$/.test(field.tagName)) field = null;
+        var covered = Boolean(field) && hidden > 40 && (this.keyboardOver || field.getBoundingClientRect().bottom > view.offsetTop + view.height);
+        // A game keeps to it whatever is typed in: its fields are in a frame of its own.
+        var over = covered || this.gameShown() && hidden > 120;
+        if (over) {
+          // Before a scroll still on its way finds the page shorter, and takes her for someone reading further up.
+          if (this.nearBottom) this.scrollSoon(true);
+          root.style.setProperty('--app-height', view.height + 'px');
+          root.style.setProperty('--keyboard', hidden + 'px');
+          window.scrollTo(0, 0);
+        } else if (this.keyboardOver) ['--app-height', '--keyboard'].forEach(function (name) { root.style.removeProperty(name); });
+        this.keyboardOver = over;
+        this.$nextTick(() => {
+          if (this.game) this.sizeGame();
+          if (covered) field.scrollIntoView({ block: 'nearest' });
+        });
+      });
+    },
+    keyboardOver: false,
     // Opening or closing something in the conversation moves its bottom without a scroll: say where she is now.
     resettle() {
       var self = this;
