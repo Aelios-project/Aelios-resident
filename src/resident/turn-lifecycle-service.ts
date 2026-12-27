@@ -9,6 +9,7 @@ import { taskOfNote } from "../cloud-tasks";
 import { ASIDE_PROMPT, splitAside, tellNotNow, withAside, withoutAsides, type ReplyDisplay } from "../gpt-aside";
 import { GROUP_HEAD } from "../group";
 import type { MadeFiles } from "../made-files";
+import { withSound } from "../hears";
 import type { MediaStore } from "../media-store";
 import type { withMessengerFiles } from "../messenger-files";
 import { withoutOpenedPictures } from "../picture-summary";
@@ -392,7 +393,7 @@ export class TurnLifecycleService {
     }
     const chatCache = promptCache(this.host.cfg()).anthropic.cacheControl;
     const letterTurn = this.host.letters().writing();
-    const { gpt, ...turn } = await this.host.models().turnModel(onCall);
+    const { gpt, hears, ...turn } = await this.host.models().turnModel(onCall);
     const context = await this.context(ctx.system, ctx.messages, gpt, letterTurn ? { letter: this.host.cache().letterCache() } : { chat: chatCache }, letterTurn ? null : chatCache);
     // Only our own tools: Think's workspace file tools would cost tokens every turn and do nothing here.
     const own = Object.keys(this.host.getTools());
@@ -401,6 +402,8 @@ export class TurnLifecycleService {
       : lastSaid?.group || GROUP_HEAD.test(askedForThisTurn.replace(STAMP_PREFIX, "")) ? "in a group chat"
       : askedForThisTurn.includes(GAME_NOTE) ? "playing a game" : isNote(askedForThisTurn) ? "handling a system note" : null;
     if (elsewhere && this.asides(gpt)) context.messages = tellNotNow(context.messages, elsewhere);
+    // What they said aloud on the web page goes as it was said to a model that hears.
+    if (hears && !letterTurn && !elsewhere?.includes("group")) context.messages = withSound(context.messages, this.recordingOf(askedForThisTurn));
     return {
       ...turn,
       ...context,
@@ -413,6 +416,13 @@ export class TurnLifecycleService {
       // Words after tools that only repeat the reply, or say there is nothing to say, never go out (after-tools.ts).
       experimental_transform: this.asides(gpt) ? [splitAside(elsewhere ? {} : display), quietAfterTools()] : quietAfterTools()
     };
+  }
+
+  /** The recording behind what this turn answers. By its words (each begins with its time): a later message may be waiting already. */
+  private recordingOf(asked: string) {
+    if (!asked.includes("[voice")) return null;
+    const said = this.host.messages().findLast((message) => message.role === "user" && textOf(message) === asked)?.metadata as WebSaidMeta | undefined;
+    return said?.voice ? this.host.media().get(said.voice.key) : null;
   }
 
   private asides(gpt: boolean): boolean {

@@ -33,6 +33,7 @@ import { framingApplies, NO_GEMINI_GUARDS, withFraming, withOutputFloor, type Ge
 import { isGeminiModel, isThoughtSignatureError, prepareGeminiSignatures, stripGeminiSignaturesOnError } from "./gemini-signatures";
 import { bytesOf } from "./base64";
 import { gptOnResponses, gptRunFor, isRelayed, onResponses, PLAIN_RUN, relayOnResponses, relayQuestion, thinksUnseen, withGptRun, type GptRun, type RelayNotes } from "./gpt-run";
+import { dropRefusedSound } from "./hears";
 import { kimiCaches, withKimiCache, withKimiMarker } from "./kimi-cache";
 import { isNote } from "./prompts";
 import { afterEffortRefusal, noteEffort, reasoningEffortFor, withReasoningEffort, withThinking, type Effort } from "./thinking";
@@ -348,7 +349,7 @@ export function aeliosModel(
   // Gemini's OpenAI-compatible responses carry signed tool calls in extra_content.
   // The compatible adapter preserves those signatures as per-call provider metadata.
   if (isGeminiModel(name)) {
-    const fetch = sender(false, auxiliary, report, thinking, redo, false, undefined, name, guards);
+    const fetch = dropRefusedSound(sender(false, auxiliary, report, thinking, redo, false, undefined, name, guards));
     const sent = videoInput && GOOGLE_OWN.test(name) ? videoAsImageUrl(fetch) : fetch;
     const model = createOpenAICompatible({ baseURL, apiKey: memory.key, name: "google", fetch: sent, includeUsage: true }).chatModel(name);
     // Replies the route cut short are continued inside the call (gemini-continue.ts), when the owner asks.
@@ -364,7 +365,7 @@ export function aeliosModel(
   const sent = sender(false, auxiliary, report, thinking, redo, takesCompletionTokens(name), plan ? session : undefined, undefined, undefined, plan ? images : undefined);
   const relayed = isRelayed(name) && (run.pro || run.flex);
   const kimi = kimiCaches(name);
-  const fetch = run.flex && !relayed ? withGptRun(sent, name, () => run) : kimi ? withKimiCache(sent) : sent;
+  const fetch = dropRefusedSound(run.flex && !relayed ? withGptRun(sent, name, () => run) : kimi ? withKimiCache(sent) : sent);
   // The compatible adapter also emits video_url parts for video input. On the ChatGPT plan Aelios asks for a summary of
   // the thinking by itself; it is dropped here, as every GPT's is.
   const quiet = <M extends LanguageModelV4>(model: M) => thinksUnseen(name) ? wrapLanguageModel({ model, middleware: withoutThoughts }) : model;
