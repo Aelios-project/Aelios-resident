@@ -227,10 +227,10 @@ export class ResidentServices {
       cacheOptions: () => promptCache(this.cfg),
       resolveModel: (model) => this.host.resolveModel(model),
       getGateway: (model) => this.host.getGateway(model),
-      siteKeys: () => this.config().siteKeys(),
-      pageCache: () => this.config().pageCache(),
+      siteKeys: () => this.config().siteKeys(), pageCache: () => this.config().pageCache(),
       media: () => this.media(),
       addNotice: (text) => this.webHistory().addNotice(text),
+      noteSearch: (found) => this.turnLifecycle().noteSearch(found),
       handPicture: (file) => this.mediaLifecycle().handPicture(file, (text) => this.webHistory().addNotice(text)),
       waitUntil: (work) => this.host.ctx.waitUntil(work)
     });

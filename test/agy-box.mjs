@@ -123,7 +123,7 @@ try {
       results: [{ tool_use_id: call.id, content: "remembered" }] });
     assert.deepEqual(result, [{ text: "Memory: remembered" }, { done: { credits: null } }]);
     const starts = logged().filter((entry) => entry.start).length;
-    await engineTurn({ model: "gemini-test", conversation: "mcp", tools: tools.filter((tool) => tool.name !== "web_search"),
+    await engineTurn({ model: "gemini-test", conversation: "mcp", tools: tools.filter((tool) => tool.name !== "web_fetch"),
       messages: [said("use memory", "m1"), said("result", "m2"), said("Memory: remembered", "m3", "You"), said("again", "m4")] });
     assert.equal(logged().filter((entry) => entry.start).length, starts);
     assert.equal(last("prompt").text, "User: again");
@@ -494,6 +494,7 @@ try {
   await test("AGY_IMAGES=off leaves generate_image out; an agy that refuses it gets the session again without it, for good", async () => {
     assert.deepEqual(agentTools({ AGY_IMAGES: "off" }), AGENT_TOOLS.filter((name) => name !== "generate_image"));
     assert.deepEqual(agentTools({}), AGENT_TOOLS);
+    assert.ok(!agentMarkdown("S", false).includes("search_web"), "where the resident may not search the web, agy may not either");
     const flag = join(home, "no-image-tool");
     const quiet = console.log;
     const notes = [];

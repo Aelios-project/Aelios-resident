@@ -39,10 +39,11 @@ export function codexEnv(home, mcpToken = "", parent = process.env) {
 /**
  * The config.toml of one run: the resident's MCP server over HTTP with its token read from the environment
  * and a tool timeout at least as long as the box waits for the resident's results, plus the sandbox/approval
- * defaults for exec. Written into the session's CODEX_HOME, never the box user's.
+ * defaults for exec, and Codex's own web search, live or not at all (left out, it would be on). Written into the
+ * session's CODEX_HOME, never the box user's.
  */
-export function configToml(tool, timeoutSec = 600) {
-  const lines = ['approval_policy = "never"', 'sandbox_mode = "danger-full-access"', ""];
+export function configToml(tool, timeoutSec = 600, search = false) {
+  const lines = ['approval_policy = "never"', 'sandbox_mode = "danger-full-access"', `web_search = "${search ? "live" : "disabled"}"`, ""];
   if (tool) lines.push(`[mcp_servers.${TOOL_SERVER}]`, `url = ${JSON.stringify(tool.url)}`, 'bearer_token_env_var = "AELIOS_RESIDENT_MCP_TOKEN"', `tool_timeout_sec = ${Math.ceil(timeoutSec)}`, "");
   return lines.join("\n");
 }
@@ -124,9 +125,9 @@ export async function reclaimAuth(home, linked, log = (line) => console.log(`cod
 }
 
 /** Writes one run's config.toml into its CODEX_HOME. */
-export async function writeConfig(home, tool, timeoutSec) {
+export async function writeConfig(home, tool, timeoutSec, search) {
   await mkdir(home, { recursive: true, mode: 0o700 });
-  await writeFile(join(home, "config.toml"), configToml(tool, timeoutSec), { mode: 0o600 });
+  await writeFile(join(home, "config.toml"), configToml(tool, timeoutSec, search), { mode: 0o600 });
 }
 
 /**
@@ -140,6 +141,7 @@ export function generatedImages(home) {
 
 export default {
   name: "codex",
+  ownSearch: true,
   // The box looks there for new pictures after each reply, and reads them only from there or the work folder (pictures.mjs).
   pictureScanDirs: ({ home }) => (home ? [generatedImages(home)] : []),
   pictureDirs: ({ home }) => (home ? [generatedImages(home)] : []),

@@ -105,6 +105,9 @@ try {
     assert.match(toml, /\[mcp_servers\.resident\]/);
     assert.match(toml, /bearer_token_env_var = "AELIOS_RESIDENT_MCP_TOKEN"/);
     assert.ok(!toml.includes("the-token"), "the secret never lands in a file");
+    assert.match(toml, /^web_search = "disabled"$/m, "no search where the resident may not");
+    const search = configToml(null, 600, true);
+    assert.ok(search.indexOf('web_search = "live"') > 0 && !search.includes("["), "a key of its own, before any table");
     assert.match(toml, /tool_timeout_sec = 600/, "a resident tool may outlast codex's own default timeout");
     assert.equal(realCodexHome({ CODEX_HOME: "/x/codex" }), "/x/codex");
     assert.equal(realCodexHome({ HOME: "/h" }), "/h/.codex");
@@ -112,7 +115,9 @@ try {
 
   await test("a turn streams thought and text, ends done, and resumes its thread next time with only what is new", async () => {
     setMode("ok");
-    const first = await engineTurn({ conversation: "chat", tools });
+    // With the web search on, as it nearly always is: Codex's own, and the thread still goes on.
+    const searching = { ownSearch: true, tools: [...tools, { name: "web_search", input_schema: { type: "object" } }] };
+    const first = await engineTurn({ conversation: "chat", ...searching });
     assert.equal(joined(first), "Hello from codex", JSON.stringify(first));
     assert.ok(first.some((line) => line.thought === "thinking out loud"), JSON.stringify(first));
     assert.deepEqual(first.at(-1), { done: { credits: null } });
@@ -122,12 +127,13 @@ try {
     assert.ok(started.args.includes("-m") && started.args.includes("gpt-test"));
     assert.equal(started.authLinked, true, "the box user's sign-in is linked into the session home");
     assert.match(started.config, /mcp_servers\.resident/);
+    assert.match(started.config, /web_search = "live"/);
     assert.equal(started.hasMcpToken, true);
     assert.ok(!started.config.includes(byConversation.get("codex:chat").secret));
 
     const second = await engineTurn({
       conversation: "chat",
-      tools,
+      ...searching,
       messages: [said("hi", "m1"), said("Hello from codex", "m2", "You"), said("again", "m3")]
     });
     assert.equal(joined(second), "Hello from codex");

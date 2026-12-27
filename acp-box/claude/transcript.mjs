@@ -12,19 +12,27 @@ const TOOL_PREFIX = `mcp__${TOOL_SERVER}__`;
 // Claude Code's limit on a tool's whole name, prefix included.
 const TOOL_NAME_MAX = 64;
 
+// Claude Code's own web search, on where the resident may search the web and takes word of it ("ownSearch" in the turn);
+// its web_search is then left out.
+export const OWN_SEARCH = "WebSearch";
+const SEARCH_TOOL = "web_search";
+export const searchesItself = ({ ownSearch, tools }) => ownSearch === true && Array.isArray(tools) && tools.some((tool) => tool?.name === SEARCH_TOOL);
+
 /** The resident's tools (Messages API definitions) as the turn's MCP server lists them; ones it cannot name are left out. */
-export function toolsFor(tools) {
+export function toolsFor(tools, ownSearch = false) {
   const out = [];
   const seen = new Set();
   for (const tool of tools) {
     const name = tool?.name;
-    if (typeof name !== "string" || !/^[A-Za-z0-9_-]+$/.test(name) || TOOL_PREFIX.length + name.length > TOOL_NAME_MAX || seen.has(name)) continue;
+    if (typeof name !== "string" || !/^[A-Za-z0-9_-]+$/.test(name) || TOOL_PREFIX.length + name.length > TOOL_NAME_MAX || (ownSearch && name === SEARCH_TOOL) || seen.has(name)) continue;
     seen.add(name);
     const schema = tool.input_schema && typeof tool.input_schema === "object" ? tool.input_schema : { type: "object", properties: {} };
     out.push({ name, ...(typeof tool.description === "string" ? { description: tool.description } : {}), inputSchema: schema });
   }
   return out;
 }
+
+const isResidents = (name) => typeof name === "string" && name.startsWith(TOOL_PREFIX);
 
 /** A message the box never saw, as a transcript entry. */
 function written({ role, content }, model, timestamp) {
@@ -129,30 +137,45 @@ export function callResult(block) {
 /** What Claude Code appended for this turn, split into her turn (with what it attached to it) and its reply. */
 export function turnEntries(appended) {
   const chain = appended.filter((entry) => entry && CHAIN.has(entry.type) && typeof entry.uuid === "string");
-  const start = chain.findIndex((entry) => entry.type === "user" && !entry.isMeta);
-  const mine = start < 0 ? chain : chain.slice(start);
-  const reply = mine.findIndex((entry) => entry.type === "assistant");
+  const said = chain.findIndex((entry) => entry.type === "user" && !entry.isMeta);
+  // A call of the reply before that was written down late belongs before the results.
+  const late = chain.slice(0, Math.max(said, 0)).findIndex((entry) => entry.type === "assistant");
+  const mine = chain.slice(late < 0 ? Math.max(said, 0) : late);
+  const reply = mine.findIndex((entry, at) => entry.type === "assistant" && (late < 0 || at > said - late));
   if (reply < 0) return { prompt: mine, reply: [] };
-  // The reply is the assistant's entries (one per block). The results of its calls are the next turn's prompt.
+  // The reply is the assistant's entries (one per block), with what Claude Code answered itself in between (its own
+  // search). The results of the resident's calls are the next turn's prompt.
+  const own = new Set();
   let end = reply;
-  while (end < mine.length && mine[end].type === "assistant") end += 1;
+  for (let at = reply; at < mine.length; at += 1) {
+    const { type, message } = mine[at];
+    const blocks = Array.isArray(message?.content) ? message.content : [];
+    if (type === "assistant") for (const block of blocks) if (block?.type === "tool_use" && !isResidents(block.name)) own.add(block.id);
+    if (type === "user" && !(blocks.length && blocks.every((block) => block?.type === "tool_result" && own.has(block.tool_use_id)))) break;
+    if (type !== "attachment") end = at + 1;
+  }
   return { prompt: mine.slice(0, reply), reply: mine.slice(reply, end) };
 }
 
 /**
  * The events of the reply as one Messages API stream, the resident's tools under their own names. A reply is one
  * request of Claude Code's, but should it make another before the resident has answered (a call it answered itself),
- * its blocks follow the first message's under new indices, and one message_stop ends it.
+ * its blocks follow the first message's under new indices, and one message_stop ends it. A call it answers itself (its
+ * own search) is not the resident's to run, and is left out.
  */
 export function replyStream(send) {
   let opened = false;
   let offset = 0;
   let next = 0;
   let delta = null;
+  // The blocks of this message that are left out, by their index, and the calls they are.
+  let own = [];
+  const ownCalls = [];
   // The resident's calls in the reply: { id, name } each.
   const uses = [];
   return {
     uses,
+    ownCalls,
     /** Whether the reply stopped to call a tool. */
     get calls() {
       return delta?.delta?.stop_reason === "tool_use";
@@ -162,16 +185,22 @@ export function replyStream(send) {
         case "message_start":
           if (!opened) send(event);
           else offset = next;
+          own = [];
           opened = true;
           return;
         case "content_block_start":
         case "content_block_delta":
         case "content_block_stop": {
           if (!opened) return;
-          const index = event.index + offset;
-          next = Math.max(next, index + 1);
           const block = event.content_block;
-          if (block?.type === "tool_use" && typeof block.name === "string" && block.name.startsWith(TOOL_PREFIX)) {
+          if (block?.type === "tool_use" && !isResidents(block.name)) {
+            own.push(event.index);
+            ownCalls.push(block.id);
+          }
+          if (own.includes(event.index)) return;
+          const index = event.index + offset - own.filter((left) => left < event.index).length;
+          next = Math.max(next, index + 1);
+          if (block?.type === "tool_use") {
             const name = block.name.slice(TOOL_PREFIX.length);
             uses.push({ id: block.id, name });
             send({ ...event, index, content_block: { ...block, name } });

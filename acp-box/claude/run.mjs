@@ -1,7 +1,7 @@
 // One Claude Code session for one turn of the resident's, through the official Claude Agent SDK signed in with the
 // owner's own `claude setup-token` (kept on this machine, handed in by the box, never on the wire). The resident
 // sends the whole conversation every turn, so a box that restarted carries on. A turn is
-//   { model, system, effort?, thinking?, tools?, history, prompt }, and its reply goes back as lines:
+//   { model, system, effort?, thinking?, tools?, ownSearch?, history, prompt }, and its reply goes back as lines:
 //     { "e": <a streamed Messages API event of the reply> } …
 //     { "done": { "prompt": [entries], "reply": [entries] } }   the transcript entries Claude Code wrote for the prompt and its reply
 //     { "error": "…" }                                          instead of done when the turn failed
@@ -14,15 +14,17 @@
 // server (local.mjs), and its calls wait there: the reply streams back with its tool_use blocks and ends, the
 // resident runs the tools itself, and its next turn, whose prompt is their tool_result blocks, answers the waiting
 // calls. The same Claude Code then goes on. A box that no longer has that Claude Code (it restarted, or waited too
-// long) tells the calls and their results as text instead. Claude Code's own tools (commands, files, the web) stay
-// off, and so do settings files and every other MCP server. That stripping is why this is the SDK and not an ACP
+// long) tells the calls and their results as text instead. Of Claude Code's own tools only its web search is on, where
+// the resident may search the web: Claude Code runs it itself, in the middle of a reply, and what it found goes back as
+//     { "searched": { "query", "results" } }
+// The others (commands, files) stay off, and so do settings files and every other MCP server. That stripping is why this is the SDK and not an ACP
 // adapter (see docs/claude-box.md).
 
 import { randomBytes, randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { callResult, lastLine, replyStream, settle, toolsFor, transcript, TOOL_SERVER } from "./transcript.mjs";
+import { callResult, lastLine, OWN_SEARCH, replyStream, searchesItself, settle, toolsFor, transcript, TOOL_SERVER } from "./transcript.mjs";
 import { noteClaudeLimits } from "../quota.mjs";
 
 // Claude Code keys a transcript by its working directory, so it is the same on every turn.
@@ -38,6 +40,9 @@ const CALL_MS = WAIT_MS + 60_000;
 const WRITTEN_MS = 5000;
 // Claude Code steps on in one turn at most this many times (one request each), as a guard.
 const MAX_STEPS = 40;
+// Claude Code's search asks for a list of sources after every answer; this is a chat.
+const IN_CHAT = "You are talking with them in a chat: say what you found the way you talk. No list of sources and no links unless they ask, whatever the search says.";
+const FOUND_MAX = 12_000;
 const UNANSWERED = { content: [{ type: "text", text: "No result came back for this call." }], isError: true };
 
 // Running turns, by their MCP address (a random id, gone when the turn ends).
@@ -51,12 +56,17 @@ const waiting = new Map();
  * turn that brought the results of the calls the reply before stopped at.
  */
 class Run {
-  constructor(tools) {
+  constructor(tools, search = false) {
     this.id = randomUUID();
     // Any program on this machine can reach the loopback port, so the turn's MCP server also wants a key only its Claude Code has.
     this.secret = randomBytes(32).toString("hex");
     this.tools = tools;
+    this.search = search;
     this.appended = [];
+    // How much of it earlier replies have sent back already.
+    this.sent = 0;
+    // What it searched for and found, until a reply takes it along.
+    this.found = [];
     this.abort = new AbortController();
     this.failure = null;
     this.ended = false;
@@ -74,8 +84,9 @@ class Run {
   /** Streams the next reply to this /turn; settles when that reply ended (at calls, or at the end of the turn). */
   attach(write, signal) {
     return new Promise((resolve) => {
-      const reply = { write, stream: replyStream((event) => write({ e: event })), from: this.appended.length, resolve };
+      const reply = { write, stream: replyStream((event) => write({ e: event })), from: this.sent, resolve };
       this.reply = reply;
+      this.tell();
       // The resident gave up on the reply, while it streamed or before (while the turn was being set up): the turn stops.
       const cancel = () => this.reply === reply && this.stop("cancelled");
       if (signal.aborted) cancel();
@@ -88,7 +99,21 @@ class Run {
     if (!reply) return;
     this.reply = null;
     reply.write(lastLine(reply.stream, failure, this.appended.slice(reply.from)));
+    this.sent = this.appended.length;
     reply.resolve();
+  }
+
+  tell() {
+    if (this.reply) for (const searched of this.found.splice(0)) this.reply.write({ searched });
+  }
+
+  /** Claude Code searched the web itself: what for, and what came of it, for the resident (it learns from searches). */
+  async onSearched({ tool_input: asked, tool_response: answer }) {
+    const results = (Array.isArray(answer?.results) ? answer.results : []).flatMap((part) =>
+      typeof part === "string" ? [part] : (Array.isArray(part?.content) ? part.content : []).map((hit) => [hit?.title, hit?.url, hit?.snippet].filter(Boolean).join("\n")));
+    this.found.push({ query: String(answer?.query ?? asked?.query ?? ""), results: results.join("\n\n").slice(0, FOUND_MAX) });
+    this.tell();
+    return { hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: IN_CHAT } };
   }
 
   event(event) {
@@ -104,8 +129,9 @@ class Run {
   /** The reply stopped at the resident's calls: once Claude Code wrote them down, it ends, and the turn waits. */
   async stopAt(reply) {
     const ids = reply.stream.uses.map((use) => use.id);
+    const calls = [...ids, ...reply.stream.ownCalls];
     const until = Date.now() + WRITTEN_MS;
-    while (!this.ended && !this.abort.signal.aborted && Date.now() < until && !ids.every((id) => this.wrote(id))) {
+    while (!this.ended && !this.abort.signal.aborted && Date.now() < until && !calls.every((id) => this.wrote(id))) {
       await new Promise((done) => setTimeout(done, 20));
     }
     if (this.ended || this.abort.signal.aborted || this.reply !== reply) return;
@@ -245,9 +271,10 @@ class Run {
       sessionStoreFlush: "eager",
       cwd: CWD,
       model,
-      tools: [],
-      // The resident's tools run without asking; there are no others.
-      allowedTools: this.tools.length ? [`mcp__${TOOL_SERVER}`] : [],
+      tools: this.search ? [OWN_SEARCH] : [],
+      // These run without asking; there are no others.
+      allowedTools: [...(this.tools.length ? [`mcp__${TOOL_SERVER}`] : []), ...(this.search ? [OWN_SEARCH] : [])],
+      ...(this.search ? { hooks: { PostToolUse: [{ matcher: OWN_SEARCH, hooks: [(input) => this.onSearched(input)] }] } } : {}),
       mcpServers: this.tools.length
         ? {
             [TOOL_SERVER]: {
@@ -314,6 +341,7 @@ export async function turn(body, write, signal, ctx) {
   if (typeof system !== "string") throw new Error("no system prompt");
   if (!Array.isArray(history)) throw new Error("history is not a list");
   if (!Array.isArray(tools)) throw new Error("tools is not a list");
-  return new Run(toolsFor(tools)).start(body, write, signal, ctx);
+  const search = searchesItself(body);
+  return new Run(toolsFor(tools, search), search).start(body, write, signal, ctx);
 }
 

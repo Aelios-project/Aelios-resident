@@ -99,7 +99,7 @@ export class CodexSession extends Session {
       await mkdir(this.work, { mode: 0o700 });
       this.auth = await linkAuth(this.home);
       const tool = this.tools.length ? { url: `${this.ctx.base()}/mcp/${this.id}`, secret: this.secret, timeoutMs: WAIT_MS + 60_000 } : null;
-      await writeConfig(this.home, tool, (WAIT_MS + 60_000) / 1000);
+      await writeConfig(this.home, tool, (WAIT_MS + 60_000) / 1000, this.search);
       // Pictures the helper made are only read from these folders (pictures.mjs), as in Session.open.
       this.pictureRoots = [this.work, ...(this.plug.pictureDirs?.({ home: this.home }) ?? [])];
       this.pictureHome = this.home;
@@ -234,12 +234,15 @@ export class CodexSession extends Session {
         const sent = this.seen.get(item.id) ?? 0;
         if (item.text.length > sent) {
           if (this.reply) run.produced = true;
-          this.reply?.write(kind === "text" ? { text: item.text.slice(sent) } : { thought: item.text.slice(sent) });
+          if (kind === "text") this.say(item.text.slice(sent));
+          else this.reply?.write({ thought: item.text.slice(sent) });
           this.seen.set(item.id, item.text.length);
         }
         return;
       }
     }
+    // Codex says what it searched for, not what it found.
+    if (event?.type === "item.completed" && item?.type === "web_search") this.tell({ query: String(item.query ?? ""), results: "" });
     if (event?.type === "turn.completed") {
       run.completed = true;
       void this._completed(run);
@@ -391,7 +394,7 @@ export async function takeCodexTurn(turn, write, signal, ctx) {
   const key = turn.conversation ? `codex:${turn.conversation}` : null;
   const live = key ? byConversation.get(key) : null;
   // The live session carries on only if nothing it cannot change differs, and the conversation is what it was told.
-  const next = live && !live.busy && live.threadId && live.fingerprint === fingerprintOf({ ...turn, helper: "codex" }) ? plan(turn.messages, live.sync, turn.note) : null;
+  const next = live && !live.busy && live.threadId && live.fingerprint === fingerprintOf({ ...turn, helper: "codex" }, codex) ? plan(turn.messages, live.sync, turn.note) : null;
   const resume = next?.resume === true;
   if (!resume && signal.aborted) {
     write({ error: "cancelled" });

@@ -171,14 +171,18 @@ export class TurnLifecycleService {
     if (ctx.requestId && outside) {
       this.markTurn(ctx.requestId, "outside");
     }
-    if (ctx.toolName === "web_search" && ctx.success && ctx.requestId) {
-      const list = this.#searches.get(ctx.requestId) ?? [];
-      list.push(searched(ctx.input, ctx.output));
-      this.#searches.set(ctx.requestId, list);
-      // A turn that failed never reaches onChatResponse: keep only the latest few.
-      for (const id of this.#searches.keys()) if (this.#searches.size > 5) this.#searches.delete(id);
-    }
+    if (ctx.toolName === "web_search" && ctx.success && ctx.requestId) this.noteSearch(searched(ctx.input, ctx.output), ctx.requestId);
     this.host.webHistory().afterToolCall(ctx);
+  }
+
+  /** A search of this turn's, by web_search or by a box's helper itself (claude-code.ts): learned from once the turn is answered. */
+  noteSearch(found: Searched, requestId = this.host.activeTurn()?.requestId): void {
+    if (!requestId) return;
+    this.markTurn(requestId, "outside");
+    if (!found.results.trim()) return;
+    this.#searches.set(requestId, [...(this.#searches.get(requestId) ?? []), found]);
+    // A turn that failed never reaches onChatResponse: keep only the latest few.
+    for (const id of this.#searches.keys()) if (this.#searches.size > 5) this.#searches.delete(id);
   }
 
   // Why each failed turn got no answer (turn-failure.ts), by request id. Taken by the door she waits at

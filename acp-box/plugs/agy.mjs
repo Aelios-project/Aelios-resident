@@ -22,10 +22,10 @@ const REFUSED_TOOL = new RegExp([
 ].join("|"), "i");
 let imagesRefused = false;
 
-/** The tools the resident agent gets on this box now. */
-export function agentTools(env = process.env) {
+/** The tools the resident agent gets on this box now; search_web only where the resident may search the web. */
+export function agentTools(env = process.env, search = true) {
   const off = imagesRefused || String(env.AGY_IMAGES ?? "").trim().toLowerCase() === "off";
-  return off ? AGENT_TOOLS.filter((name) => name !== IMAGE_TOOL) : AGENT_TOOLS;
+  return AGENT_TOOLS.filter((name) => (search || name !== "search_web") && !(off && name === IMAGE_TOOL));
 }
 
 /** Whether a session that failed to open with this error should open again without generate_image (once a box run). */
@@ -62,14 +62,14 @@ export function agyArgs() {
   return ["acp", "--process-per-session", "--dangerously-skip-permissions", "--disable-telemetry", "--agent", AGENT_NAME];
 }
 
-export function agentMarkdown(system) {
+export function agentMarkdown(system, search = true) {
   return [
     "---",
     `name: ${AGENT_NAME}`,
     "description: The resident.",
     "excludeDefaultComponents: true",
     "tools:",
-    ...agentTools().map((name) => `  - ${name}`),
+    ...agentTools(process.env, search).map((name) => `  - ${name}`),
     "---",
     "",
     String(system ?? "")
@@ -133,10 +133,10 @@ export default {
     }
     return null;
   },
-  async setup({ work, system, tool }) {
+  async setup({ work, system, tool, search }) {
     const agent = join(work, AGENT_FILE);
     await mkdir(dirname(agent), { recursive: true, mode: 0o700 });
-    await writeFile(agent, agentMarkdown(system), { mode: 0o600 });
+    await writeFile(agent, agentMarkdown(system, search), { mode: 0o600 });
     if (tool) {
       await writeFile(join(work, ".agents", "mcp_config.json"), JSON.stringify(mcpConfig(tool), null, 2), { mode: 0o600 });
     }

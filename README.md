@@ -417,7 +417,7 @@ Changing the persona, switching models, deleting or branching messages, deployin
 
 ### Web search and web pages
 
-- **Search** (`web_search`): with your own search keys on the settings page (Tavily, Brave, Perplexity — any of them), it uses them in that order and moves on when one fails or runs out; with none, it uses Cloudflare's Web Search, which takes a little AI Gateway credit per search.
+- **Search** (`web_search`): with your own search keys on the settings page (Tavily, Brave, Perplexity — any of them), it uses them in that order and moves on when one fails or runs out; with none, it uses Cloudflare's Web Search, which takes a little AI Gateway credit per search. On a subscription box (Claude, Kiro, Antigravity, Codex) the helper's own search is used instead, with no key to fill in; run the box's `install.sh` again to get it.
 - **Reading pages** (`web_fetch`): reads a page as Markdown; it can open search results and links you send. It follows the approach of [web-fetch](https://git.dan9.si/saki/web-fetch), built into the resident, so there is nothing else to deploy.
   - Local and private-network addresses are never read, and every redirect is checked before it is followed.
   - Pages that need JavaScript to show anything are read with Cloudflare's browser.

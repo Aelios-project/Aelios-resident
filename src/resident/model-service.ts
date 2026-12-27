@@ -22,6 +22,7 @@ import { MEMORY_HEADER, aeliosModel, onMessages, type Thinking } from "../via-ae
 import { SMALL_MODEL_TIMEOUT_MS, SMALL_OUTPUT_TOKENS, WORK_MODEL_TIMEOUT_MS, translateText } from "../voice-translate";
 import { DEFAULT_COMPRESS_MODEL, type Compressor } from "../web/compress";
 import { readerFor, webFetchVia, type Reader } from "../web/fetch";
+import type { Searched } from "../web/learn";
 import { withXhsShare } from "../web/share-context";
 import type { ConfigService } from "./config-service";
 import type { LastUsage } from "./types";
@@ -54,6 +55,7 @@ type ModelHost = {
   addNotice(text: string): void;
   /** A picture the model made in this turn, for the reply (media-lifecycle-service.ts). */
   handPicture?(file: { name: string; bytes: Uint8Array }): void;
+  noteSearch?(found: Searched): void;
   waitUntil(work: Promise<unknown>): void;
 };
 
@@ -148,7 +150,7 @@ export class ModelService {
       id,
       {
         send: (body) => boxTurn(this.host.env, this.host.residentId(), "claude", body),
-        ...(auxiliary ? {} : { segments: { load: () => this.claudeCodeHeld(), save: (segments) => { if (!beside) this.holdClaudeCode(segments); } } }),
+        ...(auxiliary ? {} : { searched: (found) => { if (!beside) this.host.noteSearch?.(found); }, segments: { load: () => this.claudeCodeHeld(), save: (segments) => { if (!beside) this.holdClaudeCode(segments); } } }),
         ...(memory ? this.memoryHooks(memory, id) : {})
       },
       thinking
@@ -185,7 +187,7 @@ export class ModelService {
       ...(auxiliary ? {} : { conversation: this.host.residentId(), markSalt: this.host.windowMarkSalt?.() }),
       send: (body) => boxTurn(this.host.env, this.host.residentId(), "kiro", body),
       credits: (credits) => this.recordCredits(credits, id),
-      ...(auxiliary ? {} : { picture: (file) => this.host.handPicture?.(file) }),
+      ...(auxiliary ? {} : { picture: (file) => this.host.handPicture?.(file), searched: (found) => this.host.noteSearch?.(found) }),
       ...(memory ? this.memoryHooks(memory, id) : {})
     });
   }
@@ -198,7 +200,7 @@ export class ModelService {
       thinking,
       send: (body) => boxTurn(this.host.env, this.host.residentId(), "agy", body),
       // A picture the agent made on the box (generate_image, a file it wrote) comes back for the reply.
-      ...(auxiliary ? {} : { picture: (file) => this.host.handPicture?.(file) }),
+      ...(auxiliary ? {} : { picture: (file) => this.host.handPicture?.(file), searched: (found) => this.host.noteSearch?.(found) }),
       file: (key) => {
         const media = this.host.media();
         return media.kindOf(key) === "file" ? media.get(key) : null;
@@ -213,7 +215,7 @@ export class ModelService {
     return codexModel(id, {
       ...(auxiliary ? {} : { conversation: this.host.residentId(), markSalt: this.host.windowMarkSalt?.() }),
       send: (body) => boxTurn(this.host.env, this.host.residentId(), "codex", body),
-      ...(auxiliary ? {} : { picture: (file) => this.host.handPicture?.(file) }),
+      ...(auxiliary ? {} : { picture: (file) => this.host.handPicture?.(file), searched: (found) => this.host.noteSearch?.(found) }),
       file: (key) => {
         const media = this.host.media();
         return media.kindOf(key) === "file" ? media.get(key) : null;

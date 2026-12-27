@@ -25,6 +25,7 @@ import { withoutPicSummaries } from "./pic-summaries";
 import { isNote, STAMP_PREFIX } from "./prompts";
 import { claudeEffort, thinksUnasked } from "./thinking";
 import type { Thinking } from "./via-aelios";
+import type { Searched } from "./web/learn";
 
 export const CLAUDE_CODE_PREFIX = "claude-code/";
 
@@ -45,7 +46,16 @@ export type ClaudeCodeTurn = {
   recall?(said: string, history: RecallContext): Promise<string>;
   /** For her own turns, after the reply: what she said and what was answered. */
   record?(said: string, reply: string): void;
+  /** A web search the helper did by itself in this turn; `results` is empty where the box cannot tell what it found. */
+  searched?(found: Searched): void;
 };
+
+/** A box's line about a search its helper did, as the resident keeps it. */
+export function searchedIn(line: Record<string, unknown>): Searched | null {
+  if (!line.searched || typeof line.searched !== "object") return null;
+  const { query, results } = line.searched as Record<string, unknown>;
+  return { query: typeof query === "string" ? query : "", results: typeof results === "string" ? results : "" };
+}
 
 export type Block = Record<string, unknown> & { type?: unknown };
 export type Message = { role?: unknown; content?: unknown };
@@ -336,6 +346,8 @@ export function boxFetch(turn: ClaudeCodeTurn, thinking?: Thinking): typeof fetc
       effort: claudeEffort(typeof thinking?.effort === "function" ? thinking.effort() : thinking?.effort ?? null),
       thinking: thinking && thinksUnasked(model) ? "summarized" : null,
       tools: ownTools(body.tools),
+      // The helper may search the web itself in the place of web_search: the box tells of it (searchedIn).
+      ownSearch: true,
       history,
       prompt
     };
@@ -396,6 +408,8 @@ export function boxFetch(turn: ClaudeCodeTurn, thinking?: Thinking): typeof fetc
         return { event };
       }
       if (typeof line.error === "string") return { error: boxError(line.error).message };
+      const found = searchedIn(line);
+      if (found) turn.searched?.(found);
       const done = line.done as { prompt?: unknown; reply?: unknown } | undefined;
       if (!done) return {};
       finished = true;

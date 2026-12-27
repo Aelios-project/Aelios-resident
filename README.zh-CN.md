@@ -415,7 +415,7 @@ Telegram（选装）──▶ Worker（验 secret、白名单、命令）──�
 
 ### 联网
 
-- **搜网**（`web_search`）：设置页填了自己的搜索 key（Tavily、Brave、Perplexity，有几个填几个），就按这个顺序用，一家报错或额度用完就换下一家；一个都没填时，用 Cloudflare 的 Web Search，按次扣一点 AI Gateway 额度。
+- **搜网**（`web_search`）：设置页填了自己的搜索 key（Tavily、Brave、Perplexity，有几个填几个），就按这个顺序用，一家报错或额度用完就换下一家；一个都没填时，用 Cloudflare 的 Web Search，按次扣一点 AI Gateway 额度。用订阅盒子（Claude、Kiro、Antigravity、Codex）时用帮手自带的搜索，不用填 key，要重跑一次盒子的 `install.sh` 才生效。
 - **读网页**（`web_fetch`）：把网页读成 Markdown，搜到的结果和你发的链接都能打开。照 [web-fetch](https://git.dan9.si/saki/web-fetch) 的做法做进了住户里，不用另外部署。
   - 本机和内网地址一律不读；每一次跳转都先检查再跟。
   - 靠 JavaScript 才显示的页面，交给 Cloudflare 的浏览器读。
