@@ -34,9 +34,9 @@ const page = await chrome.page(`http://127.0.0.1:${server.address().port}`, {
   height: 844,
   script: `localStorage.setItem('resident.key', 'k');
     const view = Object.assign(new EventTarget(), { over: 0, offsetTop: 0, scale: 1 });
-    Object.defineProperty(view, 'height', { get: () => innerHeight - view.over });
+    Object.defineProperty(view, 'height', { get: () => (innerHeight - view.over) / view.scale });
     Object.defineProperty(window, 'visualViewport', { value: view });
-    window.keyboard = (over, offsetTop = 0) => { Object.assign(view, { over, offsetTop }); view.dispatchEvent(new Event('resize')); };`
+    window.keyboard = (over, offsetTop = 0, scale = 1) => { Object.assign(view, { over, offsetTop, scale }); view.dispatchEvent(new Event('resize')); };`
 });
 const app = "Alpine.$data(document.querySelector('.shell'))";
 const bottom = (selector) => page.eval(`Math.round([...document.querySelectorAll(${JSON.stringify(selector)})].filter((one) => one.offsetParent).pop().getBoundingClientRect().bottom)`);
@@ -50,6 +50,10 @@ await test("the message box and the last line come up over the keyboard, follow 
     await page.eval(`keyboard(${over})`);
     await until(`the box over ${over}px of keyboard`, async () => (await bottom(".compose")) === 844 - over && (await bottom(".bubble")) < 844 - over - 40);
   }
+  await page.size(720, 800);
+  await page.eval("keyboard(390)");
+  assert.equal(await shell(), 410, "a phone unfolded with the keyboard up");
+  await page.size(390, 844);
   await page.eval("keyboard(0)");
   assert.deepEqual([await shell(), await bottom(".compose")], [844, 844], "put away with its own key, the box still in use");
   await page.eval("keyboard(336)");
@@ -57,6 +61,18 @@ await test("the message box and the last line come up over the keyboard, follow 
   assert.equal(await shell(), 508, "nothing moves until the keyboard does: a press on the send button lands");
   await page.eval("keyboard(300)");
   assert.equal(await shell(), 844, "nothing is typed in any more");
+  await page.eval("keyboard(0)");
+});
+
+await test("zooming in changes nothing by itself, and the keyboard put away while zoomed in gives the page back", async () => {
+  await page.eval(`${box}.focus()`);
+  await page.eval("keyboard(336)");
+  await page.eval("keyboard(336, 200, 1.5)");
+  assert.equal(await shell(), 508);
+  await page.eval("keyboard(0, 200, 1.5)");
+  assert.equal(await shell(), 844);
+  await page.eval("keyboard(336, 200, 1.5)");
+  assert.equal(await shell(), 844, "zoomed in already: the browser follows the field");
   await page.eval("keyboard(0)");
 });
 
