@@ -45,6 +45,8 @@ await step("Claude Code searches the web itself: out of the reply's calls, told 
     let hookSaid = null;
     const fakeQuery = ({ options }) => {
       sent.push(options);
+      const idle = () => new Promise((resolve) => options.abortController.signal.addEventListener("abort", resolve, { once: true }));
+      if (!options.hooks) return (async function* () { await idle(); })();
       const store = (entries) => options.sessionStore.append({ sessionId: "s" }, entries);
       return (async function* () {
         await store([entry("user", "u1", [{ type: "text", text: "外面下雨吗" }]), entry("assistant", "a1", [{ type: "text", text: "我看看" }]), entry("assistant", "a2", [{ type: "tool_use", id: "srv1", name: "WebSearch", input: { query: "雨" } }])]);
@@ -58,14 +60,18 @@ await step("Claude Code searches the web itself: out of the reply's calls, told 
         yield start("m2");
         yield* words(0, "在下");
         yield* use(1, "res1", "mcp__resident__memory_recall");
+        // Another search beside the resident's call, written down a moment later than it: the reply waits for it.
+        yield* use(2, "srv2", "WebSearch");
         yield* end("tool_use");
-        await new Promise((resolve) => options.abortController.signal.addEventListener("abort", resolve, { once: true }));
+        await new Promise((resolve) => setTimeout(resolve, 120));
+        await store([entry("assistant", "a5", [{ type: "tool_use", id: "srv2", name: "WebSearch", input: { query: "风" } }])]);
+        await idle();
       })();
     };
     const ctx = { base: local.base, credential: () => "tok", query: fakeQuery };
     const tool = (name) => ({ name, description: name, input_schema: { type: "object", properties: {} } });
     const out = [];
-    const ask = (tools) => ({ model: "claude-opus-5-5", system: "sys", tools, history: [], prompt: [{ type: "text", text: "外面下雨吗" }] });
+    const ask = (tools) => ({ model: "claude-opus-5-5", system: "sys", tools, ownSearch: true, history: [], prompt: [{ type: "text", text: "外面下雨吗" }] });
     await claudeRun.turn(ask([tool("memory_recall"), tool("web_search")]), (line) => out.push(line), new AbortController().signal, ctx);
     assert.deepEqual([sent[0].tools, sent[0].allowedTools], [["WebSearch"], ["mcp__resident", "WebSearch"]]);
     const run = [...claudeRun.runs.values()].at(-1);
@@ -75,8 +81,15 @@ await step("Claude Code searches the web itself: out of the reply's calls, told 
     assert.ok(!JSON.stringify(out.filter((line) => line.e)).includes("WebSearch"));
     assert.deepEqual(out.filter((line) => line.searched), [{ searched: { query: "雨", results: "天气\nhttps://w.example/a\n今天有雨\n\n有雨" } }]);
     assert.match(hookSaid.hookSpecificOutput.additionalContext, /No list of sources/);
-    assert.deepEqual([out.at(-1).done.prompt.map((one) => one.uuid), out.at(-1).done.reply.map((one) => one.uuid)], [["u1"], ["a1", "a2", "u2", "x1", "a3", "a4"]]);
+    assert.deepEqual([out.at(-1).done.prompt.map((one) => one.uuid), out.at(-1).done.reply.map((one) => one.uuid)], [["u1"], ["a1", "a2", "u2", "x1", "a3", "a4", "a5"]]);
     run.stop("test over");
+    // A resident from before this keeps its own search.
+    const before = sent.length;
+    void claudeRun.turn({ ...ask([tool("web_search")]), ownSearch: undefined }, () => {}, AbortSignal.timeout(300), ctx).catch(() => {});
+    for (let n = 0; n < 50 && sent.length === before; n += 1) await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.deepEqual(sent.pop().tools, []);
+    assert.deepEqual([...claudeRun.runs.values()].at(-1).tools.map((one) => one.name), ["web_search"]);
+    [...claudeRun.runs.values()].at(-1).stop("test over");
     // Where the resident may not search (WEB_SEARCH=off), Claude Code may not either.
     void claudeRun.turn(ask([tool("memory_recall")]), () => {}, AbortSignal.timeout(300), ctx).catch(() => {});
     for (let n = 0; n < 50 && sent.length < 2; n += 1) await new Promise((resolve) => setTimeout(resolve, 20));
@@ -102,6 +115,29 @@ await step("a helper's own web search is told to the resident, once when it star
   see({ sessionUpdate: "tool_call", toolCallId: "w2", title: "web_search", status: "completed", rawOutput: { items: [] }, rawInput: { query: "风" } });
   assert.deepEqual(told, [{ query: "雨", results: "" }, { query: "雨", results: "今天有雨" }, { query: "风", results: "" }, { query: "风", results: '{"items":[]}' }]);
   assert.equal(open.size, 0);
+});
+
+await step("a call written down after the reply ended stays with its result, for the next turn", async () => {
+  const { turnEntries } = await at("acp-box/claude/transcript.mjs");
+  const entry = (type, uuid, block) => ({ type, uuid, message: { role: type, content: [block] } });
+  const chain = [entry("assistant", "a_ws", { type: "tool_use", id: "s", name: "WebSearch" }), entry("user", "u_r", { type: "tool_result", tool_use_id: "r" }), entry("user", "u_ws", { type: "tool_result", tool_use_id: "s" }), entry("assistant", "a_end", { type: "text", text: "好" })];
+  const { prompt, reply } = turnEntries(chain);
+  assert.deepEqual([prompt.map((one) => one.uuid), reply.map((one) => one.uuid)], [["a_ws", "u_r", "u_ws"], ["a_end"]]);
+});
+
+await step("Kiro and Codex search for a resident that takes word of it; agy as ever; none where searching is off", async () => {
+  const { searchOf } = await at("acp-box/tools.mjs");
+  const { fingerprintOf } = await at("acp-box/session.mjs");
+  const plugs = Object.fromEntries(await Promise.all(["kiro", "codex", "agy"].map(async (name) => [name, (await at(`acp-box/plugs/${name}.mjs`)).default])));
+  const tools = [{ name: "web_search" }, { name: "memory_recall" }];
+  const seen = (plug, turn) => { const { search, leftOut } = searchOf(plugs[plug], turn); return [search, Boolean(leftOut?.has("web_search"))]; };
+  for (const plug of ["kiro", "codex"]) {
+    assert.deepEqual(seen(plug, { tools, ownSearch: true }), [true, true]);
+    assert.deepEqual(seen(plug, { tools }), [false, false], "a resident from before keeps its own");
+    assert.deepEqual(seen(plug, { tools: tools.slice(1), ownSearch: true }), [false, false]);
+    assert.notEqual(fingerprintOf({ tools, ownSearch: true }, plugs[plug]), fingerprintOf({ tools: tools.slice(1), ownSearch: true }, plugs[plug]));
+  }
+  assert.deepEqual([seen("agy", { tools }), seen("agy", { tools: [] })], [[true, true], [false, true]]);
 });
 
 await step("what a helper found by itself reaches the resident, from either kind of box", async () => {

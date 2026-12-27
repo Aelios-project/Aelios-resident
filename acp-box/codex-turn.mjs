@@ -241,7 +241,7 @@ export class CodexSession extends Session {
       }
     }
     // Codex says what it searched for, not what it found.
-    if (event?.type === "item.completed" && item?.type === "web_search") this.reply?.write({ searched: { query: String(item.query ?? ""), results: "" } });
+    if (event?.type === "item.completed" && item?.type === "web_search") this.tell({ query: String(item.query ?? ""), results: "" });
     if (event?.type === "turn.completed") {
       run.completed = true;
       void this._completed(run);
@@ -393,7 +393,7 @@ export async function takeCodexTurn(turn, write, signal, ctx) {
   const key = turn.conversation ? `codex:${turn.conversation}` : null;
   const live = key ? byConversation.get(key) : null;
   // The live session carries on only if nothing it cannot change differs, and the conversation is what it was told.
-  const next = live && !live.busy && live.threadId && live.fingerprint === fingerprintOf({ ...turn, helper: "codex" }) ? plan(turn.messages, live.sync, turn.note) : null;
+  const next = live && !live.busy && live.threadId && live.fingerprint === fingerprintOf({ ...turn, helper: "codex" }, codex) ? plan(turn.messages, live.sync, turn.note) : null;
   const resume = next?.resume === true;
   if (!resume && signal.aborted) {
     write({ error: "cancelled" });

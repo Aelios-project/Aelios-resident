@@ -185,6 +185,7 @@ export function kiroFetch(turn: KiroTurn): typeof fetch {
       ...(effort ? { effort } : {}),
       system: systemText(body.system),
       tools: ownTools(body.tools),
+      ownSearch: true,
       ...(turn.conversation ? { conversation: turn.conversation } : {}),
       ...(note ? { note } : {}),
       results: resultsIn(messages.at(-1))

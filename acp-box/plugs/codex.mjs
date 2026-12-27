@@ -13,7 +13,7 @@ import { randomBytes } from "node:crypto";
 import { lstat, mkdir, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { SEARCH_TOOL, TOOL_SERVER } from "../tools.mjs";
+import { TOOL_SERVER } from "../tools.mjs";
 
 // Model ids the box passes on: no leading dash, so one can never be read as a flag. `default` asks Codex
 // for the model its own config names (no -m at all).
@@ -141,7 +141,7 @@ export function generatedImages(home) {
 
 export default {
   name: "codex",
-  excludeTools: new Set([SEARCH_TOOL]),
+  ownSearch: true,
   // The box looks there for new pictures after each reply, and reads them only from there or the work folder (pictures.mjs).
   pictureScanDirs: ({ home }) => (home ? [generatedImages(home)] : []),
   pictureDirs: ({ home }) => (home ? [generatedImages(home)] : []),

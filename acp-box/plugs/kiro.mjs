@@ -78,7 +78,7 @@ export function creditsOf(params) {
 
 export default {
   name: "kiro",
-  excludeTools: new Set([SEARCH_TOOL]),
+  ownSearch: true,
   problem(turn) {
     if (!turn.key?.trim() && process.env.KIRO_BOX_LOCAL_LOGIN !== "1") return "KIRO_API_KEY is not set on the box machine";
     if (typeof turn.model !== "string" || !MODEL_PATTERN.test(turn.model)) return "model is missing or not a valid Kiro model id";

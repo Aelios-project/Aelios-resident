@@ -1,7 +1,7 @@
 // One Claude Code session for one turn of the resident's, through the official Claude Agent SDK signed in with the
 // owner's own `claude setup-token` (kept on this machine, handed in by the box, never on the wire). The resident
 // sends the whole conversation every turn, so a box that restarted carries on. A turn is
-//   { model, system, effort?, thinking?, tools?, history, prompt }, and its reply goes back as lines:
+//   { model, system, effort?, thinking?, tools?, ownSearch?, history, prompt }, and its reply goes back as lines:
 //     { "e": <a streamed Messages API event of the reply> } …
 //     { "done": { "prompt": [entries], "reply": [entries] } }   the transcript entries Claude Code wrote for the prompt and its reply
 //     { "error": "…" }                                          instead of done when the turn failed
@@ -24,7 +24,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { callResult, lastLine, maySearch, OWN_SEARCH, replyStream, settle, toolsFor, transcript, TOOL_SERVER } from "./transcript.mjs";
+import { callResult, lastLine, OWN_SEARCH, replyStream, searchesItself, settle, toolsFor, transcript, TOOL_SERVER } from "./transcript.mjs";
 import { noteClaudeLimits } from "../quota.mjs";
 
 // Claude Code keys a transcript by its working directory, so it is the same on every turn.
@@ -129,8 +129,9 @@ class Run {
   /** The reply stopped at the resident's calls: once Claude Code wrote them down, it ends, and the turn waits. */
   async stopAt(reply) {
     const ids = reply.stream.uses.map((use) => use.id);
+    const calls = [...ids, ...reply.stream.ownCalls];
     const until = Date.now() + WRITTEN_MS;
-    while (!this.ended && !this.abort.signal.aborted && Date.now() < until && !ids.every((id) => this.wrote(id))) {
+    while (!this.ended && !this.abort.signal.aborted && Date.now() < until && !calls.every((id) => this.wrote(id))) {
       await new Promise((done) => setTimeout(done, 20));
     }
     if (this.ended || this.abort.signal.aborted || this.reply !== reply) return;
@@ -340,6 +341,7 @@ export async function turn(body, write, signal, ctx) {
   if (typeof system !== "string") throw new Error("no system prompt");
   if (!Array.isArray(history)) throw new Error("history is not a list");
   if (!Array.isArray(tools)) throw new Error("tools is not a list");
-  return new Run(toolsFor(tools), maySearch(tools)).start(body, write, signal, ctx);
+  const search = searchesItself(body);
+  return new Run(toolsFor(tools, search), search).start(body, write, signal, ctx);
 }
 

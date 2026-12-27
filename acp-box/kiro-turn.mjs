@@ -52,7 +52,7 @@ export async function takeTurn(turn, write, signal, ctx) {
   const key = turn.conversation ? `${plug.name}:${turn.conversation}` : null;
   const live = key ? byConversation.get(key) : null;
   // The live session carries on only if nothing it cannot change differs, and the conversation is what it was told.
-  const next = live && !live.busy && live.fingerprint === fingerprintOf(turn, plug.excludeTools) ? plan(turn.messages, live.sync, turn.note) : null;
+  const next = live && !live.busy && live.fingerprint === fingerprintOf(turn, plug) ? plan(turn.messages, live.sync, turn.note) : null;
   const resume = next?.resume === true;
   if (!resume && signal.aborted) {
     write({ error: "cancelled" });

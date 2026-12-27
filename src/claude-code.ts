@@ -346,6 +346,8 @@ export function boxFetch(turn: ClaudeCodeTurn, thinking?: Thinking): typeof fetc
       effort: claudeEffort(typeof thinking?.effort === "function" ? thinking.effort() : thinking?.effort ?? null),
       thinking: thinking && thinksUnasked(model) ? "summarized" : null,
       tools: ownTools(body.tools),
+      // The helper may search the web itself in the place of web_search: the box tells of it (searchedIn).
+      ownSearch: true,
       history,
       prompt
     };

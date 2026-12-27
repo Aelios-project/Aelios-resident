@@ -5,11 +5,17 @@
 // The name of the MCP server: a helper shows its tools under it (Kiro: `@resident/<tool>`).
 export const TOOL_SERVER = "resident";
 
-// A helper that can search the web by itself does: the resident's own search (its keys, or Cloudflare credit) is then left
-// out of its tools (`excludeTools` of the plug). Where the resident offers none, searching is off for it (WEB_SEARCH=off),
-// and the helper's is too.
+// A helper that can search the web by itself does, for a resident that takes word of it ("ownSearch" in the turn; one from
+// before that keeps its own search): the resident's web_search (its keys, or Cloudflare credit) is then left out of the
+// tools. Where the resident offers none, searching is off for it (WEB_SEARCH=off), and the helper's is too.
 export const SEARCH_TOOL = "web_search";
-export const maySearch = (tools) => Array.isArray(tools) && tools.some((tool) => tool?.name === SEARCH_TOOL);
+const maySearch = (turn) => Array.isArray(turn.tools) && turn.tools.some((tool) => tool?.name === SEARCH_TOOL);
+
+/** Whether the plug's helper searches by itself in this turn, and the resident's tools it is not given. */
+export function searchOf(plug, turn) {
+  const search = maySearch(turn) && (!plug.ownSearch || turn.ownSearch === true);
+  return { search, leftOut: search && plug.ownSearch ? new Set([...(plug.excludeTools ?? []), SEARCH_TOOL]) : plug.excludeTools ?? null };
+}
 
 // Kiro shows a tool as `@resident/<name>`; the names are kept short and plain.
 const TOOL_NAME_MAX = 48;

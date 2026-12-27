@@ -16,7 +16,7 @@ import { join } from "node:path";
 import { AcpConnection, AcpError, PROTOCOL_VERSION } from "./acp.mjs";
 import { gatherPictures, newCollection, notePictures } from "./pictures.mjs";
 import { noteSearch } from "./searches.mjs";
-import { callResult, maySearch, toolsFor } from "./tools.mjs";
+import { callResult, searchOf, toolsFor } from "./tools.mjs";
 
 // How long a reply that reached a tool call waits for more calls (and for the text before them to arrive).
 const GRACE_MS = 300;
@@ -50,9 +50,10 @@ function effortOf(turn) {
 }
 
 /** What a live helper was started with: its model, effort, prompt and tools, and whether it may search. */
-export function fingerprintOf(turn, exclude = null) {
+export function fingerprintOf(turn, plug) {
   const effort = effortOf(turn);
-  return createHash("sha256").update(JSON.stringify([turn.helper ?? "kiro", turn.model, turn.system, toolsFor(turn.tools, exclude), maySearch(turn.tools), ...(effort ? [effort] : [])])).digest("hex");
+  const { search, leftOut } = searchOf(plug, turn);
+  return createHash("sha256").update(JSON.stringify([turn.helper ?? "kiro", turn.model, turn.system, toolsFor(turn.tools, leftOut), search, ...(effort ? [effort] : [])])).digest("hex");
 }
 
 export class Session {
@@ -64,11 +65,13 @@ export class Session {
     this.secret = randomBytes(32).toString("hex");
     Object.assign(this, { plug, key, ctx, model: turn.model, system: turn.system, apiKey: String(turn.key ?? "").trim() });
     this.effort = effortOf(turn);
-    this.fingerprint = fingerprintOf(turn, plug.excludeTools);
-    this.tools = toolsFor(turn.tools, plug.excludeTools);
-    // The helper's own web search, when the resident may search at all.
-    this.search = maySearch(turn.tools);
+    this.fingerprint = fingerprintOf(turn, plug);
+    const { search, leftOut } = searchOf(plug, turn);
+    this.tools = toolsFor(turn.tools, leftOut);
+    this.search = search;
     this.searches = new Map();
+    // Searches to tell the resident of, until a reply takes them along.
+    this.searched = [];
     this.reply = null;
     this.asked = [];
     this.parked = new Map();
@@ -190,11 +193,17 @@ export class Session {
     this._armStall();
     const update = params?.update;
     if (this.reply) notePictures(update, this.reply.pictures);
-    noteSearch(update, this.searches, (searched) => this.reply?.write({ searched }));
+    noteSearch(update, this.searches, (searched) => this.tell(searched));
     if (update?.content?.type !== "text" || !update.content.text) return;
     // Thought chunks come from models that think (Kiro sends them when the model's reasoning is on).
     if (update.sessionUpdate === "agent_message_chunk") this.reply?.write({ text: update.content.text });
     else if (update.sessionUpdate === "agent_thought_chunk") this.reply?.write({ thought: update.content.text });
+  }
+
+  /** A search of the helper's own, with the reply streaming now or the next one. */
+  tell(searched) {
+    if (searched) this.searched.push(searched);
+    if (this.reply) for (const one of this.searched.splice(0)) this.reply.write({ searched: one });
   }
 
   /** Streams the next reply to this /turn; settles when that reply ended (at calls, or at the end of the turn). */
@@ -204,6 +213,7 @@ export class Session {
     return new Promise((resolve) => {
       const reply = { write, resolve, calls: [], timer: null, signal, cancel: null, pictures: newCollection() };
       this.reply = reply;
+      this.tell();
       reply.cancel = () => this.reply === reply && void this.drop("cancelled");
       if (signal.aborted) reply.cancel();
       else {

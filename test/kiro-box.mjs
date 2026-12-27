@@ -64,7 +64,6 @@ await step("the generated agent is stripped, with only the resident's tool serve
   assert.equal(tool.includeMcpJson, false);
   const search = kiro.agentConfig("S", { url: "http://127.0.0.1:1/mcp/x", secret: "s", timeoutMs: 5 }, true);
   assert.deepEqual([search.tools, search.allowedTools], [["@resident", "web_search"], ["@resident", "web_search"]], "and Kiro's own web search");
-  assert.ok(kiro.default.excludeTools.has("web_search"), "in the place of the resident's");
 });
 
 await step("the command line is ACP, trusts only the resident's tools, never all", () => {
