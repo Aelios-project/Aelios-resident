@@ -224,6 +224,7 @@ export class Resident extends Think<Env> {
       this.#services.tasks().tools(this.#services.mediaLifecycle().fileHost()),
       this.alarmsService().alarmTools(),
       this.#services.config().ownPersonaTools(),
+      this.#services.config().themeTools(),
       this.#services.mcp().manageTools(),
       this.#services.mcp().tools(),
       this.#services.playground().tools(),
@@ -385,7 +386,7 @@ export class Resident extends Think<Env> {
   webRemoveAvatar() { return this.#services.config().webRemoveAvatar(); }
   webWallpaper(has: string) { return this.#services.config().webWallpaper(has); }
   webSetWallpaper(bytes: Uint8Array | null) { return this.#services.config().webSetWallpaper(bytes); }
-  webTheme() { return this.#services.config().webTheme(); }
+  webTheme(id?: string) { return this.#services.config().webTheme(id); }
   webSetTheme(css: string) { return this.#services.config().webSetTheme(css); }
   avatarFile(key: string): MediaFile | null { return this.#services.config().avatarFile(key); }
 

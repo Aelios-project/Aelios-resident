@@ -401,6 +401,10 @@ function decide(options: LanguageModelV4CallOptions, mockOrigin: string): { text
   const work = said.match(/^玩法 (\{[\s\S]*\})/);
   if (work) return { tool: "playground", input: JSON.parse(work[1]) };
   if (said.includes("玩法工具")) return { text: (options.tools ?? []).some((t) => t.name === "playground") ? "有" : "没有" };
+  // How the page looks (theme-tool.ts).
+  const look = said.match(/^主题 (\{[\s\S]*\})/);
+  if (look) return { tool: "theme", input: JSON.parse(look[1]) };
+  if (said.includes("主题工具")) return { text: (options.tools ?? []).some((t) => t.name === "theme") ? "有" : "没有" };
   if (said.includes("记游乐园")) return { tool: "park_remember", input: { content: "在世界尽头线第 1 站签下名字" } };
   if (said.includes("读游乐园")) return { tool: "park_recall", input: {} };
   // Which tools it was given: name, description length and parameters, for the tests to read.

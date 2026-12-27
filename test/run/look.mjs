@@ -64,4 +64,29 @@ export async function lookSteps({ KEY, json, set }) {
     assert.deepEqual((await json("/web/theme")).data, { css });
     assert.deepEqual((await json("/web/theme", { css: "" })).data, { css: "" });
   });
+
+  await step("with THEME_EDIT on the resident makes a theme, which is only worn once the user puts it on", async () => {
+    const say = async (text) => {
+      assert.equal((await json("/web/say", { text })).data.status, "completed");
+      return (await json("/web/messages")).data.data.at(-1);
+    };
+    assert.equal((await say("主题工具")).text, "没有", "off unless turned on, and then nothing of it is in a request");
+    await json("/web/config", { key: "THEME_EDIT", text: "on" });
+    assert.equal((await say("主题工具")).text, "有");
+    const mine = "/* 名称：旧信纸 */\n:root { --bg: #d9be8c; }";
+    await json("/web/theme", { css: mine });
+    const line = await say(`主题 ${JSON.stringify({ action: "paint", name: "雨夜", dark: { bg: "#0f1a26", accent: "#7fb6d9" } })}`);
+    const made = JSON.parse(line.activity.find((item) => item.name === "theme").output);
+    assert.equal(made.name, "雨夜");
+    assert.equal((await json("/web/theme")).data.css, mine, "nothing changes by itself");
+    const offer = await json(`/web/theme?look=${made.look}`);
+    assert.match(offer.data.css, /^\/\* 名称：雨夜 \*\/\n\n:root \{/);
+    assert.deepEqual(await json("/web/theme", { css: offer.data.css }), { status: 200, data: { css: offer.data.css, look: made.look } });
+    assert.equal((await json("/web/theme")).data.look, made.look);
+    assert.equal((await json("/web/theme?look=t_none")).status, 404);
+    const kept = JSON.parse((await say(`主题 ${JSON.stringify({ action: "now" })}`)).activity.find((item) => item.name === "theme").output);
+    assert.deepEqual([kept.worn, kept.kept.map((look) => look.name)], ["雨夜", ["雨夜", "旧信纸"]], "the one taken off can be put up again");
+    await json("/web/theme", { css: "" });
+    await json("/web/config", { key: "THEME_EDIT", text: "" });
+  });
 }

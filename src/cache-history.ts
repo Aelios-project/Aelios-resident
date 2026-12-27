@@ -62,7 +62,8 @@ function compactOutput(output: ToolResultPart["output"]): ToolResultPart["output
   }
 }
 
-/** A playground call's arguments with the long texts in them (a page's source, an edit's pieces) cut short. */
+const KEPT_ELSEWHERE = new Set(["playground", "theme"]);
+/** A call's arguments with the long texts in them (a page's source, an edit's pieces) cut short. */
 function withoutPages(input: unknown): unknown {
   if (typeof input === "string") return shortened(input);
   if (Array.isArray(input)) return input.map(withoutPages);
@@ -83,13 +84,13 @@ export function historyForWindow(messages: ModelMessage[], cutoff: number): Mode
         calls.push(part.providerExecuted === true);
         nativeCalls.set(part.toolCallId, calls);
       }
-      // A page it wrote for its playground is kept there and can be read again (works-tool.ts). One that carries a
-      // provider's signature is left as it was signed.
-      if (message.content.some((part) => part.type === "tool-call" && part.toolName === "playground")) {
+      // A page it wrote for its playground, or a theme, is kept there and can be read again (works-tool.ts, theme-tool.ts).
+      // One that carries a provider's signature is left as it was signed.
+      if (message.content.some((part) => part.type === "tool-call" && KEPT_ELSEWHERE.has(part.toolName))) {
         return {
           ...message,
           content: message.content.map((part) =>
-            part.type === "tool-call" && part.toolName === "playground" && !part.providerOptions ? { ...part, input: withoutPages(part.input) } : part)
+            part.type === "tool-call" && KEPT_ELSEWHERE.has(part.toolName) && !part.providerOptions ? { ...part, input: withoutPages(part.input) } : part)
         };
       }
     }

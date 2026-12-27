@@ -271,8 +271,10 @@ export async function handleWeb(request: Request, env: Env, url: URL, at: At): P
     }
     case "POST /web/wallpaper/remove":
       return Response.json(await agent.webSetWallpaper(null));
-    case "GET /web/theme":
-      return Response.json(await agent.webTheme(), { headers: NO_STORE });
+    case "GET /web/theme": {
+      const theme = await agent.webTheme(new URL(request.url).searchParams.get("look") ?? "");
+      return Response.json(theme, { status: "error" in theme ? 404 : 200, headers: NO_STORE });
+    }
     case "POST /web/theme": {
       if (typeof body.css !== "string") return Response.json({ error: "缺少主题代码" }, { status: 400 });
       const saved = await agent.webSetTheme(body.css);

@@ -5,12 +5,16 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
+import { build } from "esbuild";
 import { openChrome, until } from "./support/chrome.mjs";
 import { sendPublic } from "./support/public-files.mjs";
 
 async function test(name, fn) {
   try { await fn(); console.log(`PASS ${name}`); } catch (error) { console.log(`FAIL ${name}: ${error.stack}`); process.exitCode = 1; }
 }
+
+const painter = await build({ entryPoints: ["src/looks.ts"], bundle: true, platform: "node", format: "esm", write: false, logLevel: "error" });
+const { paint } = await import(`data:text/javascript;base64,${Buffer.from(painter.outputFiles[0].contents).toString("base64")}`);
 
 const guide = readFileSync("public/theme-guide.md", "utf8");
 await test("the guide names only variables and classes the page has, and every variable it can set", () => {
@@ -48,7 +52,7 @@ const answers = {
   "POST /web/theme": (body) => { posts += 1; theme = body.css; return { css: theme }; }
 };
 const server = createServer(async (request, response) => {
-  const { pathname: path } = new URL(request.url, "http://x");
+  const { pathname: path, searchParams } = new URL(request.url, "http://x");
   if (path.startsWith("/stray")) strays.push(path);
   if (path.endsWith("/web/wallpaper")) { response.writeHead(204).end(); return; }
   if (path.startsWith("/r/two/web/theme")) { response.writeHead(200, { "content-type": "application/json" }).end('{"css":""}'); return; }
@@ -56,7 +60,7 @@ const server = createServer(async (request, response) => {
   if (path.includes("/web/")) {
     let text = "";
     for await (const part of request) text += part;
-    response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(answer ? answer(text ? JSON.parse(text) : null) : {}));
+    response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(answer ? answer(text ? JSON.parse(text) : null, searchParams.get("look")) : {}));
     return;
   }
   await sendPublic(path, response);
@@ -215,6 +219,31 @@ await test("words that cannot be told from what is behind them are pointed out, 
   assert.match(await asked(), /浅色模式下，部分文字与背景接近/);
   assert.equal(await page.eval("document.documentElement.dataset.theme"), "dark");
   await answer(0);
+});
+
+await test("one the resident made in the chat has a card: tried on from there, worn when they say so, and nothing of it left out", async () => {
+  const made = paint("雨夜", { dark: { bg: "#0f1a26", accent: "#7fb6d9" }, scatter: "☂💧", corners: "square", font: "rounded", words: { thinking: "听雨中…" } }).css;
+  const kept = theme;
+  const was = [answers["GET /web/messages"], answers["GET /web/theme"], answers["POST /web/theme"]];
+  answers["GET /web/messages"] = () => ({ rev: "9", data: [line("a", "user", "下雨天"), { ...line("b", "assistant", "换好了，看看"), activity: [{ id: "t1", type: "tool", name: "theme", state: "output-available", input: "{}", output: JSON.stringify({ look: "t_1", name: "雨夜" }) }] }] });
+  answers["GET /web/theme"] = (body, look) => look ? { css: made } : { css: theme };
+  answers["POST /web/theme"] = (body) => { posts += 1; theme = body.css; return { css: theme, look: "t_1" }; };
+  await page.eval(`${app}.refresh(true)`);
+  await until("the card", () => page.eval("[...document.querySelectorAll('.play-card')].some((card) => card.textContent.includes('雨夜'))"));
+  const card = (what) => page.eval(`(() => { const card = [...document.querySelectorAll('.play-card')].find((one) => one.textContent.includes('雨夜')); return ${what}; })()`);
+  assert.match(await card("card.innerText"), /雨夜\s*新主题\s*预览/);
+  await card("card.querySelector('button').click()");
+  await until("the preview", async () => /预览：雨夜/.test(await asked()));
+  assert.equal(await asked(), "预览：雨夜取消应用", "nothing left out, and every word can be read");
+  assert.equal(await style(".row.ai .bubble", "border-top-right-radius"), "3px");
+  assert.match(await page.eval("getComputedStyle(document.querySelector('.sky'), '::after').backgroundImage"), /^url\("data:image\/svg/);
+  const before = posts;
+  await answer(1);
+  await until("the card says so", async () => /使用中/.test(await card("card.innerText")));
+  assert.equal(posts, before + 1);
+  assert.equal(await card("getComputedStyle(card.querySelector('button')).display"), "none");
+  [answers["GET /web/messages"], answers["GET /web/theme"], answers["POST /web/theme"]] = was;
+  await page.eval(`${app}.saveLook(${JSON.stringify(kept)})`);
 });
 
 await test("what is not a theme is said to be none", async () => {

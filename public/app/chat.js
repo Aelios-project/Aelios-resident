@@ -4,7 +4,7 @@ function residentChatPage(getEpoch, pollMs) {
   // A tool call in a few words (its name when it is none of these).
   var TOOL_WORDS = {
     memory_recall: '检索记忆', memory_remember: '保存记忆', memory_notebook: '查看小本本', memory_forget: '删除记忆', memory_keep_moment: '保存珍藏',
-    web_search: '联网搜索', web_fetch: '读取网页', make_sticker: '绘制表情包', send_sticker: '发送表情包', send_voice: '发送语音', cloud_task: '交给线程',
+    web_search: '联网搜索', web_fetch: '读取网页', make_sticker: '绘制表情包', theme: '设计主题', send_sticker: '发送表情包', send_voice: '发送语音', cloud_task: '交给线程',
     call_web: '发起来电', playground: '使用游乐园', set_alarm: '设置闹钟', list_alarms: '查看闹钟', cancel_alarm: '取消闹钟', mcp_connect: '连接工具', edit_persona: '修改人设'
   };
   // The same rule as Telegram: a blank line starts a new bubble, except inside a fenced code block.

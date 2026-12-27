@@ -368,6 +368,10 @@ document.addEventListener('alpine:init', function () {
                   <button class="icon-btn sm" type="button" x-show="card.page && !card.writing" @click="copyPage(card)" title="复制代码" aria-label="复制代码"><i class="i i-copy" aria-hidden="true"></i></button>
                   <button class="btn small" :class="card.work && 'primary'" type="button" x-show="!card.writing" :disabled="Boolean(park.busy)" @click="playCard(card)" x-text="card.work ? '打开' : '添加到游乐园'"></button></div>
               </template>
+              <template x-for="made in lookCards(row.line)" :key="made.look">
+                <div class="page-card play-card"><span class="game-icon" aria-hidden="true">🎨</span><span class="txt"><b x-text="made.name"></b><span x-text="made.look === lookWorn ? '使用中' : '新主题'"></span></span>
+                  <button class="btn small primary" type="button" x-show="made.look !== lookWorn" :disabled="Boolean(lookOffer)" @click="tryOffer(made.look)">预览</button></div>
+              </template>
               <template x-for="f in madeDocsOf(row.line)" :key="f.key">
                 <button class="page-card" type="button" @click="openChatFile(f)">
                   <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4M9 12h6M9 16h6"/></svg></span>
