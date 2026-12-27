@@ -400,8 +400,8 @@ a.pill { text-decoration: none; overflow: hidden; text-overflow: ellipsis; min-w
 .sticker-pick img, .sticker-pick video { max-width: 100%; max-height: 100%; image-rendering: pixelated; }
 
 /* ---- sheets and menus over the page ---- */
-.scrim { position: fixed; inset: 0; z-index: 20; background: var(--scrim); display: flex; flex-direction: column; justify-content: flex-end; align-items: center; }
-.sheet { width: min(560px, 100%); max-height: calc(100dvh - 60px); display: flex; flex-direction: column; border-radius: 24px 24px 0 0; background: var(--sheet-bg); border-top: 1px solid var(--line);
+.scrim { position: fixed; inset: 0; z-index: 20; padding-bottom: var(--keyboard, 0px); background: var(--scrim); display: flex; flex-direction: column; justify-content: flex-end; align-items: center; }
+.sheet { width: min(560px, 100%); max-height: calc(var(--app-height, 100dvh) - 60px); display: flex; flex-direction: column; border-radius: 24px 24px 0 0; background: var(--sheet-bg); border-top: 1px solid var(--line);
   box-shadow: 0 -20px 50px rgba(2, 5, 18, .4); padding-bottom: max(12px, env(safe-area-inset-bottom)); }
 @media (min-width: 640px) { .scrim { justify-content: center; } .sheet { border-radius: 24px; border: 1px solid var(--line); } }
 .grab { align-self: center; width: 36px; height: 4px; margin-top: 8px; border-radius: 2px; background: var(--line-dash); }
@@ -434,7 +434,7 @@ a.pill { text-decoration: none; overflow: hidden; text-overflow: ellipsis; min-w
 .lightbox { position: fixed; inset: 0; z-index: 40; background: rgba(0, 0, 0, .9); display: grid; place-items: center; padding: 16px; }
 .lightbox img { max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 8px; }
 .lightbox button { position: absolute; top: max(12px, env(safe-area-inset-top)); right: 12px; color: #fff; }
-.toast { position: fixed; left: 50%; bottom: 110px; transform: translateX(-50%); z-index: 50; max-width: calc(100% - 32px); padding: 8px 14px; border-radius: 12px; background: var(--panel-strong);
+.toast { position: fixed; left: 50%; bottom: calc(110px + var(--keyboard, 0px)); transform: translateX(-50%); z-index: 50; max-width: calc(100% - 32px); padding: 8px 14px; border-radius: 12px; background: var(--panel-strong);
   border: 1px solid var(--line); font-size: 13px; color: var(--text-1); box-shadow: var(--shadow); }
 .toast button { margin: -8px -14px -8px 0; padding: 0 14px; min-height: 44px; border: 0; border-radius: 12px; background: none; font: inherit; font-weight: 600; color: var(--accent-text); white-space: nowrap; }
 .toast:has(button) { display: flex; align-items: center; width: max-content; }

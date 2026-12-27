@@ -398,6 +398,43 @@ function residentChatPage(getEpoch, pollMs) {
       el.addEventListener('load', pin, true);
       el.addEventListener('loadeddata', pin, true);
     },
+    /**
+     * A phone's keyboard. Most browsers make the page shorter for it (interactive-widget, in index.html). Safari, and a
+     * page shown inside another app, lay it over the page: only what is left to see gets smaller, and the box typed in
+     * can be under the keyboard. Then the page is kept to what is left to see, until the keyboard is gone.
+     */
+    watchKeyboard() {
+      var view = window.visualViewport;
+      if (view) view.addEventListener('resize', () => {
+        if (this.miniApp) return;
+        // Zoomed in, less of the page is seen for that alone; the browser follows the field there, so nothing starts then.
+        var zoomed = view.scale > 1.05;
+        var seen = Math.round(view.height * view.scale);
+        var root = document.documentElement;
+        var hidden = root.clientHeight - seen;
+        var field = document.activeElement;
+        if (!field || !/^(TEXTAREA|INPUT)$/.test(field.tagName)) field = null;
+        var covered = Boolean(field) && hidden > 40 && (this.keyboardOver > 0 || !zoomed && field.getBoundingClientRect().bottom > view.offsetTop + view.height);
+        // A game keeps to it whatever is typed in: its fields are in a frame of its own.
+        var over = covered || this.gameShown() && hidden > 120 && (this.keyboardOver > 0 || !zoomed) ? hidden : 0;
+        if (!over && !this.keyboardOver) return;
+        this.keyboardOver = over;
+        if (over) {
+          // Before a scroll still on its way finds the page shorter, and takes her for someone reading further up.
+          if (this.nearBottom) this.scrollSoon(true);
+          root.style.setProperty('--app-height', seen + 'px');
+          root.style.setProperty('--keyboard', over + 'px');
+          if (!zoomed) window.scrollTo(0, 0);
+        } else ['--app-height', '--keyboard'].forEach(function (name) { root.style.removeProperty(name); });
+        this.$nextTick(() => {
+          if (this.game) this.sizeGame();
+          // One taller than what is left would only jump to an end of it.
+          if (covered && !zoomed && field.offsetHeight < seen) field.scrollIntoView({ block: 'nearest' });
+        });
+      });
+    },
+    // How much of the page is kept clear for it, in px.
+    keyboardOver: 0,
     // Opening or closing something in the conversation moves its bottom without a scroll: say where she is now.
     resettle() {
       var self = this;

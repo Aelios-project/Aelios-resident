@@ -576,19 +576,7 @@ function playgroundPage(getEpoch) {
       window.addEventListener('pagehide', () => { this.flushSaves(true); });
       document.addEventListener('focusin', (event) => { if (/^(TEXTAREA|INPUT)$/.test(event.target.tagName)) this.typeInGame(true, null); });
       document.addEventListener('focusout', () => this.typeInGame(false));
-      var view = window.visualViewport;
-      // Safari lays its keyboard over the page instead of making the page shorter: do it here while a game is open.
-      if (view) view.addEventListener('resize', () => {
-        if (this.miniApp || view.scale > 1.05) return;
-        var under = this.gameShown() && window.innerHeight - view.height > 120;
-        var style = document.documentElement.style;
-        if (under) style.setProperty('--app-height', view.height + 'px'); else if (this.keyboardOver) style.removeProperty('--app-height');
-        this.keyboardOver = under;
-        if (under) window.scrollTo(0, 0);
-        this.$nextTick(() => this.sizeGame());
-      });
     },
-    keyboardOver: false,
     /** Filling the page: the chat comes up over the game, or goes again. */
     talkInGame() {
       this.game.chat = !this.game.chat;

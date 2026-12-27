@@ -113,6 +113,7 @@ function resident() {
       this.applyTheme();
       this.$nextTick(function () { self.watchStream(); });
       if (this.watchGame) this.watchGame();
+      this.watchKeyboard();
       try {
         matchMedia('(prefers-color-scheme: dark)').addEventListener('change', function () { if (self.themePref === 'auto') self.applyTheme(); });
       } catch (e) {}
