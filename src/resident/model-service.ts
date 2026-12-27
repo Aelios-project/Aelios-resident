@@ -8,6 +8,7 @@ import type { CacheControl } from "../cache-window";
 import { claudeCodeModel, isClaudeCode, type Segment } from "../claude-code";
 import { fakeModel } from "../fake-model";
 import { agyModel, codexModel, isAgy, isCodex, isKiro, kiroModel } from "../kiro-box";
+import { hearsSound } from "../hears";
 import { pictureReader, seesPictures, videoDescriber } from "../media-describe";
 import type { MediaStore } from "../media-store";
 import { noModel } from "../no-model";
@@ -344,19 +345,20 @@ export class ModelService {
    * chat says so; a call has its own thinking. A GPT is silent while it thinks (chat-reasoning.ts): in pro mode, on flex,
    * at the two highest efforts and on the Codex box it gets longer before it counts as stuck.
    */
-  async turnModel(call = false): Promise<{ gpt: boolean; model?: ThinkModel; chatStreamStallTimeoutMs?: number }> {
+  async turnModel(call = false): Promise<{ gpt: boolean; hears?: boolean; model?: ThinkModel; chatStreamStallTimeoutMs?: number }> {
     const id = this.host.currentModel();
     if ((await boxOnline(this.host.env, this.host.residentId(), id)) === false) {
       this.host.addNotice(BOX_OFFLINE_NOTICE(id));
       const fallback = this.host.defaultModel();
-      return { gpt: isGptChat(fallback), model: this.chatModel(fallback, { call }) };
+      return { gpt: isGptChat(fallback), hears: hearsSound(fallback), model: this.chatModel(fallback, { call }) };
     }
     const run = gptRunFor(id, gptRunOf(this.host.cfg()));
     const slow = (run.pro || run.flex) && !(await this.relayRefused(id));
     const gpt = isGptChat(id);
-    if (call) return slow || this.thinkingEffort(true) !== this.thinkingEffort(false) ? { gpt, model: this.chatModel(id, { call }) } : { gpt };
+    const hears = hearsSound(id);
+    if (call) return slow || this.thinkingEffort(true) !== this.thinkingEffort(false) ? { gpt, hears, model: this.chatModel(id, { call }) } : { gpt, hears };
     const silent = slow || (thinksUnseen(id) && (isCodex(id) || /^(?:xhigh|max)$/.test(this.thinkingEffort(false) ?? "")));
-    return silent ? { gpt, chatStreamStallTimeoutMs: Math.max(GPT_RUN_STALL_MS, Number(this.host.cfg().CHAT_STALL_SECONDS) * 1000 || 0) } : { gpt };
+    return silent ? { gpt, hears, chatStreamStallTimeoutMs: Math.max(GPT_RUN_STALL_MS, Number(this.host.cfg().CHAT_STALL_SECONDS) * 1000 || 0) } : { gpt, hears };
   }
 
   /** Whether a relay's GPT was asked for pro mode or flex and does not have the API for it. */

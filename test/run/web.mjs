@@ -96,6 +96,25 @@ export async function webSuite() {
     assert.equal((await lines()).length, before, "nothing saved");
   });
 
+  await step("a model that hears gets the recording with the words, in that turn only; a route that takes no sound gets the words", async () => {
+    const last = async () => (await (await fetch(`${MOCK}/__log`)).json()).filter((entry) => entry.kind === "aelios.chat");
+    const sounds = (entry) => entry.body.messages.flatMap((message) => Array.isArray(message.content) ? message.content.filter((part) => part.type === "input_audio") : []);
+    const before = (await json("/web/model")).data.model;
+    await json("/web/model", { text: "google-ai-studio/gemini-4-hydrogen" });
+    await say({ voice: { data: wav(1) } });
+    const [sound] = sounds((await last()).at(-1));
+    assert.deepEqual([sound.input_audio.format, sound.input_audio.data], ["wav", wav(1)]);
+    await say({ text: "刚才那句听到了吗" });
+    assert.deepEqual(sounds((await last()).at(-1)), [], "the turns after carry the words");
+    await json("/web/model", { text: "custom-deaf/gemini-x" });
+    const calls = (await last()).length;
+    await say({ voice: { data: wav(1) } });
+    assert.deepEqual((await last()).slice(calls).filter((entry) => !entry.purpose).map((entry) => sounds(entry).length), [1, 0]);
+    await json("/web/model", { text: "anthropic/claude-opus-5-5" });
+    await say({ voice: { data: wav(1) } });
+    await json("/web/model", { text: before });
+  });
+
   await step("a voice message recorded on the web is kept to play back and, with no one to hear it, marked unheard", async () => {
     await say({ voice: { data: wav(2) } });
     const all = await lines();
