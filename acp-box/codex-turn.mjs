@@ -234,7 +234,8 @@ export class CodexSession extends Session {
         const sent = this.seen.get(item.id) ?? 0;
         if (item.text.length > sent) {
           if (this.reply) run.produced = true;
-          this.reply?.write(kind === "text" ? { text: item.text.slice(sent) } : { thought: item.text.slice(sent) });
+          if (kind === "text") this.say(item.text.slice(sent));
+          else this.reply?.write({ thought: item.text.slice(sent) });
           this.seen.set(item.id, item.text.length);
         }
         return;

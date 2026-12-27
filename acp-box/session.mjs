@@ -192,17 +192,29 @@ export class Session {
     if (method !== "session/update") return;
     this._armStall();
     const update = params?.update;
+    // Pages a search found may link pictures: none of them are the helper's own.
+    if (this.search && noteSearch(update, this.searches, (searched) => this.tell(searched))) return;
     if (this.reply) notePictures(update, this.reply.pictures);
-    noteSearch(update, this.searches, (searched) => this.tell(searched));
     if (update?.content?.type !== "text" || !update.content.text) return;
     // Thought chunks come from models that think (Kiro sends them when the model's reasoning is on).
-    if (update.sessionUpdate === "agent_message_chunk") this.reply?.write({ text: update.content.text });
+    if (update.sessionUpdate === "agent_message_chunk") this.say(update.content.text);
     else if (update.sessionUpdate === "agent_thought_chunk") this.reply?.write({ thought: update.content.text });
+  }
+
+  /** A piece of the reply. After a search of the helper's own it starts a new paragraph: "let me look" is not run into the answer. */
+  say(text) {
+    const reply = this.reply;
+    if (!reply) return;
+    const piece = reply.said && reply.looked ? text.trimStart() && `\n\n${text.trimStart()}` : text;
+    if (!piece) return;
+    Object.assign(reply, { said: true, looked: false });
+    reply.write({ text: piece });
   }
 
   /** A search of the helper's own, with the reply streaming now or the next one. */
   tell(searched) {
     if (searched) this.searched.push(searched);
+    if (searched && this.reply) this.reply.looked = true;
     if (this.reply) for (const one of this.searched.splice(0)) this.reply.write({ searched: one });
   }
 

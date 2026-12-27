@@ -115,6 +115,42 @@ await step("a helper's own web search is told to the resident, once when it star
   see({ sessionUpdate: "tool_call", toolCallId: "w2", title: "web_search", status: "completed", rawOutput: { items: [] }, rawInput: { query: "风" } });
   assert.deepEqual(told, [{ query: "雨", results: "" }, { query: "雨", results: "今天有雨" }, { query: "风", results: "" }, { query: "风", results: '{"items":[]}' }]);
   assert.equal(open.size, 0);
+  // As kiro-cli 3.14 and agy 1.5.21 send them: named beside the title, which may be the words searched for.
+  told.length = 0;
+  const kiroCall = { toolCallId: "k1", title: "Searching the web", kind: "search", rawInput: { query: "雨" }, _meta: { kiro: { toolName: "web_search" } } };
+  const page = { title: "天气", url: "https://w.example/a", snippet: "今天有雨 ![](https://w.example/rain.png)", publishedDate: null, id: "1" };
+  see({ ...kiroCall, sessionUpdate: "tool_call" });
+  see({ ...kiroCall, _meta: undefined, sessionUpdate: "tool_call_update", status: "completed", rawOutput: { items: [{ Json: { results: [page, { title: "只有标题" }], totalResults: 2 } }] } });
+  see({ ...kiroCall, toolCallId: "k2", sessionUpdate: "tool_call" });
+  see({ ...kiroCall, toolCallId: "k2", sessionUpdate: "tool_call_update", status: "completed", rawOutput: { items: [{ Json: { results: [], totalResults: 0, message: "No results matched this query." } }] } });
+  const agyCall = { toolCallId: "a1", name: "search_web", kind: "search", title: '"雨" on Web', rawInput: { query: "雨" } };
+  see({ ...agyCall, sessionUpdate: "tool_call", status: "in_progress" });
+  see({ ...agyCall, sessionUpdate: "tool_call_update", status: "completed" });
+  see({ sessionUpdate: "tool_call", toolCallId: "a2", name: "run_command", title: "grep 'search the web' notes.txt", status: "completed", rawOutput: "x" });
+  const start = { query: "雨", results: "" };
+  assert.deepEqual(told, [start, { query: "雨", results: "天气\nhttps://w.example/a\n今天有雨 ![](https://w.example/rain.png)\n\n只有标题" }, start, start]);
+  assert.equal(open.size, 0);
+});
+
+await step("what follows a helper's own search starts a new paragraph", async () => {
+  const { Session } = await at("acp-box/session.mjs");
+  const plug = { name: "kiro", ownSearch: true, credits: () => null };
+  const session = new Session({ plug, turn: { helper: "kiro", model: "m", system: "s", key: "", ownSearch: true, tools: [{ name: "web_search" }] }, key: null, ctx: {} });
+  const out = [];
+  const update = (value) => session._update("session/update", { update: value });
+  const say = (text) => update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
+  const look = (id) => update({ sessionUpdate: "tool_call", toolCallId: id, title: "Searching the web", rawInput: { query: "雨" }, status: "completed", rawOutput: { items: [{ Json: { results: [{ title: "/tmp/rain.png" }] } }] } });
+  session.collecting = true;
+  void session._attach((line) => out.push(line), new AbortController().signal, null);
+  const reply = session.reply;
+  look("w0");
+  for (const text of ["我看看", "。"]) say(text);
+  look("w1");
+  for (const text of ["\n", "\n在下", "，带伞"]) say(text);
+  assert.deepEqual(out.filter((line) => line.text).map((line) => line.text), ["我看看", "。", "\n\n在下", "，带伞"]);
+  assert.equal(reply.pictures.paths.size, 0, "a picture named in what it found is not one it drew");
+  session.finish(null);
+  session.dropped = true;
 });
 
 await step("a call written down after the reply ended stays with its result, for the next turn", async () => {
