@@ -15,7 +15,8 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { AcpConnection, AcpError, PROTOCOL_VERSION } from "./acp.mjs";
 import { gatherPictures, newCollection, notePictures } from "./pictures.mjs";
-import { callResult, toolsFor } from "./tools.mjs";
+import { noteSearch } from "./searches.mjs";
+import { callResult, maySearch, toolsFor } from "./tools.mjs";
 
 // How long a reply that reached a tool call waits for more calls (and for the text before them to arrive).
 const GRACE_MS = 300;
@@ -48,10 +49,10 @@ function effortOf(turn) {
   return turn.helper === "agy" && typeof turn.effort === "string" ? turn.effort : null;
 }
 
-/** What a live helper was started with: its model, effort, prompt and tools. */
+/** What a live helper was started with: its model, effort, prompt and tools, and whether it may search. */
 export function fingerprintOf(turn, exclude = null) {
   const effort = effortOf(turn);
-  return createHash("sha256").update(JSON.stringify([turn.helper ?? "kiro", turn.model, turn.system, toolsFor(turn.tools, exclude), ...(effort ? [effort] : [])])).digest("hex");
+  return createHash("sha256").update(JSON.stringify([turn.helper ?? "kiro", turn.model, turn.system, toolsFor(turn.tools, exclude), maySearch(turn.tools), ...(effort ? [effort] : [])])).digest("hex");
 }
 
 export class Session {
@@ -65,6 +66,9 @@ export class Session {
     this.effort = effortOf(turn);
     this.fingerprint = fingerprintOf(turn, plug.excludeTools);
     this.tools = toolsFor(turn.tools, plug.excludeTools);
+    // The helper's own web search, when the resident may search at all.
+    this.search = maySearch(turn.tools);
+    this.searches = new Map();
     this.reply = null;
     this.asked = [];
     this.parked = new Map();
@@ -120,7 +124,7 @@ export class Session {
       const home = this.plug.realHome ? (process.env.HOME || homedir()) : this.home;
       const endpoint = this.plug.mcpPathSecret ? `${this.id}/${this.secret}` : this.id;
       const tool = this.tools.length ? { url: `${this.ctx.base()}/mcp/${endpoint}`, secret: this.secret, timeoutMs: WAIT_MS + 60_000 } : null;
-      const run = { home, work: this.work, key: this.apiKey, system: this.system, model: this.model, tool };
+      const run = { home, work: this.work, key: this.apiKey, system: this.system, model: this.model, tool, search: this.search };
       // Pictures the helper made are only read from these folders (pictures.mjs).
       this.pictureRoots = [this.work, ...(this.plug.pictureDirs?.({ home }) ?? [])];
       this.pictureHome = home;
@@ -186,6 +190,7 @@ export class Session {
     this._armStall();
     const update = params?.update;
     if (this.reply) notePictures(update, this.reply.pictures);
+    noteSearch(update, this.searches, (searched) => this.reply?.write({ searched }));
     if (update?.content?.type !== "text" || !update.content.text) return;
     // Thought chunks come from models that think (Kiro sends them when the model's reasoning is on).
     if (update.sessionUpdate === "agent_message_chunk") this.reply?.write({ text: update.content.text });

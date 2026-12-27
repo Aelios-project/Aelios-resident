@@ -8,15 +8,17 @@
 //   launch(run)       { command, args, env, cwd } of the ACP process; model is run.model
 //   credits(method, params)   what a notification of the helper reports for the turn, in credits (null for none)
 //
-// Kiro here has no built-in tool and no MCP server but the resident's own, and trusts only that one. It keeps its
-// own base prompt under the agent's `prompt`; that cannot be removed.
+// Kiro here has one built-in tool, its web search (where the resident may search the web), and no MCP server but the
+// resident's own; it trusts only those. It keeps its own base prompt under the agent's `prompt`; that cannot be removed.
 
 import { copyFile, mkdir, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { TOOL_SERVER } from "../tools.mjs";
+import { SEARCH_TOOL, TOOL_SERVER } from "../tools.mjs";
 
 const AGENT_NAME = "resident";
+// Kiro CLI's own search, which goes with the plan (https://kiro.dev/docs/reference/built-in-tools/): the same name as the resident's.
+const KIRO_SEARCH = SEARCH_TOOL;
 // Model ids the box passes on: no leading dash, so one can never be read as a flag.
 export const MODEL_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 // Only what kiro-cli needs from the machine's own environment (and, behind a proxy, its proxy settings).
@@ -27,10 +29,10 @@ const LOGIN_FILE = process.platform === "darwin" ? "Library/Application Support/
 /**
  * The agent config written for one run (CLI agent configuration): the resident's system prompt, an explicit `tools`
  * list (leaving the field out makes the model invent tool calls) that holds only the resident's MCP server when
- * there is one, not the global mcp.json, and no resources, so no steering or rule file loads.
+ * there is one, and Kiro's web search; not the global mcp.json, and no resources, so no steering or rule file loads.
  */
-export function agentConfig(system, tool = null) {
-  const trusted = tool ? [`@${TOOL_SERVER}`] : [];
+export function agentConfig(system, tool = null, search = false) {
+  const trusted = [...(tool ? [`@${TOOL_SERVER}`] : []), ...(search ? [KIRO_SEARCH] : [])];
   return {
     name: AGENT_NAME,
     description: "The resident.",
@@ -43,9 +45,9 @@ export function agentConfig(system, tool = null) {
   };
 }
 
-/** The command line: Kiro as an ACP agent, trusting the resident's tools only (`--trust-tools=` trusts none). */
-export function kiroArgs(model, tools) {
-  return ["acp", "--agent", AGENT_NAME, "--model", model, tools ? `--trust-tools=@${TOOL_SERVER}` : "--trust-tools="];
+/** The command line: Kiro as an ACP agent, trusting the resident's tools and its own search only (`--trust-tools=` trusts none). */
+export function kiroArgs(model, tools, search = false) {
+  return ["acp", "--agent", AGENT_NAME, "--model", model, `--trust-tools=${[...(tools ? [`@${TOOL_SERVER}`] : []), ...(search ? [KIRO_SEARCH] : [])].join(",")}`];
 }
 
 /** The environment of the process: its own home, and the API key. Nothing else of the machine's but the names above. */
@@ -76,19 +78,20 @@ export function creditsOf(params) {
 
 export default {
   name: "kiro",
+  excludeTools: new Set([SEARCH_TOOL]),
   problem(turn) {
     if (!turn.key?.trim() && process.env.KIRO_BOX_LOCAL_LOGIN !== "1") return "KIRO_API_KEY is not set on the box machine";
     if (typeof turn.model !== "string" || !MODEL_PATTERN.test(turn.model)) return "model is missing or not a valid Kiro model id";
     return null;
   },
-  async setup({ home, key, system, tool }) {
+  async setup({ home, key, system, tool, search }) {
     await mkdir(join(home, ".kiro", "agents"), { recursive: true });
-    await writeFile(join(home, ".kiro", "agents", `${AGENT_NAME}.json`), JSON.stringify(agentConfig(system, tool)), { mode: 0o600 });
+    await writeFile(join(home, ".kiro", "agents", `${AGENT_NAME}.json`), JSON.stringify(agentConfig(system, tool, search)), { mode: 0o600 });
     if (!key) await copyLogin(home);
   },
-  launch({ home, key, model, tool }) {
+  launch({ home, key, model, tool, search }) {
     // Overridable so tests can run a fake process; a real box leaves it alone.
-    return { command: process.env.KIRO_BIN || "kiro-cli", args: kiroArgs(model, Boolean(tool)), env: kiroEnv(key, home), cwd: join(home, "work") };
+    return { command: process.env.KIRO_BIN || "kiro-cli", args: kiroArgs(model, Boolean(tool), search), env: kiroEnv(key, home), cwd: join(home, "work") };
   },
   credits(method, params) {
     return method === "_kiro.dev/metadata" ? creditsOf(params) : null;

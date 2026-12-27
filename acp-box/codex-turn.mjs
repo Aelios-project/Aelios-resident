@@ -99,7 +99,7 @@ export class CodexSession extends Session {
       await mkdir(this.work, { mode: 0o700 });
       this.auth = await linkAuth(this.home);
       const tool = this.tools.length ? { url: `${this.ctx.base()}/mcp/${this.id}`, secret: this.secret, timeoutMs: WAIT_MS + 60_000 } : null;
-      await writeConfig(this.home, tool, (WAIT_MS + 60_000) / 1000);
+      await writeConfig(this.home, tool, (WAIT_MS + 60_000) / 1000, this.search);
       // Pictures the helper made are only read from these folders (pictures.mjs), as in Session.open.
       this.pictureRoots = [this.work, ...(this.plug.pictureDirs?.({ home: this.home }) ?? [])];
       this.pictureHome = this.home;
@@ -240,6 +240,8 @@ export class CodexSession extends Session {
         return;
       }
     }
+    // Codex says what it searched for, not what it found.
+    if (event?.type === "item.completed" && item?.type === "web_search") this.reply?.write({ searched: { query: String(item.query ?? ""), results: "" } });
     if (event?.type === "turn.completed") {
       run.completed = true;
       void this._completed(run);

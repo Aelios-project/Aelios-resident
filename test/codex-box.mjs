@@ -105,6 +105,10 @@ try {
     assert.match(toml, /\[mcp_servers\.resident\]/);
     assert.match(toml, /bearer_token_env_var = "AELIOS_RESIDENT_MCP_TOKEN"/);
     assert.ok(!toml.includes("the-token"), "the secret never lands in a file");
+    assert.match(toml, /^web_search = "disabled"$/m, "no search where the resident may not");
+    const search = configToml(null, 600, true);
+    assert.ok(search.indexOf('web_search = "live"') > 0 && !search.includes("["), "a key of its own, before any table");
+    assert.ok(codex.excludeTools.has("web_search"), "Codex searches by itself, so not twice");
     assert.match(toml, /tool_timeout_sec = 600/, "a resident tool may outlast codex's own default timeout");
     assert.equal(realCodexHome({ CODEX_HOME: "/x/codex" }), "/x/codex");
     assert.equal(realCodexHome({ HOME: "/h" }), "/h/.codex");

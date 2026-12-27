@@ -5,6 +5,12 @@
 // The name of the MCP server: a helper shows its tools under it (Kiro: `@resident/<tool>`).
 export const TOOL_SERVER = "resident";
 
+// A helper that can search the web by itself does: the resident's own search (its keys, or Cloudflare credit) is then left
+// out of its tools (`excludeTools` of the plug). Where the resident offers none, searching is off for it (WEB_SEARCH=off),
+// and the helper's is too.
+export const SEARCH_TOOL = "web_search";
+export const maySearch = (tools) => Array.isArray(tools) && tools.some((tool) => tool?.name === SEARCH_TOOL);
+
 // Kiro shows a tool as `@resident/<name>`; the names are kept short and plain.
 const TOOL_NAME_MAX = 48;
 

@@ -6,7 +6,7 @@
 import { createAnthropic } from "@ai-sdk/anthropic";
 import type { LanguageModel } from "ai";
 import { bytesOf } from "./base64";
-import { lines, messageOf, ownTools, recallContext, refusal, saidIn, sse, systemText, type ClaudeCodeTurn, type Message, type StreamEvent } from "./claude-code";
+import { lines, messageOf, ownTools, recallContext, refusal, saidIn, searchedIn, sse, systemText, type ClaudeCodeTurn, type Message, type StreamEvent } from "./claude-code";
 import { thinksUnseen } from "./gpt-run";
 import { boxMessages, resultsIn, turnOf, type FileLoader } from "./kiro-messages";
 import type { Thinking } from "./via-aelios";
@@ -43,6 +43,7 @@ export type KiroTurn = {
   recall?: ClaudeCodeTurn["recall"];
   /** For their own turns, after the reply: what was said and what was answered. */
   record?(said: string, reply: string): void;
+  searched?: ClaudeCodeTurn["searched"];
   /** What Kiro reported for the turn, in credits. */
   credits?(credits: number): void;
   /** A picture the agent made in this turn (its bytes as the box read them), for the reply. */
@@ -227,6 +228,8 @@ export function kiroFetch(turn: KiroTurn): typeof fetch {
         called = true;
         reply.tool(line.tool as Record<string, unknown>);
       }
+      const found = searchedIn(line);
+      if (found) turn.searched?.(found);
       const image = line.image as { name?: unknown; data?: unknown } | undefined;
       if (turn.picture && image && typeof image.data === "string") {
         const bytes = bytesOf(image.data);
