@@ -241,7 +241,7 @@ await test("one the resident made in the chat has a card: tried on from there, w
   await answer(1);
   await until("the card says so", async () => /使用中/.test(await card("card.innerText")));
   assert.equal(posts, before + 1);
-  assert.equal(await card("getComputedStyle(card.querySelector('button')).display"), "none");
+  await until("no button on the one that is worn", async () => (await card("getComputedStyle(card.querySelector('button')).display")) === "none");
   [answers["GET /web/messages"], answers["GET /web/theme"], answers["POST /web/theme"]] = was;
   await page.eval(`${app}.saveLook(${JSON.stringify(kept)})`);
 });
