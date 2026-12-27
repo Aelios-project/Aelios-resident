@@ -209,6 +209,9 @@ function residentThemePage() {
 
   return {
     look: { css: '', name: '' },
+    // Which of the ones the resident made is worn, and which is being fetched to try on.
+    lookWorn: '',
+    lookOffer: '',
     lookDraft: '',
     lookIdea: '',
     lookPrompt: '',
@@ -237,7 +240,9 @@ function residentThemePage() {
       var id = this.resident;
       var here = this.wearKept();
       this.checkLook();
-      var css = (await this.api('/web/theme')).css || '';
+      var worn = await this.api('/web/theme');
+      var css = worn.css || '';
+      this.lookWorn = worn.look || '';
       keepHere(id, css);
       // Not over one that was tried or chosen while this was on its way.
       if (css === here || this.look.css !== here || this.lookDraft) return;
@@ -302,10 +307,11 @@ function residentThemePage() {
       if (file) this.tryLook(file.size > MAX * 2 ? ' '.repeat(MAX + 1) : await file.text());
     },
     /** Worn at once to be looked at; kept only when they say so, so a page opened again is as it was. */
-    tryLook(text) {
+    tryLook(text, made) {
       this.lookError = '';
       if (new Blob([text]).size > MAX) { this.lookError = '主题最多 ' + MAX / 1024 + ' KB'; return; }
-      var css = themeCopied(text);
+      // One the resident made is worn as it is, so it is known again as that one.
+      var css = made ? text : themeCopied(text);
       if (!css) { this.lookError = css === null ? '内容不完整，请复制完整的代码' : '未识别到主题代码'; return; }
       if (!cleanTheme(css).css) { this.lookError = '未识别到主题代码'; return; }
       this.lookDraft = css;
@@ -315,6 +321,22 @@ function residentThemePage() {
       askOver('预览：' + nameIn(css), notes, (keep) => this.settleLook(keep));
       if (this.view !== 'chat') this.showChat();
       this.checkLook(css);
+    },
+    /** Themes the resident made in this reply (src/theme-tool.ts): a card for the last one, to try on. */
+    lookCards(line) {
+      if (line.role !== 'assistant') return [];
+      var made = null;
+      (line.activity || []).forEach(function (item) {
+        if (item.type !== 'tool' || item.name !== 'theme' || item.state !== 'output-available') return;
+        try { var out = JSON.parse(item.output); if (out && out.look) made = out; } catch (e) {}
+      });
+      return made ? [made] : [];
+    },
+    async tryOffer(id) {
+      if (this.lookOffer) return;
+      this.lookOffer = id;
+      try { this.tryLook((await this.api('/web/theme?look=' + encodeURIComponent(id))).css, true); if (this.lookError) this.notify(this.lookError); }
+      catch (error) { if (!error.moved) this.notify(error.message); } finally { this.lookOffer = ''; }
     },
     async settleLook(keep) {
       if (!keep) return this.wearLook(this.look.css);
@@ -326,7 +348,7 @@ function residentThemePage() {
       var id = this.resident;
       this.lookBusy = true;
       try {
-        await this.api('/web/theme', { method: 'POST', body: { css: css } });
+        this.lookWorn = (await this.api('/web/theme', { method: 'POST', body: { css: css } })).look || '';
         keepHere(id, css);
         this.lookStopped = '';
         this.wearLook(css);

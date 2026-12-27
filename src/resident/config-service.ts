@@ -4,6 +4,7 @@ import { boxPlugs } from "../box-use";
 import { cleaned, describe, fieldOf, withSaved, type ConfigField } from "../config";
 import type { GptTakes } from "../gpt-run";
 import { isAgy, isCodex } from "../kiro-box";
+import { LOOK_MAX, LookStore } from "../looks";
 import { hideUrls } from "../mcp-servers";
 import type { MediaFile, MediaStore } from "../media-store";
 import { isRemovedModel } from "../no-model";
@@ -12,6 +13,7 @@ import { DEFAULT_PERSONA } from "../prompts";
 import { DEFAULT_RESIDENT, residentEnv, residentPrefix } from "../residents";
 import type { Sql } from "../sticker-store";
 import { sniff } from "../stickers";
+import { themeTools } from "../theme-tool";
 import { effortLevels, effortOf, effortTaken, reasoningEffortFor, type Effort } from "../thinking";
 import { aeliosName, listModels, type AeliosModel } from "../via-aelios";
 import { hearsBy, keyFromGateway, speakingGap } from "../voice";
@@ -28,7 +30,6 @@ const PERSONA_VERSIONS = 10;
 const RECENT_MODELS = 8;
 const DEFAULT_NAME = "住户";
 const PAGE_KEEP_MS = 60 * 60 * 1000;
-const THEME_MAX = 128 * 1024;
 
 /**
  * The model as the web page edits it. An empty model means the default is in use. memoryOff: on her latest turn
@@ -365,15 +366,33 @@ export class ConfigService {
   }
 
   /** The user's own look for the page, as CSS. Kept as it came: the page takes out of it what a look has no use for, each time it wears it. */
-  webTheme(): { css: string } {
-    return { css: this.settings("theme")?.value ?? "" };
+  webTheme(id = ""): { css: string; look?: string } | { error: string } {
+    if (id) return this.#looks().one(id) ?? { error: "此主题已不再保存" };
+    const css = this.settings("theme")?.value ?? "";
+    const look = this.#makesThemes() ? this.#looks().idOf(css) : "";
+    return { css, ...(look ? { look } : {}) };
   }
 
   /** "" goes back to the page's own. */
   webSetTheme(css: string): { css: string } | { error: string } {
-    if (new TextEncoder().encode(css).length > THEME_MAX) return { error: `主题最多 ${THEME_MAX / 1024} KB` };
+    if (new TextEncoder().encode(css).length > LOOK_MAX) return { error: `主题最多 ${LOOK_MAX / 1024} KB` };
+    const before = this.settings("theme")?.value ?? "";
     this.saveSetting("theme", css);
-    return { css };
+    // While the resident may redo it, the one taken off is kept too: it can be asked to put it up again.
+    if (this.#makesThemes()) for (const look of [before, css]) if (look) this.#looks().keep(look, css);
+    return this.webTheme() as { css: string };
+  }
+
+  #lookStore: LookStore | null = null;
+  #looks(): LookStore {
+    return this.#lookStore ??= new LookStore(this.host.storeSql);
+  }
+  #makesThemes(): boolean {
+    return this.cfg.THEME_EDIT?.trim().toLowerCase() === "on";
+  }
+  /** theme, when THEME_EDIT is on: what it makes is only offered; the user puts it on. */
+  themeTools(): ToolSet {
+    return this.#makesThemes() ? themeTools({ looks: () => this.#looks(), worn: () => this.settings("theme")?.value ?? "" }) : {};
   }
 
   async webModel(): Promise<WebModel> {

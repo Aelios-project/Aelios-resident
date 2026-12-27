@@ -116,7 +116,9 @@ function residentSettingsFields() {
     ] },
     { id: 'mcp', title: 'MCP 工具', fields: [] },
     { id: 'boxes', title: '盒子', fields: [] },
-    { id: 'theme', title: '主题', fields: [] },
+    { id: 'theme', title: '主题', fields: [
+      { key: 'THEME_EDIT', label: '允许住户修改主题', def: 'off', labels: ON_OFF, help: '在聊天中告诉住户想要的样式，预览后可应用。开启后每轮会多占用少量 token。' }
+    ] },
     { id: 'persona', title: '人设', fields: [
       { key: 'PERSONA_EDIT', label: '允许住户修改人设', def: 'off', labels: ON_OFF, help: '修改前的内容保存在历史版本中。' }
     ] },

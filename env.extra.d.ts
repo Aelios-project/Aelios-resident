@@ -79,6 +79,8 @@ interface Env {
   PROACTIVE_CALL_ONLINE_SECONDS?: string;
   // It changes its own persona with edit_persona (persona-edit.ts): off (default) or on.
   PERSONA_EDIT?: string;
+  // It makes themes for the page with theme (theme-tool.ts): off (default) or on.
+  THEME_EDIT?: string;
   // The saved walk of the conversation (path-cache.ts): on (default), or off to read the whole branch as Sessions does.
   PATH_CACHE?: string;
   // Local tests only: how many seconds a minute of set_alarm's in_minutes lasts.
