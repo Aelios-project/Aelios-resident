@@ -663,6 +663,8 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(503, { "content-type": "text/plain; charset=UTF-8" });
       return res.end("error code: 1102");
     }
+    // A route that takes words only, whatever its model could hear.
+    if (json.model.includes("deaf") && JSON.stringify(json.messages).includes('"input_audio"')) return reply({ error: { message: "Invalid content part type: input_audio" } }, 400);
     if (faults.gateway === "json503") return reply({ error: { type: "overloaded_error", message: `upstream unavailable PRIVATE_UPSTREAM_DETAIL ${ORIGIN}/v1?key=PRIVATE_KEY` } }, 503);
     if (faults.gateway === "drop") return req.socket.destroy();
     if (faults.gateway === "midstream") {

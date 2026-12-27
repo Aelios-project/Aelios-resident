@@ -438,6 +438,8 @@ Changing the persona, switching models, deleting or branching messages, deployin
 
 **Hearing** is always on. A voice message (or audio file) you send on Telegram or WeCom is transcribed first; the model sees `[voice 0:12] what you said`, and asks you to say it again if it could not make it out. It uses Workers AI's Whisper; when ElevenLabs is the voice provider, it uses ElevenLabs Scribe instead and falls back to Whisper on an error. A voice message recorded on the web door (hold the microphone) is heard the same way. The web door shows each one as a voice message with its length and what was heard; the ones recorded there can be played back.
 
+A model that hears (Gemini, and names with omni, voxtral or gpt-audio) also gets the recording itself for what you say on the web page and on calls, so it hears the tone. It goes along once, in the reply to that message; the chat keeps the words. Where the route takes no sound, the words go alone. Voice messages on Telegram and WeCom still go as words only.
+
 **Speaking** turns on only when you pick a provider under **Voice** (「语音」). With none, it sends no voice, and not a word about voice is added to its prompts.
 
 | Provider | Good for |
