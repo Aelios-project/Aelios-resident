@@ -215,7 +215,7 @@ export function paint(name: string, asked: Painting): { css: string } | { error:
       rule(".field", [`border-radius: ${corners.field}px`])
     ] : [])
   ];
-  return { css: `${parts.join("\n\n")}\n` };
+  return { css: parts.join("\n\n") };
 }
 
 // ---- a theme as CSS ----
@@ -255,17 +255,18 @@ export class LookStore {
     sql`CREATE TABLE IF NOT EXISTS res_looks (id TEXT PRIMARY KEY, css TEXT NOT NULL, at INTEGER NOT NULL)`;
   }
 
-  /** The newest from now on. The same CSS again stays the one it was. `worn` is never the one let go. */
-  keep(css: string, worn = ""): Look {
+  /** The newest from now on. The same CSS again (but for blanks around it) stays the one it was. `worn` is never the one let go. */
+  keep(given: string, worn = ""): Look {
+    const css = given.trim();
     const at = Math.max(Date.now(), (this.sql<{ at: number | null }>`SELECT MAX(at) AS at FROM res_looks`[0]?.at ?? 0) + 1);
     const id = this.idOf(css) || `t_${crypto.randomUUID().slice(0, 8)}`;
     this.sql`INSERT INTO res_looks (id, css, at) VALUES (${id}, ${css}, ${at}) ON CONFLICT (id) DO UPDATE SET at = excluded.at`;
-    this.sql`DELETE FROM res_looks WHERE css <> ${worn} AND id NOT IN (SELECT id FROM res_looks ORDER BY at DESC LIMIT ${KEEP_LOOKS})`;
+    this.sql`DELETE FROM res_looks WHERE css <> ${worn.trim()} AND id NOT IN (SELECT id FROM res_looks ORDER BY at DESC LIMIT ${KEEP_LOOKS})`;
     return { id, name: lookName(css), css, at };
   }
 
   idOf(css: string): string {
-    return css ? (this.sql<{ id: string }>`SELECT id FROM res_looks WHERE css = ${css}`[0]?.id ?? "") : "";
+    return css.trim() ? (this.sql<{ id: string }>`SELECT id FROM res_looks WHERE css = ${css.trim()}`[0]?.id ?? "") : "";
   }
 
   one(id: string): Look | null {

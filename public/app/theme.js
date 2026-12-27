@@ -307,10 +307,11 @@ function residentThemePage() {
       if (file) this.tryLook(file.size > MAX * 2 ? ' '.repeat(MAX + 1) : await file.text());
     },
     /** Worn at once to be looked at; kept only when they say so, so a page opened again is as it was. */
-    tryLook(text) {
+    tryLook(text, made) {
       this.lookError = '';
       if (new Blob([text]).size > MAX) { this.lookError = '主题最多 ' + MAX / 1024 + ' KB'; return; }
-      var css = themeCopied(text);
+      // One the resident made is worn as it is, so it is known again as that one.
+      var css = made ? text : themeCopied(text);
       if (!css) { this.lookError = css === null ? '内容不完整，请复制完整的代码' : '未识别到主题代码'; return; }
       if (!cleanTheme(css).css) { this.lookError = '未识别到主题代码'; return; }
       this.lookDraft = css;
@@ -334,7 +335,7 @@ function residentThemePage() {
     async tryOffer(id) {
       if (this.lookOffer) return;
       this.lookOffer = id;
-      try { this.tryLook((await this.api('/web/theme?look=' + encodeURIComponent(id))).css); if (this.lookError) this.notify(this.lookError); }
+      try { this.tryLook((await this.api('/web/theme?look=' + encodeURIComponent(id))).css, true); if (this.lookError) this.notify(this.lookError); }
       catch (error) { if (!error.moved) this.notify(error.message); } finally { this.lookOffer = ''; }
     },
     async settleLook(keep) {

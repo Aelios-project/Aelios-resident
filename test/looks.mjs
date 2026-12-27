@@ -98,6 +98,7 @@ assert.match(now.css.text, /1\| \/\* 名称：旧信纸/);
 assert.match(store.one((await run({ action: "edit", edits: [{ old: "#d9be8c", new: "#ffffff" }] })).look).css, /旧信纸[\s\S]*#ffffff/);
 assert.deepEqual(await run({ action: "offer", id: first.look }), { look: first.look, name: "雨夜" });
 assert.equal(store.all()[0].id, first.look);
+assert.equal(store.idOf(`\n${store.one(first.look).css}\n`), first.look, "blanks around it do not make it another one");
 assert.match((await run({ action: "offer", id: "t_none" })).error, /No such theme/);
 assert.match((await run({ action: "offer" })).error, /Which one/);
 worn = store.one(first.look).css;

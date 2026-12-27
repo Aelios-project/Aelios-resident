@@ -227,7 +227,7 @@ await test("one the resident made in the chat has a card: tried on from there, w
   const was = [answers["GET /web/messages"], answers["GET /web/theme"], answers["POST /web/theme"]];
   answers["GET /web/messages"] = () => ({ rev: "9", data: [line("a", "user", "下雨天"), { ...line("b", "assistant", "换好了，看看"), activity: [{ id: "t1", type: "tool", name: "theme", state: "output-available", input: "{}", output: JSON.stringify({ look: "t_1", name: "雨夜" }) }] }] });
   answers["GET /web/theme"] = (body, look) => look ? { css: made } : { css: theme };
-  answers["POST /web/theme"] = (body) => { posts += 1; theme = body.css; return { css: theme, look: "t_1" }; };
+  answers["POST /web/theme"] = (body) => { posts += 1; theme = body.css; return { css: theme, ...(theme === made ? { look: "t_1" } : {}) }; };
   await page.eval(`${app}.refresh(true)`);
   await until("the card", () => page.eval("[...document.querySelectorAll('.play-card')].some((card) => card.textContent.includes('雨夜'))"));
   const card = (what) => page.eval(`(() => { const card = [...document.querySelectorAll('.play-card')].find((one) => one.textContent.includes('雨夜')); return ${what}; })()`);
