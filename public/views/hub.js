@@ -38,8 +38,8 @@
       <button class="quiet" type="button" x-show="nameEdit.open && identity.avatar" @click="removeAvatar()">移除头像</button>
     </div>
 ${rows('profile')}
-    <div class="quiet-row" x-show="resident !== 'default' && !miniApp">
-      <button class="quiet" type="button" @click="removeResident()" :disabled="residents.busy">删除住户</button>
+    <div class="quiet-row" x-show="residents.list.length > 1 && !miniApp">
+      <button class="quiet" type="button" @click="removeResident()" :disabled="residents.busy" x-text="resident === 'default' ? '移除住户' : '删除住户'"></button>
     </div>
   </section>
 

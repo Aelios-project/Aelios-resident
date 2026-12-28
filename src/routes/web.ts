@@ -130,8 +130,11 @@ export async function handleWeb(request: Request, env: Env, url: URL, at: At): P
         })
       : {};
   switch (`${request.method} ${url.pathname}`) {
-    case "GET /web/check":
-      return Response.json({ ok: true, via: who.via, ...(await agent.webCheck(at.base)) });
+    case "GET /web/check": {
+      const found = await agent.webCheck(at.base);
+      if ("open" in found) return Response.json({ error: "住户不存在", open: found.open }, { status: 404 });
+      return Response.json({ ok: true, via: who.via, ...found });
+    }
     case "GET /web/messages":
       // ?since=<version>: { same } while nothing has changed, without reading the conversation.
       return Response.json(await agent.webLook(url.searchParams.get("since")), { headers: NO_STORE });

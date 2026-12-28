@@ -430,7 +430,7 @@ export class Resident extends Think<Env> {
   webApplyXhsCookieFrom(host: string, cookie: string, dryRun = false) { return this.#services.config().webApplyXhsCookieFrom(host, cookie, dryRun); }
 
   telegramAllowed(): string { return this.#services.channels().telegramAllowed(); }
-  telegramGate(given: string): boolean { return this.#services.channels().telegramGate(given); }
+  telegramGate(given: string): boolean { return !this.#services.config().away() && this.#services.channels().telegramGate(given); }
 
   telegramToken(): string { return this.#services.channels().telegramToken(); }
   clearNewWindowConfirm(): void { this.#services.channels().clearNewWindowConfirm(); }
@@ -442,7 +442,7 @@ export class Resident extends Think<Env> {
   residentIds() { return this.#services.registry().residentIds(); }
   async saidAt() { return this.#services.registry().saidAt(); }
   residentKnown(id: string) { return this.#services.registry().residentKnown(id); }
-  residentAdd(id: string) { return this.#services.registry().residentAdd(id); }
+  async residentAdd(id: string) { return this.#services.registry().residentAdd(id); }
   async residentRemove(id: string) { return this.#services.registry().residentRemove(id); }
   async residentWipeAgain(payload: { id: string; wait?: number }) { return this.#services.registry().residentWipeAgain(payload); }
   async residentForgetting() { return this.#services.registry().residentForgetting(); }
@@ -500,7 +500,12 @@ export class Resident extends Think<Env> {
   updateForget(): Promise<void> { return this.#services.update().forget(); }
   updateStart(running: Running) { return this.#services.update().start(running); }
   /** What the web page opens with, in one call: each call is a trip to wherever the resident lives, and the page waits. */
-  async webCheck(origin: string) { await this.noteOrigin(origin); return { aelios: this.#services.hasMemory(), ...this.webIdentity() }; }
+  /** `open`: this is the default resident, off the list; the page belongs on that one now. */
+  async webCheck(origin: string) {
+    await this.noteOrigin(origin);
+    if (this.#services.config().away()) return { open: this.residentIds()[0] };
+    return { aelios: this.#services.hasMemory(), ...this.webIdentity() };
+  }
   async webPin(content: string): Promise<boolean> { return this.#services.webPin(content); }
   async noteOrigin(origin: string): Promise<void> { return this.#services.noteOrigin(origin); }
 

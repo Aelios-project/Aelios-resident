@@ -31,6 +31,9 @@ export async function residents() {
     assert.equal((await web("/r/mochi/web/check", KEY)).status, 404);
     assert.equal((await fetch(`${WORKER}/r/mochi/avatar/${"0".repeat(32)}`)).status, 404);
     assert.equal((await web("/web/residents", "wrong")).status, 401);
+    const only = await json("/web/residents/remove", { id: "default" });
+    assert.equal(only.status, 400);
+    assert.match(only.data.error, /至少保留一个/);
   });
 
   await step("a new resident needs a proper id, not default, and is listed with its name", async () => {
@@ -151,7 +154,6 @@ export async function residents() {
 
   await step("deleted: off the list, its addresses gone, its bot let go; added again it starts empty", async () => {
     assert.equal((await json("/web/residents/remove", { id: "nobody" })).status, 404);
-    assert.equal((await json("/web/residents/remove", { id: "default" })).status, 404, "the default one is never deleted");
     const removed = await json("/web/residents/remove", { id: "mochi" });
     assert.equal(removed.status, 200);
     assert.deepEqual(removed.data.residents.map((r) => r.id), ["default"]);
@@ -183,5 +185,57 @@ export async function residents() {
     const check = await json("/r/mochi/web/check");
     assert.equal(check.data.name, "新的", "nothing of the old one");
     assert.equal((await json("/r/mochi/web/config")).data.telegram.from, null);
+  });
+
+  await step("the default one off the list: the next is first, it hears and starts nothing, what the house shares stays", async () => {
+    const command = async (name) => (await json("/web/command", { name })).data.text;
+    const hooks = async (kind) => (await log()).filter((e) => e.kind === kind).length;
+    assert.equal((await fetch(`${WORKER}/tg/setup?secret=${SECRET}`)).status, 200);
+    assert.equal((await json("/web/say", { text: "留着这句" })).data.status, "completed");
+    assert.equal((await json("/web/config", { key: "CHECKIN_SCHEDULE", text: "every day at 09:00" })).status, 200);
+    assert.match(await command("status"), /定时联系：every day at 09:00/);
+    const lines = await messages();
+    const push = (await json("/web/push")).data.publicKey;
+    const letGo = await hooks("tg.deleteWebhook");
+
+    const removed = await json("/web/residents/remove", { id: "default" });
+    assert.equal(removed.status, 200, JSON.stringify(removed.data));
+    assert.deepEqual(removed.data.residents.map((r) => r.id), ["mochi"]);
+    assert.equal(await hooks("tg.deleteWebhook"), letGo + 1, "its bot stops sending here");
+    const check = await json("/web/check");
+    assert.deepEqual([check.status, check.data.open], [404, "mochi"], "the page is told where to go");
+    assert.equal((await json("/r/mochi/web/check")).status, 200);
+    const app = await (await fetch(`${WORKER}/manifest.webmanifest`)).json();
+    assert.deepEqual([app.id, app.name, app.start_url], ["/", "新的", "/?r=mochi"]);
+    assert.equal((await toBot("", SECRET, "还在吗")).status, 401);
+    assert.match(await command("status"), /定时联系：关/);
+    assert.equal((await json("/r/mochi/web/push")).data.publicKey, push, "the same notifications for the house");
+    assert.equal((await json("/web/residents/remove", { id: "default" })).status, 404);
+    assert.match((await json("/web/residents/remove", { id: "mochi" })).data.error, /至少保留一个/);
+    assert.equal((await json("/web/residents", { id: "kiki" })).status, 200);
+    assert.deepEqual(await ids(), ["mochi", "kiki"]);
+    assert.match((await json("/web/groups", { name: "旧的", members: ["default", "kiki"] })).data.error ?? "", /./, "not in a group either");
+    assert.ok((await json("/web/groups", { name: "两个", members: ["mochi", "kiki"] })).data.group.id);
+
+    assert.deepEqual((await json("/web/residents", { id: "default" })).data.residents.map((r) => r.id), ["default", "mochi", "kiki"]);
+    assert.equal((await json("/web/check")).data.id, "default");
+    assert.deepEqual((await messages()).map((line) => line.text), lines.map((line) => line.text), "back as it was");
+    assert.match(await command("status"), /定时联系：every day at 09:00/);
+    assert.match((await json("/web/residents", { id: "default" })).data.error, /第一个住户/);
+    assert.equal((await json("/web/config", { key: "CHECKIN_SCHEDULE", text: "" })).status, 200);
+  });
+
+  await step("a bot already given to another resident stays with it when the default one goes off the list", async () => {
+    const token = "7654321:kiki-token-abcdefghijklmnopqrstuvwxyz01234";
+    assert.equal((await json("/web/config", { key: "TG_BOT_TOKEN", text: token })).status, 200);
+    await sleep(2500);
+    assert.equal((await json("/r/kiki/web/config", { key: "TG_BOT_TOKEN", text: token })).status, 200);
+    await sleep(2500);
+    const before = (await log()).filter((e) => e.kind === "tg.deleteWebhook" && e.token === token).length;
+    assert.equal((await json("/web/residents/remove", { id: "default" })).status, 200);
+    assert.equal((await log()).filter((e) => e.kind === "tg.deleteWebhook" && e.token === token).length, before);
+    assert.equal((await json("/r/kiki/web/config")).data.telegram.here, true);
+    assert.equal((await json("/web/residents", { id: "default" })).status, 200);
+    assert.equal((await json("/web/config", { key: "TG_BOT_TOKEN", text: "" })).status, 200);
   });
 }

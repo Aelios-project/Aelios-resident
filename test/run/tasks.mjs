@@ -188,6 +188,22 @@ export async function tasks(phase) {
       assert.equal((await fires()).length, before + 3);
     });
 
+    await step("a result that comes back after the default resident left the list is kept, but starts no turn", async () => {
+      const residents = async (path, id) => assert.equal((await web(`/web/residents${path}`, KEY, { id })).status, 200);
+      const one = sentJob((await fires()).at(-2));
+      await residents("", "mochi");
+      await residents("/remove", "default");
+      const calls = async () => (await log()).filter((e) => e.kind === "aelios.ingest").length;
+      const [before, turns] = [(await sent()).length, await calls()];
+      assert.equal((await report(one.id, "result", one.code, { status: "done", summary: "走了以后才做完" })).status, 200);
+      await sleep(3000);
+      assert.deepEqual([(await sent()).length, await calls()], [before, turns]);
+      await residents("", "default");
+      await residents("/remove", "mochi");
+      const kept = (await tasks()).tasks.find((t) => t.id === one.id);
+      assert.deepEqual([kept.status, kept.summary], ["done", "走了以后才做完"]);
+    });
+
     await step("a GitHub token that is not accepted says why, and nothing is kept", async () => {
       const today = (await tasks()).today;
       await set({ CLOUD_TASK_GITHUB_TOKEN: "bad-token" });

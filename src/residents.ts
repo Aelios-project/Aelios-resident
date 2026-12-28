@@ -2,7 +2,8 @@
 // model, settings, stickers, alarms and notifications are all its own. "default" is the first one and keeps every
 // address it always had; another one's addresses start with /r/<id> (its Telegram webhook, its task reports, its
 // MCP sign-ins, its avatar and stickers, its web API), and its web page is /?r=<id>. The default resident keeps the
-// list of the others (Resident.residentIds), and the Worker answers only for the ones on it.
+// list (Resident.residentIds), and the Worker answers only for the ones on it. It also keeps what the whole house
+// shares (notifications, group chats, updates), so it can be taken off the list but is never wiped.
 
 export const DEFAULT_RESIDENT = "default";
 // The others, besides the default one.
@@ -57,6 +58,19 @@ const OWN: Partial<Record<keyof Env & string, (id: string, saved: Record<string,
   CHECKIN_SCHEDULE: () => "",
   HEARTBEAT: () => "0",
   PROACTIVE_CALL: () => "off"
+};
+
+/** What the default resident's settings read as while it is off the list: it is not written to and starts nothing itself. */
+export const AWAY: Record<string, string> = {
+  WECOM_AGENT_ID: "",
+  WECOM_SECRET: "",
+  WECOM_TOKEN: "",
+  WECOM_AES_KEY: "",
+  CHECKIN_SCHEDULE: "",
+  HEARTBEAT: "0",
+  LETTER_IDLE_MINUTES: "off",
+  ALARMS: "off",
+  PROACTIVE_CALL: "off"
 };
 
 /** The Worker's env as a resident sees it under its own settings (config.ts withSaved goes on top of this). */

@@ -3,9 +3,9 @@ import { RESIDENTS_MAX } from "../residents";
 import { runningOf } from "../self-update";
 import { AGENT_NAME, AVATAR_UPLOAD_MAX, JSON_MAX_BYTES, NO_STORE, SAY_MAX_BYTES, privateFile, readBoundedBytes, tooLargeByHeader, type At, type WebCaller } from "./http";
 
-/** Every resident for the sidebar, the default one first: its id, name, avatar and when it last said something. */
+/** Every resident for the sidebar, the default one first while it is on the list: its id, name, avatar and when it last said something. */
 export async function residentList(env: Env): Promise<{ residents: { id: string; name: string; avatar: string | null; saidAt: number }[]; max: number }> {
-  const ids = [AGENT_NAME, ...(await (await getAgentByName(env.RESIDENT, AGENT_NAME)).residentIds())];
+  const ids = await (await getAgentByName(env.RESIDENT, AGENT_NAME)).residentIds();
   const residents = await Promise.all(
     ids.map(async (id) => {
       const agent = await getAgentByName(env.RESIDENT, id);

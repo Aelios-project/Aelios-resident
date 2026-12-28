@@ -382,7 +382,7 @@ export class ResidentServices {
       mcpTools: () => this.mcp().tools(),
       siteKeys: () => this.config().siteKeys(),
       recordUsage: (step) => this.models().recordUsage(step, { kind: "worker", via: "" }),
-      submitMessages: (messages, options) => this.host.submitMessages(messages, options),
+      submitMessages: async (messages, options) => (this.config().away() ? undefined : this.host.submitMessages(messages, options)),
       noteOrigin: (origin) => this.noteOrigin(origin),
       origin: () => this.host.ctx.storage.get<string>("origin"),
       chatHits: (query, before, page, skip) => this.webHistory().chatHits(query, before, page, skip, this.windowStart()),
@@ -671,7 +671,7 @@ export class ResidentServices {
       storage: this.host.ctx.storage,
       scheduleWipe: (seconds, job) => this.host.schedule(seconds, "residentWipeAgain", job),
       telegramConfig: () => this.channels().telegramConfig(),
-      keptVoices: () => this.voice(),
+      away: () => this.config().away(), setAway: (on) => this.config().setAway(on), keptVoices: () => this.voice(),
       destroy: () => this.host.destroy(),
       residentStub: (id) => getAgentByName(this.host.env.RESIDENT, id)
     });

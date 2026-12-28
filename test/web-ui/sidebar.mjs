@@ -43,3 +43,36 @@ wide.showChat();
 assert.equal(profiled, true, 'and from the chat it shows who it is');
 delete context.matchMedia;
 console.log('PASS the computer layout: a line under each name, the sidebar folds away and back (a drawer on a phone), the resident\'s card goes to its chat');
+
+// The first resident is only taken off the list, after a yes; the others are deleted, their id typed. Either way the
+// page goes on to the first one left.
+{
+  const page = vm.runInContext('testPage()', context);
+  page.switchResident = async (id) => { page.resident = id; };
+  page.notify = (text) => { page.notified = text; };
+  const calls = [];
+  page.api = async (path, options) => {
+    calls.push([path, options.body.id]);
+    return { residents: page.residents.list.filter((r) => r.id !== options.body.id) };
+  };
+  const asked = [];
+  let yes = false;
+  context.confirm = (text) => { asked.push(text); return yes; };
+  context.prompt = (text) => { asked.push(text); return 'b'; };
+  page.resident = 'default';
+  page.identity = { name: '旧', avatar: null };
+  page.residents.list = [{ id: 'default' }, { id: 'b' }, { id: 'c' }];
+  await page.removeResident();
+  assert.deepEqual([calls.length, page.resident], [0, 'default'], 'nothing happens without a yes');
+  yes = true;
+  await page.removeResident();
+  assert.match(asked.at(-1), /代号填 default 即可恢复/);
+  assert.deepEqual([calls.at(-1), page.resident, page.notified], [['/web/residents/remove', 'default'], 'b', '已移除']);
+  await page.removeResident();
+  assert.match(asked.at(-1), /无法恢复/);
+  assert.deepEqual([calls.at(-1), page.resident, page.notified], [['/web/residents/remove', 'b'], 'c', '已删除']);
+  assert.ok(html.includes(`x-show="residents.list.length > 1 && !miniApp"`), 'no such button for the last one');
+  context.confirm = () => true;
+  delete context.prompt;
+}
+console.log('PASS leaving the list: the first resident is taken off after a yes and can come back, the others are deleted by typing the id, the page opens the first one left');

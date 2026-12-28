@@ -11,11 +11,13 @@ const WECOM_MAX_BYTES = 64 * 1024;
  *  written out (Chrome will not install with an icon it cannot tell the type of), and it is maskable too, so
  *  Android fills its round icon with the picture rather than with the stock one. */
 export async function manifest(env: Env, at: At): Promise<Response> {
-  const agent = await residentOf(env, at);
+  // The bare address is the first resident on the list: the default one, unless it was taken off.
+  const first = at.id === AGENT_NAME ? ((await (await residentOf(env, at)).residentIds())[0] ?? at.id) : at.id;
+  const agent = await residentOf(env, { ...at, id: first });
   const [{ name, avatar }, type] = await Promise.all([agent.webIdentity(), agent.avatarType()]);
   // The first resident's app keeps the id it was installed with, but opens on it too: a bare "/" would open on
   // whichever resident this browser had last.
-  const start = `/?r=${at.id}`;
+  const start = `/?r=${first}`;
   const icons = avatar && type ? [{ src: avatar, sizes: "512x512", type, purpose: "any maskable" }] : [
     { src: "/icon-192.png", sizes: "192x192", type: "image/png", purpose: "any maskable" },
     { src: "/icon-512.png", sizes: "512x512", type: "image/png", purpose: "any maskable" }

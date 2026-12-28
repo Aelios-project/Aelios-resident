@@ -7,7 +7,6 @@ import {
 import type { MediaFile, MediaStore } from "../media-store";
 import { base64 } from "../pictures";
 import { stamp } from "../prompts";
-import { DEFAULT_RESIDENT } from "../residents";
 import { withoutStickerMarks } from "../sticker-marks";
 import type { Sql } from "../sticker-store";
 import { sniff } from "../stickers";
@@ -60,7 +59,7 @@ export class GroupService {
 
   /** Every resident's id, in the sidebar's order. */
   private everyResident(): string[] {
-    return [DEFAULT_RESIDENT, ...this.host.residentIds()];
+    return this.host.residentIds();
   }
 
   /** Every resident with the name the groups call it by. */
