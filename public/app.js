@@ -427,6 +427,7 @@ function resident() {
       this.aeliosModels = { loaded: false, items: [], curated: false, error: '' };
       this.usage = { loaded: false, busy: false, totals: null, rows: [], more: false, keepDays: 90 };
       this.resetKeptVoices();
+      this.resetCollected();
       if (this.resetQuota) this.resetQuota();
       this.config = { fields: [], voice: { hears: null, gap: 'off', keyFrom: null }, telegram: { from: null, bot: null, here: false, error: null, lastError: null },
         wecom: { gap: 'off', allowed: [], relay: null, error: null, refused: null } };
@@ -537,6 +538,7 @@ function resident() {
     // ---- moving between pages ----
     goBack() {
       if (this.picker.open) return this.closePicker();
+      if (this.view === 'file' && this.fileView.item) return this.leaveView() && this.openCollection();
       if (this.homeNow && this.underThreads()) return this.leaveView() && this.openThreads();
       if (this.rowOf() && !this.paned) { if (this.leaveView()) this.openHome(this.homeNow); return; }
       if (this.leaveView()) { this.view = 'chat'; this.scrollSoon(true); }
@@ -548,7 +550,7 @@ function resident() {
     rowOf() {
       if (!this.homeNow) return '';
       if (this.view === 'config') return this.configSection === 'tasks' ? 'threads' : this.configSection;
-      return { search: 'search', threads: 'threads', thread: 'threads', kept: 'kept', persona: 'persona', usage: 'usage' }[this.view] || '';
+      return { search: 'search', threads: 'threads', thread: 'threads', kept: 'kept', persona: 'persona', usage: 'usage', file: this.fileView.item ? 'kept' : '' }[this.view] || '';
     },
     onHome(home) { return this.view === home || this.paned && this.homeNow === home && Boolean(this.rowOf()); },
     // Whether a page shows its own way back: beside its page or settings only one opened from another does.
@@ -617,6 +619,7 @@ function resident() {
     residentModelsPage(FAVORITES),
     residentThreadsPage(FAVORITES, POLL_MS),
     residentUsagePage(),
+    residentCollectionPage(),
     residentSettingsPage(getEpoch, () => { doorEpoch += 1; }),
     residentPushPage(recall, remember),
     residentMaintenancePage(),

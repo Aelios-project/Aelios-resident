@@ -119,6 +119,9 @@ function residentSettingsFields() {
     { id: 'theme', title: '主题', fields: [
       { key: 'THEME_EDIT', label: '允许住户修改主题', def: 'off', labels: ON_OFF, help: '在聊天中告诉住户想要的样式，预览后可应用。开启后每轮会多占用少量 token。' }
     ] },
+    { id: 'kept', title: '收藏', fields: [
+      { key: 'COLLECT', label: '允许住户收藏', def: 'off', labels: ON_OFF, help: '住户可以将聊天中的图片和文件放入收藏，并在背面留言。开启后每轮会多占用少量 token。' }
+    ] },
     { id: 'persona', title: '人设', fields: [
       { key: 'PERSONA_EDIT', label: '允许住户修改人设', def: 'off', labels: ON_OFF, help: '修改前的内容保存在历史版本中。' }
     ] },
@@ -144,7 +147,7 @@ function residentSettingsFields() {
   // Two pages, each thing on one of them: who it is (its picture opens it), and settings (the dots). What is used while
   // talking — the playground, a letter, a new window — is behind the + instead.
   var titled = function (rows) {
-    return rows.map(function (id) { return { id: id, title: { search: '搜索聊天记录', threads: '线程', kept: '语音收藏', usage: '用量' }[id] || CONFIG_GROUPS.find(function (group) { return group.id === id; }).title }; });
+    return rows.map(function (id) { return { id: id, title: { search: '搜索聊天记录', threads: '线程', usage: '用量' }[id] || CONFIG_GROUPS.find(function (group) { return group.id === id; }).title }; });
   };
   var HOME = {
     profile: [['persona', 'aelios', 'letter', 'heartbeat'], ['voice', 'kept', 'stickers']].map(titled),

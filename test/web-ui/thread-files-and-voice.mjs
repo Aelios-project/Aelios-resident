@@ -490,7 +490,7 @@ assert.equal(voicePage.playing, '', 'a cancelled request cannot start playing la
 }
 
 // A file a reply handed over (make_file): fetched by its key, on a page of its own; back closes it.
-assert.ok(html.includes('@click="openChatFile(f)"'), 'a file card under the reply');
+assert.ok(html.includes('@click="openChatFile(f, false, row.line.at)"'), 'a file card under the reply');
 page.closeFile();
 files['计划.md'] = '# 计划';
 page.api = async (path, options) => {
@@ -509,7 +509,7 @@ page.closeFile();
 assert.equal(page.fileView.path, '');
 
 // The same native PDF preview opens a user's attachment and a PDF from the resident.
-assert.match(html, /@click="openChatFile\(f, true\)" :disabled="!f.key"/);
+assert.match(html, /@click="openChatFile\(f, true, row\.line\.at\)" :disabled="!f.key"/);
 assert.match(html, /<iframe class="file-page" :src="fileView.url"[^>]+title="PDF 预览"/);
 const pdf = new TextEncoder().encode('%PDF-1.7');
 page.api = async (path, options) => { fetched.push(path); assert.ok(options.bytes); return pdf; };

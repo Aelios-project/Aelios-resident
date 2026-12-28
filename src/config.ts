@@ -82,6 +82,8 @@ export const FIELDS: readonly Field[] = [
   { key: "PERSONA_EDIT", kind: "choice", choices: ["on", "off"] },
   // theme: it redoes how the page looks (theme-tool.ts).
   { key: "THEME_EDIT", kind: "choice", choices: ["on", "off"] },
+  // collect: it puts pictures and files of the chat into the album (collect-tool.ts).
+  { key: "COLLECT", kind: "choice", choices: ["on", "off"] },
   { key: "LETTER_IDLE_MINUTES", kind: "text", check: minutes },
   // The saved walk of the conversation (path-cache.ts), on unless off.
   { key: "PATH_CACHE", kind: "choice", choices: ["on", "off"] },

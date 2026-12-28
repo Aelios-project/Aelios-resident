@@ -234,7 +234,7 @@ assert.equal(timeline.view, 'settings', 'back to settings, where it was opened f
 console.log('PASS the usage timeline opens from settings, sums today, 7 and 30 days, lists each call and pages back');
 
 // What the helpers have left is with the boxes (test/web-ui/helper-quota.mjs): nothing of it on the usage page.
-const usageMarkup = html.slice(html.indexOf("<section class=\"page\" x-show=\"authed && view === 'usage'\""), html.indexOf('<!-- ===== kept voices'));
+const usageMarkup = html.slice(html.indexOf("<section class=\"page\" x-show=\"authed && view === 'usage'\""), html.indexOf('<!-- ===== 收藏'));
 assert.ok(usageMarkup.length > 100);
 assert.doesNotMatch(usageMarkup, /帮手额度|boxQuota|meterLeft/, 'the usage page lists model calls only');
 console.log('PASS the usage page no longer carries the helper quota');

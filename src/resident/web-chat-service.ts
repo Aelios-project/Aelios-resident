@@ -1,5 +1,7 @@
 import type { ChatResponseResult, ThinkSession } from "@cloudflare/think";
 import { generateText, type LanguageModel, type UIMessage } from "ai";
+import { aeliosConfig } from "../aelios";
+import { localOf } from "../alarms";
 import { ATTACH_MAX_FILES, attachedFileOf, loadFile } from "../attachments";
 import { base64 } from "../base64";
 import { callInputTiming, isCallId } from "../call-guard";
@@ -22,6 +24,7 @@ import { VOICE_MARK } from "../voice";
 import { CALL_BURST_MS, CALL_HOLD_MS, CALL_IMMEDIATE_BURST_MS, WebBurst } from "../web-burst";
 import type { Compressor } from "../web/compress";
 import { annotationContext, passageIn, readingDocument, readingFile, ReadingNotes } from "../web/reading";
+import { CollectionService } from "./collection-service";
 import { stickerInputMark, type StickerService } from "./stickers-service";
 import type { VoiceService } from "./voice-service";
 import { QUOTE_MARK, STAMP_PREFIX, textOf, withoutFiles, type WebSaidMeta } from "./web-history-service";
@@ -54,10 +57,12 @@ export type WebSay = {
 
 type WebChatHost = {
   env: Pick<Env, "AI" | "IMAGES">;
+  residentId: string;
   sql: Sql;
   visibleSql(): Sql;
-  cfg(): Pick<Env, "READING_NOTES">;
+  cfg(): Pick<Env, "READING_NOTES" | "AELIOS_URL" | "AELIOS_API_KEY" | "AELIOS_NAMESPACE" | "AELIOS_IDENTITY">;
   timeZone(): string;
+  turn(): string | null;
   delayMs(): number;
   session(): Pick<ThinkSession, "getMessage" | "deleteMessages"> & Partial<Pick<ThinkSession, "sessionId">>;
   messages(): UIMessage[];
@@ -91,6 +96,7 @@ const callKeyOf = (callId?: string) => callId ?? "__call__";
 export class WebChatService {
   #chatStop = new ChatStop();
   #madeFileStore: MadeFiles | null = null;
+  #collection: CollectionService | null = null;
   #activeCallTurn: (CallBatch & { requestId: string }) | null = null;
   #inFlightCallTake: PendingCallBatch | null = null;
   #supersededCarry = new Map<string, number>();
@@ -358,6 +364,27 @@ export class WebChatService {
     if (media.kindOf(key) !== "file") return null;
     if (!this.madeFiles().get(key) && !this.isChatAttachedFile(key)) return null;
     return media.get(key)?.bytes ?? null;
+  }
+
+  /** 收藏: pictures and files from this chat, kept in Aelios. */
+  collection(): CollectionService {
+    return this.#collection ??= new CollectionService({
+      residentId: this.host.residentId,
+      aelios: () => aeliosConfig(this.host.cfg()),
+      picture: (message, n) => this.webPicture(message, n),
+      file: (key) => {
+        const picture = keptPicture(this.host.media(), key);
+        if (picture) return { name: null, bytes: picture.bytes, type: picture.type };
+        const bytes = this.webFile(key);
+        return bytes && { name: this.madeFiles().get(key)?.name ?? null, bytes };
+      },
+      things: () => ({ messages: this.host.messages(), made: this.madeFiles().latest(), kindOf: (key) => this.host.media().kindOf(key) }),
+      turn: () => this.host.turn(),
+      day: (at) => {
+        const { year, month, day } = localOf(at ?? Date.now(), this.host.timeZone());
+        return `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+      }
+    });
   }
 
   private isChatAttachedFile(key: string): boolean {
