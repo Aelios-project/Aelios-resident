@@ -8,6 +8,8 @@ function residentCollectionPage() {
   // Pictures that would not be made small: not tried again until the page is opened anew.
   var notSmall = {};
   var THUMB_MAX = 60000;
+  // A larger one is not taken apart just for its stamp: a phone's page has only so much memory.
+  var SMALL_FROM_MAX = 8 * 1024 * 1024;
   var SHOWN = /^image\/(png|jpeg|gif|webp|avif|bmp|svg\+xml)$/;
 
   function noStar() { return { ref: null, item: '', ready: false, busy: false, at: 0, name: '', note: '' }; }
@@ -99,7 +101,7 @@ function residentCollectionPage() {
           if (this.collected.next) this.collected.next -= 1;
           this.notify('已取消收藏');
           // Opened from the list, there is nothing left of it to look at.
-          if (!star.ref && this.star.ready && !this.star.item) this.leaveCollected();
+          if (!star.ref && this.star === star) this.leaveCollected();
         } else {
           var small = this.lightbox ? await smallOf(this.lightbox) : null;
           var kept = await this.api('/web/collection/keep', { method: 'POST', body: Object.assign({ date: localDay(star.at), name: star.name, small: small }, star.ref) });
@@ -149,7 +151,7 @@ function residentCollectionPage() {
     },
     // The pictures the resident kept have no small one yet: nothing on the server draws. Made here, one by one, and saved.
     async fillSmall(list, ask) {
-      for (var item of list.items.filter(function (one) { return !one.thumb && SHOWN.test(one.type) && !notSmall[one.id]; }).slice(0, 12)) {
+      for (var item of list.items.filter(function (one) { return !one.thumb && SHOWN.test(one.type) && one.size <= SMALL_FROM_MAX && !notSmall[one.id]; }).slice(0, 6)) {
         try {
           var small = await smallOf(await this.collectedLink(item.id));
           if (ask !== lists) return;

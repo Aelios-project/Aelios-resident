@@ -51,7 +51,7 @@ export function findThing(things: ChatThings, asked: Pick<CollectAsked, "what" |
   if (!what) {
     const last = theirs.findLast((message) => picturesOf(message).length);
     const own = things.made.find((file) => PICTURE_NAME.test(file.name));
-    if (own && (!last || own.at > (saidAt(last) ?? 0))) return madeFile(own);
+    if (own && (!last || own.at > (saidAt(last) ?? Number.POSITIVE_INFINITY))) return madeFile(own);
     if (!last) return { error: "There is no picture here to keep." };
     const count = picturesOf(last).length;
     if (count > 1 && !asked.which) return { error: `Their latest message with pictures has ${count}: say which.` };

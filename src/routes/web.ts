@@ -13,7 +13,7 @@ import { handleWorks } from "./works";
 
 export async function handleWeb(request: Request, env: Env, url: URL, at: At): Promise<Response> {
   // Its ticket lets it in (routes/collection.ts): an <img>, a <video> or a download cannot send the web key.
-  if (url.pathname === "/web/collection/open") return openCollected(request, url, await residentOf(env, at));
+  if (url.pathname === "/web/collection/open") return openCollected(request, url, () => residentOf(env, at));
   const who = await webCaller(env, request, at);
   if (!who) return new Response("unauthorized", { status: 401 });
   if (url.pathname === "/web/residents/apply-all") return handleApplyAll(request, env, url, who, at);

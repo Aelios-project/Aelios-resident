@@ -47,11 +47,13 @@ const PASSED = ["content-length", "content-range", "accept-ranges", "etag", "con
  * GET /web/collection/open?item=&ticket=: a kept file as an <img>, a <video> or a download reads it, piece by piece.
  * They cannot send the web key: the ticket, which Aelios gave for this one file and checks itself, is what lets them in.
  */
-export async function openCollected(request: Request, url: URL, agent: Agent): Promise<Response> {
+export async function openCollected(request: Request, url: URL, agentOf: () => Promise<Agent>): Promise<Response> {
   const item = url.searchParams.get("item") ?? "";
   const ticket = url.searchParams.get("ticket") ?? "";
-  const aelios = /^col_[0-9a-f]{32}$/.test(item) && /^[0-9a-f]{64}$/.test(ticket) ? await agent.aeliosUrl() : null;
-  if (!aelios || request.method !== "GET") return new Response("not found", { status: 404 });
+  // Anyone can call this address: the resident is not woken for what cannot be a ticket.
+  const looksRight = request.method === "GET" && /^col_[0-9a-f]{32}$/.test(item) && /^[0-9a-f]{64}$/.test(ticket);
+  const aelios = looksRight ? await (await agentOf()).aeliosUrl() : null;
+  if (!aelios) return new Response("not found", { status: 404 });
   const download = url.searchParams.get("download") === "1" ? "&download=1" : "";
   const asked = new Headers();
   for (const name of ["range", "if-none-match"]) if (request.headers.has(name)) asked.set(name, request.headers.get(name)!);
@@ -62,7 +64,7 @@ export async function openCollected(request: Request, url: URL, agent: Agent): P
   }
   const type = file.headers.get("content-type") ?? "";
   const headers = new Headers({ "content-security-policy": "sandbox; default-src 'none'; style-src 'unsafe-inline'", "x-content-type-options": "nosniff",
-    "referrer-policy": "no-referrer", "cache-control": "private, max-age=86400" });
+    "referrer-policy": "no-referrer", "cache-control": "private, max-age=3600" });
   for (const name of PASSED) if (file.headers.has(name)) headers.set(name, file.headers.get(name)!);
   if (SHOWN.test(type)) headers.set("content-type", type);
   else {

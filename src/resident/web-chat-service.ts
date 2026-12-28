@@ -62,6 +62,7 @@ type WebChatHost = {
   visibleSql(): Sql;
   cfg(): Pick<Env, "READING_NOTES" | "AELIOS_URL" | "AELIOS_API_KEY" | "AELIOS_NAMESPACE" | "AELIOS_IDENTITY">;
   timeZone(): string;
+  turn(): string | null;
   delayMs(): number;
   session(): Pick<ThinkSession, "getMessage" | "deleteMessages"> & Partial<Pick<ThinkSession, "sessionId">>;
   messages(): UIMessage[];
@@ -378,6 +379,7 @@ export class WebChatService {
         return bytes && { name: this.madeFiles().get(key)?.name ?? null, bytes };
       },
       things: () => ({ messages: this.host.messages(), made: this.madeFiles().latest(), kindOf: (key) => this.host.media().kindOf(key) }),
+      turn: () => this.host.turn(),
       day: (at) => {
         const { year, month, day } = localOf(at ?? Date.now(), this.host.timeZone());
         return `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;

@@ -522,7 +522,7 @@ export class ResidentServices {
 
   webChat(): WebChatService {
     return this.#webChatService ??= new WebChatService({
-      env: this.host.env, residentId: this.host.residentId,
+      env: this.host.env, residentId: this.host.residentId, turn: () => this.host.activeTurn?.requestId ?? null,
       sql: this.host.sql,
       visibleSql: () => this.webHistory().sqlShownOnWeb(),
       cfg: () => this.cfg,

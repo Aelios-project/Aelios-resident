@@ -97,7 +97,7 @@ export async function collectionSteps({ KEY, json, lines }) {
     assert.match(made.kept, /^图片 \d{4}-\d\d-\d\d\.png$/, JSON.stringify(made));
     const state = (await json(`/web/collection/state?message=${latest.id}&n=${latest.pictures - 1}`)).data;
     assert.deepEqual([state.ready, state.note], [true, "那天的雪"], "her star on it is lit, with the line on its back");
-    assert.match((await collect({ which: latest.pictures, note: "另一句" })).note, /in the album already\. On its back: 那天的雪/);
+    assert.match((await collect({ which: latest.pictures, note: "另一句" })).note, /in the album already, with these words on its back .*"那天的雪"/);
 
     const file = all.findLast((line) => line.attached?.length === 2).attached[0];
     const byName = await collect({ what: file.name });
