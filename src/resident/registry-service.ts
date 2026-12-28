@@ -1,6 +1,6 @@
 import type { KeptVoices } from "../kept-voices";
 import { DEFAULT_RESIDENT, RESIDENTS_MAX, residentIdProblem } from "../residents";
-import { deleteWebhook, type TelegramConfig } from "../telegram";
+import { TELEGRAM_WEBHOOK_PATH, deleteWebhook, webhookInfo, type TelegramConfig } from "../telegram";
 import type { SqlTag } from "./types";
 
 const RESIDENT_WIPE_RETRY_SECONDS = 5 * 60;
@@ -20,6 +20,8 @@ type RegistryHost = {
   storage: Pick<DurableObjectStorage, "get" | "put">;
   scheduleWipe(seconds: number, job: WipeJob): Promise<unknown>;
   telegramConfig(): TelegramConfig;
+  away(): boolean;
+  setAway(on: boolean): Promise<void>;
   keptVoices(): Pick<KeptVoices, "forgetProblem" | "forgetAll">;
   destroy(): Promise<void>;
   residentStub(id: string): Promise<RegistryPeer>;
@@ -35,9 +37,11 @@ export class ResidentRegistryService {
     return this.host.sql<{ id: string; at: number; gone: number }>`SELECT id, at, gone FROM res_residents ORDER BY at, id`;
   }
 
-  /** The other residents' ids, oldest first, not the ones being deleted. Only the default resident keeps the list. */
+  /** The residents' ids: the default one unless it is off the list, then the others, oldest first, not the ones being deleted. Only the default resident keeps the list. */
   residentIds(): string[] {
-    return this.host.residentId === DEFAULT_RESIDENT ? this.residentRows().filter((row) => !row.gone).map((row) => row.id) : [];
+    if (this.host.residentId !== DEFAULT_RESIDENT) return [];
+    const others = this.residentRows().filter((row) => !row.gone).map((row) => row.id);
+    return this.host.away() ? others : [DEFAULT_RESIDENT, ...others];
   }
 
   /** When it last said something (a reply, a check-in, an alarm, a task result), for the sidebar; 0 for never. */
@@ -50,9 +54,13 @@ export class ResidentRegistryService {
     return this.residentIds().includes(id);
   }
 
-  /** A new resident on the list. Its Durable Object starts empty the first time it is spoken to. */
-  residentAdd(id: string): { ok: true } | { error: string } {
+  /** A new resident on the list. Its Durable Object starts empty the first time it is spoken to; the default one comes back as it was. */
+  async residentAdd(id: string): Promise<{ ok: true } | { error: string }> {
     if (this.host.residentId !== DEFAULT_RESIDENT) return { error: "请在第一个住户中管理住户列表" };
+    if (id === DEFAULT_RESIDENT && this.host.away()) {
+      await this.host.setAway(false);
+      return { ok: true };
+    }
     const problem = residentIdProblem(id);
     if (problem) return { error: problem };
     const rows = this.residentRows();
@@ -67,10 +75,13 @@ export class ResidentRegistryService {
   /**
    * Deletes another resident. It goes off the list at once (the Worker stops answering for it) but keeps its row
    * until everything it kept is wiped; a wipe that fails is tried again later. Whether it is all gone now.
+   * The default resident only goes off the list (residentAway). One resident always stays.
    */
   async residentRemove(id: string): Promise<{ ok: true } | { error: string; status: number }> {
     if (this.host.residentId !== DEFAULT_RESIDENT) return { error: "请在第一个住户中管理住户列表", status: 400 };
     const row = this.residentRows().find((row) => row.id === id);
+    const last = { error: "至少保留一个住户", status: 400 };
+    if (id === DEFAULT_RESIDENT && !this.host.away()) return this.residentIds().length < 2 ? last : this.residentAway();
     if (!row) return { error: "住户不存在", status: 404 };
     if (!row.gone) {
       // Kept voices of it in an R2 bucket no longer bound would be left there, out of reach: not until it is bound.
@@ -78,9 +89,30 @@ export class ResidentRegistryService {
       if (problem) return { error: problem, status: 409 };
       // The next try is set before anything else, so a wipe cut off at any point (a deploy, an eviction) still ends.
       await this.host.scheduleWipe(RESIDENT_WIPE_RETRY_SECONDS, { id, wait: RESIDENT_WIPE_RETRY_SECONDS });
+      // Asked last: the default one may have been taken off meanwhile.
+      if (this.residentIds().length < 2) return last;
       this.host.sql`UPDATE res_residents SET gone = ${Date.now()} WHERE id = ${id}`;
     }
     return (await this.residentWiping(id)) ? { ok: true } : { error: "住户已移除，剩余数据将在几分钟后自动清理", status: 502 };
+  }
+
+  /**
+   * The default resident off the list. The list itself, the devices, the group chats and the updates live in it, so
+   * nothing is wiped: it is not written to and starts nothing itself (AWAY), until it is added again as "default".
+   */
+  private async residentAway(): Promise<{ ok: true }> {
+    await this.host.setAway(true);
+    await this.releaseBot();
+    return { ok: true };
+  }
+
+  /** Its bot stops sending here, unless the bot has been given to another resident by now. */
+  private async releaseBot(): Promise<void> {
+    const config = this.host.telegramConfig();
+    if (!config.token) return;
+    const [hook, origin] = await Promise.all([webhookInfo(config), this.host.storage.get<string>("origin")]);
+    if (!("error" in hook) && origin && hook.url !== `${origin}${TELEGRAM_WEBHOOK_PATH}`) return;
+    await deleteWebhook(config);
   }
 
   // One wipe per resident at a time, so a late one never runs after its id is free again.
@@ -131,9 +163,8 @@ export class ResidentRegistryService {
    */
   async residentForgetting(): Promise<void> {
     if (this.host.residentId === DEFAULT_RESIDENT) throw new Error("the default resident is never deleted");
-    const config = this.host.telegramConfig();
     // Best effort: off the list, its webhook address answers 404 anyway.
-    if (config.token) await deleteWebhook(config);
+    await this.releaseBot();
     await this.host.storage.put(FORGETTING, true);
   }
 

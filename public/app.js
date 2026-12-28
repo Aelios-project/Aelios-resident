@@ -240,6 +240,7 @@ function resident() {
         stillHere();
         var failed = new Error(problem.error || '请求失败（' + response.status + '）');
         failed.status = response.status;
+        failed.open = problem.open;
         throw failed;
       }
       if (opts.stream) return response;
@@ -281,10 +282,10 @@ function resident() {
       } catch (error) {
         // Nor when one the page has left since is only now given up on.
         if (error.moved || epoch !== doorEpoch || on !== this.resident) return;
-        // A resident deleted since this device last opened it: back to the first one.
-        if (error.status === 404 && this.resident !== 'default' && !this.miniApp) {
-          this.resident = 'default';
-          remember('resident.current', 'default');
+        // A resident deleted since this device last opened it: back to the first one, or to the one that is first now.
+        if (error.status === 404 && (error.open || this.resident !== 'default') && !this.miniApp) {
+          this.resident = error.open || 'default';
+          remember('resident.current', this.resident);
           history.replaceState(null, '', '/');
           return this.check(key);
         }
@@ -335,7 +336,7 @@ function resident() {
       // One first seen here starts without a dot; the one on the page is seen.
       list.forEach(function (r) { if (!(r.id in self.residents.seen) || r.id === self.resident) self.residents.seen[r.id] = r.saidAt; });
       remember('resident.seen', JSON.stringify(this.residents.seen));
-      if (!list.some(function (r) { return r.id === self.resident; })) return this.switchResident('default');
+      if (!list.some(function (r) { return r.id === self.resident; })) return this.switchResident(this.firstResident());
       this.loadGroups().catch(function () {});
       if (list.length < 2) return;
       residentsTimer = setTimeout(function tick() {
@@ -343,6 +344,9 @@ function resident() {
         if (document.hidden) { residentsTimer = setTimeout(tick, RESIDENTS_MS); return; }
         self.loadResidents().catch(function () { residentsTimer = setTimeout(tick, RESIDENTS_MS); });
       }, RESIDENTS_MS);
+    },
+    firstResident() {
+      return (this.residents.list[0] || { id: 'default' }).id;
     },
     // Another resident said something since this device last had it open.
     residentDot(r) {
@@ -455,7 +459,7 @@ function resident() {
       var add = this.residents.add;
       if (add.busy) return;
       var id = add.id.trim().toLowerCase();
-      if (!RESIDENT_ID.test(id) || id === 'default') { add.error = '代号需以小写字母开头，仅可包含小写字母、数字和 -，最多 24 个字符'; return; }
+      if (!RESIDENT_ID.test(id)) { add.error = '代号需以小写字母开头，仅可包含小写字母、数字和 -，最多 24 个字符'; return; }
       add.busy = true;
       add.error = '';
       try {
@@ -473,8 +477,11 @@ function resident() {
     },
     async removeResident() {
       var id = this.resident;
-      if (id === 'default' || this.residents.busy) return;
-      var typed = prompt('删除「' + this.identity.name + '」？\n聊天、人设、设置、表情包和闹钟将一并删除且无法恢复，Aelios 中的记忆不受影响。\n请输入代号确认：' + id);
+      var first = id === 'default';
+      if (this.residents.busy) return;
+      // The first one keeps the list, the notifications and the groups, so it only goes off the list.
+      if (first && !confirm('移除「' + this.identity.name + '」？\n移除后不再显示，也不会主动联系或接收 Telegram、企业微信消息。\n聊天和设置会保留，新建住户时代号填 default 即可恢复。')) return;
+      var typed = first ? id : prompt('删除「' + this.identity.name + '」？\n聊天、人设、设置、表情包和闹钟将一并删除且无法恢复，Aelios 中的记忆不受影响。\n请输入代号确认：' + id);
       if (typed === null) return;
       if (typed.trim() !== id) { this.notify('代号不匹配，未删除'); return; }
       this.residents.busy = true;
@@ -482,15 +489,15 @@ function resident() {
         var data = await this.api('/web/residents/remove', { method: 'POST', body: { id: id } });
         this.residents.list = data.residents || [];
         delete this.residents.seen[id];
-        await this.switchResident('default');
-        this.notify('已删除');
+        await this.switchResident(this.firstResident());
+        this.notify(first ? '已移除' : '已删除');
       } catch (error) {
         this.notify(error.message);
         // Off the list already; what it kept is wiped a little later.
         if (error.status === 502) {
           delete this.residents.seen[id];
           await this.loadResidents().catch(function () {});
-          await this.switchResident('default');
+          await this.switchResident(this.firstResident());
         }
       } finally {
         this.residents.busy = false;

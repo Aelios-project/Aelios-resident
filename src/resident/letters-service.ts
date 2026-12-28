@@ -558,6 +558,8 @@ export class LettersService {
    */
   async idleLetter(): Promise<void> {
     await this.host.storage.delete("idle_letter");
+    // Turned off since this check was planned.
+    if (!idleMinutes(this.host.cfg())) return;
     if (!(await this.host.storage.get<boolean>("wrote_since_letter"))) return;
     // Checked last: a turn that is running now plans its own letter when it ends.
     if (this.host.activeTurn()) return;

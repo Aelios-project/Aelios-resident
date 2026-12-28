@@ -221,8 +221,9 @@ test("new handoff letters and saved-letter recovery fold solely inside the activ
   let history = f.install();
   let writes = 0;
   let folds = 0;
+  let idle = "5";
   const makeLetters = () => new LettersService({
-    sql: f.sql, storage: f.storage, cfg: () => ({ LETTER_IDLE_MINUTES: "5" }),
+    sql: f.sql, storage: f.storage, cfg: () => ({ LETTER_IDLE_MINUTES: idle, LETTER_TOKEN_THRESHOLD: "8001" }),
     timeZone: () => "UTC", currentModel: () => "fake", cacheTtl: () => "5m", activeTurn: () => false,
     hasContextWindow: () => true, session: () => session, historyControl: () => history,
     hydrationByteBudget: () => budget, markFolded: () => { folds++; },
@@ -252,6 +253,12 @@ test("new handoff letters and saved-letter recovery fold solely inside the activ
   for (const n of [1, 2, 3]) await exchange(n);
   assert.deepEqual(await letters.writeLetter("handoff"), { status: "written" });
   for (const n of [4, 5, 6]) await exchange(n);
+  // Turned off after the check was planned: it passes without a letter.
+  idle = "off";
+  await f.storage.put("wrote_since_letter", true);
+  await letters.idleLetter();
+  assert.equal(writes, 1);
+  idle = "5";
   assert.deepEqual(await letters.writeLetter("handoff"), { status: "written" });
   const [original, first, second] = await session.getCompactions();
   assert.equal(original.id, old.id);

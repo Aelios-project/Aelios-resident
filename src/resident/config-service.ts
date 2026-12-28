@@ -10,7 +10,7 @@ import type { MediaFile, MediaStore } from "../media-store";
 import { isRemovedModel } from "../no-model";
 import { PERSONA_MAX_CHARS, personaTools } from "../persona-edit";
 import { DEFAULT_PERSONA } from "../prompts";
-import { DEFAULT_RESIDENT, residentEnv, residentPrefix } from "../residents";
+import { AWAY, DEFAULT_RESIDENT, residentEnv, residentPrefix } from "../residents";
 import type { Sql } from "../sticker-store";
 import { sniff } from "../stickers";
 import { themeTools } from "../theme-tool";
@@ -115,9 +115,20 @@ export class ConfigService {
   get cfg(): Env {
     if (!this.#cfg) {
       const { env, saved } = this.resolvedConfig();
-      this.#cfg = withSaved(env, saved);
+      this.#cfg = withSaved(env, this.away() ? { ...saved, ...AWAY } : saved);
     }
     return this.#cfg;
+  }
+
+  /** The default resident taken off the list (registry-service.ts). Everything it had saved is still there. */
+  away(): boolean { return Boolean(this.settings("away")?.value); }
+
+  async setAway(on: boolean): Promise<void> {
+    if (on) this.saveSetting("away", "on");
+    else this.removeSetting("away");
+    this.#cfg = null;
+    await this.host.reconcileSchedules();
+    if (on) await this.host.cancelProactiveCalls();
   }
 
   #cfg: Env | null = null;

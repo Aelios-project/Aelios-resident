@@ -671,7 +671,7 @@ export class ResidentServices {
       storage: this.host.ctx.storage,
       scheduleWipe: (seconds, job) => this.host.schedule(seconds, "residentWipeAgain", job),
       telegramConfig: () => this.channels().telegramConfig(),
-      keptVoices: () => this.voice(),
+      away: () => this.config().away(), setAway: (on) => this.config().setAway(on), keptVoices: () => this.voice(),
       destroy: () => this.host.destroy(),
       residentStub: (id) => getAgentByName(this.host.env.RESIDENT, id)
     });
