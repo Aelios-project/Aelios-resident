@@ -4,6 +4,8 @@
 // let go there is let go here too. An Aelios without the collection, or without a bucket for it, answers "not ready"
 // and the page shows no star.
 import { aelios, type AeliosConfig } from "../aelios";
+import { collectTools, findThing, type ChatThings, type CollectAsked, type Collected, type CollectRef } from "../collect-tool";
+import type { ToolSet } from "ai";
 
 export type CollectedItem = {
   id: string;
@@ -16,20 +18,25 @@ export type CollectedItem = {
   note: string;
   date: string;
   thumb: string | null;
+  /** Kept from here. What was put in on Aelios' own page is only let go there. */
+  here: boolean;
 };
 
-/** What she wants kept: a picture of a message, by its place there, or a file by its key. */
-export type CollectRef = { message: string; n: number } | { key: string };
-
-type Row = Omit<CollectedItem, "date"> & { item_date: string };
+type Row = Omit<CollectedItem, "date" | "here"> & { item_date: string; source: string; client_key: string | null };
 
 export type CollectionHost = {
   residentId: string;
   aelios(): AeliosConfig | null;
   picture(message: string, n: number): Promise<{ type: string; bytes: Uint8Array } | null>;
   /** `name` is null for a file of hers, whose name only its message has: the page says it. */
-  file(key: string): { name: string | null; bytes: Uint8Array } | null;
+  file(key: string): { name: string | null; bytes: Uint8Array; type?: string } | null;
+  things(): ChatThings;
+  /** YYYY-MM-DD where they are. */
+  day(at?: number): string;
 };
+/** What this app calls itself in the album. */
+const SOURCE = "apt-127";
+const UNREACHED = { error: "无法连接 Aelios，请重试" };
 
 const EXTENSIONS: Record<string, string> = { "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp" };
 const TYPES: Record<string, string> = {
@@ -39,6 +46,8 @@ const TYPES: Record<string, string> = {
 const ITEM_ID = /^col_[0-9a-f]{32}$/;
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const LOOK_MS = 10_000;
+/** The thumb and its size as the page made them; Aelios checks them again. */
+type Small = { thumb?: unknown; width?: unknown; height?: unknown };
 /** A file goes over whole: 20 MB at the most (media-store.ts). */
 const SEND_MS = 60_000;
 
@@ -54,7 +63,7 @@ export function collectRef(input: { message?: unknown; n?: unknown; key?: unknow
 
 function shown({ item_date, ...row }: Row): CollectedItem {
   return { id: row.id, serial: row.serial, name: row.name, type: row.type, size: row.size, width: row.width, height: row.height,
-    note: row.note, date: item_date, thumb: row.thumb };
+    note: row.note, date: item_date, thumb: row.thumb, here: row.source === SOURCE };
 }
 
 export class CollectionService {
@@ -70,63 +79,110 @@ export class CollectionService {
     return `/v1/collection${rest}?${new URLSearchParams({ namespace: config.namespace, ...query })}`;
   }
 
-  private async rows(config: AeliosConfig, query: Record<string, string>): Promise<{ storage: boolean; rows: Row[]; next: number | null } | null> {
+  /** "none": an Aelios from before the collection. Null: it could not be asked, which says nothing about what is there. */
+  private async rows(config: AeliosConfig, query: Record<string, string>): Promise<{ storage: boolean; rows: Row[]; next: number | null } | "none" | null> {
     try {
       const response = await aelios(config, this.path(config, "", query), { signal: AbortSignal.timeout(LOOK_MS) });
-      if (!response.ok) return null;
+      if (!response.ok) {
+        await response.body?.cancel();
+        return response.status === 404 ? "none" : null;
+      }
       const body = (await response.json()) as { data?: Row[]; storage?: boolean; paging?: { next_offset?: number | null } };
-      return Array.isArray(body.data) ? { storage: body.storage === true, rows: body.data, next: body.paging?.next_offset ?? null } : null;
+      return Array.isArray(body.data) ? { storage: body.storage === true, rows: body.data, next: body.paging?.next_offset ?? null } : "none";
     } catch {
       return null;
     }
   }
 
   /** Whether things can be kept, and whether this one is. */
-  async state(ref: CollectRef): Promise<{ ready: boolean; item: string }> {
+  async state(ref: CollectRef): Promise<{ ready: boolean; item: string; note?: string }> {
     const config = this.host.aelios();
-    const found = config && (await this.rows(config, { client_key: this.clientKey(ref) }));
-    return found?.storage ? { ready: true, item: found.rows[0]?.id ?? "" } : { ready: false, item: "" };
+    const key = this.clientKey(ref);
+    const found = config && (await this.rows(config, { client_key: key }));
+    if (!found || found === "none" || !found.storage) return { ready: false, item: "" };
+    const row = found.rows.find((one) => one.client_key === key);
+    return { ready: true, item: row?.id ?? "", ...(row?.note ? { note: row.note } : {}) };
   }
 
-  async list(offset: number): Promise<{ ready: boolean; items: CollectedItem[]; next: number | null }> {
+  async list(offset: number): Promise<{ ready: boolean; items: CollectedItem[]; next: number | null } | { error: string }> {
     const config = this.host.aelios();
-    const found = config && (await this.rows(config, { limit: "40", offset: String(offset) }));
-    return found ? { ready: found.storage, items: found.rows.map(shown), next: found.next } : { ready: false, items: [], next: null };
+    const found = config ? await this.rows(config, { limit: "40", offset: String(offset) }) : "none";
+    if (!found) return UNREACHED;
+    return found === "none" ? { ready: false, items: [], next: null } : { ready: found.storage, items: found.rows.map(shown), next: found.next };
   }
 
-  /** `small` is the picture made small by the page, for the album. */
+  /** From the page. `small` is the picture made small there, for the stamp. */
   async keep(ref: CollectRef, input: { date?: unknown; small?: unknown; name?: unknown }): Promise<{ item: string } | { error: string }> {
+    const date = typeof input.date === "string" && DAY.test(input.date) ? input.date : this.host.day();
+    const kept = await this.put(ref, { date, name: typeof input.name === "string" ? input.name : undefined });
+    if ("error" in kept) return kept;
+    if (!kept.row.thumb && input.small && typeof input.small === "object") await this.small(kept.row.id, input.small as Small);
+    return { item: kept.row.id };
+  }
+
+  /** collect: the resident keeping something itself. */
+  tools(): ToolSet {
+    return collectTools((asked) => this.collect(asked));
+  }
+
+  async collect(asked: CollectAsked): Promise<Collected> {
+    const found = findThing(this.host.things(), asked);
+    if ("error" in found) return found;
+    const note = asked.note?.trim() ?? "";
+    const kept = await this.put(found.ref, { date: this.host.day(found.at), name: found.name, note });
+    if ("error" in kept) return { error: `Not kept: ${kept.error}. The album may not be set up yet: its page in Aelios says how.` };
+    const { row, created } = kept;
+    if (created) return { kept: row.name, number: row.serial };
+    // Kept before, by either of them: what is on its back already is not written over.
+    if (note && !row.note && (await this.patch(row.id, { note }))) return { kept: row.name, number: row.serial, note: "It was in the album already; your line is on its back now." };
+    return { kept: row.name, number: row.serial, note: row.note ? `It was in the album already. On its back: ${row.note}` : "It was in the album already." };
+  }
+
+  private async put(ref: CollectRef, input: { date: string; name?: string; note?: string }): Promise<{ row: Row; created: boolean } | { error: string }> {
     const config = this.host.aelios();
     if (!config) return { error: "未连接 Aelios" };
-    const date = typeof input.date === "string" && DAY.test(input.date) ? input.date : new Date().toISOString().slice(0, 10);
     let file: { name: string; type: string; bytes: Uint8Array } | null = null;
+    const pictureName = (type: string) => `图片 ${input.date}.${EXTENSIONS[type] ?? "bin"}`;
     if ("key" in ref) {
       const kept = this.host.file(ref.key);
-      const name = kept?.name ?? (typeof input.name === "string" && input.name.trim() ? input.name.trim().slice(0, 200) : "文件");
-      file = kept && { name, bytes: kept.bytes, type: TYPES[name.split(".").pop()?.toLowerCase() ?? ""] ?? "application/octet-stream" };
+      if (kept?.type) file = { name: pictureName(kept.type), type: kept.type, bytes: kept.bytes };
+      else if (kept) {
+        const name = kept.name ?? (input.name?.trim().slice(0, 200) || "文件");
+        file = { name, bytes: kept.bytes, type: TYPES[name.split(".").pop()?.toLowerCase() ?? ""] ?? "application/octet-stream" };
+      }
     } else {
       const picture = await this.host.picture(ref.message, ref.n);
-      file = picture && { ...picture, name: `图片 ${date}.${EXTENSIONS[picture.type] ?? "bin"}` };
+      file = picture && { ...picture, name: pictureName(picture.type) };
     }
     if (!file) return { error: "文件已被清理，无法收藏" };
+    const query = { name: file.name, date: input.date, source: SOURCE, client_key: this.clientKey(ref), ...(input.note ? { note: input.note } : {}) };
     try {
-      const response = await aelios(config, this.path(config, "", { name: file.name, date, source: "apt-127", client_key: this.clientKey(ref) }), {
+      const response = await aelios(config, this.path(config, "", query), {
         method: "POST", headers: { "content-type": file.type }, body: file.bytes as Uint8Array<ArrayBuffer>, signal: AbortSignal.timeout(SEND_MS)
       });
-      const body = (await response.json().catch(() => null)) as { data?: { id?: string; thumb?: string | null } } | null;
+      const body = (await response.json().catch(() => null)) as { data?: Row; created?: boolean } | null;
       if (!response.ok || !body?.data?.id) return { error: `收藏失败（${response.status}），请重试` };
-      if (input.small && typeof input.small === "object" && !body.data.thumb) await this.addSmall(config, body.data.id, input.small as Record<string, unknown>);
-      return { item: body.data.id };
+      return { row: body.data, created: body.created !== false };
     } catch {
-      return { error: "无法连接 Aelios，请重试" };
+      return UNREACHED;
     }
   }
 
-  /** Without it the album draws a face of its own for the file: nothing to fail the keeping for. */
-  private async addSmall(config: AeliosConfig, id: string, small: Record<string, unknown>): Promise<void> {
-    await aelios(config, this.path(config, `/${id}`), {
-      method: "PATCH", body: JSON.stringify({ thumb: small.thumb, width: small.width, height: small.height }), signal: AbortSignal.timeout(LOOK_MS)
-    }).then((response) => response.body?.cancel(), () => {});
+  /** The stamp's small picture. Without it the album draws a face of its own: nothing to fail the keeping for. */
+  async small(item: string, small: Small): Promise<{ ok: boolean }> {
+    return { ok: ITEM_ID.test(item) && (await this.patch(item, { thumb: small.thumb, width: small.width, height: small.height })) };
+  }
+
+  private async patch(item: string, change: Record<string, unknown>): Promise<boolean> {
+    const config = this.host.aelios();
+    if (!config) return false;
+    try {
+      const response = await aelios(config, this.path(config, `/${item}`), { method: "PATCH", body: JSON.stringify(change), signal: AbortSignal.timeout(LOOK_MS) });
+      await response.body?.cancel();
+      return response.ok;
+    } catch {
+      return false;
+    }
   }
 
   async letGo(item: string): Promise<{ ok: true } | { error: string }> {
@@ -138,11 +194,11 @@ export class CollectionService {
       // Gone already (let go in Aelios, or on another device) is what was asked for.
       return response.ok || response.status === 404 ? { ok: true } : { error: `取消收藏失败（${response.status}），请重试` };
     } catch {
-      return { error: "无法连接 Aelios，请重试" };
+      return UNREACHED;
     }
   }
 
-  /** A kept file's bytes, straight from Aelios. The page makes of them what it shows; they are never a page here. */
+  /** A kept file's bytes, for the page to show the text or the document in them. They are never a page here. */
   async file(item: string): Promise<ReadableStream<Uint8Array> | null> {
     const config = this.host.aelios();
     if (!config || !ITEM_ID.test(item)) return null;
@@ -150,5 +206,19 @@ export class CollectionService {
     if (response?.ok) return response.body;
     await response?.body?.cancel();
     return null;
+  }
+
+  /** A ticket for one kept file, good for some hours: what a <video>, an <img> or a download reads it with. */
+  async ticket(item: string): Promise<{ ticket: string } | { error: string }> {
+    const config = this.host.aelios();
+    if (!config || !ITEM_ID.test(item)) return { error: "收藏不存在" };
+    try {
+      const response = await aelios(config, this.path(config, `/${item}/ticket`), { method: "POST", signal: AbortSignal.timeout(LOOK_MS) });
+      const body = (await response.json().catch(() => null)) as { data?: { url?: string } } | null;
+      const ticket = body?.data?.url?.match(/[?&]ticket=([0-9a-f]{64})/)?.[1];
+      return ticket ? { ticket } : { error: response.status === 404 ? "收藏不存在" : `打开失败（${response.status}），请重试` };
+    } catch {
+      return UNREACHED;
+    }
   }
 }

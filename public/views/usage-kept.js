@@ -79,8 +79,9 @@
         <div class="said" x-text="item.text || '（未识别）'"></div>
       </div>
     </template>
-    <div class="empty" x-show="keptVoices.loaded && !keptVoices.items.length && !collected.busy && !collected.items.length" x-text="collected.ready ? '暂无收藏。点击图片、文件或语音的星标即可收藏。' : '暂无收藏。点击语音旁的星标即可收藏。'"></div>
-    <p class="hint" x-show="collected.loaded && !collected.ready">在 Aelios 后台的「收藏」页开通后，也可以收藏图片和文件。</p>
+    <div class="empty" x-show="keptVoices.loaded && !keptVoices.items.length && collected.loaded && !collected.items.length" x-text="collected.ready ? '暂无收藏。点击图片、文件或语音的星标即可收藏。' : '暂无收藏。点击语音旁的星标即可收藏。'"></div>
+    <div class="card sets" x-show="collected.ready">${settingRows("plainFields(groupOf('kept'))")}</div>
+    <p class="hint" x-show="aelios && collected.loaded && !collected.ready">在 Aelios 后台的「收藏」页开通后，也可以收藏图片和文件。</p>
   </section>
 `));
 })();

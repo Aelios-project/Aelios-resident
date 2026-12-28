@@ -28,6 +28,7 @@ import type { MessengerConcurrency, MessengerContext, ThinkMessengers } from "@c
 import type { AgentMcpOAuthProvider } from "agents";
 import { webSearchTool } from "agents/websearch/ai-sdk";
 import type { ToolSet, UIMessage } from "ai";
+import type { CollectRef } from "./collect-tool";
 import { aeliosConfig, memoryTools } from "./aelios";
 import { claudeOnRunPath } from "./claude-run";
 import type { TaskExecution } from "./cloud-tasks";
@@ -40,7 +41,6 @@ import { plugOfModel } from "./box-protocol";
 import { chatRules, DEFAULT_PERSONA, checkinPrompt, stamp } from "./prompts";
 import { proactiveCallPromptHint } from "./proactive-call";
 import type { AlarmsService } from "./resident/alarms-service";
-import type { CollectRef } from "./resident/collection-service";
 import type { LettersService } from "./resident/letters-service";
 import type { MachineService } from "./resident/machine-service";
 import { wrapMcpOAuthProvider } from "./resident/mcp-service";
@@ -226,6 +226,7 @@ export class Resident extends Think<Env> {
       this.alarmsService().alarmTools(),
       this.#services.config().ownPersonaTools(),
       this.#services.config().themeTools(),
+      memory && this.cfg.COLLECT?.trim().toLowerCase() === "on" ? this.#services.webChat().collection().tools() : {},
       this.#services.mcp().manageTools(),
       this.#services.mcp().tools(),
       this.#services.playground().tools(),
@@ -355,6 +356,10 @@ export class Resident extends Think<Env> {
   async webCollectState(ref: CollectRef) { return this.#services.webChat().collection().state(ref); }
   async webCollect(ref: CollectRef, input: Record<string, unknown>) { return this.#services.webChat().collection().keep(ref, input); }
   async webLetGo(item: string) { return this.#services.webChat().collection().letGo(item); }
+  async webCollectSmall(item: string, small: Record<string, unknown>) { return this.#services.webChat().collection().small(item, small); }
+  async webCollectedTicket(item: string) { return this.#services.webChat().collection().ticket(item); }
+  /** Where its Aelios is: what a ticket opens is read there by the Worker itself (routes/collection.ts), not through here. */
+  async aeliosUrl() { return aeliosConfig(this.cfg)?.url ?? null; }
   async webCollectedFile(item: string) { return this.#services.webChat().collection().file(item); }
   async webReadingNotes(input: unknown, revision: unknown) { return this.#services.webChat().webReadingNotes(input, revision); }
   async webReadingNote(input: unknown, revision: unknown, selection: unknown) { return this.#services.webChat().webReadingNote(input, revision, selection); }

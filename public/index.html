@@ -641,7 +641,7 @@ document.addEventListener('alpine:init', function () {
   <header class="top plain" x-show="authed && view === 'file'">
     <button class="icon-btn" type="button" @click="goBack()" aria-label="返回" title="返回"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg></button>
     <h1 class="title" style="font-size: 17px" x-text="fileView.path"></h1>
-    <button class="icon-btn" type="button" x-show="fileView.kind === 'html'" @click="keepFile(fileView)" aria-label="添加到游乐园" title="添加到游乐园"><i class="i i-plus" aria-hidden="true"></i></button>
+    <button class="icon-btn" type="button" x-show="fileView.kind === 'html' && !fileView.item" @click="keepFile(fileView)" aria-label="添加到游乐园" title="添加到游乐园"><i class="i i-plus" aria-hidden="true"></i></button>
     <button class="icon-btn" type="button" x-show="star.ready" @click="toggleStar()" :disabled="star.busy" :aria-busy="String(star.busy)" :title="star.item ? '取消收藏' : '收藏'" :aria-label="star.item ? '取消收藏' : '收藏'"><svg viewBox="0 0 24 24" :fill="star.item ? 'currentColor' : 'none'" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z"/></svg></button>
     <button class="icon-btn" type="button" @click="saveFile(fileView)" :disabled="fileView.busy" aria-label="下载" title="下载"><i class="i i-download" aria-hidden="true"></i></button>
   </header>

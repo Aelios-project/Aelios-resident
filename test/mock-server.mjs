@@ -533,17 +533,30 @@ const server = http.createServer(async (req, res) => {
     return reply({ data: { id, content: json.content } }, 201);
   }
   // Aelios' collection (收藏): the files whole, a row each. faults.collection "off": no bucket bound; "old": an Aelios without it.
-  const inAlbum = url.pathname.match(/^\/v1\/collection(?:\/(col_[0-9a-f]{32})(\/file)?)?$/);
+  const inAlbum = url.pathname.match(/^\/v1\/collection(?:\/(col_[0-9a-f]{32})(\/file|\/ticket)?)?$/);
   if (inAlbum && faults.collection !== "old") {
-    const [, id, asFile] = inAlbum;
+    const [, id, part] = inAlbum;
     const query = Object.fromEntries(url.searchParams);
     log.push({ kind: "aelios.collection", method: req.method, id: id ?? null, query, auth, type: req.headers["content-type"], length: req.headers["content-length"] ?? null });
     const storage = faults.collection !== "off";
     const mine = collection.filter((item) => item.namespace === query.namespace);
-    const row = ({ bytes: _bytes, namespace: _space, ...item }) => item;
-    const item = mine.find((one) => one.id === id);
+    const row = ({ bytes: _bytes, namespace: _space, ticket: _ticket, ...item }) => item;
+    if (faults.collection === "down") return reply({ error: { message: "D1 is away" } }, 500);
+    // A ticket opens one file without the key, a piece of it at a time.
+    const byTicket = part === "/file" && query.ticket ? collection.find((one) => one.id === id && one.ticket === query.ticket) : null;
+    if (part === "/file" && query.ticket && !byTicket) return reply({ error: { message: "This link has expired" } }, 403);
+    const item = byTicket ?? mine.find((one) => one.id === id);
     if (id && !item) return reply({ error: { message: "Item not found" } }, 404);
-    if (asFile) { res.writeHead(200, { "content-type": item.type, "content-length": item.bytes.length }); return res.end(item.bytes); }
+    if (part === "/ticket") { item.ticket ??= "ab".repeat(32); return reply({ data: { url: `/v1/collection/${id}/file?ticket=${item.ticket}`, expires_at: "2099-01-01T00:00:00Z" } }); }
+    if (part === "/file") {
+      const shown = /^(image|video|audio)\//.test(item.type);
+      const [, from, to] = req.headers.range?.match(/^bytes=(\d+)-(\d*)$/) ?? [];
+      const bytes = from === undefined ? item.bytes : item.bytes.subarray(Number(from), to ? Number(to) + 1 : undefined);
+      res.writeHead(from === undefined ? 200 : 206, { "content-type": shown ? item.type : "application/octet-stream", "content-length": bytes.length, "accept-ranges": "bytes",
+        "content-disposition": shown && query.download !== "1" ? "inline" : "attachment", "x-inner": "not passed on",
+        ...(from === undefined ? {} : { "content-range": `bytes ${from}-${Number(from) + bytes.length - 1}/${item.bytes.length}` }) });
+      return res.end(bytes);
+    }
     if (req.method === "PATCH") { Object.assign(item, json); return reply({ data: row(item) }); }
     if (req.method === "DELETE") { collection.splice(collection.indexOf(item), 1); return reply({ data: { id, deleted: true } }); }
     if (req.method === "GET" && query.client_key) return reply({ data: mine.filter((one) => one.client_key === query.client_key).map(row), storage });
@@ -552,7 +565,7 @@ const server = http.createServer(async (req, res) => {
     const had = mine.find((one) => one.client_key === query.client_key);
     if (had) return reply({ data: row(had), created: false });
     const made = { id: `col_${crypto.randomUUID().replaceAll("-", "")}`, serial: mine.length + 1, name: query.name, type: req.headers["content-type"], size: raw.length, width: null, height: null,
-      note: "", item_date: query.date, source: query.source, client_key: query.client_key, thumb: null, namespace: query.namespace, bytes: raw };
+      note: query.note ?? "", item_date: query.date, source: query.source, client_key: query.client_key, thumb: null, namespace: query.namespace, bytes: raw };
     collection.push(made);
     return reply({ data: row(made), created: true }, 201);
   }

@@ -1,6 +1,7 @@
 import type { ChatResponseResult, ThinkSession } from "@cloudflare/think";
 import { generateText, type LanguageModel, type UIMessage } from "ai";
 import { aeliosConfig } from "../aelios";
+import { localOf } from "../alarms";
 import { ATTACH_MAX_FILES, attachedFileOf, loadFile } from "../attachments";
 import { base64 } from "../base64";
 import { callInputTiming, isCallId } from "../call-guard";
@@ -371,8 +372,15 @@ export class WebChatService {
       aelios: () => aeliosConfig(this.host.cfg()),
       picture: (message, n) => this.webPicture(message, n),
       file: (key) => {
+        const picture = keptPicture(this.host.media(), key);
+        if (picture) return { name: null, bytes: picture.bytes, type: picture.type };
         const bytes = this.webFile(key);
         return bytes && { name: this.madeFiles().get(key)?.name ?? null, bytes };
+      },
+      things: () => ({ messages: this.host.messages(), made: this.madeFiles().latest(), kindOf: (key) => this.host.media().kindOf(key) }),
+      day: (at) => {
+        const { year, month, day } = localOf(at ?? Date.now(), this.host.timeZone());
+        return `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
       }
     });
   }

@@ -8,10 +8,12 @@ import { AUDIO_EXTENSIONS, AVATAR_UPLOAD_MAX, JSON_MAX_BYTES, NO_STORE, SAY_MAX_
 import { handleGroup, handleResidents, handleUpdate } from "./web-admin";
 import { handleApplyAll } from "./apply-all";
 import { slowAnswer } from "./slow-answer";
-import { handleCollection } from "./collection";
+import { handleCollection, openCollected } from "./collection";
 import { handleWorks } from "./works";
 
 export async function handleWeb(request: Request, env: Env, url: URL, at: At): Promise<Response> {
+  // Its ticket lets it in (routes/collection.ts): an <img>, a <video> or a download cannot send the web key.
+  if (url.pathname === "/web/collection/open") return openCollected(request, url, await residentOf(env, at));
   const who = await webCaller(env, request, at);
   if (!who) return new Response("unauthorized", { status: 401 });
   if (url.pathname === "/web/residents/apply-all") return handleApplyAll(request, env, url, who, at);

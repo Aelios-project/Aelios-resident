@@ -5,8 +5,8 @@ function residentCollectionPage() {
   // Each look at a picture or a file, and each ask for the list, so only the latest one's answer is shown.
   var looks = 0;
   var lists = 0;
-  // The kept picture seen large, read from Aelios: let go of when it is closed.
-  var opened = '';
+  // Pictures that would not be made small: not tried again until the page is opened anew.
+  var notSmall = {};
   var THUMB_MAX = 60000;
   var SHOWN = /^image\/(png|jpeg|gif|webp|avif|bmp|svg\+xml)$/;
 
@@ -65,8 +65,6 @@ function residentCollectionPage() {
     closePicture() {
       this.lightbox = '';
       this.dropStar();
-      if (opened) URL.revokeObjectURL(opened);
-      opened = '';
     },
 
     // ---- the star ----
@@ -81,7 +79,7 @@ function residentCollectionPage() {
       this.star = Object.assign(noStar(), { ref: ref, at: at || 0, name: name || '' });
       try {
         var state = await this.api('/web/collection/state?' + new URLSearchParams(ref));
-        if (look === looks) Object.assign(this.star, { ready: state.ready, item: state.item });
+        if (look === looks) Object.assign(this.star, { ready: state.ready, item: state.item, note: state.note || '' });
       } catch (error) {
         // No star then: it was opened to be looked at.
       }
@@ -89,13 +87,13 @@ function residentCollectionPage() {
     async toggleStar() {
       var star = this.star;
       if (!star.ready || star.busy) return;
-      if (star.item && !confirm('取消收藏？文件会从收藏中删除，无法恢复。')) return;
+      if (star.item && !confirm('取消收藏' + (star.name ? '「' + star.name + '」' : '') + '？收藏中的原件' + (star.note ? '和背面的文字' : '') + '会一并删除，无法恢复。')) return;
       star.busy = true;
       try {
         if (star.item) {
           var item = star.item;
           await this.api('/web/collection/let-go', { method: 'POST', body: { item: item } });
-          star.item = '';
+          Object.assign(star, { item: '', note: '' });
           this.collected.items = this.collected.items.filter(function (other) { return other.id !== item; });
           // One fewer before the place the next page starts from.
           if (this.collected.next) this.collected.next -= 1;
@@ -122,33 +120,55 @@ function residentCollectionPage() {
     // ---- the page 收藏 ----
     openCollection() {
       this.loadCollected();
+      // Whether the resident may keep things too (允许住户收藏).
+      if (!this.field('COLLECT')) this.loadConfig();
       return this.openKept();
     },
     async loadCollected(more) {
       if (more && (this.collected.busy || !this.collected.next)) return;
       var ask = ++lists;
-      if (!more) this.collected = noList();
       var list = this.collected;
-      if (!this.aelios) return;
+      if (!this.aelios) { this.collected = Object.assign(noList(), { loaded: true }); return; }
       list.busy = true;
       try {
         var data = await this.api('/web/collection' + (more ? '?offset=' + list.next : ''));
         if (ask !== lists) return;
-        var had = list.items.map(function (item) { return item.id; });
-        list.items = list.items.concat(data.items.filter(function (item) { return had.indexOf(item.id) < 0; }));
+        // What is on the page stays there until the answer comes, and when none does.
+        var before = more ? list.items : [];
+        var had = before.map(function (item) { return item.id; });
+        list.items = before.concat(data.items.filter(function (item) { return had.indexOf(item.id) < 0; }));
         list.next = data.next;
         list.ready = data.ready;
         list.loaded = true;
+        this.fillSmall(list, ask);
       } catch (error) {
         if (ask === lists && !error.moved) this.notify(error.message);
       } finally {
-        list.busy = false;
+        if (ask === lists) list.busy = false;
       }
+    },
+    // The pictures the resident kept have no small one yet: nothing on the server draws. Made here, one by one, and saved.
+    async fillSmall(list, ask) {
+      for (var item of list.items.filter(function (one) { return !one.thumb && SHOWN.test(one.type) && !notSmall[one.id]; }).slice(0, 12)) {
+        try {
+          var small = await smallOf(await this.collectedLink(item.id));
+          if (ask !== lists) return;
+          if (!small) { notSmall[item.id] = true; continue; }
+          await this.api('/web/collection/small', { method: 'POST', body: Object.assign({ item: item.id }, small) });
+          if (ask === lists) Object.assign(item, small);
+        } catch (error) { return; }
+      }
+    },
+    // An address that opens this one file for some hours, for what cannot send the web key.
+    async collectedLink(item) {
+      var given = await this.api('/web/collection/ticket?item=' + item);
+      return this.residentPath('/web/collection/open?item=' + item + '&ticket=' + given.ticket);
     },
     async openCollected(item) {
       var list = this.collected;
       if (list.opening) return;
-      var star = { item: item.id, ready: true, note: item.note };
+      // What was put in on Aelios' own page is let go there: it may be the only one there is.
+      var star = { item: item.here ? item.id : '', ready: item.here, name: item.name, note: item.note };
       if (!SHOWN.test(item.type)) {
         this.view = 'file';
         var seen = this.viewFile({ path: item.name, item: item.id, size: item.size });
@@ -157,11 +177,10 @@ function residentCollectionPage() {
       }
       list.opening = item.id;
       try {
-        var bytes = await this.api('/web/collection/file?item=' + item.id, { bytes: true });
+        var link = await this.collectedLink(item.id);
         if (this.view !== 'kept' || this.collected !== list) return;
         this.closePicture();
-        opened = URL.createObjectURL(new Blob([bytes], { type: item.type }));
-        this.lightbox = opened;
+        this.lightbox = link;
         this.star = Object.assign(noStar(), star);
       } catch (error) {
         if (!error.moved) this.notify(error.message);

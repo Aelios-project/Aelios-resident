@@ -14,6 +14,8 @@ function residentThreadsPage(FAVORITES, pollMs) {
   var IMAGE_TYPES = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', svg: 'image/svg+xml' };
   var AUDIO_TYPES = { mp3: 'audio/mpeg', wav: 'audio/wav', ogg: 'audio/ogg', opus: 'audio/ogg', m4a: 'audio/mp4', aac: 'audio/aac', flac: 'audio/flac' };
   var VIDEO_TYPES = { mp4: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime' };
+  // A kept file larger than this is not read into the page to be shown; it can be downloaded.
+  var PREVIEW_MAX = 20 * 1024 * 1024;
   var extOf = function (path) { var m = String(path).match(/\.([A-Za-z0-9]+)$/); return m ? m[1].toLowerCase() : ''; };
 
   return {
@@ -197,13 +199,20 @@ function residentThreadsPage(FAVORITES, pollMs) {
       this.fileView = { path: file.path, key: file.key || '', item: file.item || '', size: file.size, busy: true, kind: '', text: '', url: '' };
       var view = this.fileView;
       try {
+        var ext = extOf(file.path);
+        var plays = AUDIO_TYPES[ext] ? 'audio' : VIDEO_TYPES[ext] ? 'video' : '';
+        // A kept one can be large: what plays is read as it plays.
+        if (file.item && (plays || file.size > PREVIEW_MAX)) {
+          var link = plays ? await this.collectedLink(file.item) : '';
+          if (this.fileView === view) Object.assign(view, { busy: false, kind: plays || 'other', url: link });
+          return;
+        }
         var bytes = await this.fileBytes(file);
         if (this.fileView !== view) return;
-        var ext = extOf(file.path);
         var kind = 'other';
         var text = '';
         var url = '';
-        var media = ext === 'pdf' ? 'pdf' : IMAGE_TYPES[ext] ? 'image' : AUDIO_TYPES[ext] ? 'audio' : VIDEO_TYPES[ext] ? 'video' : '';
+        var media = ext === 'pdf' ? 'pdf' : IMAGE_TYPES[ext] ? 'image' : plays;
         if (media) {
           kind = media;
           var type = media === 'pdf' ? 'application/pdf' : IMAGE_TYPES[ext] || AUDIO_TYPES[ext] || VIDEO_TYPES[ext];
@@ -245,8 +254,7 @@ function residentThreadsPage(FAVORITES, pollMs) {
     },
     async saveFile(file) {
       try {
-        var bytes = await this.fileBytes(file);
-        var url = URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' }));
+        var url = file.item ? await this.collectedLink(file.item) + '&download=1' : URL.createObjectURL(new Blob([await this.fileBytes(file)], { type: 'application/octet-stream' }));
         var link = document.createElement('a');
         link.href = url;
         link.download = file.path.split('/').pop() || 'file';

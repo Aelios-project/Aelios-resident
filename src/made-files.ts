@@ -97,6 +97,12 @@ export class MadeFiles {
     return row ?? null;
   }
 
+  /** The latest ones still there, the newest first. */
+  latest(): (MadeFile & { message: string; at: number })[] {
+    return this.sql<MadeFile & { message: string; at: number }>`SELECT f.key, f.name, f.size, f.message, f.at FROM res_made_files f
+      JOIN res_media m ON m.key = f.key ORDER BY f.at DESC, f.rowid DESC LIMIT 100`;
+  }
+
   /** The files of these replies, by message id; ones the media store has let go of are left out. */
   ofReplies(messages: readonly string[]): Map<string, MadeFile[]> {
     const found = new Map<string, MadeFile[]>();
