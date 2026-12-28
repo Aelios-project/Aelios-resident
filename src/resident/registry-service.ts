@@ -106,12 +106,12 @@ export class ResidentRegistryService {
     return { ok: true };
   }
 
-  /** Its bot stops sending here, unless the bot has been given to another resident by now. */
+  /** Its bot stops sending here. Left alone when another resident has it by now, or when Telegram does not say who does. */
   private async releaseBot(): Promise<void> {
     const config = this.host.telegramConfig();
     if (!config.token) return;
     const [hook, origin] = await Promise.all([webhookInfo(config), this.host.storage.get<string>("origin")]);
-    if (!("error" in hook) && origin && hook.url !== `${origin}${TELEGRAM_WEBHOOK_PATH}`) return;
+    if ("error" in hook || (origin && hook.url !== `${origin}${TELEGRAM_WEBHOOK_PATH}`)) return;
     await deleteWebhook(config);
   }
 

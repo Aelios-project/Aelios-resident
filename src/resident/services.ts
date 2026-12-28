@@ -382,7 +382,7 @@ export class ResidentServices {
       mcpTools: () => this.mcp().tools(),
       siteKeys: () => this.config().siteKeys(),
       recordUsage: (step) => this.models().recordUsage(step, { kind: "worker", via: "" }),
-      submitMessages: (messages, options) => this.host.submitMessages(messages, options),
+      submitMessages: async (messages, options) => (this.config().away() ? undefined : this.host.submitMessages(messages, options)),
       noteOrigin: (origin) => this.noteOrigin(origin),
       origin: () => this.host.ctx.storage.get<string>("origin"),
       chatHits: (query, before, page, skip) => this.webHistory().chatHits(query, before, page, skip, this.windowStart()),
