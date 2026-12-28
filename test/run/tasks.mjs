@@ -494,11 +494,11 @@ export async function tasks(phase) {
       const one = leftover;
       await residents("", "mochi");
       await residents("/remove", "default");
-      const calls = async () => (await log()).filter((e) => e.kind === "aelios.ingest").length;
-      const [before, turns] = [(await sent()).length, await calls()];
+      // By its words: what the turn before this step said may still be on its way to Aelios.
+      const heard = async () => (await log()).filter((e) => e.kind !== "aelios.models" && JSON.stringify(e.body ?? "").includes("走了以后才做完")).map((e) => e.kind);
       assert.equal((await report(one.id, "result", one.code, { status: "done", summary: "走了以后才做完" })).status, 200);
       await sleep(3000);
-      assert.deepEqual([(await sent()).length, await calls()], [before, turns]);
+      assert.deepEqual(await heard(), []);
       await residents("", "default");
       await residents("/remove", "mochi");
       const kept = (await tasks()).tasks.find((t) => t.id === one.id);
