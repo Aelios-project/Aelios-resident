@@ -3,6 +3,7 @@ import { createInterface } from "node:readline";
 import { Readable } from "node:stream";
 import { PNG, zip } from "../zip.mjs";
 import { WORKER, MOCK, sleep, log, sent, web, step } from "./helpers.mjs";
+import { collectionSteps } from "./collection.mjs";
 import { lookSteps } from "./look.mjs";
 
 export async function webSuite() {
@@ -95,6 +96,8 @@ export async function webSuite() {
     assert.equal(refused.status, 400);
     assert.equal((await lines()).length, before, "nothing saved");
   });
+
+  await collectionSteps({ KEY, json, lines });
 
   await step("a model that hears gets the recording with the words, in that turn only; a route that takes no sound gets the words", async () => {
     const last = async () => (await (await fetch(`${MOCK}/__log`)).json()).filter((entry) => entry.kind === "aelios.chat");

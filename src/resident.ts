@@ -40,6 +40,7 @@ import { plugOfModel } from "./box-protocol";
 import { chatRules, DEFAULT_PERSONA, checkinPrompt, stamp } from "./prompts";
 import { proactiveCallPromptHint } from "./proactive-call";
 import type { AlarmsService } from "./resident/alarms-service";
+import type { CollectRef } from "./resident/collection-service";
 import type { LettersService } from "./resident/letters-service";
 import type { MachineService } from "./resident/machine-service";
 import { wrapMcpOAuthProvider } from "./resident/mcp-service";
@@ -350,6 +351,11 @@ export class Resident extends Think<Env> {
   async webTakeBack(id: string, again: boolean) { return this.#services.webChat().webTakeBack(id, again); }
   async webPicture(id: string, n: number) { return this.#services.webChat().webPicture(id, n); }
   webFile(key: string) { return this.#services.webChat().webFile(key); }
+  async webCollection(offset: number) { return this.#services.webChat().collection().list(offset); }
+  async webCollectState(ref: CollectRef) { return this.#services.webChat().collection().state(ref); }
+  async webCollect(ref: CollectRef, input: Record<string, unknown>) { return this.#services.webChat().collection().keep(ref, input); }
+  async webLetGo(item: string) { return this.#services.webChat().collection().letGo(item); }
+  async webCollectedFile(item: string) { return this.#services.webChat().collection().file(item); }
   async webReadingNotes(input: unknown, revision: unknown) { return this.#services.webChat().webReadingNotes(input, revision); }
   async webReadingNote(input: unknown, revision: unknown, selection: unknown) { return this.#services.webChat().webReadingNote(input, revision, selection); }
   webStop(requestId?: string) { return this.#services.webChat().webStop(requestId); }

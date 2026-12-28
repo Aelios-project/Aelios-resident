@@ -4,7 +4,7 @@ function residentSettingsPage(getEpoch, invalidateDoor) {
   var CONFIG_GROUPS = parts.CONFIG_GROUPS;
   var DOOR_STEPS = parts.DOOR_STEPS;
   // The rows (HOME) that are pages of their own; the others are sections here.
-  var PAGES = { search: 'openSearch', threads: 'openThreads', kept: 'openKept', persona: 'openSettings', usage: 'openUsage' };
+  var PAGES = { search: 'openSearch', threads: 'openThreads', kept: 'openCollection', persona: 'openSettings', usage: 'openUsage' };
   var slideTimer = 0;
 
   return {

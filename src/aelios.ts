@@ -2,6 +2,7 @@
 // Aelios recalls for her message and records the exchange. Besides that:
 //   POST /v1/memory/recall   automatic box turns (mode: auto) and the memory_recall tool
 //   POST /v1/memory/ingest   handoff letters and check-ins, which Aelios does not record as conversation
+//   *    /v1/collection      pictures and files she keeps (resident/collection-service.ts)
 //   GET  /v1/memory_boot     yesterday's diary, added to the system prompt (precious notes and the glossary are
 //                            left to Aelios' recall, which brings them in on the turns they matter to)
 //   POST /mcp                remember, keep a moment, forget, learn a word, read the diary, the notebook, the journal: Aelios'
@@ -22,7 +23,7 @@ export type AeliosConfig = {
 
 const BOOT_MAX_CHARS = 3000;
 
-export function aeliosConfig(env: Env): AeliosConfig | null {
+export function aeliosConfig(env: Pick<Env, "AELIOS_URL" | "AELIOS_API_KEY" | "AELIOS_NAMESPACE" | "AELIOS_IDENTITY">): AeliosConfig | null {
   const url = env.AELIOS_URL?.trim().replace(/\/+$/, "");
   const key = env.AELIOS_API_KEY?.trim();
   if (!url || !key) return null;
@@ -34,7 +35,8 @@ export function aeliosConfig(env: Env): AeliosConfig | null {
   };
 }
 
-async function aelios(config: AeliosConfig, path: string, init: RequestInit = {}): Promise<Response> {
+/** A request to Aelios with its key. A body other than JSON says its own content-type. */
+export async function aelios(config: AeliosConfig, path: string, init: RequestInit = {}): Promise<Response> {
   return fetch(`${config.url}${path}`, {
     ...init,
     // Never carry the Bearer key to a redirect target; a 3xx comes back as a failed answer.

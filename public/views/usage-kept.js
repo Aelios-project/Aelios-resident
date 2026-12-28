@@ -39,12 +39,26 @@
     <button class="icon-btn sm" type="button" style="align-self: center" x-show="usage.more" :disabled="usage.busy" @click="moreUsage()" title="加载更多" aria-label="加载更多" :aria-busy="String(usage.busy)"><i class="i i-more-down" aria-hidden="true"></i></button>
   </section>
 
-  <!-- ===== kept voices (语音收藏) ===== -->
+  <!-- ===== 收藏: pictures and files as stamps (app/collection.js), then the voices (app/voice.js) ===== -->
   <header class="top plain" x-show="authed && view === 'kept'">
     <button class="icon-btn" type="button" x-show="backHere()" @click="goBack()" aria-label="返回" title="返回">${VIEW_ICONS.back}</button>
-    <h1 class="title">语音收藏</h1>
+    <h1 class="title">收藏</h1>
   </header>
   <section class="page" x-show="authed && view === 'kept'">
+    <div class="stamps" x-show="collected.items.length">
+      <template x-for="item in collected.items" :key="item.id">
+        <button class="stamp" type="button" @click="openCollected(item)" :style="stampStyle(item)" :aria-busy="String(collected.opening === item.id)" :title="item.note || item.name" :aria-label="(item.note || item.name) + '，' + item.date">
+          <span class="stamp-pic">
+            <template x-if="item.thumb"><img :src="item.thumb" alt=""></template>
+            <template x-if="!item.thumb"><span class="stamp-face" :class="stampKind(item)"><span x-text="stampName(item)"></span><b x-text="stampExt(item)"></b></span></template>
+            <template x-if="stampKind(item) === 'video'"><span class="stamp-play"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4.5v15l13-7.5z"/></svg></span></template>
+          </span>
+          <span class="stamp-day" x-text="item.date.replaceAll('-', '.')"></span>
+        </button>
+      </template>
+    </div>
+    <button class="icon-btn sm" type="button" style="align-self: center" x-show="collected.next" :disabled="collected.busy" @click="loadCollected(true)" title="加载更多" aria-label="加载更多" :aria-busy="String(collected.busy)"><i class="i i-more-down" aria-hidden="true"></i></button>
+    <h2 class="group-title" x-show="collected.items.length && keptVoices.items.length">语音</h2>
     <template x-for="item in keptVoices.items" :key="item.id">
       <div class="urow kept-voice">
         <div class="top-line">
@@ -65,7 +79,8 @@
         <div class="said" x-text="item.text || '（未识别）'"></div>
       </div>
     </template>
-    <div class="empty" x-show="keptVoices.loaded && !keptVoices.items.length">暂无收藏。点击语音旁的星标即可收藏。</div>
+    <div class="empty" x-show="keptVoices.loaded && !keptVoices.items.length && !collected.busy && !collected.items.length" x-text="collected.ready ? '暂无收藏。点击图片、文件或语音的星标即可收藏。' : '暂无收藏。点击语音旁的星标即可收藏。'"></div>
+    <p class="hint" x-show="collected.loaded && !collected.ready">在 Aelios 后台的「收藏」页开通后，也可以收藏图片和文件。</p>
   </section>
 `));
 })();

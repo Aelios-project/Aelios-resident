@@ -4,6 +4,8 @@ import http from "node:http";
 import { GIF, PNG } from "./zip.mjs";
 
 const log = [];
+/** Aelios' collection (收藏). */
+const collection = [];
 // GitHub repositories the hands set up, by owner/name.
 const ghRepos = new Map();
 let nextMessageId = 1000;
@@ -164,6 +166,7 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname === "/__log") return reply(log);
   if (url.pathname === "/__reset") {
     log.length = 0;
+    collection.length = 0;
     faults = { ingestFailures: 0, letterModel: "ok", preciousLost: 0, preciousHidden: 0, preciousKeyless: 0 };
     wecomTokens = 0;
     webhooks.clear();
@@ -528,6 +531,30 @@ const server = http.createServer(async (req, res) => {
       return req.socket.destroy();
     }
     return reply({ data: { id, content: json.content } }, 201);
+  }
+  // Aelios' collection (收藏): the files whole, a row each. faults.collection "off": no bucket bound; "old": an Aelios without it.
+  const inAlbum = url.pathname.match(/^\/v1\/collection(?:\/(col_[0-9a-f]{32})(\/file)?)?$/);
+  if (inAlbum && faults.collection !== "old") {
+    const [, id, asFile] = inAlbum;
+    const query = Object.fromEntries(url.searchParams);
+    log.push({ kind: "aelios.collection", method: req.method, id: id ?? null, query, auth, type: req.headers["content-type"], length: req.headers["content-length"] ?? null });
+    const storage = faults.collection !== "off";
+    const mine = collection.filter((item) => item.namespace === query.namespace);
+    const row = ({ bytes: _bytes, namespace: _space, ...item }) => item;
+    const item = mine.find((one) => one.id === id);
+    if (id && !item) return reply({ error: { message: "Item not found" } }, 404);
+    if (asFile) { res.writeHead(200, { "content-type": item.type, "content-length": item.bytes.length }); return res.end(item.bytes); }
+    if (req.method === "PATCH") { Object.assign(item, json); return reply({ data: row(item) }); }
+    if (req.method === "DELETE") { collection.splice(collection.indexOf(item), 1); return reply({ data: { id, deleted: true } }); }
+    if (req.method === "GET" && query.client_key) return reply({ data: mine.filter((one) => one.client_key === query.client_key).map(row), storage });
+    if (req.method === "GET") return reply({ data: mine.toReversed().map(row), storage, paging: { limit: 40, has_more: false, next_offset: null } });
+    if (!storage) return reply({ error: { message: "Collection storage is off" } }, 503);
+    const had = mine.find((one) => one.client_key === query.client_key);
+    if (had) return reply({ data: row(had), created: false });
+    const made = { id: `col_${crypto.randomUUID().replaceAll("-", "")}`, serial: mine.length + 1, name: query.name, type: req.headers["content-type"], size: raw.length, width: null, height: null,
+      note: "", item_date: query.date, source: query.source, client_key: query.client_key, thumb: null, namespace: query.namespace, bytes: raw };
+    collection.push(made);
+    return reply({ data: row(made), created: true }, 201);
   }
   if (url.pathname === "/v1/memory_boot") {
     log.push({ kind: "aelios.boot", query: url.search, auth });

@@ -144,8 +144,10 @@
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V4.5h6V7M6.5 7l1 13h9l1-13"/></svg>删除</button>
   </div>
 
-  <div class="lightbox" x-show="lightbox" @click="lightbox = ''" @keydown.escape.window="lightbox = ''" role="dialog" aria-label="图片">
+  <div class="lightbox" x-show="lightbox" @click="closePicture()" @keydown.escape.window="closePicture()" role="dialog" aria-label="图片">
     <img :src="lightbox || ''" alt="">
+    <p x-show="star.note" x-text="star.note"></p>
+    <button class="icon-btn star" type="button" x-show="star.ready" @click.stop="toggleStar()" :disabled="star.busy" :aria-busy="String(star.busy)" :title="star.item ? '取消收藏' : '收藏'" :aria-label="star.item ? '取消收藏' : '收藏'"><svg viewBox="0 0 24 24" :fill="star.item ? 'currentColor' : 'none'" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z"/></svg></button>
     <button class="icon-btn" type="button" aria-label="关闭" title="关闭"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg></button>
   </div>
 

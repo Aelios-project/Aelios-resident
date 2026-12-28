@@ -2,7 +2,7 @@ function emptyThread() {
   return { loaded: false, id: '', title: '', runs: 'local', status: 'done', tasks: [], lines: [], files: [], canSay: false };
 }
 function emptyFileView() {
-  return { path: '', key: '', size: 0, busy: false, kind: '', text: '', url: '' };
+  return { path: '', key: '', item: '', size: 0, busy: false, kind: '', text: '', url: '' };
 }
 
 function residentThreadsPage(FAVORITES, pollMs) {
@@ -184,8 +184,9 @@ function residentThreadsPage(FAVORITES, pollMs) {
     sizeText(n) {
       return n < 1024 ? n + ' B' : n < 1048576 ? (n / 1024).toFixed(1) + ' KB' : (n / 1048576).toFixed(1) + ' MB';
     },
-    // A thread's file by its path, or a file a reply handed over by its key.
+    // A thread's file by its path, a file a reply handed over by its key, or one she kept (收藏) by its id there.
     fileBytes(file) {
+      if (file.item) return this.api('/web/collection/file?item=' + file.item, { bytes: true });
       if (file.key) return this.api('/web/file?key=' + encodeURIComponent(file.key), { bytes: true });
       return this.api('/web/thread/file?id=' + encodeURIComponent(this.thread.id) + '&path=' + encodeURIComponent(file.path), { bytes: true });
     },
@@ -193,7 +194,7 @@ function residentThreadsPage(FAVORITES, pollMs) {
     async viewFile(file) {
       this.closeFile();
       var ref = file.key ? { key: file.key } : { id: this.thread.id, path: file.path };
-      this.fileView = { path: file.path, key: file.key || '', size: file.size, busy: true, kind: '', text: '', url: '' };
+      this.fileView = { path: file.path, key: file.key || '', item: file.item || '', size: file.size, busy: true, kind: '', text: '', url: '' };
       var view = this.fileView;
       try {
         var bytes = await this.fileBytes(file);
@@ -217,7 +218,7 @@ function residentThreadsPage(FAVORITES, pollMs) {
           if (kind === 'other') text = '';
         }
         Object.assign(view, { busy: false, kind: kind, text: text, url: url });
-        if ((kind === 'text' || kind === 'markdown') && this.loadReadingNotes) this.loadReadingNotes(view, bytes, ref);
+        if ((kind === 'text' || kind === 'markdown') && !file.item && this.loadReadingNotes) this.loadReadingNotes(view, bytes, ref);
         var card = this.$refs && this.$refs.fileView;
         if (card && card.scrollIntoView) this.$nextTick(function () { card.scrollIntoView({ block: 'start', behavior: 'smooth' }); });
       } catch (error) {
@@ -229,15 +230,18 @@ function residentThreadsPage(FAVORITES, pollMs) {
     closeFile() {
       if (this.fileView.url) URL.revokeObjectURL(this.fileView.url);
       this.fileView = emptyFileView();
+      this.dropStar();
     },
     // Open PDFs in the browser, and download other user attachments. Replies keep their text and page previews.
-    openChatFile(file, attached) {
+    openChatFile(file, attached, at) {
       var ref = { path: file.name, key: file.key, size: file.size };
       var ext = extOf(file.name);
       if (!file.key) return;
       if (ext !== 'pdf' && (attached || /^(docx?|xlsx?|pptx?|odt|ods|odp|rtf)$/.test(ext))) return this.saveFile(ref);
       this.view = 'file';
-      return this.viewFile(ref);
+      var seen = this.viewFile(ref);
+      this.lookForStar({ key: file.key }, at, file.name);
+      return seen;
     },
     async saveFile(file) {
       try {

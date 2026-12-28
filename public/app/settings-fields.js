@@ -144,7 +144,7 @@ function residentSettingsFields() {
   // Two pages, each thing on one of them: who it is (its picture opens it), and settings (the dots). What is used while
   // talking — the playground, a letter, a new window — is behind the + instead.
   var titled = function (rows) {
-    return rows.map(function (id) { return { id: id, title: { search: '搜索聊天记录', threads: '线程', kept: '语音收藏', usage: '用量' }[id] || CONFIG_GROUPS.find(function (group) { return group.id === id; }).title }; });
+    return rows.map(function (id) { return { id: id, title: { search: '搜索聊天记录', threads: '线程', kept: '收藏', usage: '用量' }[id] || CONFIG_GROUPS.find(function (group) { return group.id === id; }).title }; });
   };
   var HOME = {
     profile: [['persona', 'aelios', 'letter', 'heartbeat'], ['voice', 'kept', 'stickers']].map(titled),
