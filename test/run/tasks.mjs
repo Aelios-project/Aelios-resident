@@ -80,6 +80,7 @@ export async function tasks(phase) {
     let first;
     let next;
     let localThread;
+    let leftover;
     await step("asked on Telegram, the job goes out to GitHub Actions with its task and code, and nothing of the chat", async () => {
       const out = await ask("Actions派活");
       const [fire] = await fires();
@@ -181,27 +182,12 @@ export async function tasks(phase) {
       assert.match(await ask("Actions派四单"), /at most 3 tasks per reply/);
       assert.equal((await fires()).length, before + 3);
       // From a thread's report, only that thread is carried on: anything new waits for her.
+      leftover = sentJob((await fires()).at(-2));
       const one = sentJob((await fires()).at(-1));
       const was = (await sent()).length;
       assert.equal((await report(one.id, "result", one.code, { status: "done", summary: "还差一点，另开一单" })).status, 200);
       assert.match((await waitForSends(was, 1)).join("\n"), /a task is sent only when they ask for it/);
       assert.equal((await fires()).length, before + 3);
-    });
-
-    await step("a result that comes back after the default resident left the list is kept, but starts no turn", async () => {
-      const residents = async (path, id) => assert.equal((await web(`/web/residents${path}`, KEY, { id })).status, 200);
-      const one = sentJob((await fires()).at(-2));
-      await residents("", "mochi");
-      await residents("/remove", "default");
-      const calls = async () => (await log()).filter((e) => e.kind === "aelios.ingest").length;
-      const [before, turns] = [(await sent()).length, await calls()];
-      assert.equal((await report(one.id, "result", one.code, { status: "done", summary: "走了以后才做完" })).status, 200);
-      await sleep(3000);
-      assert.deepEqual([(await sent()).length, await calls()], [before, turns]);
-      await residents("", "default");
-      await residents("/remove", "mochi");
-      const kept = (await tasks()).tasks.find((t) => t.id === one.id);
-      assert.deepEqual([kept.status, kept.summary], ["done", "走了以后才做完"]);
     });
 
     await step("a GitHub token that is not accepted says why, and nothing is kept", async () => {
@@ -501,6 +487,22 @@ export async function tasks(phase) {
       const out = await ask("派活");
       assert.match(out, /\bt_[0-9a-f]{10}\b/, out);
       assert.doesNotMatch(out, /Not sent/);
+    });
+
+    await step("a result that comes back after the default resident left the list is kept, but starts no turn", async () => {
+      const residents = async (path, id) => assert.equal((await web(`/web/residents${path}`, KEY, { id })).status, 200);
+      const one = leftover;
+      await residents("", "mochi");
+      await residents("/remove", "default");
+      const calls = async () => (await log()).filter((e) => e.kind === "aelios.ingest").length;
+      const [before, turns] = [(await sent()).length, await calls()];
+      assert.equal((await report(one.id, "result", one.code, { status: "done", summary: "走了以后才做完" })).status, 200);
+      await sleep(3000);
+      assert.deepEqual([(await sent()).length, await calls()], [before, turns]);
+      await residents("", "default");
+      await residents("/remove", "mochi");
+      const kept = (await tasks()).tasks.find((t) => t.id === one.id);
+      assert.deepEqual([kept.status, kept.summary], ["done", "走了以后才做完"]);
     });
   }
 
