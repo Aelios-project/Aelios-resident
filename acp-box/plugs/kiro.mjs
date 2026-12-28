@@ -7,6 +7,8 @@
 //                     run = { home, key, system, tool }, tool = { url, secret, timeoutMs } of the resident's MCP server, or null
 //   launch(run)       { command, args, env, cwd } of the ACP process; model is run.model
 //   credits(method, params)   what a notification of the helper reports for the turn, in credits (null for none)
+//   toolsOff(method, params)  why a notification says the helper gives the model no MCP tools (null when it does not): only
+//                     a plug that has this is watched for it (session.mjs)
 //
 // Kiro here has one built-in tool, its web search (where the resident may search the web), and no MCP server but the
 // resident's own; it trusts only those. It keeps its own base prompt under the agent's `prompt`; that cannot be removed.
@@ -76,6 +78,15 @@ export function creditsOf(params) {
   return sum > 0 ? sum : null;
 }
 
+/**
+ * With an API key or an organization's sign-in, Kiro asks for the account's MCP setting as a session opens and leaves
+ * every MCP server out when it is off ("account") or could not be read ("unread"); the chat goes on without a word of it
+ * (https://kiro.dev/docs/enterprise/governance/mcp/).
+ */
+export function toolsOffIn(method, params) {
+  return method === "_kiro.dev/mcp/governance_disabled" ? (params?.apiFailure === true ? "unread" : "account") : null;
+}
+
 export default {
   name: "kiro",
   ownSearch: true,
@@ -95,5 +106,6 @@ export default {
   },
   credits(method, params) {
     return method === "_kiro.dev/metadata" ? creditsOf(params) : null;
-  }
+  },
+  toolsOff: toolsOffIn
 };

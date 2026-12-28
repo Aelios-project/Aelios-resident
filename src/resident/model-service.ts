@@ -3,7 +3,7 @@ import { generateText, type LanguageModel, type ToolSet, type UIMessage } from "
 import { aeliosConfig, automaticRecall, ingest, type AeliosConfig, type RecallContext } from "../aelios";
 import { localOf } from "../alarms";
 import { plugOfModel } from "../box-protocol";
-import { BOX_OFFLINE_NOTICE, boxOnline, boxTurn } from "../box-use";
+import { BOX_OFFLINE_NOTICE, boxOnline, boxTurn, toolsOffNotice } from "../box-use";
 import type { CacheControl } from "../cache-window";
 import { claudeCodeModel, isClaudeCode, type Segment } from "../claude-code";
 import { fakeModel } from "../fake-model";
@@ -34,7 +34,7 @@ const TRIAL_TIMEOUT_MS = 90_000;
 type ModelHost = {
   env: Env;
   sql: Sql;
-  storage: Pick<DurableObjectStorage, "get" | "put" | "transactionSync">;
+  storage: Pick<DurableObjectStorage, "get" | "put" | "delete" | "transactionSync">;
   cfg(): Env;
   timeZone(): string;
   sessionId(): string;
@@ -187,9 +187,19 @@ export class ModelService {
       ...(auxiliary ? {} : { conversation: this.host.residentId(), markSalt: this.host.windowMarkSalt?.() }),
       send: (body) => boxTurn(this.host.env, this.host.residentId(), "kiro", body),
       credits: (credits) => this.recordCredits(credits, id),
+      ...(auxiliary ? {} : { toolsOff: (why: string | null) => this.host.waitUntil(this.noteToolsOff(why)) }),
       ...(auxiliary ? {} : { picture: (file) => this.host.handPicture?.(file), searched: (found) => this.host.noteSearch?.(found) }),
       ...(memory ? this.memoryHooks(memory, id) : {})
     });
+  }
+
+  /** Said in the chat once, until the tools are back: every reply without them ends the same way. */
+  private async noteToolsOff(why: string | null): Promise<void> {
+    const said = await this.host.storage.get<string>("tools_off");
+    if (why === (said ?? null)) return;
+    if (why === null) return void (await this.host.storage.delete("tools_off"));
+    await this.host.storage.put("tools_off", why);
+    this.host.addNotice(toolsOffNotice(why));
   }
 
   /** Antigravity runs its native agent on the box and reads attached files in its workspace. */

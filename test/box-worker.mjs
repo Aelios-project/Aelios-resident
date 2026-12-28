@@ -35,9 +35,11 @@ async function until(check, ms = 10000) {
 }
 
 const turns = [];
+// What the box says of the tools as a reply ends ({ toolsOff }), nothing until a step sets it.
+let toolsOff = {};
 let quotaReads = 0;
 const engines = (label) => ({
-  kiro: { check: async () => null, turn: async (body, write) => (turns.push({ label, body }), write({ text: `来自盒子${label}` }), write({ done: { credits: 0.1 } })),
+  kiro: { check: async () => null, turn: async (body, write) => (turns.push({ label, body }), write({ text: `来自盒子${label}` }), write({ done: { credits: 0.1, ...toolsOff } })),
     quota: async () => (quotaReads += 1, { at: Date.now(), plan: "PRO", meters: [{ name: "Credits", left: 40, used: 600, limit: 1000, unit: "credits", hidden: "dropped" }] }) },
   claude: { check: async () => "No Claude setup token on this machine", turn: async () => {} }
 });
@@ -126,6 +128,25 @@ await step("a kiro/ model's turn goes down the socket and the reply comes back i
   const turn = turns.at(-1);
   assert.equal(turn.body.model, "auto");
   assert.ok(!["key", "token", "apiKey", "helper"].some((name) => name in turn.body) && !JSON.stringify(turn.body).includes("ksk_"), "no credential or helper choice in the turn");
+});
+
+await step("Kiro without the resident's tools: the chat says so once, and again only after they were back", async () => {
+  const notices = async () => (await json("/web/messages")).data.filter((line) => /工具不可用/.test(line.text ?? "")).map((line) => [line.role, line.text]);
+  const say = async (off) => {
+    toolsOff = off;
+    assert.equal((await web("/web/say", { text: "在吗" })).status, 200);
+    await sleep(300);
+    return notices();
+  };
+  const [first] = await say({ toolsOff: "account" });
+  assert.match(first[1], /^Kiro 账号已关闭 MCP/);
+  assert.equal((await say({ toolsOff: "account" })).length, 1, "not after every reply");
+  assert.equal((await say({})).length, 1, "a box that does not know changes nothing");
+  assert.equal((await say({ toolsOff: "unread" })).length, 2, "another reason is news");
+  assert.equal((await say({ toolsOff: null })).length, 2);
+  assert.equal((await say({ toolsOff: "account" })).length, 3);
+  await say({ toolsOff: null });
+  toolsOff = {};
 });
 
 await step("two boxes offer kiro: the newest serves, and the owner can pick the other", async () => {

@@ -26,6 +26,8 @@ export const TURN_MS = Number(process.env.BOX_TURN_MS || 30 * 60_000);
 export const DEFAULT_STALL_MS = 180_000;
 // A session nobody talked to for this long is dropped (its process and files go).
 export const IDLE_MS = Number(process.env.BOX_IDLE_MS || 60 * 60_000);
+// A helper that has not asked for the resident's tools this long after it started will not (Kiro waits 30 seconds at most).
+const TOOLS_MS = Number(process.env.BOX_TOOLS_MS || 40_000);
 
 function stallMs() {
   const value = Number(process.env.BOX_STALL_MS);
@@ -44,6 +46,8 @@ export function scrub(text, ...secrets) {
 export const byAddress = new Map();
 export const byCall = new Map();
 export const byConversation = new Map();
+// Conversations started over once because the helper could not read whether it may use tools; not again until it could.
+const startedOver = new Set();
 
 function effortOf(turn) {
   return turn.helper === "agy" && typeof turn.effort === "string" ? turn.effort : null;
@@ -72,6 +76,10 @@ export class Session {
     this.searches = new Map();
     // Searches to tell the resident of, until a reply takes them along.
     this.searched = [];
+    // The helper asked for the tools (tools.mjs), or why it says it leaves them out.
+    this.listed = false;
+    this.toolsOff = null;
+    this.openedAt = Date.now();
     this.reply = null;
     this.asked = [];
     this.parked = new Map();
@@ -185,7 +193,18 @@ export class Session {
     return lines.at(-1) || error?.message || fallback;
   }
 
+  /**
+   * Why the model has none of the resident's tools: what the helper says, or "missing" when it just never asked for
+   * them. Null when it has them; undefined while that is not known, or not watched for.
+   */
+  _withoutTools() {
+    if (!this.plug.toolsOff || !this.tools.length) return undefined;
+    if (this.listed) return null;
+    return this.toolsOff ?? (Date.now() - this.openedAt > TOOLS_MS ? "missing" : undefined);
+  }
+
   _update(method, params) {
+    this.toolsOff ??= this.plug.toolsOff?.(method, params) ?? null;
     if (!this.collecting) return;
     const credits = this.plug.credits(method, params);
     if (credits !== null) this.credits = credits;
@@ -257,9 +276,13 @@ export class Session {
         const reply = this.reply;
         await this._sendPictures(reply);
         if (this.dropped || this.reply !== reply) return;
-        this.finish(null);
+        if (this.listed) startedOver.delete(this.key);
+        // What could not be read once often can the next time: this session ends, and the next turn opens another.
+        const again = Boolean(this.key) && this._withoutTools() === "unread" && !startedOver.has(this.key);
+        if (again) startedOver.add(this.key);
+        this.finish(null, again ? undefined : this._withoutTools());
         // Idle: kept for the next turn of the conversation; a turn on its own ends its session.
-        if (!this.key) return this.drop("done");
+        if (!this.key || again) return this.drop("done");
         this.timer = setTimeout(() => void this.drop("idle"), IDLE_MS);
         this.timer.unref?.();
       })
@@ -271,7 +294,7 @@ export class Session {
     return replied;
   }
 
-  finish(failure) {
+  finish(failure, toolsOff) {
     const reply = this.reply;
     if (!reply) return;
     this.reply = null;
@@ -279,7 +302,7 @@ export class Session {
     reply.signal.removeEventListener("abort", reply.cancel);
     this._clearStall();
     try {
-      reply.write(failure ? { error: scrub(failure, this.apiKey, this.secret).slice(0, 400) } : { done: { credits: this.credits } });
+      reply.write(failure ? { error: scrub(failure, this.apiKey, this.secret).slice(0, 400) } : { done: { credits: this.credits, ...(toolsOff === undefined ? {} : { toolsOff }) } });
     } catch {
       // A broken reply transport must not keep this turn or its helper alive.
     } finally {

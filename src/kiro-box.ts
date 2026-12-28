@@ -46,6 +46,8 @@ export type KiroTurn = {
   searched?: ClaudeCodeTurn["searched"];
   /** What Kiro reported for the turn, in credits. */
   credits?(credits: number): void;
+  /** Why the box's helper gave the model none of the resident's tools (box-use.ts TOOLS_OFF_NOTICE), or null when it did. */
+  toolsOff?(why: string | null): void;
   /** A picture the agent made in this turn (its bytes as the box read them), for the reply. */
   picture?(file: { name: string; bytes: Uint8Array }): void;
 };
@@ -237,10 +239,12 @@ export function kiroFetch(turn: KiroTurn): typeof fetch {
         if (bytes?.length) turn.picture({ name: typeof image.name === "string" ? image.name : "", bytes });
       }
       if (typeof line.error === "string") return { events: reply.take(), error: friendly(line.error) };
-      const done = line.done as { credits?: unknown } | undefined;
+      const done = line.done as { credits?: unknown; toolsOff?: unknown } | undefined;
       if (done) {
         finished = true;
         if (typeof done.credits === "number" && Number.isFinite(done.credits)) turn.credits?.(done.credits);
+        // A box from before this says nothing of it.
+        if (typeof done.toolsOff === "string" || done.toolsOff === null) turn.toolsOff?.(done.toolsOff);
         if (reply.opened) reply.end();
       }
       const events = reply.take();

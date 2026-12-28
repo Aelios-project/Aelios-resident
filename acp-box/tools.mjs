@@ -59,6 +59,7 @@ export async function mcp(run, message, signal) {
     case "ping":
       return answer({});
     case "tools/list":
+      run.listed = true;
       return answer({ tools: run.tools });
     case "tools/call":
       return answer(await run.call(message.params, signal));
