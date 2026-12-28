@@ -9,20 +9,42 @@ log({ start: { args: process.argv.slice(2), cwd: process.cwd(), env: process.env
 const send = (message) => process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
 const chunk = (sessionId, text) => send({ method: "session/update", params: { sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } } });
 let sessions = 0;
+let opening;
 
-async function callTool(name, args) {
+const post = (body) => {
   const server = agent.mcpServers.resident;
-  const post = (body) => fetch(server.url, { method: "POST", headers: { "content-type": "application/json", ...server.headers }, body: JSON.stringify(body) });
+  return fetch(server.url, { method: "POST", headers: { "content-type": "application/json", ...server.headers }, body: JSON.stringify(body) });
+};
+
+async function listTools() {
   await post({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-11-25" } });
   const listed = await (await post({ jsonrpc: "2.0", id: 2, method: "tools/list" })).json();
   log({ listed: listed.result.tools.map((tool) => tool.name) });
+}
+
+// As kiro-cli 3.14 does once a session is open: the tools are fetched, or it says it leaves every MCP server out.
+async function opened(sessionId) {
+  const [, off] = agent.prompt.match(/MCP_(OFF|UNREAD_ONCE|UNREAD|OK)/) ?? [];
+  if (!off) return undefined;
+  const before = fs.readFileSync(process.env.FAKE_LOG, "utf8").split("\n").filter((line) => line.startsWith('{"start"')).length - 1;
+  if (off === "OK" || (off === "UNREAD_ONCE" && before)) return listTools();
+  return send({ method: "_kiro.dev/mcp/governance_disabled", params: { sessionId, ...(off === "OFF" ? {} : { apiFailure: true }) } });
+}
+
+async function callTool(name, args) {
+  await listTools();
   return (await post({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name, arguments: args } })).json();
 }
 
 async function handle(message) {
   const { id, method, params } = message;
   if (method === "initialize") return send({ id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true, promptCapabilities: { image: !agent.prompt.includes("NO_IMAGES") } } } });
-  if (method === "session/new") return send({ id, result: { sessionId: `s${(sessions += 1)}` } });
+  if (method === "session/new") {
+    const sessionId = `s${(sessions += 1)}`;
+    send({ id, result: { sessionId } });
+    opening = opened(sessionId);
+    return undefined;
+  }
   // Kiro's /usage over ACP (acp-box/quota.mjs): the captured answer, in a session that was never prompted.
   if (method === "_kiro.dev/commands/execute") {
     log({ execute: params });
@@ -33,6 +55,7 @@ async function handle(message) {
     return send({ id, result: JSON.parse(fs.readFileSync(`${__dirname}/quota-samples/kiro-usage.json`, "utf8")) });
   }
   if (method !== "session/prompt") return id === undefined ? undefined : send({ id, error: { code: -32601, message: "no" } });
+  await opening;
   const text = params.prompt.map((block) => block.text).join("");
   const images = params.prompt.filter((block) => block.type === "image");
   log({ prompt: { sessionId: params.sessionId, text, ...(images.length ? { images, blocks: params.prompt } : {}) } });

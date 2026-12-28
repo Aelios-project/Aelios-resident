@@ -11,6 +11,8 @@ mkdirSync("node_modules/.cache", { recursive: true });
 const dir = mkdtempSync(join("node_modules/.cache", "resident-kiro-box-"));
 await build({ entryPoints: ["src/kiro-box.ts"], bundle: true, platform: "node", format: "esm", outfile: join(dir, "kiro-box.mjs"), logLevel: "error" });
 const at = (path) => import(pathToFileURL(join(process.cwd(), path)).href);
+// Read as the box loads. How long after it started a helper that has not asked for the tools is said to have none: long enough for the steps below.
+process.env.BOX_TOOLS_MS = "3000";
 const worker = await at(join(dir, "kiro-box.mjs"));
 const kiro = await at("acp-box/plugs/kiro.mjs");
 const prompt = await at("acp-box/prompt.mjs");
@@ -123,8 +125,48 @@ await step("a tool call stops the reply, the result answers it, and the same ses
     messages: [said("User", "please hand off", "t1"), said("You", "On it.", "t2"), said("User", "[the tool's result]\nthread 12", "t3")],
     results: [{ type: "tool_result", tool_use_id: call.id, content: [{ type: "text", text: "thread 12" }] }]
   });
-  assert.deepEqual(second.lines, [{ text: "Tool said: thread 12" }, { done: { credits: 0.25 } }]);
+  assert.deepEqual(second.lines, [{ text: "Tool said: thread 12" }, { done: { credits: 0.25, toolsOff: null } }]);
   assert.equal(logged().filter((entry) => entry.prompt).length, 1, "the result went to the waiting call, not as a new prompt");
+});
+
+await step("Kiro leaving the resident's tools out is told as the reply ends, by why; a reply that has them says so too", async () => {
+  const done = async (system, conversation, marks = ["a1"]) => {
+    const messages = marks.map((mark, i) => said(i % 2 ? "You" : "User", `line ${i}`, mark));
+    return (await turn({ system, conversation, tools: TOOLS, messages })).lines.at(-1).done;
+  };
+  assert.deepEqual(await done("MCP_OK", "o1"), { credits: 0.25, toolsOff: null });
+  assert.deepEqual(await done("MCP_OFF", "o2"), { credits: 0.25, toolsOff: "account" });
+  reset();
+  assert.equal((await done("MCP_OFF", "o2", ["a1", "a2", "a3"])).toolsOff, "account");
+  assert.equal(logged().filter((entry) => entry.start).length, 0, "the account says so: the session is kept");
+
+  // Not read once: the next turn starts over, and has them.
+  reset();
+  assert.deepEqual(await done("MCP_UNREAD_ONCE", "o3"), { credits: 0.25 }, "nothing said yet");
+  assert.equal((await done("MCP_UNREAD_ONCE", "o3", ["a1", "a2", "a3"])).toolsOff, null);
+  assert.equal(logged().filter((entry) => entry.start).length, 2);
+  // Not read the second time either: told, and not started over on every turn.
+  reset();
+  assert.deepEqual(await done("MCP_UNREAD", "o4"), { credits: 0.25 });
+  assert.equal((await done("MCP_UNREAD", "o4", ["a1", "a2", "a3"])).toolsOff, "unread");
+  assert.equal((await done("MCP_UNREAD", "o4", ["a1", "a2", "a3", "a4", "a5"])).toolsOff, "unread");
+  assert.equal(logged().filter((entry) => entry.start).length, 2);
+
+  // Never asked for, and never said why; before Kiro had the time to, nothing is said.
+  assert.deepEqual(await done("SILENT", "o5"), { credits: 0.25 });
+  await new Promise((resolve) => setTimeout(resolve, 3000));
+  assert.equal((await done("SILENT", "o5", ["a1", "a2", "a3"])).toolsOff, "missing");
+  // Without tools of the resident's there are none to miss.
+  assert.deepEqual((await turn({ system: "MCP_OFF", messages: [said("User", "x", "z1")] })).lines.at(-1), { done: { credits: 0.25 } });
+});
+
+await step("the Worker side: why there are no tools is passed on; a box from before says nothing of it", async () => {
+  const heard = [];
+  for (const done of [{ credits: 1, toolsOff: "account" }, { credits: 1, toolsOff: null }, { credits: 1 }]) {
+    const send = async () => new Response(`${JSON.stringify({ text: "Hi" })}\n${JSON.stringify({ done })}\n`);
+    await (await worker.kiroFetch({ send, toolsOff: (why) => heard.push(why) })("x", { method: "POST", body: JSON.stringify({ model: "auto", system: "S", messages: [{ role: "user", content: "hi" }] }) })).json();
+  }
+  assert.deepEqual(heard, ["account", null]);
 });
 
 await step("a thought chunk goes on as a thought line; other updates are ignored", async () => {

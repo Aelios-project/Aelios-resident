@@ -132,7 +132,7 @@ export function runLink({ url, token, name, engines, version, secrets = () => []
         outcome = { status: "error", error: logText(error) };
         line = { ...line, error };
       } else if (line.done && !outcome) {
-        outcome = { status: "done" };
+        outcome = { status: "done", ...(typeof line.done.toolsOff === "string" ? { toolsOff: line.done.toolsOff } : {}) };
       }
       sendOn(ws, { t: "line", id, line });
     };
