@@ -132,19 +132,21 @@ await step("a kiro/ model's turn goes down the socket and the reply comes back i
 
 await step("Kiro without the resident's tools: the chat says so once, and again only after they were back", async () => {
   const notices = async () => (await json("/web/messages")).data.filter((line) => /工具不可用/.test(line.text ?? "")).map((line) => [line.role, line.text]);
-  const say = async (off) => {
+  // The notice is written as the reply ends, beside it: waited for when one is due, given a moment when none is.
+  const say = async (off, due = 0) => {
     toolsOff = off;
     assert.equal((await web("/web/say", { text: "在吗" })).status, 200);
-    await sleep(300);
+    if (due) await until(async () => (await notices()).length >= due);
+    else await sleep(500);
     return notices();
   };
-  const [first] = await say({ toolsOff: "account" });
+  const [first] = await say({ toolsOff: "account" }, 1);
   assert.match(first[1], /^Kiro 账号已关闭 MCP/);
   assert.equal((await say({ toolsOff: "account" })).length, 1, "not after every reply");
   assert.equal((await say({})).length, 1, "a box that does not know changes nothing");
-  assert.equal((await say({ toolsOff: "unread" })).length, 2, "another reason is news");
+  assert.equal((await say({ toolsOff: "unread" }, 2)).length, 2, "another reason is news");
   assert.equal((await say({ toolsOff: null })).length, 2);
-  assert.equal((await say({ toolsOff: "account" })).length, 3);
+  assert.equal((await say({ toolsOff: "account" }, 3)).length, 3);
   await say({ toolsOff: null });
   toolsOff = {};
 });
