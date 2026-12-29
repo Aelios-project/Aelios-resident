@@ -56,7 +56,7 @@ export async function residents() {
     for (const namespace of ["test-space", "mochi"]) for (const kind of ["memory", "notebook"]) await add(kind, namespace, { name: namespace, content: `${namespace} ${kind}` });
     for (const [prefix, space] of [["", "test-space"], ["/r/mochi", "mochi"]]) {
       const { items } = (await json(`${prefix}/web/memory`)).data;
-      assert.deepEqual(items.map((item) => [Object.keys(item).sort().join(), item.text]), [["date,id,text", `${space} memory`]]);
+      assert.deepEqual(items.map((item) => [Object.keys(item).sort().join(), item.text]), [["date,id,seen,sourced,text", `${space} memory`]]);
       const [page] = (await json(`${prefix}/web/memory/notebook`)).data.items;
       assert.equal((await json(`${prefix}/web/memory/page?id=${page.id}`)).data.text, `${space} notebook`);
       const saved = await json(`${prefix}/web/memory/save`, { kind: "memory", id: items[0].id, text: "改过" });
