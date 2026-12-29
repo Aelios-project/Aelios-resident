@@ -11,7 +11,7 @@ import { fakeAeliosUpdate } from "./support/aelios-update.mjs";
 
 mkdirSync("node_modules/.cache", { recursive: true });
 const dir = mkdtempSync(join("node_modules/.cache", "resident-self-update-"));
-await build({ stdin: { contents: 'export * from "./src/self-update"; export * from "./src/aelios-admin"; export { UpdateService } from "./src/resident/update-service";', resolveDir: process.cwd() }, bundle: true, platform: "node", format: "esm", outfile: join(dir, "self-update.mjs"), logLevel: "error" });
+await build({ stdin: { contents: 'export * from "./src/self-update"; export * from "./src/aelios-admin"; export { UpdateService } from "./src/resident/update-service"; export { switchingAnswer } from "./src/routes/switching";', resolveDir: process.cwd() }, bundle: true, platform: "node", format: "esm", outfile: join(dir, "self-update.mjs"), logLevel: "error" });
 const u = await import(pathToFileURL(join(process.cwd(), dir, "self-update.mjs")).href);
 rmSync(dir, { recursive: true, force: true });
 
@@ -254,8 +254,9 @@ await test("the whole update: view says newer, start installs in the background,
   assert.match((await u.updateStart(store, running, () => {}, source(w))).error, /正在更新/);
   await Promise.all(work);
   view = await u.updateView(store, running, false, source(w));
-  assert.equal(view.state, "done");
-  assert.equal(view.goal, "v1.1.0");
+  assert.deepEqual([view.state, view.step, view.canUpdate], ["running", "切换到新版本", false], "installed, but the old code is still what answers");
+  view = await u.updateView(store, { tag: "v1.1.0", id: "new" }, false, source(w));
+  assert.deepEqual([view.state, view.goal], ["done", "v1.1.0"]);
   assert.equal(w.state.put.script, "aelios-resident");
 
   // Newer code already running: the release is older, nothing is uploaded.
@@ -300,7 +301,7 @@ await test("a token from the RESIDENT_UPDATE_CLOUDFLARE_TOKEN secret updates wit
   assert.deepEqual(await u.updateStart(store, running, (p) => work.push(p), withSecret), {});
   await Promise.all(work);
   assert.equal(w.state.put.script, "aelios-resident");
-  assert.equal((await u.updateView(store, running, false, withSecret)).state, "done");
+  assert.equal((await u.updateView(store, { tag: "v1.1.0", id: "new" }, false, withSecret)).state, "done");
   assert.ok(!JSON.stringify([...store.map.values()]).includes(TOKEN), "the secret's token is not copied into storage");
 });
 
@@ -336,8 +337,8 @@ function home({ aelios = {}, release = makeRelease("v1.1.0"), residents, secret,
   const each = residents?.(config) ?? { default: config };
   const woken = [];
   // Another one over the same storage: the object started again.
-  const again = () => new u.UpdateService({
-    env: { RESIDENT_UPSTREAM_URL: UPSTREAM, RESIDENT_UPDATE_CLOUDFLARE_TOKEN: secret },
+  const again = (version) => new u.UpdateService({
+    env: { CF_VERSION: version, RESIDENT_UPSTREAM_URL: UPSTREAM, RESIDENT_UPDATE_CLOUDFLARE_TOKEN: secret },
     ctx: { storage: store, waitUntil: (p) => work.push(p) },
     residentId: "default"
   }, () => Object.keys(each), () => each.default, async (id) => ({ aeliosConfig: async () => { woken.push(id); return each[id]; } }));
@@ -361,7 +362,7 @@ await test("Aelios first, then this Worker; the token goes to neither page nor A
   assert.equal((await h.service.info(V1, false, true)).step, "Aelios");
   await h.finish();
   assert.deepEqual(h.order, ["aelios /api/admin/update", "resident"]);
-  info = await h.service.info(V1, false, true);
+  info = await h.again().info({ tag: "v1.1.0", id: "new" }, false, true);
   assert.deepEqual([info.state, info.goal, info.aelios.state, info.aelios.current], ["done", "v1.1.0", "current", "v1.1.0"]);
   assert.ok(!JSON.stringify(info).includes(TOKEN));
 });
@@ -654,6 +655,63 @@ await test("an update cut off by its own switch counts as done once the new vers
   const w = world({ release: makeRelease("v1.1.0") });
   assert.equal((await u.updateView(store, V1, false, source(w))).state, "running");
   assert.equal((await u.updateView(store, { tag: "v1.1.0", id: "new" }, false, source(w))).state, "done");
+  assert.equal((await u.updateView(store, { tag: null, id: "from-source" }, false, source(w))).state, "done", "and stays done");
+  await store.put("self_update", { state: "running", step: "切换到新版本", goal: "v1.1.0", at: 0 });
+  assert.equal((await u.updateView(store, V1, false, source(w))).state, "failed", "it never came: not running for ever");
+  assert.equal((await u.updateView(store, { tag: "v1.2.0", id: "later" }, false, source(w))).state, "done", "a later one counts too");
+});
+
+await test("cut off by its own switch and written down as failed: done once that version runs, a real failure stays one", async () => {
+  const store = memoryStore();
+  const w = world({ release: makeRelease("v1.1.0") });
+  // The one before went well; what this one installs is what counts.
+  await store.put("self_update", { state: "done", goal: "v1.0.0" });
+  const cut = { ...source(w), token: TOKEN, fetcher: async (input, init) => {
+    if (init?.method === "PUT") throw new Error("Durable Object reset because its code was updated.");
+    return w.fetcher(input, init);
+  } };
+  const work = [];
+  await u.updateStart(store, V1, (p) => work.push(p), cut);
+  await Promise.all(work);
+  let view = await u.updateView(store, V1, false, cut);
+  assert.deepEqual([view.state, view.goal, Boolean(view.error)], ["failed", "v1.1.0", true], "it did not arrive");
+  view = await u.updateView(store, { tag: "v1.1.0", id: "new" }, false, cut);
+  assert.deepEqual([view.state, view.error], ["done", null]);
+  assert.deepEqual([store.map.get("self_update").state, store.map.get("self_update").error], ["done", undefined], "written down");
+  // Failing before it knew what to install.
+  const none = { ...source(world({})), token: TOKEN };
+  await u.updateStart(store, { tag: "v1.1.0", id: "new" }, (p) => work.push(p), none);
+  await Promise.all(work);
+  assert.equal((await u.updateView(store, { tag: "v1.1.0", id: "new" }, false, none)).state, "failed");
+});
+
+await test("the Worker in front is new and the object is not yet: still updating, until the object itself is new", async () => {
+  const h = home({ secret: TOKEN, aelios: { main: false } });
+  const NEW = { tag: "v1.1.0", id: "new" };
+  const old = h.again(V1);
+  await old.start(V1);
+  await h.finish();
+  const info = await old.info(NEW, false, true);
+  assert.deepEqual([info.state, info.current, info.step], ["running", "v1.0.0", "切换到新版本"]);
+  assert.match((await old.start(NEW)).error, /正在更新/, "nor is it installed twice");
+  const next = await h.again(NEW).info(NEW, false, true);
+  assert.deepEqual([next.state, next.current, next.newer], ["done", "v1.1.0", false]);
+});
+
+await test("what the release says about taking new code at once goes to Cloudflare with it", async () => {
+  const r = makeRelease("v1.1.0");
+  r.manifest.metadata.code_update_strategy = { mode: "immediate" };
+  const w = world({ release: r });
+  await u.install({ token: TOKEN, fetcher: w.fetcher }, { account: "acc1", script: "aelios-resident" }, { manifest: r.manifest }, Buffer.concat([r.code, ...r.assetFiles.map((f) => f.bytes)]));
+  assert.deepEqual(w.state.put.metadata.code_update_strategy, { mode: "immediate" });
+});
+
+await test("a resident between two versions: said as updating and not kept; any other failure is not", async () => {
+  for (const words of ['The RPC receiver does not implement the method "webMemories".', "Durable Object reset because its code was updated."]) {
+    const answer = u.switchingAnswer(new TypeError(words));
+    assert.deepEqual([answer.status, answer.headers.get("cache-control"), await answer.json()], [503, "no-store", { error: "正在更新，请稍后重试" }]);
+  }
+  assert.equal(u.switchingAnswer(new TypeError("x is not a function")), null);
 });
 
 globalThis.fetch = realFetch;

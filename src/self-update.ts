@@ -369,7 +369,7 @@ export type UpdateView = {
   canUpdate: boolean;
 };
 
-/** What this code is: the release tag and version id on CF_VERSION; no tag when it was deployed from source. */
+/** What the code in `env` is: the release tag and version id on CF_VERSION; no tag when it was deployed from source. */
 export type Running = {
   tag: string | null;
   id: string | null;
@@ -401,17 +401,23 @@ async function latest(store: Store, source: Source, fresh: boolean): Promise<Lat
 const underWay = (saved: Saved | undefined, running: Running) =>
   saved?.state === "running" && Date.now() - (saved.at ?? 0) < RUN_STALE_MS && !arrived(saved, running) &&
   (running.working !== false || saved.step === SWITCH_STEP);
-/** The version it was installing is the one running: the switch cut it off before it could say so. */
-const arrived = (saved: Saved | undefined, running: Running) => Boolean(saved?.goal && saved.goal === running.tag);
+/** The version it was installing, or a later one, is the one running: only then is an update done. */
+const arrived = (saved: Saved | undefined, running: Running) => Boolean(saved?.goal && running.tag && !isNewer(saved.goal, running.tag));
 /** The same, from what is kept. */
 export const updating = async (store: Store, running: Running) => underWay(await store.get<Saved>(KEY), running);
 const BUSY = "正在更新，请稍候";
 
 export async function updateView(store: Store, running: Running, fresh = false, source: Source = {}): Promise<UpdateView> {
-  const [saved, newest] = await Promise.all([store.get<Saved>(KEY), latest(store, source, fresh)]);
+  let saved = await store.get<Saved>(KEY);
+  // Also when it says it failed: the switch can cut the old object off in a way that looks like that. Written down, so
+  // that it stays done when a version without a tag is deployed over it later.
+  if ((saved?.state === "running" || saved?.state === "failed") && arrived(saved, running)) {
+    await store.put(KEY, (saved = { ...saved, state: "done", step: undefined, error: undefined }));
+  }
+  const newest = await latest(store, source, fresh);
   let state: UpdateView["state"] = saved?.state ?? "idle";
   // A run whose Durable Object was replaced before it could say how it ended.
-  if (state === "running" && !underWay(saved, running)) state = arrived(saved, running) ? "done" : "failed";
+  if (state === "running" && !underWay(saved, running)) state = "failed";
   const newer = Boolean(newest.version && isNewer(newest.version, running.tag));
   return {
     current: running.tag,
@@ -479,6 +485,8 @@ export async function updateStart(
   const mark = (patch: Partial<Saved>) => store.put(KEY, { ...saved, ...patch, at: Date.now() });
   await mark({ state: "running", step: aelios ? AELIOS_STEP : "检查最新版本", error: undefined, goal: undefined });
   const work = (async () => {
+    // What this run installs, kept with a failure too: not the one before's, which is running already.
+    let goal: string | undefined;
     try {
       if (aelios) {
         await aelios().catch((error) => console.log("self-update: aelios failed", { error: String(error) }));
@@ -490,7 +498,7 @@ export async function updateStart(
       }
       const c: Cloudflare = { token: token!, fetcher };
       const release = await latestRelease(source);
-      const goal = release.manifest.version;
+      goal = release.manifest.version;
       if (!isNewer(goal, running.tag)) {
         await mark({ state: "done", step: undefined, goal });
         return;
@@ -501,11 +509,11 @@ export async function updateStart(
       const target = await findSelf(c, running.id!, preferred);
       if (!target) throw new UpdateError("Token 已无法访问此住户，请重新填写");
       await install(c, target, release, payload, (step) => mark({ state: "running", step, goal, target }));
-      await mark({ state: "done", step: undefined, goal, target });
+      // Not done yet: this object is still the old code. The new one says so (updateView) when it answers.
       await store.put(LATEST_KEY, { version: goal, at: Date.now() });
     } catch (error) {
       console.log("self-update: failed", { error: String(error) });
-      await mark({ state: "failed", step: undefined, error: said(error) });
+      await mark({ state: "failed", step: undefined, goal, error: said(error) });
     }
   })();
   waitUntil(work);

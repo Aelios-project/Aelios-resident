@@ -1,6 +1,6 @@
 import type { AeliosConfig } from "../aelios";
 import { aeliosInstall, aeliosToken, aeliosUpdate, isMain, type AeliosUpdate } from "../aelios-admin";
-import { TOKEN_PAGE_BOTH, type Running, type Source, type UpdateView, updateConnect, updateForget, updateStart, updateView, updating } from "../self-update";
+import { TOKEN_PAGE_BOTH, type Running, runningOf, type Source, type UpdateView, updateConnect, updateForget, updateStart, updateView, updating } from "../self-update";
 
 /** `aelios`: how Aelios' own update stands; null when no resident holds its main key. `asking`: it is what was known
  * before, and Aelios is still being asked. */
@@ -55,7 +55,14 @@ export class UpdateService {
     return { upstream: this.host.env.RESIDENT_UPSTREAM_URL?.trim() || undefined, token: this.host.env.RESIDENT_UPDATE_CLOUDFLARE_TOKEN?.trim() || undefined };
   }
 
-  private here(running: Running): Running { return { ...running, working: this.working > 0 }; }
+  /**
+   * What runs in this very object. `running` is what the Worker in front of it is: that one is replaced first, and for
+   * a moment calls an object that is still the version before.
+   */
+  private here(running: Running): Running {
+    const own = runningOf(this.host.env);
+    return { ...(own.id ? own : running), working: this.working > 0 };
+  }
 
   private async configOf(id: string): Promise<AeliosConfig | null> {
     if (id === this.host.residentId) return this.own();

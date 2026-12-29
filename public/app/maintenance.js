@@ -128,7 +128,9 @@ function residentMaintenancePage() {
         if (!this.update.was) this.update.was = this.update.info.current;
         this.update.error = '';
       } catch (error) {
-        if (!error.moved) this.update.error = error.message;
+        // Being replaced is what an update does: the line above says so already.
+        var switching = error.status === 503 && this.update.info && this.update.info.state === 'running';
+        if (!error.moved && !switching) this.update.error = error.message;
       }
       // While it runs, look again every few seconds.
       clearTimeout(this.updateTimer);
