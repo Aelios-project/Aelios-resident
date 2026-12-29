@@ -30,7 +30,11 @@
       { "name": "RESIDENT", "class_name": "Resident" },
       // The sockets boxes dial in on (src/box-hub.ts), one object per resident.
       { "name": "BOXES", "class_name": "BoxHub" }
-    ]
+    ],
+    // A resident takes new code at once. By default Cloudflare leaves one that is busy on the old code for up to 5
+    // minutes, while the Worker in front of it is already the new one and calls methods the old one does not have.
+    // Releases carry this too (scripts/release.mjs), so the one-click update does the same.
+    "code_update_strategy": { "mode": "immediate" }
   },
   // SQLite-backed Durable Objects are the kind the Workers Free plan allows. ClaudeBox (v2) is left from when the
   // Claude box ran in a Cloudflare container; it held nothing, and v3 makes it the box hub (no state to move).

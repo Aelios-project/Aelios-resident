@@ -130,6 +130,11 @@ if (!metadata.assets?.config?._headers?.includes("frame-src blob:")) {
   console.error("wrangler did not send public/_headers: the page would open without its policy");
   process.exit(1);
 }
+// Without it a busy resident stays on the old code for minutes after an update (wrangler.jsonc).
+if (metadata.code_update_strategy?.mode !== "immediate") {
+  console.error("wrangler did not send durable_objects.code_update_strategy: residents would not take the new code at once");
+  process.exit(1);
+}
 
 const { unstable_readConfig } = await import("wrangler");
 const config = unstable_readConfig({ config: "wrangler.jsonc" }, { hideWarnings: true });

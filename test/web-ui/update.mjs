@@ -73,6 +73,15 @@ import { html, context, page } from "./harness.mjs";
   assert.deepEqual([two.updateRows()[1].text, two.updateCan()], ['无法连接', true]);
   show(upToDate, { state: 'connect', admin: 'https://aelios.test/admin' });
   assert.deepEqual([two.updateRows()[1].link, two.updateCan()], ['https://aelios.test/admin', false]);
+  // The resident is being replaced: the line says it is updating, and no error is put under it.
+  two.api = async () => { throw Object.assign(new Error('正在更新，请稍后重试'), { status: 503 }); };
+  show({ state: 'running', step: '切换到新版本' });
+  await two.loadUpdate(false);
+  assert.deepEqual([two.update.error, two.updateLine()], ['', '正在更新 127号公寓…']);
+  show({});
+  await two.loadUpdate(false);
+  assert.equal(two.update.error, '正在更新，请稍后重试');
+  two.update.error = '';
   // The new version answers before the page saw the update end: it still offers to load again.
   two.update.was = 'v1.0.0';
   show({ ...upToDate, state: 'done', goal: 'v1.1.0', current: 'v1.1.0' }, { state: 'current' });

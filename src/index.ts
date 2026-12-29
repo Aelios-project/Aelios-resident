@@ -39,6 +39,7 @@ import { TELEGRAM_WEBHOOK_PATH } from "./telegram";
 import { handleSetup, handleWebhook, handleWecom, manifest, WECOM_PATH } from "./routes/channels";
 import { AGENT_NAME, NO_STORE, residentOf, type At } from "./routes/http";
 import { handleWeb } from "./routes/web";
+import { switchingAnswer } from "./routes/switching";
 import { handleHands, handleHandsFile, handlePublicAsset, handleRunner, handleTaskReport } from "./routes/workers";
 
 export { ThinkMessengerStateAgent } from "@cloudflare/think/messengers";
@@ -91,6 +92,8 @@ export default {
     } catch (error) {
       // Non-2xx makes Telegram redeliver; the messenger dedupes by message id.
       console.error("aelios-resident request failed", { path: url.pathname, error: String(error) });
+      const switching = url.pathname.startsWith("/web/") ? switchingAnswer(error) : null;
+      if (switching) return switching;
       return new Response("error", { status: 500, headers: url.pathname === "/tg/setup" ? NO_STORE : undefined });
     }
   }
