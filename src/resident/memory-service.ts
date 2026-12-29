@@ -7,12 +7,13 @@
 import { aelios, type AeliosConfig } from "../aelios";
 
 export type MemoryKind = "memory" | "precious" | "notebook";
-/** `text` is left out of the notebook's list: a page is read when it is opened. `name` is a page's. */
-export type MemoryItem = { id: string; date: string; text?: string; name?: string };
+/** `text` is left out of the notebook's list: a page is read when it is opened. `name` is a page's. A memory's `seen` goes
+ * back with a correction; `sourced`: it has sources, and this Aelios can keep them when only the wording is corrected. */
+export type MemoryItem = { id: string; date: string; text?: string; name?: string; seen?: string; sourced?: boolean };
 /** ready: false when this key cannot reach this resident's space: the page shows none of it. */
 export type MemoryList = { ready: boolean; items: MemoryItem[]; next: string | null };
 type Failed = { error: string; status?: number };
-type Row = { id: string; type?: string; backed?: boolean; name?: string; content?: string; created_at?: string; updated_at?: string };
+type Row = { id: string; type?: string; backed?: boolean; name?: string; content?: string; created_at?: string; updated_at?: string; source_message_ids?: string[] };
 type Answer = { status: number; body: Record<string, unknown> };
 
 const UNREACHED: Failed = { error: "无法连接 Aelios，请重试" };
@@ -35,14 +36,18 @@ const isKind = (kind: unknown): kind is MemoryKind => kind === "memory" || kind 
 const isId = (id: unknown): id is string => typeof id === "string" && id.length > 0 && id.length <= 200 && !/^\.{1,2}$/.test(id);
 const rowsOf = (answer: Answer): Row[] => (Array.isArray(answer.body.data) ? (answer.body.data as Row[]) : []).filter((row) => isId(row?.id));
 const failed = (status: number, what: string): Failed => (status === 401 ? { error: "API Key 不正确" } : { error: `${what}（${status}），请重试` });
-const remembered = (row: Row): MemoryItem => ({ id: row.id, text: row.content ?? "", date: row.created_at ?? "" });
+const kept = (row: Row): MemoryItem => ({ id: row.id, text: row.content ?? "", date: row.created_at ?? "" });
 const pageOf = (row: Row): MemoryItem => ({ id: row.id, name: row.name ?? "", date: row.updated_at ?? "" });
 
 export class MemoryService {
-  /** The connection last seen to read its own space. */
-  #space: { of: string; until: number } | null = null;
+  /** The connection last seen to read its own space. `proofread`: its Aelios can keep a memory's sources (supports_proofread). */
+  #space: { of: string; until: number; proofread: boolean } | null = null;
 
   constructor(private readonly config: () => AeliosConfig | null) {}
+
+  private remembered(row: Row): MemoryItem {
+    return { ...kept(row), seen: row.updated_at ?? "", sourced: Boolean(this.#space?.proofread && row.source_message_ids?.length) };
+  }
 
   private async ask(config: AeliosConfig, path: string, init: { method?: string; body?: object; ms?: number } = {}): Promise<Answer | null> {
     try {
@@ -78,12 +83,12 @@ export class MemoryService {
       this.#space = null;
       return wrong && wrong !== "none" ? wrong : NONE;
     }
-    this.#space = { of: JSON.stringify([config.url, config.key, config.namespace]), until: Date.now() + SPACE_KEPT_MS };
+    this.#space = { of: JSON.stringify([config.url, config.key, config.namespace]), until: Date.now() + SPACE_KEPT_MS, proofread: answer!.body.supports_proofread === true };
     const paging = answer!.body.paging as { cursor?: string | null; has_more?: boolean } | undefined;
     return {
       ready: true,
       // An Aelios from before exclude_type gives what it learned from the web too.
-      items: rowsOf(answer!).filter((row) => row.type !== WORLD).map(remembered),
+      items: rowsOf(answer!).filter((row) => row.type !== WORLD).map((row) => this.remembered(row)),
       next: (paging?.has_more && paging.cursor) || null
     };
   }
@@ -111,7 +116,7 @@ export class MemoryService {
     if (wrong) return wrong === "none" ? NONE : wrong;
     // backed false: left in the vector index with no memory behind it, so it cannot be opened, corrected or taken out.
     const found = rowsOf(answer!).filter((row) => row.type !== WORLD && row.backed !== false);
-    return { ready: true, items: found.map(remembered), next: null };
+    return { ready: true, items: found.map((row) => this.remembered(row)), next: null };
   }
 
   async all(kind: "precious" | "notebook"): Promise<MemoryList | Failed> {
@@ -122,7 +127,7 @@ export class MemoryService {
     const answer = await this.ask(config, this.path(config, kind, "", kind === "precious" ? { limit: String(PRECIOUS_MAX) } : {}));
     const wrong = this.wrong(answer);
     if (wrong) return wrong === "none" ? NONE : wrong;
-    return { ready: true, items: rowsOf(answer!).map(kind === "precious" ? remembered : pageOf), next: null };
+    return { ready: true, items: rowsOf(answer!).map(kind === "precious" ? kept : pageOf), next: null };
   }
 
   /** For opening, changing or taking out one of them: the connection, once it is known to be this resident's space. */
@@ -147,8 +152,9 @@ export class MemoryService {
     return answer.status === 200 && row?.id ? { ...pageOf(row), text: row.content ?? "" } : failed(answer.status, "打开失败");
   }
 
-  /** `seen`: the day of the notebook's page as it was opened. The resident writes there too, and a page has no older versions. */
-  async save(input: { kind?: unknown; id?: unknown; text?: unknown; seen?: unknown }): Promise<MemoryItem | Failed> {
+  /** `seen`: when it was last changed, as it was opened: one changed since is not written over. `proofread`: only the wording
+   * of a memory is corrected, so it keeps its sources; otherwise Aelios lets go of them. */
+  async save(input: { kind?: unknown; id?: unknown; text?: unknown; seen?: unknown; proofread?: unknown }): Promise<MemoryItem | Failed> {
     const { kind, id } = input;
     const text = typeof input.text === "string" ? input.text.trim() : "";
     if (!isId(id) || (kind !== "memory" && kind !== "notebook")) return { error: "此内容不支持修改" };
@@ -164,12 +170,18 @@ export class MemoryService {
     }
     // The words alone: Aelios leaves what is not named as it is (a memory's kind, weight and tags), the same as its admin
     // page sending them back unchanged.
-    const answer = await this.ask(own.config, this.path(own.config, kind, id), { method: "PATCH", body: { namespace: own.config.namespace, content: text } });
+    const more = kind === "memory" ? { ...(typeof input.seen === "string" && input.seen ? { expected_updated_at: input.seen } : {}), ...(input.proofread === true ? { proofread: true } : {}) } : {};
+    const answer = await this.ask(own.config, this.path(own.config, kind, id), { method: "PATCH", body: { namespace: own.config.namespace, content: text, ...more } });
     if (!answer) return UNREACHED;
     const row = answer.body.data as Row | undefined;
-    if (answer.status === 200 && row?.id) return kind === "memory" ? remembered(row) : { ...pageOf(row), text: row.content ?? text };
+    if (answer.status === 200 && row?.id) return kind === "memory" ? this.remembered(row) : { ...pageOf(row), text: row.content ?? text };
     if (answer.status === 404) return { error: kind === "memory" ? "此记忆不存在" : "此页不存在", status: 404 };
     const type = (answer.body.error as { type?: string } | undefined)?.type;
+    if (type === "memory_changed") {
+      // The same words there already: an earlier save whose answer was lost.
+      const now = (await this.ask(own.config, this.path(own.config, kind, id)))?.body.data as Row | undefined;
+      return now?.content === text ? this.remembered(now) : { error: "此记忆已更新，请返回后重新打开", status: 409 };
+    }
     return type === "scoped_decision_immutable" ? { error: "此记忆不支持修改" } : failed(answer.status, "保存失败");
   }
 

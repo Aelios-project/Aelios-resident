@@ -105,6 +105,9 @@ input.secret { -webkit-text-security: disc; font-family: var(--mono); }
 .inline > .error { flex: 1; min-width: 0; margin: 0; }
 /* As tall as what the keyboard leaves of the page: the day under it stays in sight too. */
 .memory-edit { min-height: 96px; resize: none; }
+.memory-foot { display: flex; flex: none; align-items: center; justify-content: space-between; gap: 12px; }
+.memory-foot .check { align-items: center; }
+.memory-foot .memory-day { margin-left: auto; }
 .memory-text { margin: 0; font-size: 15px; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; -webkit-user-select: text; user-select: text; }
 
 /* The steps of a chat door. */

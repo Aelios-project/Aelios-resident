@@ -21,7 +21,7 @@ const LISTS = ["/web/memory", "/web/memory?q=%E5%AF%86", "/web/memory/precious",
   fake.add("memory", "default", { content: "第 1 件别人的事" });
   const first = await door.ask("/web/memory");
   assert.deepEqual([first.status, first.data.ready, first.data.items.length], [200, true, 30]);
-  assert.deepEqual(first.data.items[0], { id: "memory_40", text: "第 40 件事", date: fake.memory[39].created_at });
+  assert.deepEqual(first.data.items[0], { id: "memory_40", text: "第 40 件事", date: fake.memory[39].created_at, seen: fake.memory[39].updated_at, sourced: false });
   const second = await door.ask(`/web/memory?cursor=${encodeURIComponent(first.data.next)}`);
   assert.deepEqual([second.data.items.length, second.data.next], [10, null]);
   assert.equal(fake.log.length, 2, "the list says itself which space it is from: nothing more is asked");
@@ -73,7 +73,7 @@ const LISTS = ["/web/memory", "/web/memory?q=%E5%AF%86", "/web/memory/precious",
   const { fake, door } = set();
   const made = fake.add("memory", "home", { content: "她住在三楼", type: "preference" });
   const saved = await door.ask("/web/memory/save", { kind: "memory", id: made.id, text: "她住在四楼\n" });
-  assert.deepEqual(saved, { status: 200, data: { id: made.id, text: "她住在四楼", date: made.created_at } });
+  assert.deepEqual(saved, { status: 200, data: { id: made.id, text: "她住在四楼", date: made.created_at, seen: made.updated_at, sourced: false } });
   assert.deepEqual(fake.log.at(-1).body, { namespace: "home", content: "她住在四楼" });
   assert.deepEqual([made.type, made.importance, made.tags], ["preference", 0.5, ["private-tag"]]);
   const decided = fake.add("memory", "home", { content: "决定", decision: true });
@@ -81,6 +81,34 @@ const LISTS = ["/web/memory", "/web/memory?q=%E5%AF%86", "/web/memory/precious",
   assert.equal((await door.ask("/web/memory/save", { kind: "memory", id: made.id, text: "  " })).status, 400);
   const precious = fake.add("precious", "home", { content: "原话" });
   assert.equal((await door.ask("/web/memory/save", { kind: "precious", id: precious.id, text: "改" })).status, 400);
+}
+
+// Only proofread: the sources stay, and the page is told no more than that there are some.
+{
+  const { fake, door } = set();
+  const made = fake.add("memory", "home", { content: "喜欢蓝色。。", source_message_ids: ["msg_a", "msg_b"] });
+  const save = (text, more) => door.ask("/web/memory/save", { kind: "memory", id: made.id, text, ...more });
+  const item = (await door.ask("/web/memory")).data.items[0];
+  assert.deepEqual(item, { id: made.id, text: "喜欢蓝色。。", date: made.created_at, seen: made.updated_at, sourced: true });
+  assert.equal((await door.ask(`/web/memory?q=${encodeURIComponent("蓝色")}`)).data.items[0].sourced, true, "found by searching too");
+  const proofread = await save("喜欢蓝色。", { seen: item.seen, proofread: true });
+  assert.deepEqual([proofread.status, proofread.data.sourced, proofread.data.seen, made.source_message_ids], [200, true, made.updated_at, ["msg_a", "msg_b"]]);
+  assert.deepEqual(fake.log.at(-1).body, { namespace: "home", content: "喜欢蓝色。", expected_updated_at: item.seen, proofread: true });
+
+  // Changed since it was opened: not written over. The same words there already are an earlier save whose answer was lost.
+  assert.deepEqual(await save("喜欢绿色。", { seen: item.seen, proofread: true }), { status: 409, data: { error: "此记忆已更新，请返回后重新打开" } });
+  assert.equal(made.content, "喜欢蓝色。");
+  assert.deepEqual((await save("喜欢蓝色。", { seen: item.seen, proofread: true })).data, proofread.data);
+
+  const edited = await save("喜欢绿色。", { seen: made.updated_at, proofread: false });
+  assert.deepEqual([edited.data.sourced, made.source_message_ids, "proofread" in fake.log.at(-1).body], [false, [], false]);
+
+  // An Aelios from before it: not offered, and a correction goes as it always did.
+  fake.knowsProofread = false;
+  const old = fake.add("memory", "home", { content: "旧的。。", source_message_ids: ["msg_c"] });
+  assert.equal((await door.ask("/web/memory")).data.items[0].sourced, false);
+  assert.equal((await door.ask("/web/memory/save", { kind: "memory", id: old.id, text: "旧的。", seen: "earlier" })).status, 200);
+  assert.deepEqual([old.content, old.source_message_ids], ["旧的。", []]);
 }
 
 // The notebook, which the resident writes too: a page changed since it was opened is not written over.
