@@ -1,0 +1,126 @@
+// 长期记忆 in a browser at a phone's width, over the real routes and a fake Aelios: what is seen first, the keyboard over a
+// long page, lists and residents changed faster than a slow line answers. Usage: CHROME=/path/to/chrome node test/memory-browser.mjs
+import assert from "node:assert/strict";
+import { openChrome, until } from "./support/chrome.mjs";
+import { fakeMemory } from "./support/fake-memory.mjs";
+import { memoryDoor, servePage, throughFetch } from "./support/memory-door.mjs";
+
+const chrome = await openChrome();
+if (!chrome) {
+  console.log("SKIP no Chrome here: set CHROME to open 长期记忆 in a browser");
+  process.exit(0);
+}
+const fake = fakeMemory({ keys: { main: "", im: "default" }, edits: true });
+throughFetch(fake);
+for (let n = 1; n <= 34; n += 1) fake.add("memory", "home", { content: `小满的第 ${n} 件事` });
+fake.add("precious", "home", { content: "小满的珍贵原话" });
+const long = fake.add("notebook", "home", { name: "小满的进度", content: Array.from({ length: 60 }, (_, n) => `第 ${n + 1} 行`).join("\n") });
+for (const kind of ["memory", "precious", "notebook"]) fake.add(kind, "two", { name: "阿九的页", content: `阿九的 ${kind}` });
+const doors = { default: memoryDoor({ key: "main", namespace: "home" }), two: memoryDoor({ key: "main", namespace: "two" }) };
+const site = await servePage(doors);
+
+async function test(name, fn) {
+  try { await fn(); console.log(`PASS ${name}`); } catch (error) { console.log(`FAIL ${name}: ${error.stack}`); process.exitCode = 1; }
+}
+const page = await chrome.page(site.url, {
+  width: 390, height: 844,
+  script: `localStorage.setItem('resident.key', 'k');
+    window.wrongs = [];
+    addEventListener('error', (event) => wrongs.push(event.message));
+    const warn = console.warn; console.warn = (...said) => { wrongs.push(said.join(' ')); warn(...said); };
+    window.answers = []; window.confirm = (words) => { answers.push(words); return window.yes !== false; };
+    const view = Object.assign(new EventTarget(), { over: 0, offsetTop: 0, scale: 1 });
+    Object.defineProperty(view, 'height', { get: () => innerHeight - view.over });
+    Object.defineProperty(window, 'visualViewport', { value: view });
+    window.keyboard = (over) => { view.over = over; view.dispatchEvent(new Event('resize')); };`
+});
+const app = "Alpine.$data(document.querySelector('.shell'))";
+const shown = `[...document.querySelectorAll('.shell > .page')].find((one) => one.offsetParent)`;
+const text = () => page.eval(`${shown}.innerText`);
+const press = (label) => page.eval(`[...document.querySelectorAll('.shell button')].find((one) => one.offsetParent && (one.innerText.trim() === ${JSON.stringify(label)} || one.ariaLabel === ${JSON.stringify(label)})).click()`);
+await until("the chat", () => page.eval(`${app}.loaded`));
+await page.eval(`${app}.openProfile()`);
+
+await test("what is remembered comes first, the connection last; its settings only when asked for", async () => {
+  await press("长期记忆");
+  await until("the memories", async () => (await text()).includes("小满的第 34 件事"));
+  assert.deepEqual(await page.eval(`[...${shown}.querySelectorAll('input, textarea')].filter((one) => one.offsetParent).map((one) => one.placeholder)`), ["搜索记忆"]);
+  assert.match(await text(), /加载更多\s*连接\s*已连接\s*$/);
+  assert.equal(await page.eval(`${shown}.scrollWidth <= ${shown}.clientWidth`), true, "nothing is wider than the screen");
+  await press("加载更多");
+  await until("the rest", async () => (await text()).includes("小满的第 1 件事"));
+  assert.equal(await page.eval(`${shown}.querySelectorAll('.remembered').length`), 34);
+});
+
+await test("the last line of a long page and the tick are over the keyboard", async () => {
+  await press("小本本");
+  await until("the page", () => press("小满的进度\n2026-12-28").then(() => true));
+  const box = "document.querySelector('.memory-edit')";
+  await until("its words", () => page.eval(`${box}.value.endsWith('第 60 行')`));
+  await page.eval(`${box}.focus(), ${box}.setSelectionRange(${box}.value.length, ${box}.value.length), ${box}.scrollTop = 1e6`);
+  for (const over of [336, 280, 390]) {
+    await page.eval(`keyboard(${over})`);
+    await until(`the last line over ${over}px of keyboard`, () => page.eval(`${box}.getBoundingClientRect().bottom <= 844 - ${over} && ${box}.scrollTop + ${box}.clientHeight >= ${box}.scrollHeight - 1`));
+  }
+  await page.eval(`${box}.value += '，写完', ${box}.dispatchEvent(new Event('input'))`);
+  const tick = await until("the tick", () => page.eval(`(() => { const at = [...document.querySelectorAll('[aria-label="保存"]')].find((one) => one.offsetParent)?.getBoundingClientRect(); return at && { top: at.top, bottom: at.bottom, right: at.right }; })()`));
+  assert.ok(tick.top >= 0 && tick.bottom < 844 - 390 && tick.right <= 390, JSON.stringify(tick));
+
+  // The resident writes the page meanwhile: nothing is written over, and the words stay.
+  Object.assign(long, { content: "它写的", updated_at: fake.now() });
+  await press("保存");
+  await until("why not", async () => (await text()).includes("此页已更新，请重新打开"));
+  assert.equal(long.content, "它写的");
+  assert.equal(await page.eval(`${box}.value.endsWith('，写完')`), true);
+  await page.eval(`window.yes = false`);
+  await press("返回");
+  assert.deepEqual(await page.eval("[answers.pop(), Boolean(document.querySelector('.memory-edit'))]"), ["有未保存的更改，是否放弃？", true]);
+  await page.eval(`window.yes = true, document.activeElement.blur(), keyboard(0)`);
+  await press("返回");
+  await until("the list again", async () => (await text()).includes("小满的进度"));
+});
+
+await test("on a slow line, tabs and residents changed quickly never show another's", async () => {
+  // The earlier asked, the later answered.
+  let wait = 500;
+  site.slow = () => (wait -= 40);
+  const seen = `(() => { const page = ${shown}; const all = page ? page.innerText : ''; const id = ${app}.resident; return all.includes(id === 'two' ? '小满的' : '阿九的'); })()`;
+  await page.eval(`window.mixed = 0, window.watching = setInterval(() => { if (${seen}) mixed += 1; }, 5)`);
+  const at = (id) => page.eval(`${app}.switchResident(${JSON.stringify(id)}).then(() => { ${app}.openProfile(); ${app}.openRow('aelios'); })`);
+  for (const id of ["two", "default", "two"]) {
+    await at(id);
+    await page.eval(`['notebook', 'memory', 'precious', 'memory', 'notebook', 'precious'].forEach((tab) => ${app}.showMemoryTab(tab))`);
+  }
+  await until("the last one asked for", async () => (await text()).includes("阿九的 precious"));
+  await new Promise((resolve) => setTimeout(resolve, 600));
+  assert.deepEqual([await page.eval(`${app}.memory.tab`), await page.eval("mixed")], ["precious", 0]);
+  await press("记忆");
+  await until("the memories", async () => /阿九的 memory/.test(await text()));
+  await page.eval("clearInterval(watching)");
+  site.slow = () => 0;
+});
+
+await test("a key bound to default shows nothing of it to a resident of another space", async () => {
+  fake.add("memory", "default", { content: "default 的密" });
+  doors.two.config = { ...doors.two.config, key: "im" };
+  await page.eval(`${app}.resetMemory(), ${app}.openRow('aelios')`);
+  await until("the connection alone", async () => /^\s*连接\s*已连接\s*$/.test(await text()));
+  assert.equal(await page.eval(`${app}.memory.ready`), false);
+});
+
+await test("without Aelios its settings are there at once, and connecting shows what is remembered", async () => {
+  doors.two.config = null;
+  await page.eval(`${app}.switchResident('default').then(() => ${app}.switchResident('two')).then(() => ${app}.openHome('profile')).then(() => ${app}.openRow('aelios'))`);
+  await until("its settings", async () => /^\s*Aelios 地址\s*API Key\s*更多\s*$/.test(await text()));
+  for (const [label, value] of [["Aelios 地址", "https://aelios.test"], ["API Key", "main"]]) {
+    await page.eval(`(() => { const box = [...${shown}.querySelectorAll('input')].find((one) => one.ariaLabel === ${JSON.stringify(label)}); box.value = ${JSON.stringify(value)}; box.dispatchEvent(new Event('input')); })()`);
+    await until("its tick", () => press("保存").then(() => true));
+    await until(`${label} saved`, () => page.eval(`!${app}.configBusy && !${app}.configDirty('AELIOS_URL') && !${app}.configDirty('AELIOS_API_KEY')`));
+  }
+  await until("the memories", async () => (await text()).includes("default 的密"));
+  assert.match(await text(), /连接\s*已连接\s*$/);
+});
+
+await test("nothing went wrong in the page", async () => assert.deepEqual(await page.eval("wrongs"), []));
+site.close();
+chrome.close();

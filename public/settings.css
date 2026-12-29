@@ -90,6 +90,22 @@ input.secret { -webkit-text-security: disc; font-family: var(--mono); }
 .sticker-cell .pic button { position: absolute; top: -4px; right: -4px; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 8px; background: transparent; color: var(--text-4); }
 .sticker-cell input { width: 100%; height: 30px; padding: 0 6px; border: 0; border-radius: 8px; background: var(--panel); outline: 0; font-size: 12px; text-align: center; }
 
+/* ---- 长期记忆 (views/memory.js) ---- */
+.seg.wide { display: flex; }
+.seg.wide button { flex: 1; height: 36px; font-size: 14px; }
+.memory-search { flex: none; margin: 0; }
+.remembered { display: flex; flex-direction: column; gap: 4px; width: 100%; padding: 12px 14px; border: 0; background: none; color: var(--text-1); text-align: left; }
+.remembered + .remembered { border-top: 1px solid var(--line-soft); }
+.remembered:hover { background: var(--line-soft); }
+.remembered span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 5; overflow: hidden; font-size: 15px; line-height: 1.6; white-space: pre-line; overflow-wrap: anywhere; }
+.remembered small, .memory-day { font-size: 12px; color: var(--text-3); font-variant-numeric: tabular-nums; }
+.memory-hint { padding: 28px 16px; text-align: center; }
+.memory-more { align-self: center; }
+.inline > .error { flex: 1; min-width: 0; margin: 0; }
+/* As tall as what the keyboard leaves of the page: the day under it stays in sight too. */
+.memory-edit { min-height: 96px; resize: none; }
+.memory-text { margin: 0; font-size: 15px; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; -webkit-user-select: text; user-select: text; }
+
 /* The steps of a chat door. */
 .door { display: flex; flex-direction: column; gap: 10px; }
 .door > .line .set-name { font-weight: 600; }
@@ -136,7 +152,7 @@ input.secret { -webkit-text-security: disc; font-family: var(--mono); }
 .shell.two-pane .hub .hero h1 { font-size: 22px; }
 
 /* Safari zooms the page into a field whose letters are smaller than this. */
-@media (pointer: coarse) { .type input, .pick select, .inline input, .inline select, .card textarea, .role-edit input, .role-edit select, .role-edit textarea { font-size: 16px; } }
+@media (pointer: coarse) { .type input, .pick select, .inline input, .inline select, .card textarea, .role-edit input, .role-edit select, .role-edit textarea, .memory-edit { font-size: 16px; } }
 
 :root {
   --i-info: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='M12 11v5M12 8h.01'/%3E%3C/svg%3E");
