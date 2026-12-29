@@ -30,6 +30,7 @@ import { webSearchTool } from "agents/websearch/ai-sdk";
 import type { ToolSet, UIMessage } from "ai";
 import type { CollectRef } from "./collect-tool";
 import { aeliosConfig, memoryTools, type AeliosConfig } from "./aelios";
+import type { Asking } from "./aelios-admin";
 import { claudeOnRunPath } from "./claude-run";
 import type { TaskExecution } from "./cloud-tasks";
 import { openFileTools } from "./file-summary";
@@ -435,6 +436,11 @@ export class Resident extends Think<Env> {
   /** The first resident writes Aelios' configuration for all of them, one change at a time (resident/aelios-config-service.ts). */
   keepModel(memory: AeliosConfig, name: string) { return this.#services.aeliosWriter.keepModel(memory, name); }
   listModel(memory: AeliosConfig, name: string) { return this.#services.aeliosWriter.listModel(memory, name); }
+  linkAssistant(memory: AeliosConfig, me: Asking, pick?: string) { return this.#services.aeliosWriter.linkAssistant(memory, me, pick); }
+  /** Holds the key: from resident to resident only. */
+  aeliosSource() { return this.#services.aeliosWriter.aeliosSource(); }
+  async aeliosJoin(): Promise<void> { return this.#services.config().link.join(); }
+  async webMemoryLink(pick?: string) { return this.#services.config().link.look(pick); }
   async webPersona() { return this.#services.config().webPersona(); }
   async webSetPersona(text: string) { return this.#services.config().webSetPersona(text); }
   async webConfig() { return this.#services.config().webConfig(); }

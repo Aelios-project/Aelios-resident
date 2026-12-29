@@ -1,5 +1,6 @@
 import type { AeliosConfig } from "../aelios";
-import { keepModel, listModel } from "../aelios-admin";
+import { keepModel, linkAssistant, listModel, type Asking, type Link } from "../aelios-admin";
+import { DEFAULT_RESIDENT } from "../residents";
 
 /**
  * Every change to Aelios' configuration, one at a time: a part of it is replaced whole, so two at once would lose one.
@@ -7,6 +8,12 @@ import { keepModel, listModel } from "../aelios-admin";
  */
 export class AeliosConfigService {
   #last: Promise<unknown> = Promise.resolve();
+
+  /** The residents on the list, and the Aelios each is connected to. */
+  constructor(
+    private readonly ids: () => string[] = () => [],
+    private readonly configOf: (id: string) => Promise<AeliosConfig | null> = async () => null
+  ) {}
 
   private inTurn<T>(work: () => Promise<T>): Promise<T> {
     const mine = this.#last.then(work, work);
@@ -22,5 +29,22 @@ export class AeliosConfigService {
   /** On the owner's model list, if there is one. */
   listModel(config: AeliosConfig, model: string): Promise<void> {
     return this.inTurn(() => listModel(config, model));
+  }
+
+  /** The assistant a resident talks as, not one another resident on the same Aelios does. The first one counts off the list too. */
+  linkAssistant(config: AeliosConfig, me: Asking, pick?: string): Promise<Link> {
+    return this.inTurn(async () => {
+      const others = await Promise.all([...new Set([DEFAULT_RESIDENT, ...this.ids()])].filter((id) => id !== me.id).map((id) => this.configOf(id)));
+      return linkAssistant(config, me, others.filter((one) => one !== null && (one.url === config.url || one.key === config.key)) as AeliosConfig[], pick);
+    });
+  }
+
+  /** The connection of the first resident that has one, for a resident just made. From resident to resident only: it holds the key. */
+  async aeliosSource(): Promise<AeliosConfig | null> {
+    for (const id of this.ids()) {
+      const config = await this.configOf(id);
+      if (config) return config;
+    }
+    return null;
   }
 }

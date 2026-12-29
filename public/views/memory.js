@@ -10,31 +10,38 @@
     <h1 class="title">长期记忆</h1>
   </header>
   <section class="page" x-ref="memory" x-show="authed && view === 'memory' && !memory.entry">
-    <p class="status-line needs" x-show="aelios && model.memoryOff && !model.manage">当前模型不在此身份的主模型列表中，长期记忆不可用。</p>
-    <button class="status-line needs" type="button" x-show="aelios && model.memoryOff && model.manage" :disabled="enabling" @click="enableMemory()" x-text="memoryNudge()"></button>
-    <p class="status-line needs" x-show="aelios && memory.ready === false">当前 API Key 无法使用此记忆空间</p>
-    <div class="seg wide" role="group" aria-label="长期记忆" x-show="aelios && memory.ready">
+    <p class="status-line needs" x-show="aelios && memory.link !== 'choose' && model.memoryOff && !model.manage">当前模型不在此身份的主模型列表中，长期记忆不可用。</p>
+    <button class="status-line needs" type="button" x-show="aelios && memory.link !== 'choose' && model.memoryOff && model.manage" :disabled="enabling" @click="enableMemory()" x-text="memoryNudge()"></button>
+    <p class="status-line needs" x-show="memoryShown() && memory.ready === false">当前 API Key 无法使用此记忆空间</p>
+    <div class="seg wide" role="group" aria-label="长期记忆" x-show="memoryShown() && memory.ready">
       <template x-for="tab in MEMORY_TABS" :key="tab.id">
         <button type="button" :aria-pressed="String(memory.tab === tab.id)" @click="showMemoryTab(tab.id)" x-text="tab.label"></button>
       </template>
     </div>
-    <form class="search-bar memory-search" action="/" x-show="aelios && memory.ready && memory.tab === 'memory'" @submit.prevent="searchMemory(memory.q); $refs.memoryQuery.blur()">
+    <form class="search-bar memory-search" action="/" x-show="memoryShown() && memory.ready && memory.tab === 'memory'" @submit.prevent="searchMemory(memory.q); $refs.memoryQuery.blur()">
       <input type="search" x-ref="memoryQuery" x-model="memory.q" @input="$event.target.value || searchMemory('')" maxlength="200" placeholder="搜索记忆" aria-label="搜索记忆" enterkeyhint="search" autocomplete="off">
     </form>
-    <div class="inline" x-show="aelios && memoryList().error">
+    <div class="inline" x-show="memoryShown() && memoryList().error">
       <p class="error" role="alert" x-text="memoryList().error"></p>
       <button class="icon-btn sm" type="button" @click="loadMemory(memory.tab)" title="重试" aria-label="重试"><i class="i i-refresh" aria-hidden="true"></i></button>
     </div>
-    <div class="list" x-show="aelios && memoryList().items.length">
+    <div class="list" x-show="memoryShown() && memoryList().items.length">
       <template x-for="item in memoryList().items" :key="item.id">
         <button class="remembered" type="button" @click="openEntry(memory.tab, item)"><span x-text="item.name || item.text"></span><small x-text="memoryDay(item.date)"></small></button>
       </template>
     </div>
-    <p class="hint memory-hint" x-show="aelios && memoryList().busy && !memoryList().items.length">正在加载…</p>
-    <p class="hint memory-hint" x-show="aelios && memory.ready && memoryList().loaded && !memoryList().items.length && !memoryList().next" x-text="memoryEmpty()"></p>
-    <button class="btn small memory-more" type="button" x-show="aelios && memoryList().next" :disabled="memoryList().busy" @click="loadMemory(memory.tab, true)" x-text="memoryList().busy ? '正在加载…' : '加载更多'"></button>
+    <p class="hint memory-hint" x-show="aelios && memory.link !== 'choose' && memoryList().busy && !memoryList().items.length">正在加载…</p>
+    <p class="hint memory-hint" x-show="memoryShown() && memory.ready && memoryList().loaded && !memoryList().items.length && !memoryList().next" x-text="memoryEmpty()"></p>
+    <button class="btn small memory-more" type="button" x-show="memoryShown() && memoryList().next" :disabled="memoryList().busy" @click="loadMemory(memory.tab, true)" x-text="memoryList().busy ? '正在加载…' : '加载更多'"></button>
+    <h2 class="group-title" x-show="aelios && memory.link === 'choose'">选择助手</h2>
+    <div class="list" x-show="aelios && memory.link === 'choose'">
+      <template x-for="one in memory.choices" :key="one.slug">
+        <button class="li" type="button" :disabled="memory.linking" @click="linkMemory(one.slug)"><span class="name" x-text="one.name"></span><span class="val" x-text="one.name === one.slug ? '' : one.slug"></span></button>
+      </template>
+      <button class="li" type="button" :disabled="memory.linking" @click="linkMemory('')"><span class="name">新建</span><i class="i i-plus" aria-hidden="true"></i></button>
+    </div>
     <div class="list" x-show="aelios">
-      <button class="li" type="button" @click="memory.linkOpen = !memory.linkOpen" :aria-expanded="String(memory.linkOpen)"><span class="name">连接</span><span class="val" x-text="memoryList().error || memory.ready === false ? '' : '已连接'"></span>${VIEW_ICONS.chev}</button>
+      <button class="li" type="button" @click="memory.linkOpen = !memory.linkOpen" :aria-expanded="String(memory.linkOpen)"><span class="name">连接</span><span class="val" x-text="linkSaid()"></span>${VIEW_ICONS.chev}</button>
     </div>
     <div class="card sets" x-show="(!aelios || memory.linkOpen) && plainFields(groupOf('aelios')).length">
       ${settingRows("plainFields(groupOf('aelios'))")}

@@ -254,4 +254,38 @@ export async function residents() {
     assert.equal((await json("/web/residents", { id: "default" })).status, 200);
     assert.equal((await json("/web/config", { key: "TG_BOT_TOKEN", text: "" })).status, 200);
   });
+
+  await step("with Aelios' main key, a new resident has an assistant and a space of its own there; one set up by hand is left alone", async () => {
+    const saved = async () => (await (await fetch(`${MOCK}/__aelios-config`)).json()).identities;
+    const asked = async () => (await log()).filter((e) => e.kind === "aelios.gateway").length;
+    const home = { slug: "home", namespace: "test-space", keys: ["CHATBOX_API_KEY"], models: ["*"], later: 1 };
+    await fetch(`${MOCK}/__faults`, { method: "POST", body: JSON.stringify({ aeliosConfig: { identities: [home, { slug: "cat", namespace: "lili", keys: ["CHATBOX_API_KEY"], models: ["*"] }], wait: 20 } }) });
+    // The first one's space is a variable in Cloudflare; mochi's identity is typed.
+    assert.equal((await json("/r/mochi/web/config", { key: "AELIOS_IDENTITY", text: "typed" })).status, 200);
+    const before = await asked();
+    for (const prefix of ["", "/r/mochi"]) {
+      assert.equal((await json(`${prefix}/web/config`, { key: "AELIOS_API_KEY", text: "test-key" })).status, 200);
+      assert.deepEqual((await json(`${prefix}/web/memory/link`)).data, { state: "ready" });
+    }
+    assert.deepEqual([(await field("", "AELIOS_IDENTITY")).value, (await field("", "AELIOS_NAMESPACE")).value, (await field("/r/mochi", "AELIOS_NAMESPACE")).value, await asked()], ["", "", "", before]);
+
+    const made = await Promise.all([json("/web/residents", { id: "lili", name: "莉莉" }), json("/web/residents", { id: "admin" })]);
+    assert.deepEqual(made.map((one) => one.status), [200, 200]);
+    const mine = async (id) => [(await field(`/r/${id}`, "AELIOS_IDENTITY")).value, (await field(`/r/${id}`, "AELIOS_NAMESPACE")).value];
+    assert.deepEqual([await mine("lili"), await mine("admin")], [["lili-2", "lili-2"], ["admin-2", "admin-2"]]);
+    const now = await saved();
+    assert.deepEqual([now.length, now[0], now.find((one) => one.slug === "lili-2")], [4, home, { slug: "lili-2", namespace: "lili-2", keys: ["CHATBOX_API_KEY"], models: ["fake"], assistantName: "莉莉" }]);
+    // Each reads its own space only.
+    await fetch(`${MOCK}/__memories`, { method: "POST", body: JSON.stringify({ kind: "memory", namespace: "lili-2", row: { content: "莉莉的事" } }) });
+    assert.deepEqual([(await json("/r/lili/web/memory")).data.items.length, (await json("/r/admin/web/memory")).data.items.length], [1, 0]);
+    await json("/r/lili/web/models");
+    assert.equal((await log()).filter((e) => e.kind === "aelios.models").at(-1).identity, "lili-2");
+    // Aelios away: the resident is made all the same, and its page goes on with it.
+    await fetch(`${MOCK}/__faults`, { method: "POST", body: JSON.stringify({ aeliosConfig: { identities: [home], refuse: "no" } }) });
+    assert.equal((await json("/web/residents", { id: "late" })).status, 200);
+    assert.deepEqual([await mine("late"), (await json("/r/late/web/memory/link")).data], [["", ""], { state: "pending" }]);
+    await fetch(`${MOCK}/__faults`, { method: "POST", body: JSON.stringify({ aeliosConfig: { identities: [home] } }) });
+    assert.deepEqual((await json("/r/late/web/memory/link")).data, { state: "ready", moved: true });
+    assert.deepEqual([await mine("late"), (await saved()).length], [["late", "late"], 2]);
+  });
 }

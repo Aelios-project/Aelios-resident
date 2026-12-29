@@ -528,9 +528,11 @@ function residentSettingsPage(getEpoch, invalidateDoor) {
         var previousProvider = this.inEffect(provider);
         var body = { key: key, text: value || '' };
         if (VOICE_PROFILE_FIELDS.includes(key)) body.provider = previousProvider;
+        // These two may be filled in by the address or the key being saved.
+        var found = key.indexOf('AELIOS_') === 0 ? ['AELIOS_IDENTITY', 'AELIOS_NAMESPACE'].filter((name) => name !== key && !this.configDirty(name)) : [];
         this.config = await this.api('/web/config', { method: 'POST', body: body });
         // A provider switch replaces the voice drafts. Other settings keep their unsaved edits.
-        var fields = previousProvider === this.inEffect(provider) ? [key] : [key].concat(VOICE_PROFILE_FIELDS);
+        var fields = previousProvider === this.inEffect(provider) ? [key].concat(found) : [key].concat(VOICE_PROFILE_FIELDS);
         for (var name of fields) {
           var f = this.field(name);
           keep[name] = f && f.kind !== 'secret' ? f.value : '';
@@ -541,7 +543,9 @@ function residentSettingsPage(getEpoch, invalidateDoor) {
         if (this.controlOf(this.metaOf(key)) === 'text') this.notify(value ? '已保存' : '已清除');
         if (/^(?:AELIOS|LETTER)_/.test(key)) await this.loadLetter();
         if (key.indexOf('AELIOS_') === 0) {
+          var connected = this.aelios;
           this.aelios = Boolean((await this.api('/web/check')).aelios);
+          if (this.aelios && !connected) this.notify('已连接');
           this.memoryMoved();
         }
         if (key.indexOf('CLOUD_TASK') === 0) await this.loadTasks();

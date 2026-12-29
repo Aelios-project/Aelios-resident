@@ -87,7 +87,7 @@ export class ResidentServices {
   #playgroundNotes?: PlaygroundNotes;
   #worksService?: WorksService;
   #updateService?: UpdateService;
-  readonly aeliosWriter = new AeliosConfigService();
+  readonly aeliosWriter = new AeliosConfigService(() => this.registry().residentIds(), async (id) => (id === this.host.residentId ? aeliosConfig(this.cfg) : (await getAgentByName(this.host.env.RESIDENT, id)).aeliosConfig()));
   #letters?: LettersService;
   #webHistoryService?: WebHistoryService;
   #webChatService?: WebChatService;

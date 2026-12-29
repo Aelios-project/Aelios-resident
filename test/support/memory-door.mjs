@@ -26,11 +26,12 @@ export function throughFetch(fake) {
   };
 }
 
-/** One resident's: `config` can be changed while it runs, or be null for a resident without Aelios. */
+/** One resident's: `config` can be changed while it runs, or be null for a resident without Aelios. `link`: answers which assistant it is, when that is not settled. */
 export function memoryDoor(config) {
   const door = { config: config && { url: HOST, identity: "", ...config } };
   const service = new MemoryService(() => door.config);
   const agent = {
+    webMemoryLink: async (pick) => door.link?.(pick) ?? { state: "ready" },
     webMemories: (cursor) => service.list(cursor), webMemorySearch: (words) => service.search(words), webMemoryAll: (kind) => service.all(kind),
     webNotebookPage: (id) => service.page(id), webMemorySave: (input) => service.save(input), webMemoryDelete: (kind, id) => service.delete(kind, id)
   };
@@ -50,7 +51,7 @@ export async function servePage(doors) {
   const settings = (config) => [
     { key: "AELIOS_URL", kind: "text", value: config?.url ?? "", fromWorker: "" },
     { key: "AELIOS_API_KEY", kind: "secret", saved: Boolean(config), workerHas: false, value: "", fromWorker: "" },
-    { key: "AELIOS_IDENTITY", kind: "text", value: "", fromWorker: "" },
+    { key: "AELIOS_IDENTITY", kind: "text", value: config?.identity ?? "", fromWorker: "" },
     { key: "AELIOS_NAMESPACE", kind: "text", value: config?.namespace ?? "", fromWorker: "" }
   ];
   const state = { slow: () => 0, asked: [], close: () => server.close() };
@@ -76,6 +77,7 @@ export async function servePage(doors) {
         const typed = { ...door.typed, [key]: text };
         door.typed = typed;
         if (typed.AELIOS_URL && typed.AELIOS_API_KEY) door.config = { url: HOST, identity: "", key: typed.AELIOS_API_KEY, namespace: "default" };
+        if (door.config) door.typed = undefined;
       }
       said.data = { fields: settings(door.typed ? { url: door.typed.AELIOS_URL } : door.config), sources: {} };
       if (!door.config) said.data.fields[1].saved = false;

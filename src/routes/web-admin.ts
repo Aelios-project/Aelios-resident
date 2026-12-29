@@ -1,5 +1,5 @@
 import { getAgentByName } from "agents";
-import { RESIDENTS_MAX } from "../residents";
+import { DEFAULT_RESIDENT, RESIDENTS_MAX } from "../residents";
 import { runningOf } from "../self-update";
 import { AGENT_NAME, AVATAR_UPLOAD_MAX, JSON_MAX_BYTES, NO_STORE, SAY_MAX_BYTES, privateFile, readBoundedBytes, tooLargeByHeader, type At, type WebCaller } from "./http";
 
@@ -35,7 +35,10 @@ export async function handleResidents(request: Request, env: Env, url: URL, who:
       if (name.length > 20) return Response.json({ error: "名称最多 20 个字" }, { status: 400 });
       const added = await first.residentAdd(id);
       if ("error" in added) return Response.json(added, { status: 400 });
-      if (name) await (await getAgentByName(env.RESIDENT, id)).webSetConfig("RESIDENT_NAME", name);
+      const made = await getAgentByName(env.RESIDENT, id);
+      if (name) await made.webSetConfig("RESIDENT_NAME", name);
+      // The first one, back on the list, is as it was. For a new one: the house's Aelios, and an assistant of its own there.
+      if (id !== DEFAULT_RESIDENT) await made.aeliosJoin().catch((error) => console.error("aelios: new resident not connected", { error: String(error) }));
     } else return new Response("not found", { status: 404 });
   } else if (request.method !== "GET" || url.pathname !== "/web/residents") {
     return new Response("method not allowed", { status: 405 });

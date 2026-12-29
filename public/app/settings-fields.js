@@ -29,8 +29,8 @@ function residentSettingsFields() {
     { id: 'aelios', title: '长期记忆', fields: [
       { key: 'AELIOS_URL', label: 'Aelios 地址', placeholder: 'https://….workers.dev', help: '连接后，长期记忆、模型和模型的 Key 均由 Aelios 提供。' },
       { key: 'AELIOS_API_KEY', label: 'API Key', help: 'Aelios 的 CHATBOX_API_KEY，也可以使用 IM_API_KEY 或 MEMORY_MCP_API_KEY。' },
-      { key: 'AELIOS_IDENTITY', label: '身份', help: '在 Aelios 中创建的身份。聊天使用的模型需在该身份的主模型列表中。', def: '该 Key 的第一个身份', more: true },
-      { key: 'AELIOS_NAMESPACE', label: '记忆空间', help: '需与该身份在 Aelios 中的设置一致。', def: 'default', more: true }
+      { key: 'AELIOS_IDENTITY', label: '身份', help: '使用 CHATBOX_API_KEY 时自动填写。使用其他 Key 时，聊天模型需在该身份的主模型列表中。', def: '该 Key 的第一个身份', more: true },
+      { key: 'AELIOS_NAMESPACE', label: '记忆空间', help: '使用 CHATBOX_API_KEY 时自动填写。修改后需与该身份在 Aelios 中的设置一致。', def: 'default', more: true }
     ] },
     { id: 'letter', title: '交接信', fields: [
       { key: 'LETTER_TOKEN_THRESHOLD', label: '触发长度（token）', def: '30000',

@@ -38,6 +38,13 @@ const app = "Alpine.$data(document.querySelector('.shell'))";
 const shown = `[...document.querySelectorAll('.shell > .page')].find((one) => one.offsetParent)`;
 const text = () => page.eval(`${shown}.innerText`);
 const press = (label) => page.eval(`[...document.querySelectorAll('.shell button')].find((one) => one.offsetParent && (one.innerText.trim() === ${JSON.stringify(label)} || one.ariaLabel === ${JSON.stringify(label)})).click()`);
+/** SHOTS: a folder to keep pictures of what is new to look at in. */
+const shot = async (name) => {
+  if (!process.env.SHOTS) return;
+  await until("the notice to go", () => page.eval(`!${app}.toast`));
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  await page.shot(`${process.env.SHOTS}/${name}.png`);
+};
 await until("the chat", () => page.eval(`${app}.loaded`));
 await page.eval(`${app}.openProfile()`);
 
@@ -122,6 +129,48 @@ await test("without Aelios its settings are there at once, and connecting shows 
   }
   await until("the memories", async () => (await text()).includes("default 的密"));
   assert.match(await text(), /连接\s*已连接\s*$/);
+});
+
+await test("several assistants: they take the lists' place, one tap is all, and its own memories follow", async () => {
+  const picked = [];
+  doors.two.config = null;
+  doors.two.link = (pick) => {
+    if (!doors.two.config) return { state: "ready" };
+    if (pick === undefined) return picked.length ? { state: "ready" } : { state: "choose", choices: [{ slug: "home", name: "小满" }, { slug: "two", name: "阿九" }, { slug: "work", name: "work" }] };
+    picked.push(pick);
+    doors.two.config = { ...doors.two.config, identity: pick, namespace: pick };
+    return { state: "ready", moved: true };
+  };
+  await page.eval(`${app}.switchResident('default').then(() => ${app}.switchResident('two')).then(() => ${app}.openHome('profile')).then(() => ${app}.openRow('aelios'))`);
+  await until("its settings", async () => /^\s*Aelios 地址\s*API Key\s*更多\s*$/.test(await text()));
+  await page.eval(`window.seen = '', window.watching = setInterval(() => { seen += ${shown}?.innerText ?? ''; }, 5)`);
+  for (const [label, value] of [["Aelios 地址", "https://aelios.test"], ["API Key", "main"]]) {
+    await page.eval(`(() => { const box = [...${shown}.querySelectorAll('input')].find((one) => one.ariaLabel === ${JSON.stringify(label)}); box.value = ${JSON.stringify(value)}; box.dispatchEvent(new Event('input')); })()`);
+    await until("its tick", () => press("保存").then(() => true));
+    await until(`${label} saved`, () => page.eval(`!${app}.configBusy && !${app}.configDirty('AELIOS_URL') && !${app}.configDirty('AELIOS_API_KEY')`));
+  }
+  await until("the choice", async () => /^\s*选择助手\s*小满\s*home\s*阿九\s*two\s*work\s*新建\s*连接\s*$/.test(await text()));
+  assert.equal(await page.eval(`${shown}.scrollWidth <= ${shown}.clientWidth`), true);
+  assert.equal(await page.eval("seen.includes('default 的密')"), false, "another one's are not shown meanwhile");
+  await shot("选择助手");
+  await press("阿九\ntwo");
+  await until("its memories", async () => (await text()).includes("阿九的 memory"));
+  await until("connected", async () => /连接\s*已连接\s*$/.test(await text()));
+  assert.deepEqual(picked, ["two"]);
+  await page.eval("clearInterval(watching)");
+  await shot("选好之后");
+  await press("连接\n已连接");
+  await until("more of it", () => press("更多").then(() => true));
+  await until("what was found", () => page.eval(`[...${shown}.querySelectorAll('input')].filter((one) => one.offsetParent && one.value === 'two').length === 2`));
+  await shot("连接-更多-自动填好");
+  doors.two.link = () => ({ state: "pending" });
+  await page.eval(`${app}.openMemory()`);
+  await until("not finished", async () => /连接\s*未完成\s*$/.test(await text()));
+  await shot("未完成");
+  await page.eval(`${app}.openAddResident()`);
+  await until("the sheet", () => page.eval("document.body.innerText.includes('代号用于网址和记忆空间，创建后不可修改')"));
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  await shot("新住户");
 });
 
 await test("nothing went wrong in the page", async () => assert.deepEqual(await page.eval("wrongs"), []));

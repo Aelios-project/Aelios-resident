@@ -22,6 +22,11 @@ export async function handleMemory(request: Request, url: URL, agent: Agent): Pr
       return answer(await agent.webMemoryAll("notebook"));
     case "GET /web/memory/page":
       return answer(await agent.webNotebookPage(query.get("id") ?? ""));
+    // Which assistant of Aelios it is, when that is found instead of typed (resident/aelios-link-service.ts).
+    case "GET /web/memory/link":
+      return answer(await agent.webMemoryLink());
+    case "POST /web/memory/link":
+      return answer(await agent.webMemoryLink(String(body.slug ?? "")));
     case "POST /web/memory/save":
       return answer(await agent.webMemorySave({ kind: body.kind, id: body.id, text: body.text, seen: body.seen }));
     case "POST /web/memory/delete":

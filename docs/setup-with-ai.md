@@ -176,17 +176,49 @@ curl -sS -X POST <住户地址>/web/config -H "x-web-key: <网页钥匙>" -H "co
 
 ## 6. 接上 Aelios（不要长期记忆就跳过）
 
-### 在 Aelios 里给住户一个身份
+### 在住户里填上 Aelios
+
+照第 5 步的命令，依次填：
+
+| `key` | `text` |
+|---|---|
+| `AELIOS_URL` | `<Aelios 地址>`，不带末尾的斜杠 |
+| `AELIOS_API_KEY` | `<Aelios 钥匙>`，用 `CHATBOX_API_KEY`。用户不愿意给你的话，请用户打开网页门 → 点头像 →「长期记忆」自己填 |
+
+身份和记忆空间会自动对上：Aelios 里没有助手就新建一个 `home`，只有一个就用它。所以第 0 步问到住户是另一个 AI、而 Aelios 里已经有一个助手时，先照下面「自己给住户一个身份」建好、填好，再填这两项；自己填过身份的不会被改。看一眼对好没有：
+
+```bash
+curl -s <住户地址>/web/memory/link -H "x-web-key: <网页钥匙>"
+```
+
+- `"state":"ready"`：好了。
+- `"state":"choose"`：Aelios 里有好几个助手，`choices` 是名单。问用户住户是哪一个，再选上（新建一个就把 `slug` 留空）：
+
+  ```bash
+  curl -sS -X POST <住户地址>/web/memory/link -H "x-web-key: <网页钥匙>" -H "content-type: application/json" -d '{"slug":"<选的那个>"}'
+  ```
+
+- `"state":"pending"`：没连上 Aelios 或没存上，过一会儿再跑一次上面第一条。
+
+验一下：
+
+```bash
+curl -s <住户地址>/web/check -H "x-web-key: <网页钥匙>"
+```
+
+`"aelios":true` 就接上了。
+
+### 自己给住户一个身份（不是 `CHATBOX_API_KEY`，或住户是另一个 AI）
 
 住户从 Aelios 的模型接口聊天，Aelios 按身份决定用哪份记忆、记哪些模型的对话。
 
-先拿 Aelios 现在的配置（要 Aelios 钥匙：用户愿意给你就用；不愿意就请用户打开 `<Aelios 地址>/admin` 自己在「助手」里加，加完把身份名告诉你）：
+只有 `CHATBOX_API_KEY` 能改 Aelios 的配置。没有这把的话，请用户打开 `<Aelios 地址>/admin`，自己在「助手」里加，加完把身份名和记忆空间告诉你。有的话先拿现在的配置：
 
 ```bash
 curl -s <Aelios 地址>/api/gateway/config -H "Authorization: Bearer <Aelios 钥匙>"
 ```
 
-- **住户就是用户在别处聊的那个 AI**：用那个助手已有的身份，记下它的 `slug`。看它的 `models` 能不能对上住户要用的模型，对不上也不用改：钥匙是 `CHATBOX_API_KEY` 时，第 7 步选模型会自动加进去。用别的钥匙才要自己加（照下面的 PATCH，只改这一项）。
+- **住户就是用户在别处聊的那个 AI**：用那个助手已有的身份，记下它的 `slug`。看它的 `models` 能不能对上住户要用的模型，对不上就加上（照下面的 PATCH，只改这一项）。
 - **住户是另一个 AI**：新建一个身份。`slug` 用这个 AI 名字的小写拼音或英文。
 
 PATCH 时 **`identities` 是整份替换的**：把拿到的配置里已有的身份原样放进列表，再加新的这个。
@@ -209,25 +241,7 @@ curl -sS -X PATCH <Aelios 地址>/api/gateway/config \
 - 用户没给称呼，就把 `userName`、`assistantName` 整项删掉。
 - 别动 `upstream` 和 `settings`，PATCH 里不写它们就不会变。
 
-### 在住户里填上 Aelios
-
-照第 5 步的命令，依次填：
-
-| `key` | `text` |
-|---|---|
-| `AELIOS_URL` | `<Aelios 地址>`，不带末尾的斜杠 |
-| `AELIOS_API_KEY` | `<Aelios 钥匙>`。用户不愿意给你的话，请用户打开网页门 → 点头像 →「长期记忆」自己填 |
-| `AELIOS_IDENTITY` | 上面那个身份的 `slug` |
-
-`AELIOS_NAMESPACE` 不用填，默认就是 `default`。
-
-验一下：
-
-```bash
-curl -s <住户地址>/web/check -H "x-web-key: <网页钥匙>"
-```
-
-`"aelios":true` 就接上了。
+再照第 5 步的命令在住户里填 `AELIOS_IDENTITY`，值是这个身份的 `slug`；`AELIOS_NAMESPACE` 填它的 `namespace`，是 `default` 就不用填。
 
 ## 7. 选模型
 

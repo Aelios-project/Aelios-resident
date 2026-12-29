@@ -11,7 +11,7 @@ function residentMemoryPage() {
   function noList() { return { ask: 0, loaded: false, busy: false, error: '', items: [], next: null, q: '' }; }
   // ready: null until Aelios has answered; false when this key cannot reach this resident's space.
   function noMemory() {
-    return { tab: 'memory', q: '', ready: null, linkOpen: false, entry: null, lists: { memory: noList(), precious: noList(), notebook: noList() } };
+    return { tab: 'memory', q: '', ready: null, linkOpen: false, link: '', choices: [], linking: false, entry: null, lists: { memory: noList(), precious: noList(), notebook: noList() } };
   }
 
   return {
@@ -38,7 +38,44 @@ function residentMemoryPage() {
       // What was there is shown until the new answer comes; the other two ask again once they are looked at.
       for (var tab in this.memory.lists) this.memory.lists[tab].loaded = false;
       this.$nextTick(() => { if (this.$refs.memory) this.$refs.memory.scrollTop = 0; });
+      this.linkMemory();
       return this.loadMemory(this.memory.tab);
+    },
+    // Which of Aelios' assistants this resident is. Settled for nearly everyone, and answered at once then; left
+    // half way, this goes on with it. With `slug`: the one chosen, '' for a new one.
+    async linkMemory(slug) {
+      var memory = this.memory;
+      if (memory.linking) return;
+      memory.linking = true;
+      try {
+        var said = await this.api('/web/memory/link', slug === undefined ? {} : { method: 'POST', body: { slug: slug } });
+        if (this.memory !== memory) return;
+        memory.link = said.state;
+        memory.choices = said.choices || [];
+        if (said.moved) await this.memoryLinked();
+        else if (slug !== undefined && said.state === 'pending') this.notify('未完成，请重试');
+      } catch (error) {
+        if (error.moved || this.memory !== memory) return;
+        memory.link = memory.link || 'ready';
+        if (slug !== undefined) this.notify(error.message);
+      } finally {
+        memory.linking = false;
+      }
+    },
+    async memoryLinked() {
+      var typed = this.config.fields.some((f) => this.configDirty(f.key));
+      var [check, config] = await Promise.all([this.api('/web/check'), this.api('/web/config')]);
+      this.aelios = Boolean(check.aelios);
+      this.config = config;
+      if (!typed) this.fillDrafts();
+      this.loadModel().catch(function () {});
+      this.memoryMoved();
+    },
+    // The lists wait for that answer: until one is chosen they would be another assistant's.
+    memoryShown() { return this.aelios && Boolean(this.memory.link) && this.memory.link !== 'choose'; },
+    linkSaid() {
+      if (this.memory.link === 'pending') return '未完成';
+      return !this.memoryShown() || this.memoryList().error || this.memory.ready === false ? '' : '已连接';
     },
     memoryList() { return this.memory.lists[this.memory.tab]; },
     memoryEmpty() {
@@ -93,7 +130,9 @@ function residentMemoryPage() {
       var linkOpen = this.memory.linkOpen || typed;
       this.resetMemory();
       this.memory.linkOpen = linkOpen;
-      if (this.view === 'memory') return this.loadMemory('memory');
+      if (this.view !== 'memory') return;
+      this.linkMemory();
+      return this.loadMemory('memory');
     },
 
     // ---- one of them ----

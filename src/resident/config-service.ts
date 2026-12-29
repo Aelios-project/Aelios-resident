@@ -24,6 +24,8 @@ import { isVoiceProfileKey, migrateLegacyVoice, parseVoiceOwner, parseVoiceProfi
 import type { Page, PageCache } from "../web/fetch";
 import { SiteKeyStore, type SiteKey } from "../web/site-keys";
 import { cookieOf, isXhsCookieHost } from "../web/xhs-cookie";
+import { AeliosLinkService } from "./aelios-link-service";
+import type { AeliosConfigService } from "./aelios-config-service";
 import type { TelegramState, WecomState } from "./channels-service";
 import type { LastUsage, SqlTag, WebIdentity } from "./types";
 
@@ -86,7 +88,7 @@ type ConfigHost = {
   gptTakes(): Promise<GptTakes>;
   tryModel(id: string): Promise<boolean>;
   /** The first resident's, which makes every change to Aelios' configuration (aelios-config-service.ts). */
-  aeliosWriter(): Promise<{ keepModel(memory: AeliosConfig, name: string): Promise<string | undefined>; listModel(memory: AeliosConfig, name: string): Promise<void> }>;
+  aeliosWriter(): Promise<Pick<AeliosConfigService, "keepModel" | "listModel" | "linkAssistant" | "aeliosSource">>;
   waitUntil(work: Promise<unknown>): void;
   forgetMemoryOff(): Promise<unknown>;
   telegramState(): Promise<TelegramState>;
@@ -104,7 +106,22 @@ type ConfigHost = {
 
 /** Owns persisted settings and their effective values, with callbacks for changes that reach other capabilities. */
 export class ConfigService {
-  constructor(private readonly host: ConfigHost) {}
+  /** Its identity and space in Aelios, found instead of typed. */
+  readonly link: AeliosLinkService;
+
+  constructor(private readonly host: ConfigHost) {
+    this.link = new AeliosLinkService({
+      env: host.env, residentId: () => host.residentId(), cfg: () => this.cfg,
+      setting: (key) => this.settings(key)?.value, saveSetting: (key, value) => this.saveSetting(key, value),
+      removeSetting: (key) => this.removeSetting(key), storeConfig: (key, value) => this.storeConfig(key, value),
+      model: () => {
+        const model = this.savedModel() || this.defaultModel;
+        const box = Boolean(plugOfModel(model));
+        return { model: aeliosName(box ? this.defaultModel : model), box };
+      },
+      writer: () => host.aeliosWriter(), linked: () => host.forgetMemoryOff().then(() => this.aeliosChanged()), waitUntil: (work) => host.waitUntil(work)
+    });
+  }
 
   name(): string { return this.cfg.RESIDENT_NAME?.trim() || DEFAULT_NAME; }
 
@@ -611,6 +628,7 @@ export class ConfigService {
     }
     const before = key === "CHECKIN_SCHEDULE" || key === "TIME_ZONE" ? this.settings(`env:${key}`)?.value : undefined;
     const tokenBefore = key === "TG_BOT_TOKEN" ? this.host.telegramToken() : "";
+    const aeliosBefore = aeliosConfig(this.cfg);
     this.storeConfig(key, result.value);
     if (key === "TG_BOT_TOKEN") await this.host.telegramTokenChanged(tokenBefore);
     if (key === "CHECKIN_SCHEDULE" || key === "TIME_ZONE") {
@@ -631,13 +649,18 @@ export class ConfigService {
     if (key.startsWith("WECOM_")) {
       await this.host.resetWecom();
     }
-    // A different Aelios has a different boot packet.
     if (key.startsWith("AELIOS_")) {
-      await this.host.forgetAeliosBoot();
-      const memory = aeliosConfig(this.cfg);
-      this.host.retryLetterDelivery(memory);
+      await this.link.saved(key, result.value, aeliosBefore);
+      await this.aeliosChanged();
     }
     return this.webConfig();
+  }
+
+  /** Another Aelios, or another space of it: its boot packet is another one, and letters held back may go. */
+  private async aeliosChanged(): Promise<void> {
+    await this.host.forgetAeliosBoot();
+    if (this.link.waiting()) return; // Not to a space it is about to leave.
+    this.host.retryLetterDelivery(aeliosConfig(this.cfg));
   }
 
   storeConfig(key: string, value: string): void {
