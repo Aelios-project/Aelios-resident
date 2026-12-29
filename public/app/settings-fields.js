@@ -72,7 +72,7 @@ function residentSettingsFields() {
         labels: { on: '自动', off: '关闭', ceramic: 'Ceramic', exa: 'Exa', linkup: 'Linkup' } },
       { key: 'WEB_FETCH', label: '读取网页', def: 'on', labels: ON_OFF },
       { key: 'XHS_READ', label: '读取小红书链接', def: 'off', labels: ON_OFF, help: '需要登录的笔记，请在下方为 www.xiaohongshu.com 添加 Cookie。' },
-      { key: 'WEB_LEARN', label: '搜索结果存入长期记忆', def: 'on', labels: ON_OFF, help: '仅保存长期有效的信息，减少重复搜索。' },
+      { key: 'WEB_LEARN', label: '搜索结果存入长期记忆', def: 'on', labels: ON_OFF, help: '仅保存长期有效且可能再次用到的信息，减少重复搜索。' },
       { key: 'READING_NOTES', label: '文件批注', def: 'on', labels: ON_OFF, more: true, help: '查看文件时选中文字，由住户写批注。' },
       { key: 'TAVILY_API_KEY', label: 'Tavily Key', help: '填写多个时，按 Tavily、Brave、Perplexity 的顺序使用。', more: true },
       { key: 'BRAVE_API_KEY', label: 'Brave Key', more: true },
