@@ -58,7 +58,9 @@ await test("what is already kept is listed by key, without its date, cut short a
   const row = (fact_key, content) => ({ id: "m", type: "world_fact", fact_key, content });
   const list = (rows) => knownFacts(JSON.stringify({ data: rows, paging: {} }));
   assert.equal(list([row("world:matcha", "（2026-10-15 搜网）抹茶是\n碾茶磨成的粉。"), row("user:tea", "不是搜来的"), row(null, "没有 key")]), "matcha: 抹茶是 碾茶磨成的粉。");
-  assert.ok(list([row("world:long", "长".repeat(400))]).endsWith("长…"));
+  // A note is shown whole, as long as a fact can be: the sentence that replaces it has to carry it over.
+  assert.ok(list([row("world:long", `（2026-10-15 搜网）${"长".repeat(400)}`)]).endsWith("长"));
+  assert.ok(list([row("world:longer", "长".repeat(401))]).endsWith("长…"));
   const many = list(Array.from({ length: 200 }, (_, i) => row(`world:k${i}`, "长".repeat(400))));
   assert.ok(many.length <= 10000, String(many.length));
   assert.match(many, /^k0: /);
@@ -168,4 +170,41 @@ await test("a fact Aelios answers with needs_decision is not counted as saved; r
   assert.equal(rememberWrote(JSON.stringify(answers["world:held"])), false);
   assert.equal(rememberWrote("{}"), true);
   assert.equal(rememberWrote("not json"), true);
+});
+
+await test("the same thing looked up again is kept under the key it already has", async () => {
+  const kept = new Map([["world:gl-mt3000-router", "（2026-10-01 搜网）GL-MT3000 有 512MB 内存。(synthetic.example)"]]);
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (_url, init) => {
+    const { name, arguments: args } = JSON.parse(init.body).params;
+    if (name === "remember") kept.set(args.fact_key, args.content);
+    const data = name === "remember" ? { id: "mem_1", action: "replaced" } : [...kept].map(([fact_key, content]) => ({ fact_key, content }));
+    return Response.json({ jsonrpc: "2.0", id: 1, result: { content: [{ type: "text", text: JSON.stringify({ data }) }] } });
+  };
+  try {
+    // A picking model that does as told: takes the key it is shown.
+    const model = new MockLanguageModelV4({
+      doGenerate: async ({ prompt }) => {
+        const [, key, note] = prompt.at(-1).content[0].text.match(/^([a-z0-9-]+): (.+?)。/m);
+        return {
+          content: [{ type: "text", text: JSON.stringify({ facts: [{ key, content: `${note}，默认地址 192.168.8.1。(synthetic.example)` }] }) }],
+          finishReason: { unified: "stop", raw: "stop" },
+          usage: { inputTokens: { total: 10 }, outputTokens: { total: 10 } },
+          warnings: []
+        };
+      }
+    });
+    const result = await learnFromSearch({
+      model,
+      memory: { url: "https://aelios.example", key: "k", namespace: "default", identity: "" },
+      asked: "它的后台地址是多少",
+      searches: [searched({ query: "GL-MT3000 默认地址" }, response)],
+      reply: "192.168.8.1。",
+      day: "2026-10-15"
+    });
+    assert.deepEqual(result, { saved: 1, skipped: 0 });
+    assert.deepEqual([...kept], [["world:gl-mt3000-router", "（2026-10-15 搜网）GL-MT3000 有 512MB 内存，默认地址 192.168.8.1。(synthetic.example)"]]);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
 });
