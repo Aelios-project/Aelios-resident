@@ -250,12 +250,17 @@ await test("the keyboard of a phone takes nothing from the page: it keeps its si
   await page.touch(true);
   const drawn = () => page.eval("(() => { const f = document.querySelector('.game-frame iframe'); return [f.style.width, f.style.height, f.style.transform]; })()");
   await inside(`void document.body.insertAdjacentHTML('beforeend', '<input id="low" style="position:fixed;bottom:0;left:0">')`);
+  // Tapped, not focus(): since Chrome 158 a sandboxed page nobody touched cannot take the focus by itself.
+  const tapLow = async () => {
+    const [x, y] = await inside("(() => { const r = document.getElementById('low').getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })()");
+    await page.tap(...await page.eval(`(() => { const f = document.querySelector('.game-frame iframe'), r = f.getBoundingClientRect(), k = r.height / f.offsetHeight; return [r.x + ${x} * k, r.y + ${y} * k]; })()`));
+  };
   for (const mode of ["split", "fill"]) {
     await page.size(390, 844);
     await page.eval(`void ${app}.gameMode('${mode}')`);
     await new Promise((resolve) => setTimeout(resolve, 300));
     const before = await drawn();
-    await inside("void document.getElementById('low').focus()");
+    await tapLow();
     await until("the window to know", () => page.eval(`!!${app}.typingNow()?.field`));
     await page.size(390, 508);
     await until(`the field above the keyboard in ${mode}`, async () => {
@@ -269,6 +274,8 @@ await test("the keyboard of a phone takes nothing from the page: it keeps its si
     assert.deepEqual(await drawn(), before, `${mode}, after`);
   }
   await inside("void document.getElementById('low').remove()");
+  // The next test is about nobody touching it.
+  await until("the taps to be over", async () => !(await page.eval("navigator.userActivation.isActive")));
   await page.touch(false);
   await page.eval(`void ${app}.gameMode('split')`);
   await page.size(1200, 800);
