@@ -409,8 +409,11 @@ const BUSY = "正在更新，请稍候";
 
 export async function updateView(store: Store, running: Running, fresh = false, source: Source = {}): Promise<UpdateView> {
   let saved = await store.get<Saved>(KEY);
-  // Written down, so that it stays done when a version without a tag is deployed over it later.
-  if (saved?.state === "running" && arrived(saved, running)) await store.put(KEY, (saved = { ...saved, state: "done", step: undefined }));
+  // Also when it says it failed: the switch can cut the old object off in a way that looks like that. Written down, so
+  // that it stays done when a version without a tag is deployed over it later.
+  if ((saved?.state === "running" || saved?.state === "failed") && arrived(saved, running)) {
+    await store.put(KEY, (saved = { ...saved, state: "done", step: undefined, error: undefined }));
+  }
   const newest = await latest(store, source, fresh);
   let state: UpdateView["state"] = saved?.state ?? "idle";
   // A run whose Durable Object was replaced before it could say how it ended.
@@ -482,6 +485,8 @@ export async function updateStart(
   const mark = (patch: Partial<Saved>) => store.put(KEY, { ...saved, ...patch, at: Date.now() });
   await mark({ state: "running", step: aelios ? AELIOS_STEP : "检查最新版本", error: undefined, goal: undefined });
   const work = (async () => {
+    // What this run installs, kept with a failure too: not the one before's, which is running already.
+    let goal: string | undefined;
     try {
       if (aelios) {
         await aelios().catch((error) => console.log("self-update: aelios failed", { error: String(error) }));
@@ -493,7 +498,7 @@ export async function updateStart(
       }
       const c: Cloudflare = { token: token!, fetcher };
       const release = await latestRelease(source);
-      const goal = release.manifest.version;
+      goal = release.manifest.version;
       if (!isNewer(goal, running.tag)) {
         await mark({ state: "done", step: undefined, goal });
         return;
@@ -508,7 +513,7 @@ export async function updateStart(
       await store.put(LATEST_KEY, { version: goal, at: Date.now() });
     } catch (error) {
       console.log("self-update: failed", { error: String(error) });
-      await mark({ state: "failed", step: undefined, error: said(error) });
+      await mark({ state: "failed", step: undefined, goal, error: said(error) });
     }
   })();
   waitUntil(work);

@@ -661,6 +661,30 @@ await test("an update cut off by its own switch counts as done once the new vers
   assert.equal((await u.updateView(store, { tag: "v1.2.0", id: "later" }, false, source(w))).state, "done", "a later one counts too");
 });
 
+await test("cut off by its own switch and written down as failed: done once that version runs, a real failure stays one", async () => {
+  const store = memoryStore();
+  const w = world({ release: makeRelease("v1.1.0") });
+  // The one before went well; what this one installs is what counts.
+  await store.put("self_update", { state: "done", goal: "v1.0.0" });
+  const cut = { ...source(w), token: TOKEN, fetcher: async (input, init) => {
+    if (init?.method === "PUT") throw new Error("Durable Object reset because its code was updated.");
+    return w.fetcher(input, init);
+  } };
+  const work = [];
+  await u.updateStart(store, V1, (p) => work.push(p), cut);
+  await Promise.all(work);
+  let view = await u.updateView(store, V1, false, cut);
+  assert.deepEqual([view.state, view.goal, Boolean(view.error)], ["failed", "v1.1.0", true], "it did not arrive");
+  view = await u.updateView(store, { tag: "v1.1.0", id: "new" }, false, cut);
+  assert.deepEqual([view.state, view.error], ["done", null]);
+  assert.deepEqual([store.map.get("self_update").state, store.map.get("self_update").error], ["done", undefined], "written down");
+  // Failing before it knew what to install.
+  const none = { ...source(world({})), token: TOKEN };
+  await u.updateStart(store, { tag: "v1.1.0", id: "new" }, (p) => work.push(p), none);
+  await Promise.all(work);
+  assert.equal((await u.updateView(store, { tag: "v1.1.0", id: "new" }, false, none)).state, "failed");
+});
+
 await test("the Worker in front is new and the object is not yet: still updating, until the object itself is new", async () => {
   const h = home({ secret: TOKEN, aelios: { main: false } });
   const NEW = { tag: "v1.1.0", id: "new" };
