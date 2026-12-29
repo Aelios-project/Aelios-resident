@@ -2,12 +2,17 @@ import type { AeliosConfig } from "../aelios";
 import { keepModel, linkAssistant, listModel, type Asking, type Link } from "../aelios-admin";
 import { DEFAULT_RESIDENT } from "../residents";
 
+/** How long a resident has to write down what it was given. */
+const GIVEN_MS = 60_000;
+
 /**
  * Every change to Aelios' configuration, one at a time: a part of it is replaced whole, so two at once would lose one.
  * Only the first resident's is used, whichever resident the change is for (services.ts, aeliosWriter).
  */
 export class AeliosConfigService {
   #last: Promise<unknown> = Promise.resolve();
+  /** Assistants just given out, which their residents may not have written down yet. */
+  #given = new Map<string, { config: AeliosConfig; until: number }>();
 
   /** The residents on the list, and the Aelios each is connected to. */
   constructor(
@@ -35,7 +40,13 @@ export class AeliosConfigService {
   linkAssistant(config: AeliosConfig, me: Asking, pick?: string): Promise<Link> {
     return this.inTurn(async () => {
       const others = await Promise.all([...new Set([DEFAULT_RESIDENT, ...this.ids()])].filter((id) => id !== me.id).map((id) => this.configOf(id)));
-      return linkAssistant(config, me, others.filter((one) => one !== null && (one.url === config.url || one.key === config.key)) as AeliosConfig[], pick);
+      for (const [id, given] of this.#given) {
+        if (Date.now() > given.until) this.#given.delete(id);
+        else if (id !== me.id) others.push(given.config);
+      }
+      const link = await linkAssistant(config, me, others.filter((one) => one !== null && (one.url === config.url || one.key === config.key)) as AeliosConfig[], pick);
+      if (link.state === "ready") this.#given.set(me.id, { config: { ...config, identity: link.slug, namespace: link.namespace }, until: Date.now() + GIVEN_MS });
+      return link;
     });
   }
 

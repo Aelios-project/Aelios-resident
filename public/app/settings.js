@@ -544,9 +544,10 @@ function residentSettingsPage(getEpoch, invalidateDoor) {
         if (/^(?:AELIOS|LETTER)_/.test(key)) await this.loadLetter();
         if (key.indexOf('AELIOS_') === 0) {
           var connected = this.aelios;
-          this.aelios = Boolean((await this.api('/web/check')).aelios);
-          if (this.aelios && !connected) this.notify('已连接');
-          this.memoryMoved();
+          var check = await this.api('/web/check');
+          this.aelios = Boolean(check.aelios);
+          if (this.aelios && !connected && !check.link) this.notify('已连接');
+          this.memoryMoved(check.link);
         }
         if (key.indexOf('CLOUD_TASK') === 0) await this.loadTasks();
         // A new GitHub token: the resident sets its repository up now, so a token that cannot do it says so here.

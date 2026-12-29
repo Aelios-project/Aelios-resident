@@ -4,7 +4,7 @@
 export type Assistant = Record<string, unknown> & { slug?: unknown; namespace?: unknown; keys?: unknown; models?: unknown; assistantName?: unknown };
 /** What another resident on the same Aelios talks as ("" for the key's first assistant) and remembers in. */
 export type Taken = { identity: string; namespace: string };
-export type Found = { claim: Assistant } | { create: { slug: string; namespace: string } } | { choose: Assistant[] };
+export type Found = { keep: true } | { claim: Assistant } | { create: { slug: string; namespace: string } } | { choose: Assistant[] };
 
 /** Aelios' main key, as an assistant names the keys it answers to. */
 export const MAIN_KEY = "CHATBOX_API_KEY";
@@ -17,21 +17,25 @@ export const slugOf = (one: Assistant): string => (typeof one.slug === "string" 
 export const spaceOf = (one: Assistant): string => (typeof one.namespace === "string" && one.namespace) || slugOf(one);
 
 /**
- * The first resident takes the only assistant nobody else talks as, or has the user choose among several; another one
- * takes the assistant with its own name and no other. With none to take, a new one, in a space nobody has.
- * `keep`: what it was given before, kept while it is there. `pick`: the user's choice, "" for a new one.
+ * The first resident takes the only assistant nobody else talks as, unless another remembers in its space too: then, and
+ * among several, the user chooses. Another resident takes the assistant with its own name and no other, in whatever space
+ * the user gave that. With none to take, a new one, in a space nobody has.
+ * `keep`: what it talks as now ("" for the key's first), which stays while it is there, whoever else does too.
+ * `pick`: the user's choice, "" for a new one.
  */
-export function findAssistant(assistants: Assistant[], others: Taken[], id: string, keep = "", pick?: string): Found {
+export function findAssistant(assistants: Assistant[], others: Taken[], id: string, keep?: string, pick?: string): Found {
   const open = assistants.filter((one) => slugOf(one) && Array.isArray(one.keys) && one.keys.includes(MAIN_KEY));
+  if (pick === undefined && keep !== undefined && open.some((one) => !keep || slugOf(one) === keep)) return { keep: true };
   const used = new Set(others.map((one) => one.identity || (open[0] ? slugOf(open[0]) : "")));
   const free = open.filter((one) => !used.has(slugOf(one)));
-  const named = pick ?? keep;
-  const mine = named && free.find((one) => slugOf(one) === named);
-  if (mine) return { claim: mine };
+  const picked = pick && free.find((one) => slugOf(one) === pick);
+  if (picked) return { claim: picked };
   // The one picked is gone or taken by now.
   if (pick) return { choose: free };
   const first = id === FIRST;
-  if (first && pick === undefined && free.length) return free.length === 1 ? { claim: free[0] } : { choose: free };
+  if (first && pick === undefined && free.length) {
+    return free.length === 1 && !others.some((one) => one.namespace === spaceOf(free[0])) ? { claim: free[0] } : { choose: free };
+  }
 
   const base = first ? "home" : id;
   const spaces = new Set([...assistants.map(spaceOf), ...others.map((one) => one.namespace)]);

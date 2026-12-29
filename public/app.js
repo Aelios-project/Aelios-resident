@@ -260,7 +260,7 @@ function resident() {
         // Together: one after the other is twice the wait on a slow line.
         var [data, messages] = await Promise.all([this.api('/web/check'), this.api('/web/messages')]);
         if (epoch !== doorEpoch) return;
-        this.aelios = Boolean(data.aelios);
+        this.aelios = Boolean(data.aelios); this.memory.link = data.link || '';
         this.identity = { name: data.name || '住户', avatar: data.avatar || null };
         this.lines = this.took(messages) || [];
         this.draft = this.loadTextDraft('chat', this.resident, '');

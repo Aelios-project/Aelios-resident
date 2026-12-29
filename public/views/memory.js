@@ -40,10 +40,11 @@
       </template>
       <button class="li" type="button" :disabled="memory.linking" @click="linkMemory('')"><span class="name">新建</span><i class="i i-plus" aria-hidden="true"></i></button>
     </div>
-    <div class="list" x-show="aelios">
+    <p class="error" role="alert" x-show="!aelios && memory.link === 'pending' && memory.why" x-text="memory.why"></p>
+    <div class="list" x-show="aelios || memory.link === 'pending'">
       <button class="li" type="button" @click="memory.linkOpen = !memory.linkOpen" :aria-expanded="String(memory.linkOpen)"><span class="name">连接</span><span class="val" x-text="linkSaid()"></span>${VIEW_ICONS.chev}</button>
     </div>
-    <div class="card sets" x-show="(!aelios || memory.linkOpen) && plainFields(groupOf('aelios')).length">
+    <div class="card sets" x-show="(memory.linkOpen || !aelios && memory.link !== 'pending') && plainFields(groupOf('aelios')).length">
       ${settingRows("plainFields(groupOf('aelios'))")}
       <button class="more" type="button" @click="configMore = !configMore" :aria-expanded="String(configMore)"><span x-text="configMore ? '收起' : '更多'"></span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></button>
     </div>

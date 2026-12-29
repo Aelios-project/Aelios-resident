@@ -260,5 +260,25 @@ const texts = (page) => copy(page.memoryList().items.map((item) => item.text ?? 
   await settle();
   assert.equal(page.memoryShown(), true);
 }
+// Saved, and which assistant it is not settled within the time that waits for: not said to be connected; what is found
+// in the meantime is read again.
+{
+  const page = fresh({ aelios: false, view: 'memory' });
+  let waiting = 'pending';
+  let read = 0;
+  const { api } = page;
+  page.loadModel = page.loadLetter = async () => {};
+  page.api = (path, options) => path === '/web/check' ? Promise.resolve({ aelios: true, link: waiting }) : path === '/web/config' ? Promise.resolve({ fields: options ? copy(FIELDS) : (read += 1, [FIELDS[0], { ...FIELDS[1], value: 'home' }]) })
+    : path === '/web/memory/link' ? Promise.resolve({ state: 'ready' }) : api(path, options);
+  const saving = page.saveConfig('AELIOS_URL', 'https://a.example');
+  await saving;
+  waiting = null;
+  await settle();
+  await settle();
+  assert.deepEqual([page.said.includes('已连接'), read, page.configDraft.AELIOS_NAMESPACE, page.memory.link], [false, 1, 'home', 'ready']);
+  page.aelios = false;
+  await page.saveConfig('AELIOS_URL', 'https://a.example');
+  assert.equal(page.said.at(-1), '已连接');
+}
 context.confirm = originalConfirm;
 console.log('PASS 长期记忆: three lists that do not mix, one opened, corrected and taken out, and its connection');

@@ -26,7 +26,7 @@ export function throughFetch(fake) {
   };
 }
 
-/** One resident's: `config` can be changed while it runs, or be null for a resident without Aelios. `link`: answers which assistant it is, when that is not settled. */
+/** One resident's: `config` can be changed while it runs, or be null for a resident without Aelios. `link`: answers which assistant it is, when that is not settled; `waiting`: how it stands, as the page is told when it opens. */
 export function memoryDoor(config) {
   const door = { config: config && { url: HOST, identity: "", ...config } };
   const service = new MemoryService(() => door.config);
@@ -68,7 +68,7 @@ export async function servePage(doors) {
       state.asked.push(`${request.method} ${url.pathname}${url.search}`);
       await new Promise((resolve) => setTimeout(resolve, state.slow(path, id)));
       said = await door.ask(path + url.search, raw ? JSON.parse(raw) : undefined);
-    } else if (path === "/web/check") said.data = { ok: true, aelios: Boolean(door.config), name: names[id], avatar: null };
+    } else if (path === "/web/check") said.data = { ok: true, aelios: Boolean(door.config), link: (door.config || door.always) && door.waiting || null, name: names[id], avatar: null };
     else if (path === "/web/messages") said.data = { rev: "1", data: [] };
     else if (path === "/web/residents") said.data = { residents, max: 8 };
     else if (path === "/web/config") {

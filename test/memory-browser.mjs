@@ -134,10 +134,12 @@ await test("without Aelios its settings are there at once, and connecting shows 
 await test("several assistants: they take the lists' place, one tap is all, and its own memories follow", async () => {
   const picked = [];
   doors.two.config = null;
+  doors.two.waiting = "choose";
   doors.two.link = (pick) => {
     if (!doors.two.config) return { state: "ready" };
     if (pick === undefined) return picked.length ? { state: "ready" } : { state: "choose", choices: [{ slug: "home", name: "小满" }, { slug: "two", name: "阿九" }, { slug: "work", name: "work" }] };
     picked.push(pick);
+    doors.two.waiting = null;
     doors.two.config = { ...doors.two.config, identity: pick, namespace: pick };
     return { state: "ready", moved: true };
   };
@@ -152,6 +154,7 @@ await test("several assistants: they take the lists' place, one tap is all, and 
   await until("the choice", async () => /^\s*选择助手\s*小满\s*home\s*阿九\s*two\s*work\s*新建\s*连接\s*$/.test(await text()));
   assert.equal(await page.eval(`${shown}.scrollWidth <= ${shown}.clientWidth`), true);
   assert.equal(await page.eval("seen.includes('default 的密')"), false, "another one's are not shown meanwhile");
+  assert.equal(await page.eval(`${app}.toast`), "已保存", "not said to be connected yet");
   await shot("选择助手");
   await press("阿九\ntwo");
   await until("its memories", async () => (await text()).includes("阿九的 memory"));
@@ -171,6 +174,23 @@ await test("several assistants: they take the lists' place, one tap is all, and 
   await until("the sheet", () => page.eval("document.body.innerText.includes('代号用于网址和记忆空间，创建后不可修改')"));
   await new Promise((resolve) => setTimeout(resolve, 400));
   await shot("新住户");
+});
+
+await test("a resident just made while Aelios was away: not finished, why, and it goes on when the page is opened again", async () => {
+  Object.assign(doors.two, { config: null, always: true, waiting: "pending", link: () => ({ state: "pending", reason: "无法连接 Aelios，请稍后重试" }) });
+  await page.eval(`${app}.residents.add.open = false, ${app}.switchResident('default').then(() => ${app}.switchResident('two')).then(() => ${app}.openHome('profile')).then(() => ${app}.openRow('aelios'))`);
+  await until("why", async () => /^\s*无法连接 Aelios，请稍后重试\s*连接\s*未完成\s*$/.test(await text()));
+  await shot("新住户-未完成");
+  await press("连接\n未完成");
+  await until("its settings", async () => /未完成\s*Aelios 地址\s*API Key\s*(更多|身份\s*记忆空间\s*收起)\s*$/.test(await text()));
+  await page.eval(`${app}.goBack()`);
+  doors.two.link = () => {
+    Object.assign(doors.two, { config: { url: "https://aelios.test", identity: "two", key: "main", namespace: "two" }, waiting: null });
+    doors.two.link = undefined;
+    return { state: "ready", moved: true };
+  };
+  await page.eval(`${app}.openRow('aelios')`);
+  await until("its memories", async () => /阿九的 memory[\s\S]*连接\s*已连接\s*$/.test(await text()));
 });
 
 await test("nothing went wrong in the page", async () => assert.deepEqual(await page.eval("wrongs"), []));

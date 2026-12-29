@@ -260,24 +260,35 @@ export async function keepModel(config: AeliosConfig, model: string): Promise<st
   }
 }
 
-/** The resident an assistant is looked for. `keep`: the one it was given before. `model`: see `box`, for a resident on a box, which needs none here. */
-export type Asking = { id: string; keep: string; name: string; model: string; box: boolean };
+/** The resident an assistant is looked for. `keep`: the one it talks as, when that is to stay (aelios-match.ts). `model`: see `box`, for a resident on a box, which needs none here. */
+export type Asking = { id: string; keep?: string; name: string; model: string; box: boolean };
 export type Link =
   | { state: "ready"; slug: string; namespace: string }
   | { state: "choose"; choices: { slug: string; name: string }[] }
+  /** The one it talks as is there: nothing changes. */
+  | { state: "kept" }
   /** Not with this key. */
   | { state: "manual" }
   /** Aelios could not be asked, or did not keep it: to be tried again. */
-  | { state: "pending" };
+  | { state: "pending"; reason: string };
+
+/** Aelios does not know the key at all, unlike one that is not the main one. */
+async function unknownKey(config: AeliosConfig): Promise<boolean> {
+  return ask(config, "/v1/models").then(({ status }) => status === 401, () => false);
+}
 
 /** The assistant a resident talks as (aelios-match.ts): found, with memory for the model it uses, or made. */
 export async function linkAssistant(config: AeliosConfig, me: Asking, others: Taken[], pick?: string): Promise<Link> {
   let found: Found | undefined;
-  let link: Link = { state: "pending" };
+  let link: Link = { state: "pending", reason: "" };
   try {
     await changeConfig(config, ({ identities, modelList }) => {
       // Decided once: the second look is only for whether it was kept.
       found ??= findAssistant(identities, others, me.id, me.keep, pick);
+      if ("keep" in found) {
+        link = { state: "kept" };
+        return null;
+      }
       if ("choose" in found) {
         link = { state: "choose", choices: found.choose.map((one) => ({ slug: slugOf(one), name: text(one.assistantName) ?? slugOf(one) })) };
         return null;
@@ -296,9 +307,9 @@ export async function linkAssistant(config: AeliosConfig, me: Asking, others: Ta
     });
     return link;
   } catch (error) {
-    if (error instanceof NotMain) return { state: "manual" };
+    if (error instanceof NotMain) return (await unknownKey(config)) ? { state: "pending", reason: "API Key 不正确" } : { state: "manual" };
     console.error("aelios: no assistant linked", { error: String(error) });
-    return { state: "pending" };
+    return { state: "pending", reason: error instanceof Refused ? error.message : "无法连接 Aelios，请稍后重试" };
   }
 }
 

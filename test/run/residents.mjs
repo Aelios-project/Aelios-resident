@@ -283,9 +283,40 @@ export async function residents() {
     // Aelios away: the resident is made all the same, and its page goes on with it.
     await fetch(`${MOCK}/__faults`, { method: "POST", body: JSON.stringify({ aeliosConfig: { identities: [home], refuse: "no" } }) });
     assert.equal((await json("/web/residents", { id: "late" })).status, 200);
-    assert.deepEqual([await mine("late"), (await json("/r/late/web/memory/link")).data], [["", ""], { state: "pending" }]);
+    assert.deepEqual([await mine("late"), (await json("/r/late/web/memory/link")).data], [["", ""], { state: "pending", reason: "Aelios 未接受此设置，请在 Aelios 后台检查助手和模型清单（no）" }]);
     await fetch(`${MOCK}/__faults`, { method: "POST", body: JSON.stringify({ aeliosConfig: { identities: [home] } }) });
     assert.deepEqual((await json("/r/late/web/memory/link")).data, { state: "ready", moved: true });
     assert.deepEqual([await mine("late"), (await saved()).length], [["late", "late"], 2]);
+  });
+
+  await step("in use on its defaults, another key changes nothing; another Aelios is looked at, and a slow one does not hold up the page", async () => {
+    // Its assistant was given another space in Aelios than the one it has always used.
+    const moon = { slug: "kiki", namespace: "moon", keys: ["CHATBOX_API_KEY"], models: ["other"] };
+    const setUp = (more) => fetch(`${MOCK}/__faults`, { method: "POST", body: JSON.stringify({ aeliosConfig: { identities: [moon], ...more } }) });
+    const now = async () => (await json("/r/kiki/web/config")).data.fields.filter((f) => /^AELIOS_(IDENTITY|NAMESPACE)$/.test(f.key)).map((f) => f.value || f.fromWorker);
+    const save = async (key, text) => assert.equal((await json("/r/kiki/web/config", { key, text })).status, 200);
+    await setUp();
+    const wrote = async () => (await log()).filter((e) => e.kind === "aelios.gateway").length;
+    const before = await wrote();
+    assert.deepEqual((await now()).sort(), ["kiki", "kiki"]);
+    await save("AELIOS_API_KEY", "another-key");
+    assert.deepEqual([(await now()).sort(), await wrote(), (await json("/r/kiki/web/check")).data.link], [["kiki", "kiki"], before, null]);
+    // Off to another Aelios, away at first; its key makes it another one.
+    await save("AELIOS_URL", "http://127.0.0.1:9");
+    assert.deepEqual([(await now()).sort(), (await json("/r/kiki/web/check")).data.link], [["kiki", "kiki"], "pending"]);
+    await save("AELIOS_API_KEY", "third-key");
+    await setUp({ wait: 8000 });
+    const started = Date.now();
+    await save("AELIOS_URL", MOCK.replace("127.0.0.1", "localhost"));
+    assert.ok(Date.now() - started < 4500, `saved in ${Date.now() - started} ms`);
+    assert.equal((await json("/r/kiki/web/check")).data.link, "pending");
+    await setUp();
+    let link = (await json("/r/kiki/web/memory/link")).data;
+    if (link.state === "pending") link = (await json("/r/kiki/web/memory/link")).data;
+    assert.deepEqual([link, (await now()).sort()], [{ state: "ready", moved: true }, ["kiki", "moon"]]);
+    // Back where it was: as it was there.
+    await save("AELIOS_URL", "");
+    await save("AELIOS_API_KEY", "");
+    assert.deepEqual([(await now()).sort(), (await json("/r/kiki/web/check")).data.link], [["kiki", "kiki"], null]);
   });
 }

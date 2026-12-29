@@ -119,7 +119,10 @@ export class ConfigService {
         const box = Boolean(plugOfModel(model));
         return { model: aeliosName(box ? this.defaultModel : model), box };
       },
-      writer: () => host.aeliosWriter(), linked: () => host.forgetMemoryOff().then(() => this.aeliosChanged()), waitUntil: (work) => host.waitUntil(work)
+      writer: () => host.aeliosWriter(), settled: async (found) => {
+        if (found) await host.forgetMemoryOff();
+        await this.aeliosChanged();
+      }, waitUntil: (work) => host.waitUntil(work)
     });
   }
 
@@ -650,7 +653,7 @@ export class ConfigService {
       await this.host.resetWecom();
     }
     if (key.startsWith("AELIOS_")) {
-      await this.link.saved(key, result.value, aeliosBefore);
+      await this.link.saved(key, aeliosBefore);
       await this.aeliosChanged();
     }
     return this.webConfig();

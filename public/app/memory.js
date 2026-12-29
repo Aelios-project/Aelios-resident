@@ -11,7 +11,7 @@ function residentMemoryPage() {
   function noList() { return { ask: 0, loaded: false, busy: false, error: '', items: [], next: null, q: '' }; }
   // ready: null until Aelios has answered; false when this key cannot reach this resident's space.
   function noMemory() {
-    return { tab: 'memory', q: '', ready: null, linkOpen: false, link: '', choices: [], linking: false, entry: null, lists: { memory: noList(), precious: noList(), notebook: noList() } };
+    return { tab: 'memory', q: '', ready: null, linkOpen: false, link: '', why: '', choices: [], linking: false, entry: null, lists: { memory: noList(), precious: noList(), notebook: noList() } };
   }
 
   return {
@@ -50,9 +50,10 @@ function residentMemoryPage() {
       try {
         var said = await this.api('/web/memory/link', slug === undefined ? {} : { method: 'POST', body: { slug: slug } });
         if (this.memory !== memory) return;
-        memory.link = said.state;
-        memory.choices = said.choices || [];
-        if (said.moved) await this.memoryLinked();
+        // Finished since the page was told it was not.
+        var moved = said.moved || (memory.link === 'pending' && said.state === 'ready');
+        Object.assign(memory, { link: said.state, why: said.reason || '', choices: said.choices || [] });
+        if (moved) await this.memoryLinked();
         else if (slug !== undefined && said.state === 'pending') this.notify('未完成，请重试');
       } catch (error) {
         if (error.moved || this.memory !== memory) return;
@@ -69,7 +70,7 @@ function residentMemoryPage() {
       this.config = config;
       if (!typed) this.fillDrafts();
       this.loadModel().catch(function () {});
-      this.memoryMoved();
+      this.memoryMoved(check.link);
     },
     // The lists wait for that answer: until one is chosen they would be another assistant's.
     memoryShown() { return this.aelios && Boolean(this.memory.link) && this.memory.link !== 'choose'; },
@@ -125,11 +126,11 @@ function residentMemoryPage() {
       return day.getFullYear() + '-' + pad(day.getMonth() + 1) + '-' + pad(day.getDate());
     },
     // The connection was changed: what is here was the last one's.
-    memoryMoved() {
+    memoryMoved(link) {
       var typed = this.config.fields.some((f) => this.configDirty(f.key));
       var linkOpen = this.memory.linkOpen || typed;
       this.resetMemory();
-      this.memory.linkOpen = linkOpen;
+      Object.assign(this.memory, { linkOpen: linkOpen, link: link || '' });
       if (this.view !== 'memory') return;
       this.linkMemory();
       return this.loadMemory('memory');

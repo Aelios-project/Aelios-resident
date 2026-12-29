@@ -525,7 +525,7 @@ export class Resident extends Think<Env> {
   async webCheck(origin: string) {
     await this.noteOrigin(origin);
     if (this.#services.config().away()) return { open: this.residentIds()[0] };
-    return { aelios: this.#services.hasMemory(), ...this.webIdentity() };
+    return { aelios: this.#services.hasMemory(), link: this.#services.config().link.waiting(), ...this.webIdentity() };
   }
   async webPin(content: string): Promise<boolean> { return this.#services.webPin(content); }
   async noteOrigin(origin: string): Promise<void> { return this.#services.noteOrigin(origin); }

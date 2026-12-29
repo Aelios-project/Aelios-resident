@@ -1,20 +1,20 @@
 // Which assistant of Aelios a resident is, found instead of typed (src/aelios-match.ts, src/resident/aelios-link-service.ts):
-// the names alone, then residents over a fake Aelios. Usage: node test/aelios-match.mjs
+// the names alone, then residents whose settings are saved as the page saves them (config-service.ts), over a fake Aelios. Usage: node test/aelios-match.mjs
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { join } from "node:path";
-import { tmpdir } from "node:os";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { build } from "esbuild";
 import { fakeAeliosConfig } from "./support/aelios-config.mjs";
 
-const dir = mkdtempSync(join(tmpdir(), "aelios-match-"));
+mkdirSync("node_modules/.cache", { recursive: true });
+const dir = mkdtempSync("node_modules/.cache/aelios-match-");
 process.on("exit", () => rmSync(dir, { recursive: true, force: true }));
-const outfile = join(dir, "match.mjs");
-await build({ stdin: { contents: `export * from "./src/aelios-match"; export { aeliosConfig } from "./src/aelios"; export { residentEnv } from "./src/residents";
-  export { AeliosConfigService } from "./src/resident/aelios-config-service"; export { AeliosLinkService } from "./src/resident/aelios-link-service";`, resolveDir: process.cwd(), loader: "ts" },
-  bundle: true, platform: "node", format: "esm", outfile, logLevel: "error",
-  plugins: [{ name: "mcp", setup: (it) => it.onLoad({ filter: /src\/mcp\.ts$/ }, () => ({ loader: "ts", contents: "export const callMcpTool = null;" })) }] });
+const outfile = resolve(dir, "match.mjs");
+await build({ stdin: { contents: `export * from "./src/aelios-match"; export { aeliosConfig } from "./src/aelios";
+  export { AeliosConfigService } from "./src/resident/aelios-config-service"; export { ConfigService } from "./src/resident/config-service";`, resolveDir: process.cwd(), loader: "ts" },
+  bundle: true, packages: "external", platform: "node", format: "esm", outfile, logLevel: "error" });
 const u = await import(pathToFileURL(outfile));
 
 const KEY = "CHATBOX_API_KEY";
@@ -28,7 +28,7 @@ const one = (slug, namespace, keys = [KEY]) => ({ slug, ...(namespace ? { namesp
 const at = (identity, namespace = identity) => ({ identity, namespace });
 
 await test("the names alone: whom the first resident and another one take, and what is made", () => {
-  const say = (found) => ("claim" in found ? `claim ${found.claim.slug}` : "create" in found ? `create ${found.create.slug}/${found.create.namespace}` : `choose ${found.choose.map((a) => a.slug)}`);
+  const say = (found) => ("claim" in found ? `claim ${found.claim.slug}` : "keep" in found ? "keep" : "create" in found ? `create ${found.create.slug}/${found.create.namespace}` : `choose ${found.choose.map((a) => a.slug)}`);
   const phone = one("phone", "default", ["IM_API_KEY"]);
   for (const [want, assistants, others, id, keep, pick] of [
     ["create home/default", [], [], "default"],
@@ -39,12 +39,21 @@ await test("the names alone: whom the first resident and another one take, and w
     ["create home/default", [one("mochi")], [at("mochi")], "default"],
     ["create home-2/home-2", [phone], [], "default"],
     ["create home-2/home-2", [one("home", "x")], [at("home", "x")], "default"],
-    ["claim b", [one("a"), one("b")], [], "default", "b"],
+    // What it talks as now stays while it is there, whoever else does too.
+    ["keep", [one("a"), one("b")], [], "default", "b"],
+    ["keep", [one("a"), one("b")], [at("b")], "default", "b"],
+    ["keep", [one("a"), one("b")], [at("a")], "default", ""],
+    ["keep", [one("mochi", "x")], [at("mochi", "x")], "mochi", "mochi"],
     ["choose a,b", [one("a"), one("b")], [], "default", "gone"],
-    ["claim b", [one("a"), one("b")], [], "default", "", "b"],
-    ["choose a", [one("a"), one("b")], [at("b")], "default", "", "b"],
-    ["create home/default", [one("a"), one("b")], [], "default", "", ""],
-    ["create home-2/home-2", [one("home"), one("b")], [], "default", "b", ""],
+    ["claim b", [one("a"), one("b")], [], "default", undefined, "b"],
+    ["choose a", [one("a"), one("b")], [at("b")], "default", undefined, "b"],
+    ["create home/default", [one("a"), one("b")], [], "default", undefined, ""],
+    // The only one, but another resident remembers in its space already: not without asking.
+    ["choose b", [one("b", "mochi")], [at("mochi")], "default"],
+    ["choose b", [one("a", "ours"), one("b", "ours")], [at("a", "ours")], "default"],
+    // One with its own name is set up that way in Aelios.
+    ["claim mochi", [one("home", "default"), one("mochi", "default")], [at("home", "default")], "mochi"],
+    ["create home-2/home-2", [one("home"), one("b")], [], "default", undefined, ""],
     // Another resident: its own name, and no other.
     ["create mochi/mochi", [one("home", "default")], [at("", "default")], "mochi"],
     ["claim mochi", [one("home", "default"), one("mochi", "cat")], [at("home", "default")], "mochi"],
@@ -70,39 +79,56 @@ globalThis.fetch = async (input, init = {}) => {
   return Response.json(body, { status });
 };
 let count = 0;
-/** An Aelios whose main key is "main". */
+/** An Aelios whose main key is "main", another of its keys "im"; it knows no other. */
 function aelios(options) {
   const fake = fakeAeliosConfig(options);
   const host = `match-${++count}.test`;
-  homes.set(host, (method, path, body, key) => (key === "Bearer main" ? fake.answer(method, path, body) : { status: 401, body: {} }));
+  homes.set(host, (method, path, body, key) => {
+    if (path === "/v1/models") return { status: /^Bearer (main|im)$/.test(key) ? 200 : 401, body: { data: [] } };
+    return key === "Bearer main" ? fake.answer(method, path, body) : { status: 401, body: {} };
+  });
   return { at: fake.at, url: `https://${host}`, slugs: () => fake.at.config.identities.map((a) => `${a.slug}/${u.spaceOf(a)}`), patched: () => fake.at.asked.filter((a) => a.startsWith("PATCH")).length };
 }
-/** A house on one Worker: `vars` are Cloudflare's. */
-function house(vars = {}) {
+/** A house on one Worker: `vars` are Cloudflare's. `slow`: ms between what the first resident answers and the others hearing it. */
+function house(vars = {}, { slow = 0 } = {}) {
   const all = new Map();
-  const writer = new u.AeliosConfigService(() => [...all.keys()], async (id) => all.get(id)?.config() ?? null);
+  const queue = new u.AeliosConfigService(() => [...all.keys()], async (id) => all.get(id)?.config() ?? null);
+  const writer = { aeliosSource: () => queue.aeliosSource(), linkAssistant: async (...asked) => {
+    const link = await queue.linkAssistant(...asked);
+    if (slow) await new Promise((done) => setTimeout(done, slow));
+    return link;
+  } };
   const resident = (id = "default", rows = {}) => {
-    const kept = new Map(Object.entries(rows));
-    const saved = () => Object.fromEntries([...kept].filter(([key]) => key.startsWith("env:")).map(([key, value]) => [key.slice(4), value]));
-    const cfg = () => ({ ...Object.fromEntries(["AELIOS_URL", "AELIOS_API_KEY", "AELIOS_IDENTITY", "AELIOS_NAMESPACE"].map((key) => [key, u.residentEnv(vars, id, saved())[key]])), ...saved() });
-    const store = (key, value) => (value ? kept.set(`env:${key}`, value) : kept.delete(`env:${key}`));
-    const it = { kept, linked: 0, talks: { model: MODEL, box: false }, config: () => u.aeliosConfig(cfg()) };
-    const link = new u.AeliosLinkService({
-      env: vars, residentId: () => id, cfg, setting: (key) => kept.get(key), saveSetting: (key, value) => kept.set(key, value), removeSetting: (key) => kept.delete(key),
-      storeConfig: store, model: () => it.talks, writer: async () => writer, waitUntil: () => {},
-      linked: async () => { it.linked += 1; it.seen = [it.config().identity, it.config().namespace]; }
+    const db = new DatabaseSync(":memory:");
+    const sql = (strings, ...values) => {
+      const statement = db.prepare(strings.join("?"));
+      if (statement.columns().length) return statement.all(...values);
+      statement.run(...values);
+      return [];
+    };
+    const it = { linked: 0, letters: 0, forgets: 0 };
+    const none = async () => ({});
+    const service = new u.ConfigService({
+      env: vars, residentId: () => id, sql, storeSql: sql, telegramState: none, wecomState: none, gptTakes: none, canOfferProactiveCall: () => true,
+      aeliosWriter: async () => writer, waitUntil() {}, forgetMemoryOff: async () => { it.linked += 1; }, forgetAeliosBoot: async () => { it.forgets += 1; },
+      retryLetterDelivery: (memory) => { it.letters += 1; it.seen = memory && [memory.identity, memory.namespace]; }
     });
-    // As ConfigService.webSetConfig.
-    it.save = async (key, value) => { const before = it.config(); store(key, value); await link.saved(key, value, before); };
-    it.connect = async (home, key = "main") => { await it.save("AELIOS_URL", home.url); await it.save("AELIOS_API_KEY", key); };
-    it.join = () => link.join();
-    it.look = (pick) => link.look(pick);
-    it.is = () => [kept.get("env:AELIOS_IDENTITY"), kept.get("env:AELIOS_NAMESPACE"), kept.get("aelios_match")];
+    for (const [key, value] of Object.entries({ model: MODEL, ...rows })) service.saveSetting(key, value);
+    const get = (key) => service.settings(key)?.value;
+    Object.assign(it, {
+      service, config: () => u.aeliosConfig(service.cfg), mark: (value) => service.saveSetting("aelios_match", value),
+      save: async (key, value) => assert.equal((await service.webSetConfig(key, value)).error, undefined),
+      connect: async (home, key = "main") => { await it.save("AELIOS_URL", home.url); await it.save("AELIOS_API_KEY", key); },
+      join: () => service.link.join(), look: (pick) => service.link.look(pick),
+      is: () => [get("env:AELIOS_IDENTITY"), get("env:AELIOS_NAMESPACE"), get("aelios_match")],
+      talks: () => { const { identity, namespace } = it.config(); return [identity, namespace]; }
+    });
     all.set(id, it);
     return it;
   };
   return { resident };
 }
+const DOWN = "无法连接 Aelios，请稍后重试";
 
 await test("an identity or a space given by hand, on the page or in Cloudflare: nothing is changed, nothing asked, whatever is saved", async () => {
   for (const [rows, vars] of [[{ "env:AELIOS_IDENTITY": "work" }, {}], [{ "env:AELIOS_NAMESPACE": "ours" }, {}], [{}, { AELIOS_IDENTITY: "work" }], [{}, { AELIOS_NAMESPACE: "default" }]]) {
@@ -134,7 +160,7 @@ await test("another key than the main one: as if it had never been looked for", 
   // Nor is it handed to a new resident.
   const mochi = resident("mochi");
   await mochi.join();
-  assert.deepEqual([[...mochi.kept], home.at.asked.length], [[], 0]);
+  assert.deepEqual([mochi.config(), mochi.is(), home.at.asked.length], [null, [undefined, undefined, undefined], 0]);
 });
 
 await test("the first resident: a new assistant, the only one, or a choice that is asked for", async () => {
@@ -167,15 +193,13 @@ await test("the first resident: a new assistant, the only one, or a choice that 
 
 await test("a box's model is not put in Aelios, except where there is no other", async () => {
   const home = aelios({ identities: [one("home", "default")].map((a) => ({ ...a, models: ["*claude*"] })) });
-  const it = house().resident();
-  it.talks = { model: MODEL, box: true };
+  const it = house().resident("default", { model: "kiro/auto" });
   await it.connect(home);
   assert.deepEqual([it.is()[0], home.patched()], ["home", 0]);
   const empty = aelios();
-  const second = house().resident();
-  second.talks = { model: MODEL, box: true };
+  const second = house().resident("default", { model: "kiro/auto" });
   await second.connect(empty);
-  assert.deepEqual(empty.at.config.identities[0].models, [MODEL]);
+  assert.deepEqual(empty.at.config.identities[0].models, ["workers-ai/@cf/zai-org/glm-4.7-flash"]);
 });
 
 await test("new residents: the first one's connection, and an assistant and a space each, also at once", async () => {
@@ -194,7 +218,7 @@ await test("new residents: the first one's connection, and an assistant and a sp
   // Without Aelios in the house nothing happens.
   const alone = house().resident("mochi");
   await alone.join();
-  assert.deepEqual([...alone.kept], []);
+  assert.deepEqual([alone.config(), alone.is()], [null, [undefined, undefined, undefined]]);
 });
 
 await test("cut off half way: the connection stands, the next look goes on, and there is one assistant", async () => {
@@ -202,13 +226,13 @@ await test("cut off half way: the connection stands, the next look goes on, and 
   const it = house().resident();
   home.at.down = true;
   await it.connect(home);
-  assert.deepEqual([it.is(), it.config().url, await it.look()], [[undefined, undefined, "pending"], home.url, { state: "pending" }]);
+  assert.deepEqual([it.is(), it.config().url, await it.look()], [[undefined, undefined, "pending"], home.url, { state: "pending", reason: DOWN }]);
   home.at.down = false;
   // Taken in, the answer lost; then the resident goes down before it is written here.
   home.at.lose = true;
   assert.deepEqual(await it.look(), { state: "ready", moved: true });
-  for (const key of ["env:AELIOS_IDENTITY", "env:AELIOS_NAMESPACE"]) it.kept.delete(key);
-  it.kept.set("aelios_match", "pending");
+  for (const key of ["AELIOS_IDENTITY", "AELIOS_NAMESPACE"]) it.service.storeConfig(key, "");
+  it.mark("pending");
   await Promise.all([it.look(), it.look()]);
   assert.deepEqual([it.is(), home.slugs()], [["home", "default", "done"], ["home/default"]]);
   // A new resident while Aelios is away: nothing is handed on yet, and its page goes on with it.
@@ -223,29 +247,102 @@ await test("cut off half way: the connection stands, the next look goes on, and 
   assert.deepEqual([mochi.is(), mochi.config().key], [["mochi", "mochi", "done"], "main"]);
 });
 
-await test("changed later: found again only where it was found before; by hand stands", async () => {
+await test("in use on its defaults, connected again or with another key: it talks as and remembers where it did, and Aelios is as it was", async () => {
+  // What a search would find is another space for each: the assistants were given spaces of their own in Aelios.
+  const home = aelios({ identities: [one("first", "ours"), { ...one("wangshu", "moon"), models: ["other"] }] });
+  for (const vars of [{}, { AELIOS_URL: home.url, AELIOS_API_KEY: "main" }]) {
+    const { resident } = house(vars);
+    const own = vars.AELIOS_URL ? {} : { "env:AELIOS_URL": home.url, "env:AELIOS_API_KEY": "main" };
+    for (const [it, talks] of [[resident("default", own), ["", "default"]], [resident("wangshu", own), ["wangshu", "wangshu"]]]) {
+      const same = (when) => assert.deepEqual([it.talks(), it.is(), home.patched(), it.linked], [talks, [undefined, undefined, undefined], 0, 0], when);
+      same("before");
+      const asked = home.at.asked.length;
+      for (const key of ["main", "im", "typo", "main"]) { await it.save("AELIOS_API_KEY", key); same(key); }
+      await it.save("AELIOS_URL", `${home.url}/`);
+      same("the same address");
+      assert.equal(home.at.asked.length, asked, "nothing is even asked");
+      if (vars.AELIOS_URL) continue;
+      // The key cleared first, and then the new one.
+      await it.save("AELIOS_API_KEY", "");
+      await it.save("AELIOS_API_KEY", "main");
+      same("cleared and typed again");
+      // The same Aelios under another address, which was mistyped at first.
+      homes.set("moved.test", homes.get(new URL(home.url).host));
+      await it.save("AELIOS_URL", "https://typo.test");
+      assert.deepEqual([it.talks(), it.service.link.waiting()], [talks, "pending"]);
+      await it.save("AELIOS_URL", "https://moved.test");
+      same("moved");
+    }
+  }
+});
+
+await test("found before: another key changes nothing, another Aelios is looked at, and back again is back", async () => {
   const home = aelios({ identities: [one("a"), one("b")] });
-  const it = house().resident();
+  const { resident } = house();
+  const it = resident();
   await it.connect(home);
   await it.look("b");
-  await it.save("AELIOS_API_KEY", "main");
-  assert.deepEqual(it.is(), ["b", "b", "done"], "the assistant is still there");
-  await it.save("AELIOS_API_KEY", "im");
-  assert.deepEqual(it.is(), ["b", "b", "done"]);
-  await it.save("AELIOS_API_KEY", "");
-  assert.deepEqual(it.is(), ["b", "b", "done"]);
-  await it.save("AELIOS_API_KEY", "main");
-  // Another Aelios, with several too: nothing of the last one is left meanwhile.
-  await it.save("AELIOS_URL", aelios({ identities: [one("b"), one("c")] }).url);
-  assert.deepEqual(it.is(), [undefined, undefined, "choose"]);
-  const last = aelios();
-  await it.save("AELIOS_URL", last.url);
-  assert.deepEqual(it.is(), ["home", "default", "done"]);
+  const asked = home.at.asked.length;
+  for (const key of ["main", "im", "main"]) await it.save("AELIOS_API_KEY", key);
+  assert.deepEqual([it.is(), home.at.asked.length], [["b", "b", "done"], asked]);
+  // Typed for another resident meanwhile, which is allowed: it is still this one's.
+  await resident("mochi", { "env:AELIOS_URL": home.url, "env:AELIOS_API_KEY": "main", "env:AELIOS_IDENTITY": "b" });
+  const other = aelios({ identities: [one("b"), one("c")] });
+  homes.set(new URL(other.url).host, ((answer) => (method, path, body, key) => answer(method, path, body, key === "Bearer theirs" ? "Bearer main" : "Bearer none"))(homes.get(new URL(other.url).host)));
+  await it.save("AELIOS_URL", other.url);
+  assert.deepEqual([it.is(), await it.look()], [["b", "b", "keep"], { state: "pending", reason: "API Key 不正确" }]);
+  await it.save("AELIOS_API_KEY", "theirs");
+  assert.deepEqual(it.is(), [undefined, undefined, "choose"], "an assistant of the same name there is another one");
+  await it.look("c");
+  assert.deepEqual(it.is(), ["c", "c", "done"]);
+  await it.connect(home);
+  assert.deepEqual([it.is(), home.patched()], [["b", "b", "done"], 0]);
   // By hand from here on, the installer's way too, which saves the same name after the key.
-  await it.save("AELIOS_IDENTITY", "home");
-  await it.save("AELIOS_URL", home.url);
-  assert.deepEqual(it.is(), ["home", "default", undefined]);
-  // Typed while it was being looked for.
+  await it.save("AELIOS_IDENTITY", "a");
+  await it.connect(aelios());
+  assert.deepEqual(it.is(), ["a", "b", undefined]);
+});
+
+await test("a key mistyped at first is not taken for one that is not the main one", async () => {
+  const home = aelios();
+  const it = house().resident();
+  await it.connect(home, "typo");
+  assert.deepEqual([it.is(), await it.look()], [[undefined, undefined, "pending"], { state: "pending", reason: "API Key 不正确" }]);
+  await it.save("AELIOS_API_KEY", "main");
+  assert.deepEqual(it.is(), ["home", "default", "done"]);
+});
+
+await test("the only assistant left, in a space another resident has on its defaults: the user chooses", async () => {
+  const home = aelios({ identities: [one("cat", "wangshu"), one("wangshu")] });
+  const { resident } = house();
+  resident("wangshu", { "env:AELIOS_URL": home.url, "env:AELIOS_API_KEY": "main" });
+  const it = resident();
+  await it.connect(home);
+  assert.deepEqual([it.is()[2], await it.look()], ["choose", { state: "choose", choices: [{ slug: "cat", name: "cat" }] }]);
+  await it.look("cat");
+  assert.deepEqual(it.is(), ["cat", "wangshu", "done"]);
+});
+
+await test("two at once, the answer slow to reach the first: never the same assistant", async () => {
+  const home = aelios({ identities: [one("mochi")] });
+  const { resident } = house({}, { slow: 40 });
+  const [first, mochi] = [resident(), resident("mochi")];
+  await first.save("AELIOS_URL", home.url);
+  await Promise.all([first.save("AELIOS_API_KEY", "main"), mochi.save("AELIOS_URL", home.url).then(() => mochi.save("AELIOS_API_KEY", "main"))]);
+  assert.deepEqual([first.is()[0], mochi.is()[0], home.slugs()], ["mochi", "mochi-2", ["mochi/mochi", "mochi-2/mochi-2"]]);
+});
+
+await test("a slow Aelios: the setting is saved soon, and what is left goes on, once", async () => {
+  const home = aelios({ wait: 1300 });
+  const it = house().resident();
+  const started = Date.now();
+  await it.connect(home);
+  assert.ok(Date.now() - started < 3500, String(Date.now() - started));
+  assert.deepEqual([it.is(), it.letters], [[undefined, undefined, "pending"], 1], "no letters to a space it is about to leave");
+  assert.deepEqual([await it.look(), it.is(), it.seen, home.patched()], [{ state: "ready", moved: true }, ["home", "default", "done"], ["home", "default"], 1]);
+});
+
+await test("typed while it was being looked for: what was typed stands", async () => {
   const slow = aelios({ wait: 20 });
   const typed = house().resident();
   await typed.save("AELIOS_URL", slow.url);
