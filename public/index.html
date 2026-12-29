@@ -221,7 +221,7 @@ document.addEventListener('alpine:init', function () {
     <div class="stream" x-ref="stream" @scroll.passive="onScroll()">
       <div class="grow"></div>
       <button class="nudge" type="button" x-show="personaLoaded && !persona.text" @click="openSettings()">尚未设置人设，点击设置</button>
-      <button class="nudge warn" type="button" x-show="model.memoryOff" @click="openPicker()">当前模型未启用长期记忆，点击更换</button>
+      <button class="nudge warn" type="button" x-show="model.memoryOff" :disabled="enabling" @click="enableMemory()" x-text="memoryNudge()"></button>
       <template x-if="pushInvite()">
         <div class="ccard" style="align-self: center; width: min(340px, 92%)">
           <div class="t serif">开启通知</div>

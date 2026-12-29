@@ -14,6 +14,9 @@ function residentModelsPage(FAVORITES) {
     return out;
   }
 
+  // The search over Aelios' whole catalog: what was asked and what came.
+  function freshMore() { return { q: '', busy: false, items: [], error: '' }; }
+
   return {
     PERSONA_MAX: PERSONA_MAX,
     nameEdit: { open: false, text: '', busy: false },
@@ -22,12 +25,13 @@ function residentModelsPage(FAVORITES) {
     wallpaperBusy: false,
     search: freshSearch(),
     persona: { text: '', at: null, fallback: '', versions: [] },
-    model: { model: '', removed: '', at: null, fallback: '', recent: [], lastUsage: null, memoryOff: false },
+    model: { model: '', removed: '', at: null, fallback: '', recent: [], lastUsage: null, memoryOff: false, manage: false },
+    enabling: false,
     catalog: [],
     catalogUpdated: '',
     // Aelios' own model list (GET /web/models), the one the picker browses while Aelios is connected.
-    aeliosModels: { loaded: false, items: [], curated: false, error: '' },
-    picker: { open: false, q: '', active: 0, busy: '', error: '' },
+    aeliosModels: { loaded: false, items: [], curated: false, manage: false, error: '' },
+    picker: { open: false, q: '', active: 0, busy: '', error: '', more: freshMore() },
     personaLoaded: false,
     personaDraft: '',
     savingPersona: false,
@@ -74,7 +78,8 @@ function residentModelsPage(FAVORITES) {
     },
     listed(model) {
       var item = { id: model.id, name: this.shortName(model.id), provider: model.owner || '', desc: '' };
-      if (model.main !== undefined) item.main = model.main;
+      // One picked gets memory (manage), so there is nothing to mark.
+      if (model.main !== undefined && !this.aeliosModels.manage) item.main = model.main;
       return item;
     },
     entry(id) {
@@ -105,10 +110,31 @@ function residentModelsPage(FAVORITES) {
       if (!this.aelios) return;
       try {
         var data = await this.api('/web/models');
-        this.aeliosModels = { loaded: true, items: data.models || [], curated: Boolean(data.curated), error: data.error || '' };
+        this.aeliosModels = { loaded: true, items: data.models || [], curated: Boolean(data.curated), manage: Boolean(data.manage), error: data.error || '' };
       } catch (error) {
-        this.aeliosModels = { loaded: true, items: [], curated: false, error: error.message };
+        if (error.moved) return;
+        this.aeliosModels = { loaded: true, items: [], curated: false, manage: false, error: error.message };
       }
+      this.searchMore();
+    },
+    // Beyond the owner's list: asked for once the typing stops. Without a list the page has the whole catalog already.
+    searchMore() {
+      var q = this.picker.q.trim();
+      if (q && this.picker.more.q === q) return;
+      clearTimeout(this.moreTimer);
+      this.picker.more = freshMore();
+      var list = this.aeliosModels;
+      if (!q || !list.manage || (list.items.length && !list.curated)) return;
+      Object.assign(this.picker.more, { q: q, busy: true });
+      this.moreTimer = setTimeout(async () => {
+        var more = { q: q, busy: false, items: [], error: '' };
+        try { more.items = (await this.api('/web/models/search?q=' + encodeURIComponent(q))).models || []; } catch (error) {
+          if (error.moved) return;
+          more.error = error.message;
+        }
+        // Something else was typed meanwhile.
+        if (this.picker.more.q === q) this.picker.more = more;
+      }, 300);
     },
     pickerGroups() {
       var self = this;
@@ -177,6 +203,7 @@ function residentModelsPage(FAVORITES) {
       var exact = hits.some(function (item) { return self.same(item.id, raw); });
       if (!exact && /^\S+\/\S+$/.test(raw)) group('自定义', [{ id: raw, name: raw, provider: '', desc: '', custom: true }]);
       group('搜索结果', hits.slice(0, RESULTS_MAX).map(function (item) { return mode === 'aelios' ? self.describe(item) : item; }));
+      if (this.picker.more.q === raw) group('更多模型', this.picker.more.items.map(function (model) { return self.describe(self.listed(model)); }));
       return groups;
     },
     flatPicker() {
@@ -198,6 +225,7 @@ function residentModelsPage(FAVORITES) {
     async openPicker() {
       this.panel = '';
       this.picker.q = '';
+      this.picker.more = freshMore();
       this.picker.active = 0;
       this.picker.error = '';
       this.picker.open = true;
@@ -213,7 +241,11 @@ function residentModelsPage(FAVORITES) {
     },
     async chooseModel(id) {
       if (this.picker.busy) return;
-      if (this.same(id, this.currentModel())) { this.picker.open = false; return; }
+      if (this.same(id, this.currentModel())) {
+        this.picker.open = false;
+        if (this.model.memoryOff && this.model.manage) await this.enableMemory();
+        return;
+      }
       var on = this.resident;
       this.picker.busy = id;
       this.picker.error = '';
@@ -233,6 +265,27 @@ function residentModelsPage(FAVORITES) {
         if (!this.picker.open) this.notify(error.message);
       } finally {
         if (on === this.resident && this.picker.busy === id) this.picker.busy = '';
+      }
+    },
+    // The line on the chat page: memory for the model in use, where it can be given from here; else another model.
+    memoryNudge() {
+      if (!this.model.manage) return '当前模型未启用长期记忆，点击更换';
+      return this.enabling ? '正在启用长期记忆…' : '当前模型未启用长期记忆，点击启用';
+    },
+    async enableMemory() {
+      if (!this.model.manage) return this.openPicker();
+      if (this.enabling || this.picker.busy) return;
+      var on = this.resident;
+      this.enabling = true;
+      try {
+        var saved = await this.api('/web/model/memory', { method: 'POST', body: {} });
+        if (saved.error) throw new Error(saved.error);
+        this.model = saved;
+        this.notify('已启用长期记忆');
+      } catch (error) {
+        if (on === this.resident) this.notify(error.message);
+      } finally {
+        if (on === this.resident) this.enabling = false;
       }
     },
     optionSub(item) {

@@ -130,6 +130,65 @@ await offline.loadAeliosModels();
 assert.equal(offline.aeliosModels.loaded, false);
 console.log('PASS the list is fetched from /web/models only when Aelios is connected, and a failure is kept as a reason');
 
+// With Aelios' main key a model picked gets memory, and what the list does not have is searched for in Aelios.
+{
+  const page = pickerPage({ aelios: true, resident: 'default', notify() {}, refresh: async () => {} });
+  const paths = [];
+  const answers = {};
+  page.api = (path, init) => {
+    paths.push(path);
+    if (path === '/web/models') return Promise.resolve({ aelios: true, models: listed, curated: true, manage: true });
+    if (path === '/web/config') return Promise.resolve({ fields: [] });
+    return new Promise((resolve, reject) => { answers[init ? path : decodeURIComponent(path.split('q=')[1])] = { resolve, reject }; });
+  };
+  const settled = () => new Promise((resolve) => setTimeout(resolve, 330));
+  await page.loadAeliosModels();
+  assert.ok(page.pickerGroups().every((group) => group.items.every((item) => item.main !== false)), 'nothing is marked: it would get memory');
+  const type = (q) => { page.picker.q = q; page.searchMore(); };
+  for (const q of ['k', 'ki', 'kim']) type(q);
+  assert.equal(page.picker.more.busy, true);
+  await settled();
+  type('gpt');
+  await settled();
+  assert.deepEqual(paths.slice(1), ['/web/models/search?q=kim', '/web/models/search?q=gpt'], 'asked once the typing stops');
+  answers.gpt.resolve({ models: [{ id: 'openai/gpt-7', owner: 'openai' }, { id: 'chatgpt/gpt-5', owner: 'chatgpt' }] });
+  await settled();
+  answers.kim.resolve({ models: [{ id: 'moonshot/kimi-k3.2', owner: 'moonshot' }] });
+  await settled();
+  assert.deepEqual(titles(page), ['搜索结果', '更多模型']);
+  assert.deepEqual(ids(page, '更多模型'), ['openai/gpt-7'], 'a late answer does not replace a newer one, and what the list has is there once');
+  type('zzz');
+  await settled();
+  answers.zzz.reject(new Error('更多模型加载失败'));
+  await settled();
+  assert.deepEqual([page.picker.more.busy, page.picker.more.error], [false, '更多模型加载失败']);
+  type('');
+  assert.equal(page.picker.more.error, '');
+  // The page has everything when there is no list, and another key cannot ask.
+  for (const patch of [{ curated: false }, { manage: false }]) {
+    const quiet = pickerPage({ aelios: true, aeliosModels: { ...aeliosList(listed), manage: true, ...patch }, api: () => assert.fail('nothing to ask') });
+    quiet.picker.q = 'kimi';
+    quiet.searchMore();
+    assert.equal(quiet.picker.more.busy, false);
+  }
+  // The line on the chat page turns memory on for the model in use, once, without the picker.
+  page.model = { ...plain.model, memoryOff: true, manage: true };
+  assert.match(page.memoryNudge(), /点击启用/);
+  const first = page.enableMemory();
+  const second = page.enableMemory();
+  assert.match(page.memoryNudge(), /正在启用/);
+  answers['/web/model/memory'].resolve({ ...plain.model });
+  await Promise.all([first, second]);
+  assert.deepEqual([paths.filter((path) => path === '/web/model/memory').length, page.model.memoryOff, page.enabling, page.picker.open], [1, false, false, false]);
+  let opened = 0;
+  page.openPicker = () => { opened += 1; };
+  page.model = { ...plain.model, memoryOff: true, manage: false };
+  assert.match(page.memoryNudge(), /点击更换/);
+  await page.enableMemory();
+  assert.equal(opened, 1, 'with another key it opens the picker as before');
+}
+console.log('PASS with the main key: no marks, the rest of the catalog under 更多模型, and memory turned on for the model in use');
+
 const same = pickerPage({ model: { ...plain.model, model: 'anthropic/claude-opus-5.5' } });
 same.api = async () => { throw new Error('picking the model already in use must not try it again'); };
 same.picker.open = true;

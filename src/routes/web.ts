@@ -324,6 +324,12 @@ export async function handleWeb(request: Request, env: Env, url: URL, at: At): P
       return Response.json(await agent.webModel());
     case "GET /web/models":
       return Response.json(await agent.webModels());
+    case "GET /web/models/search": {
+      const found = await agent.webFindModels(url.searchParams.get("q") ?? "");
+      return Response.json(found, { status: "error" in found ? 502 : 200 });
+    }
+    case "POST /web/model/memory":
+      return slowAnswer(agent.webKeepMemory());
     case "POST /web/model":
       return slowAnswer(agent.webSetModel(String(body.text ?? "")));
     case "GET /web/usage": {

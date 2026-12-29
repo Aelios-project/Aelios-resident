@@ -12,7 +12,7 @@
         <button class="icon-btn" type="button" @click="closePicker()" aria-label="关闭" title="关闭"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg></button></div>
       <div class="search">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/></svg>
-        <input x-model="picker.q" @input="picker.active = 0; picker.error = ''" @keydown.down.prevent="move(1)" @keydown.up.prevent="move(-1)" @keydown.enter.prevent="chooseActive()"
+        <input x-model="picker.q" @input="picker.active = 0; picker.error = ''; searchMore()" @keydown.down.prevent="move(1)" @keydown.up.prevent="move(-1)" @keydown.enter.prevent="chooseActive()"
           type="search" enterkeyhint="go" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="搜索模型或输入 ID" aria-label="搜索模型">
       </div>
       <div class="models">
@@ -37,7 +37,9 @@
             <template x-if="group.title === '当前使用' && plainFields(groupOf('model')).length"><div class="sets model-sets">${settingRows("plainFields(groupOf('model'))")}</div></template>
           </div>
         </template>
-        <div class="group" x-show="!pickerGroups().length">未找到。可直接输入完整 ID，如 anthropic/claude-opus-5.5</div>
+        <div class="group" x-show="picker.more.busy">正在搜索…</div>
+        <p class="hint" style="padding: 4px 12px" x-show="picker.more.error" x-text="picker.more.error"></p>
+        <div class="group" x-show="!pickerGroups().length && !picker.more.busy && !picker.more.error">未找到。可直接输入完整 ID，如 anthropic/claude-opus-5.5</div>
       </div>
       <div class="sheet-foot">
         <p class="error" x-show="picker.error" x-text="picker.error"></p>

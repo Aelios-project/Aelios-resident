@@ -158,7 +158,7 @@ function residentMaintenancePage() {
     },
     updateNeeds() {
       var info = this.update.info;
-      if (info && info.aelios) return this.updateCan() || (info.state !== 'running' && (info.newer || ['setup', 'connect'].includes(info.aelios.state)));
+      if (info && info.aelios) return this.updateCan() || (info.state !== 'running' && (info.newer || info.aelios.badToken || ['setup', 'connect'].includes(info.aelios.state)));
       return Boolean(info && (info.newer || info.state === 'failed'));
     },
     // Aelios is updated along with it: two rows, and one button for both.
@@ -176,7 +176,8 @@ function residentMaintenancePage() {
     },
     updateCan() {
       var info = this.update.info;
-      return Boolean(info && info.state !== 'running' && (info.canUpdate || (info.aelios && ['available', 'failed'].includes(info.aelios.state))));
+      // With a token Aelios cannot use it would only fail again: another one is pasted first.
+      return Boolean(info && info.state !== 'running' && (info.canUpdate || (info.aelios && !info.aelios.badToken && ['available', 'failed'].includes(info.aelios.state))));
     },
     // A token is missing on one side or the other; it is pasted once for both.
     updateAsks() {

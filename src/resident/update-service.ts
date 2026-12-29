@@ -98,13 +98,23 @@ export class UpdateService {
     return found?.config ?? null;
   }
 
-  /** What Aelios says, or said not long ago; `fresh` asks again, but not one that was just out of reach. */
-  private async look(fresh: boolean): Promise<AeliosUpdate | null> {
+  /** What Aelios said last, if it is still the one connected. */
+  private async before(): Promise<AeliosUpdate | null> {
+    const seen = await this.store.get<Seen>(AELIOS_KEY);
+    if (!seen?.view || !seen.id || !this.residentIds().includes(seen.id) || seen.own !== (await markOf(this.own()))) return null;
+    return (await this.configOf(seen.id))?.url === seen.url ? seen.view : null;
+  }
+
+  /**
+   * What Aelios says, or said not long ago; `fresh` asks again, but not one that was just out of reach, unless an
+   * update is running (`busy`): Aelios is away for a moment then while it starts again.
+   */
+  private async look(fresh: boolean, busy: boolean): Promise<AeliosUpdate | null> {
     const config = await this.aelios();
     if (!config) return null;
     const seen = (await this.store.get<Seen>(AELIOS_KEY))!;
     const age = Date.now() - seen.at;
-    if (seen.view?.state === "unreachable" ? age < DOWN_FRESH_MS : !fresh && seen.view !== undefined && seen.view?.state !== "running" && age < FRESH_MS) return seen.view!;
+    if (seen.view?.state === "unreachable" ? !busy && age < DOWN_FRESH_MS : !fresh && seen.view !== undefined && seen.view?.state !== "running" && age < FRESH_MS) return seen.view!;
     const turn = this.turn;
     const view = await aeliosUpdate(config);
     const now = await this.store.get<Seen>(AELIOS_KEY);
@@ -121,7 +131,7 @@ export class UpdateService {
     const here = this.here(running);
     const busy = await updating(this.store, here);
     if (!this.looking) {
-      const looking = this.look(fresh || busy).catch(() => null).finally(() => { if (this.looking === looking) this.looking = null; });
+      const looking = this.look(fresh || busy, busy).catch(() => null).finally(() => { if (this.looking === looking) this.looking = null; });
       this.looking = looking;
       this.host.ctx.waitUntil(looking);
     }
@@ -130,7 +140,7 @@ export class UpdateService {
     const said = wait ? this.looking : Promise.race([this.looking, new Promise<typeof late>((resolve) => { timer = setTimeout(() => resolve(late), GRACE_MS); })]);
     const [view, answer] = await Promise.all([updateView(this.store, here, fresh, this.source()), said]);
     clearTimeout(timer);
-    const aelios = answer === late ? (await this.store.get<Seen>(AELIOS_KEY))?.view ?? null : answer;
+    const aelios = answer === late ? await this.before() : answer;
     return { ...view, aelios, asking: answer === late, ...(aelios ? { tokenPage: TOKEN_PAGE_BOTH } : {}) };
   }
 

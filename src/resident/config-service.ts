@@ -1,5 +1,7 @@
 import type { ToolSet } from "ai";
 import { aeliosConfig, type AeliosConfig } from "../aelios";
+import { findModels, holdsMain, NOT_KEPT, NOT_MANAGED } from "../aelios-admin";
+import { plugOfModel } from "../box-protocol";
 import { boxPlugs } from "../box-use";
 import { cleaned, describe, fieldOf, withSaved, type ConfigField } from "../config";
 import type { GptTakes } from "../gpt-run";
@@ -42,6 +44,8 @@ export type WebModel = {
   recent: string[];
   lastUsage: LastUsage | null;
   memoryOff: boolean;
+  /** Memory is off and can be turned on from here: Aelios' main key is held. */
+  manage: boolean;
   /** An old saved choice that is no longer available (a custom provider's model): the default stands, the page says so. */
   removed: string;
 };
@@ -52,6 +56,8 @@ export type WebModels = {
   aelios: boolean;
   models: AeliosModel[];
   curated: boolean;
+  /** Aelios' main key is held: a model picked is given memory, and its whole catalog can be searched (webFindModels). */
+  manage: boolean;
   /** Why Aelios' list could not be had: the picker falls back to the shipped catalog and says so. */
   error?: string;
 };
@@ -79,6 +85,10 @@ type ConfigHost = {
   memoryOff(): Promise<boolean>;
   gptTakes(): Promise<GptTakes>;
   tryModel(id: string): Promise<boolean>;
+  /** The first resident's, which makes every change to Aelios' configuration (aelios-config-service.ts). */
+  aeliosWriter(): Promise<{ keepModel(memory: AeliosConfig, name: string): Promise<string | undefined>; listModel(memory: AeliosConfig, name: string): Promise<void> }>;
+  waitUntil(work: Promise<unknown>): void;
+  forgetMemoryOff(): Promise<unknown>;
   telegramState(): Promise<TelegramState>;
   wecomState(): Promise<WecomState>;
   telegramToken(): string;
@@ -415,6 +425,9 @@ export class ConfigService {
     if (plugs.includes("kiro") && !recent.includes("kiro/auto")) recent.push("kiro/auto");
     if (plugs.includes("agy") && !recent.some(isAgy)) recent.push("agy/default");
     if (plugs.includes("codex") && !recent.some(isCodex)) recent.push("codex/default");
+    const memoryOff = await this.host.memoryOff();
+    // A box's model has its memory from the resident itself: there is nothing to turn on in Aelios.
+    const memory = memoryOff && !plugOfModel(this.savedModel() || this.defaultModel) ? aeliosConfig(this.cfg) : null;
     return {
       model: removed ? "" : (saved?.value ?? ""),
       removed,
@@ -422,7 +435,8 @@ export class ConfigService {
       fallback: this.defaultModel,
       recent,
       lastUsage: await this.host.lastUsage(),
-      memoryOff: await this.host.memoryOff()
+      memoryOff,
+      manage: Boolean(memory && (await holdsMain(memory)))
     };
   }
 
@@ -433,11 +447,25 @@ export class ConfigService {
    */
   async webModels(): Promise<WebModels> {
     const memory = aeliosConfig(this.cfg);
-    if (!memory) return { aelios: false, models: [], curated: false };
+    if (!memory) return { aelios: false, models: [], curated: false, manage: false };
+    const main = holdsMain(memory);
     try {
-      return { aelios: true, ...(await listModels(memory, AbortSignal.timeout(8_000))) };
+      const list = await listModels(memory, AbortSignal.timeout(8_000));
+      return { aelios: true, ...list, manage: Boolean(await main) };
     } catch (error) {
-      return { aelios: true, models: [], curated: false, error: hideUrls(error instanceof Error ? error.message : String(error)).slice(0, 200) };
+      return { aelios: true, models: [], curated: false, manage: Boolean(await main), error: hideUrls(error instanceof Error ? error.message : String(error)).slice(0, 200) };
+    }
+  }
+
+  /** The picker's search over Aelios' whole catalog, beyond the owner's list. Nothing without Aelios' main key. */
+  async webFindModels(query: string): Promise<{ models: AeliosModel[] } | { error: string }> {
+    const memory = aeliosConfig(this.cfg);
+    if (!memory || !(await holdsMain(memory))) return { models: [] };
+    try {
+      return { models: await findModels(memory, query.slice(0, 200)) };
+    } catch (error) {
+      console.error("aelios: catalog not searched", { error: String(error) });
+      return { error: "更多模型加载失败，可直接输入完整 ID" };
     }
   }
 
@@ -454,29 +482,58 @@ export class ConfigService {
   /**
    * Pick the model from the web page. It is tried with one tiny call first, so a typo,
    * a model the plan does not include, or a missing key is reported here instead of in the chat.
-   * Empty goes back to the default.
+   * Empty goes back to the default. One Aelios has no memory for is given it, when its main key is held.
    */
   async webSetModel(id: string): Promise<WebModel | { error: string }> {
     const model = id.trim();
     if (isRemovedModel(model)) return { error: "自定义供应商（custom/…）已不受支持，请选择 Aelios 或盒子中的模型。" };
-    if (model) {
-      try {
-        if (!(await this.host.tryModel(model))) {
-          return { error: "此模型可以使用，但不在 Aelios 身份的主模型列表中，长期记忆不可用。请先在 Aelios 中添加到主模型。" };
-        }
-      } catch (error) {
-        const reason = error instanceof Error ? error.message : String(error);
-        return { error: `模型测试失败：${reason.slice(0, 300)}` };
-      }
-    }
+    const tried = model ? await this.tryWithMemory(model) : {};
+    if (tried.error) return { error: tried.error };
     const before = this.savedModel();
+    // What was said of it before it had memory.
+    if (tried.given) await this.host.forgetMemoryOff();
     this.saveSetting("model", model);
     if (model) {
       const recent = [model, ...this.recentModels().filter((id) => id !== model)].slice(0, RECENT_MODELS);
       this.saveSetting("recent_models", JSON.stringify(recent));
     }
+    if (tried.had) this.host.waitUntil(this.keepListed(tried.had, model));
     if (model !== before) this.host.addNotice(model ? `已切换到 ${model}` : `已切换到默认模型 ${this.defaultModel}`);
     return this.webModel();
+  }
+
+  /** Memory for the model in use, the default one too, without picking it again. */
+  async webKeepMemory(): Promise<WebModel | { error: string }> {
+    const model = this.savedModel() || this.defaultModel;
+    if (plugOfModel(model)) return this.webModel();
+    const { error } = await this.tryWithMemory(model);
+    if (error) return { error };
+    await this.host.forgetMemoryOff();
+    return this.webModel();
+  }
+
+  /** One tiny call to a model. One that answers without memory is given it, if that can be done from here (`given`);
+   * `had`: the Aelios that has memory for it already. */
+  private async tryWithMemory(model: string): Promise<{ error?: string; given?: boolean; had?: AeliosConfig }> {
+    const memory = aeliosConfig(this.cfg);
+    try {
+      if (await this.host.tryModel(model)) return memory && !plugOfModel(model) && model !== "fake" ? { had: memory } : {};
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      return { error: `模型测试失败：${reason.slice(0, 300)}` };
+    }
+    if (!memory || !(await holdsMain(memory))) return { error: NOT_MANAGED };
+    const error = await this.host.aeliosWriter().then((writer) => writer.keepModel(memory, aeliosName(model))).catch(() => NOT_KEPT);
+    return error ? { error } : { given: true };
+  }
+
+  /** The switch does not wait for this, and stands however it goes. */
+  private async keepListed(memory: AeliosConfig, model: string): Promise<void> {
+    try {
+      if (await holdsMain(memory)) await (await this.host.aeliosWriter()).listModel(memory, aeliosName(model));
+    } catch (error) {
+      console.error("aelios: model not listed", { error: String(error) });
+    }
   }
 
   /** The persona panel on the web page: the current persona and the ones before it. */

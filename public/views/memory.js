@@ -10,7 +10,8 @@
     <h1 class="title">长期记忆</h1>
   </header>
   <section class="page" x-ref="memory" x-show="authed && view === 'memory' && !memory.entry">
-    <p class="status-line needs" x-show="aelios && model.memoryOff">当前模型不在此身份的主模型列表中，长期记忆不可用。</p>
+    <p class="status-line needs" x-show="aelios && model.memoryOff && !model.manage">当前模型不在此身份的主模型列表中，长期记忆不可用。</p>
+    <button class="status-line needs" type="button" x-show="aelios && model.memoryOff && model.manage" :disabled="enabling" @click="enableMemory()" x-text="memoryNudge()"></button>
     <p class="status-line needs" x-show="aelios && memory.ready === false">当前 API Key 无法使用此记忆空间</p>
     <div class="seg wide" role="group" aria-label="长期记忆" x-show="aelios && memory.ready">
       <template x-for="tab in MEMORY_TABS" :key="tab.id">

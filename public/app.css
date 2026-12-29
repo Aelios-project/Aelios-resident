@@ -419,7 +419,7 @@ a.pill { text-decoration: none; overflow: hidden; text-overflow: ellipsis; min-w
 .option .mark { flex: none; width: 36px; height: 36px; border-radius: 12px; display: grid; place-items: center; background: var(--line-soft); color: var(--text-2); font-size: 12px; font-weight: 700; }
 .option.current .mark { background: var(--accent-soft); color: var(--accent-text); }
 .option .body { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.4; }
-.option .body b { font-size: 15px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.option .body b { font-size: 15px; font-weight: 500; overflow-wrap: anywhere; }
 .option .body span { font-size: 12px; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .option.dim .body { opacity: .6; }
 .option .state { flex: none; font-size: 12px; color: var(--accent-text); }

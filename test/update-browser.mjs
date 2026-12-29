@@ -82,7 +82,7 @@ for (const [name, next, said, pressed] of [
   ["9-Aelios未保存Token", { ...own, ...still, aelios: { ...their, state: "setup", error: "此 Token 不属于 Aelios 所在账号，请重新获取" } }, /不属于 Aelios 所在账号/, ["获取"]],
   ["10-前往连接", { ...own, ...still, aelios: { ...their, current: "a1b2c3d", latest: null, state: "connect", admin: "https://aelios.test/admin" } }, /前往连接/, []],
   ["11-无法连接", { ...own, aelios: { ...their, current: null, latest: null, state: "unreachable" } }, /无法连接/, ["更新"]],
-  ["13-Aelios的Token权限不足", { ...own, ...still, aelios: { ...their, state: "failed", badToken: true, error: "Aelios 更新失败：Token 权限不足，请重新获取" } }, /Token 权限不足，请重新获取/, ["获取", "更新"]],
+  ["13-Aelios的Token权限不足", { ...own, ...still, aelios: { ...their, state: "failed", badToken: true, error: "Aelios 更新失败：Token 权限不足，请重新获取" } }, /Token 权限不足，请重新获取/, ["获取"]],
   ["14-更新被中断", { ...own, state: "failed", step: "Aelios", error: "上次更新未完成，请重试", aelios: their }, /\n上次更新未完成，请重试/, ["更新"]],
   ["12-不是主钥匙", { ...own, aelios: null }, /^当前版本 v1\.0\.58，可更新到 v1\.0\.59/, ["更新到 v1.0.59"]]
 ]) await test(name, async () => {

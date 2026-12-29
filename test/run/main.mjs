@@ -324,7 +324,9 @@ export async function main() {
     await fetch(`${MOCK}/__reset`);
     assert.equal((await web("/web/models", "wrong")).status, 401);
     let list = await (await web("/web/models", "test-web-key")).json();
-    assert.deepEqual([list.aelios, list.curated, list.error], [true, true, undefined]);
+    assert.deepEqual([list.aelios, list.curated, list.manage, list.error], [true, true, false, undefined]);
+    assert.deepEqual(await (await web("/web/models/search?q=gpt", "test-web-key")).json(), { models: [] }, "the catalog is for the main key");
+    assert.ok(!(await log()).some((e) => e.kind === "aelios.gateway"));
     assert.deepEqual(list.models, [
       { id: "chatgpt/gpt-5", owner: "chatgpt", main: true },
       { id: "openrouter/openai/gpt-6.1-sol:floor", owner: "openrouter", main: false },
@@ -401,6 +403,7 @@ export async function main() {
     let response = await web("/web/model", "test-web-key", { text: "anthropic/plain-model" });
     assert.equal(response.status, 400);
     assert.match((await response.json()).error, /不在 Aelios 身份的主模型列表中/);
+    assert.ok(!(await log()).some((e) => e.kind === "aelios.gateway"), "with another key nothing is written there");
     response = await web("/web/model", "test-web-key", { text: "@cf/test/glm" });
     assert.equal(response.status, 200);
     const before = (await sent()).length;
@@ -419,7 +422,8 @@ export async function main() {
     let before = (await sent()).length;
     await post("还记得住吗");
     await waitForSends(before, 1);
-    assert.equal((await (await web("/web/model", "test-web-key")).json()).memoryOff, true);
+    const now = await (await web("/web/model", "test-web-key")).json();
+    assert.deepEqual([now.memoryOff, now.manage], [true, false]);
     before = (await sent()).length;
     await post("/status");
     const [out] = await waitForSends(before, 1);

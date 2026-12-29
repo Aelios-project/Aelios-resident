@@ -321,11 +321,11 @@ function home({ aelios = {}, release = makeRelease("v1.1.0"), residents, secret,
     const at = new URL(String(input));
     const method = init.method ?? "GET";
     if (at.host.startsWith("aelios-")) {
-      assert.equal(at.origin, url);
+      if (at.origin !== url) return new Promise((_, reject) => init.signal.addEventListener("abort", () => reject(init.signal.reason)));
       if (method === "POST") order.push(`aelios ${at.pathname}`);
       if (fake.at.slow) await new Promise((resolve, reject) => { fake.at.go = resolve; init.signal.addEventListener("abort", () => reject(init.signal.reason)); });
       const { status, body } = await fake.answer(method, at.pathname, init.body ? JSON.parse(init.body) : undefined);
-      return Response.json(body, { status });
+      return typeof body === "string" ? new Response(body, { status }) : Response.json(body, { status });
     }
     if (method === "PUT") order.push("resident");
     return w.fetcher(input, init);
@@ -507,6 +507,61 @@ await test("Aelios out of reach: said once it is known to be the one, asked agai
   await h.service.start(V1);
   await h.finish();
   assert.deepEqual(h.order, ["resident"]);
+});
+
+await test("a page of Cloudflare's own, or a 404 between two deployments, is not taken for another key: Aelios is back a minute later", async () => {
+  const now = Date.now;
+  try {
+    for (const status of [403, 404]) {
+      const h = home();
+      h.fake.says = status;
+      assert.equal((await h.again().info(V1, true, true)).aelios, null, "not known yet");
+      h.fake.says = 0;
+      Date.now = () => now() + 61_000;
+      assert.equal((await h.again().info(V1, false, true)).aelios.state, "available");
+      h.fake.says = status;
+      assert.equal((await h.again().info(V1, true, true)).aelios.state, "unreachable", "the row stays");
+      Date.now = now;
+    }
+  } finally {
+    Date.now = now;
+  }
+});
+
+await test("a token in Aelios' secret that fails is changed in Cloudflare, not pasted here", async () => {
+  const h = home({ aelios: { secret: true }, secret: TOKEN });
+  h.fake.last = "cloudflare_permission";
+  const { aelios } = await h.service.info(V1, true, true);
+  assert.deepEqual([aelios.state, aelios.badToken], ["failed", false]);
+  assert.match(aelios.error, /请在 Cloudflare 更换 Secret/);
+});
+
+await test("another Aelios was connected and is slow: what the one before said is not shown for it", async () => {
+  const h = home();
+  assert.equal((await h.service.info(V1, true, true)).aelios.state, "available");
+  h.each.default = { ...h.each.default, url: "https://aelios-other.test" };
+  const faked = globalThis.setTimeout;
+  globalThis.setTimeout = realTimeout;
+  const alive = setInterval(() => {}, 1000);
+  try {
+    const info = await h.again().info(V1, false);
+    assert.deepEqual([info.asking, info.aelios], [true, null]);
+  } finally {
+    clearInterval(alive);
+    globalThis.setTimeout = faked;
+  }
+});
+
+await test("Aelios away for a moment while it is being updated is asked again at once", async () => {
+  const h = home({ aelios: { takes: 200_000 }, secret: TOKEN });
+  await h.service.info(V1, true, true);
+  await h.service.start(V1);
+  while (!h.fake.running) await new Promise((resolve) => realTimeout(resolve, 1));
+  h.fake.down = true;
+  assert.equal((await h.service.info(V1, false, true)).aelios.state, "unreachable");
+  h.fake.down = false;
+  assert.equal((await h.service.info(V1, false, true)).aelios.state, "running");
+  await h.finish();
 });
 
 await test("an older Aelios without these endpoints is asked once", async () => {
