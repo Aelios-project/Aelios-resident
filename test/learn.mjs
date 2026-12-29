@@ -10,7 +10,7 @@ mkdirSync("node_modules/.cache", { recursive: true });
 const dir = mkdtempSync(join("node_modules/.cache", "resident-learn-"));
 const out = join(dir, "learn.mjs");
 await build({ entryPoints: ["src/web/learn.ts"], bundle: true, platform: "node", format: "esm", outfile: out, logLevel: "error", external: ["ai"] });
-const { asMemory, learnFromSearch, learnPrompt, parseFacts, rememberWrote, searched, MAX_FACTS } = await import(pathToFileURL(join(process.cwd(), out)).href);
+const { asMemory, knownFacts, learnFromSearch, learnPrompt, parseFacts, rememberWrote, searched, MAX_FACTS } = await import(pathToFileURL(join(process.cwd(), out)).href);
 rmSync(dir, { recursive: true, force: true });
 
 async function test(name, fn) {
@@ -46,12 +46,26 @@ await test("facts are read from the JSON, keys cleaned, repeats and extras dropp
     {"key":"Matcha vs Sencha!","content":"抹茶是碾茶磨成的粉，煎茶是蒸青后揉捻的叶茶。(zh.wikipedia.org)"},
     {"key":"matcha-vs-sencha","content":"重复"},
     {"key":"","content":"没有 key"},
-    {"key":"b","content":"二"},{"key":"c","content":"三"},{"key":"d","content":"四"}]}`);
+    {"key":"b","content":"二"},{"key":"c","content":"三"}]}`);
   assert.equal(facts.length, MAX_FACTS);
   assert.deepEqual(facts[0], { key: "matcha-vs-sencha", content: "抹茶是碾茶磨成的粉，煎茶是蒸青后揉捻的叶茶。(zh.wikipedia.org)" });
   assert.deepEqual(parseFacts('{"facts":[]}'), []);
   assert.deepEqual(parseFacts("不是 JSON"), []);
   assert.equal(asMemory({ key: "k", content: "一句话" }, "2026-10-15"), "（2026-10-15 搜网）一句话");
+});
+
+await test("what is already kept is listed by key, without its date, cut short and within a total", () => {
+  const row = (fact_key, content) => ({ id: "m", type: "world_fact", fact_key, content });
+  const list = (rows) => knownFacts(JSON.stringify({ data: rows, paging: {} }));
+  assert.equal(list([row("world:matcha", "（2026-10-15 搜网）抹茶是\n碾茶磨成的粉。"), row("user:tea", "不是搜来的"), row(null, "没有 key")]), "matcha: 抹茶是 碾茶磨成的粉。");
+  assert.ok(list([row("world:long", "长".repeat(400))]).endsWith("长…"));
+  const many = list(Array.from({ length: 200 }, (_, i) => row(`world:k${i}`, "长".repeat(400))));
+  assert.ok(many.length <= 10000, String(many.length));
+  assert.match(many, /^k0: /);
+  assert.equal(knownFacts("not json"), "");
+  assert.equal(knownFacts("{}"), "");
+  assert.match(learnPrompt("问", [], "答", "matcha: 抹茶"), /^Notes already kept[^\n]*\nmatcha: 抹茶\n\nThey asked:/);
+  assert.match(learnPrompt("问", [], "答"), /^They asked:/);
 });
 
 await test("each fact is saved with remember as world knowledge under a stable key; a failed one does not stop the rest", async () => {
@@ -60,13 +74,16 @@ await test("each fact is saved with remember as world knowledge under a stable k
   globalThis.fetch = async (url, init) => {
     const body = JSON.parse(init.body);
     calls.push({ url, auth: init.headers.authorization, ...body.params });
+    if (body.params.name === "list_memories") return Response.json({ jsonrpc: "2.0", id: 1, result: { content: [{ type: "text",
+      text: JSON.stringify({ data: [{ fact_key: "world:sencha", content: "（2026-10-01 搜网）煎茶是蒸青的叶茶。" }] }) }] } });
     if (body.params.arguments.fact_key === "world:broken") return new Response("no", { status: 500 });
     return Response.json({ jsonrpc: "2.0", id: 1, result: { content: [{ type: "text", text: "{}" }] } });
   };
   try {
+    let read = "";
     const model = new MockLanguageModelV4({
-      doGenerate: async () => ({
-        content: [{ type: "text", text: '{"facts":[{"key":"broken","content":"坏的"},{"key":"matcha","content":"抹茶是碾茶磨成的粉。(zh.wikipedia.org)"}]}' }],
+      doGenerate: async ({ prompt }) => ({
+        content: [{ type: "text", text: (read = prompt.at(-1).content[0].text) && '{"facts":[{"key":"broken","content":"坏的"},{"key":"matcha","content":"抹茶是碾茶磨成的粉。(zh.wikipedia.org)"}]}' }],
         finishReason: { unified: "stop", raw: "stop" },
         usage: { inputTokens: { total: 10 }, outputTokens: { total: 10 } },
         warnings: []
@@ -81,8 +98,13 @@ await test("each fact is saved with remember as world knowledge under a stable k
       day: "2026-10-15"
     });
     assert.deepEqual(saved, { saved: 1, skipped: 0 });
-    assert.equal(calls.length, 2);
-    const ok = calls[1];
+    assert.equal(calls.length, 3);
+    // What is already kept is read first, world knowledge only, and shown to the picking model.
+    assert.equal(calls[0].name, "list_memories");
+    assert.equal(calls[0].arguments.type, "world_fact");
+    assert.equal(calls[0].arguments.namespace, "default");
+    assert.match(read, /sencha: 煎茶是蒸青的叶茶。/);
+    const ok = calls[2];
     assert.equal(ok.url, "https://aelios.example/mcp");
     assert.equal(ok.auth, "Bearer k");
     assert.equal(ok.name, "remember");
@@ -110,12 +132,15 @@ await test("a fact Aelios answers with needs_decision is not counted as saved; r
   const realFetch = globalThis.fetch;
   let calls = 0;
   globalThis.fetch = async (_url, init) => {
+    const { name, arguments: args } = JSON.parse(init.body).params;
+    // An Aelios that cannot list them: the picking goes on without.
+    if (name === "list_memories") return new Response("no", { status: 500 });
     calls += 1;
-    const key = JSON.parse(init.body).params.arguments.fact_key;
+    const key = args.fact_key;
     return Response.json({ jsonrpc: "2.0", id: 1, result: { content: [{ type: "text", text: JSON.stringify(answers[key], null, 2) }] } });
   };
   try {
-    const facts = ["fresh", "again", "held"].map((key) => ({ key, content: `${key} 的说法。(synthetic.example)` }));
+    const facts = ["again", "held"].map((key) => ({ key, content: `${key} 的说法。(synthetic.example)` }));
     const model = new MockLanguageModelV4({
       doGenerate: async () => ({
         content: [{ type: "text", text: JSON.stringify({ facts }) }],
@@ -133,11 +158,12 @@ await test("a fact Aelios answers with needs_decision is not counted as saved; r
       day: "2026-10-15"
     });
     // No retry and no decision made here: one call per fact.
-    assert.equal(calls, 3);
-    assert.deepEqual(result, { saved: 2, skipped: 1 });
+    assert.equal(calls, 2);
+    assert.deepEqual(result, { saved: 1, skipped: 1 });
   } finally {
     globalThis.fetch = realFetch;
   }
+  assert.equal(rememberWrote(JSON.stringify(answers["world:fresh"])), true);
   assert.equal(rememberWrote(JSON.stringify(answers["world:newer"])), true);
   assert.equal(rememberWrote(JSON.stringify(answers["world:held"])), false);
   assert.equal(rememberWrote("{}"), true);
