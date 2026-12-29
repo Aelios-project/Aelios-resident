@@ -11,6 +11,7 @@
   </header>
   <section class="page" x-ref="memory" x-show="authed && view === 'memory' && !memory.entry">
     <p class="status-line needs" x-show="aelios && model.memoryOff">当前模型不在此身份的主模型列表中，长期记忆不可用。</p>
+    <p class="status-line needs" x-show="aelios && memory.ready === false">当前 API Key 无法使用此记忆空间</p>
     <div class="seg wide" role="group" aria-label="长期记忆" x-show="aelios && memory.ready">
       <template x-for="tab in MEMORY_TABS" :key="tab.id">
         <button type="button" :aria-pressed="String(memory.tab === tab.id)" @click="showMemoryTab(tab.id)" x-text="tab.label"></button>
@@ -32,7 +33,7 @@
     <p class="hint memory-hint" x-show="aelios && memory.ready && memoryList().loaded && !memoryList().items.length && !memoryList().next" x-text="memoryEmpty()"></p>
     <button class="btn small memory-more" type="button" x-show="aelios && memoryList().next" :disabled="memoryList().busy" @click="loadMemory(memory.tab, true)" x-text="memoryList().busy ? '正在加载…' : '加载更多'"></button>
     <div class="list" x-show="aelios">
-      <button class="li" type="button" @click="memory.linkOpen = !memory.linkOpen" :aria-expanded="String(memory.linkOpen)"><span class="name">连接</span><span class="val" x-text="memoryList().error ? '' : '已连接'"></span>${VIEW_ICONS.chev}</button>
+      <button class="li" type="button" @click="memory.linkOpen = !memory.linkOpen" :aria-expanded="String(memory.linkOpen)"><span class="name">连接</span><span class="val" x-text="memoryList().error || memory.ready === false ? '' : '已连接'"></span>${VIEW_ICONS.chev}</button>
     </div>
     <div class="card sets" x-show="(!aelios || memory.linkOpen) && plainFields(groupOf('aelios')).length">
       ${settingRows("plainFields(groupOf('aelios'))")}
@@ -45,7 +46,7 @@
     <button class="icon-btn" type="button" @click="goBack()" aria-label="返回" title="返回">${VIEW_ICONS.back}</button>
     <h1 class="title" x-text="entryTitle()"></h1>
     <button class="icon-btn sm primary" type="button" x-show="entryDirty() && memory.entry.draft.trim()" :disabled="Boolean(memory.entry && memory.entry.busy)" @click="saveEntry()" title="保存" aria-label="保存"><i class="i i-check" aria-hidden="true"></i></button>
-    <button class="icon-btn" type="button" :disabled="Boolean(memory.entry && (memory.entry.busy || memory.entry.loading))" @click="deleteEntry()" title="删除" aria-label="删除"><i class="i i-trash" aria-hidden="true"></i></button>
+    <button class="icon-btn" type="button" :disabled="!entryRead() || memory.entry.busy" @click="deleteEntry()" title="删除" aria-label="删除"><i class="i i-trash" aria-hidden="true"></i></button>
   </header>
   <template x-if="authed && view === 'memory' && memory.entry">
     <section class="page">

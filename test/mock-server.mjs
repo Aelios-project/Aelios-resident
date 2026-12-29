@@ -9,7 +9,7 @@ const log = [];
 const collection = [];
 // GitHub repositories the hands set up, by owner/name.
 const ghRepos = new Map();
-const memories = fakeMemory({ keys: { resident: "" }, edits: true });
+const memories = fakeMemory({ keys: { resident: "" } });
 let nextMessageId = 1000;
 let faults = { ingestFailures: 0, letterModel: "ok", preciousLost: 0, preciousHidden: 0, preciousKeyless: 0 };
 const PORT = Number(process.env.MOCK_PORT) || 9999;

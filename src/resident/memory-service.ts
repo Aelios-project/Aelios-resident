@@ -9,15 +9,15 @@ import { aelios, type AeliosConfig } from "../aelios";
 export type MemoryKind = "memory" | "precious" | "notebook";
 /** `text` is left out of the notebook's list: a page is read when it is opened. `name` is a page's. */
 export type MemoryItem = { id: string; date: string; text?: string; name?: string };
-/** ready: false when this key cannot reach this resident's space: the page shows none of it. edits: memories can be corrected. */
-export type MemoryList = { ready: boolean; edits: boolean; items: MemoryItem[]; next: string | null };
+/** ready: false when this key cannot reach this resident's space: the page shows none of it. */
+export type MemoryList = { ready: boolean; items: MemoryItem[]; next: string | null };
 type Failed = { error: string; status?: number };
-type Row = { id: string; type?: string; name?: string; content?: string; created_at?: string; updated_at?: string };
+type Row = { id: string; type?: string; backed?: boolean; name?: string; content?: string; created_at?: string; updated_at?: string };
 type Answer = { status: number; body: Record<string, unknown> };
 
 const UNREACHED: Failed = { error: "无法连接 Aelios，请重试" };
 const NOT_OURS: Failed = { error: "当前 API Key 无法使用此记忆空间" };
-const NONE: MemoryList = { ready: false, edits: false, items: [], next: null };
+const NONE: MemoryList = { ready: false, items: [], next: null };
 const LOOK_MS = 10_000;
 /** Taking a memory out also takes out what was made from it. */
 const DELETE_MS = 30_000;
@@ -40,7 +40,7 @@ const pageOf = (row: Row): MemoryItem => ({ id: row.id, name: row.name ?? "", da
 
 export class MemoryService {
   /** The connection last seen to read its own space. */
-  #space: { of: string; until: number; edits: boolean } | null = null;
+  #space: { of: string; until: number } | null = null;
 
   constructor(private readonly config: () => AeliosConfig | null) {}
 
@@ -78,11 +78,10 @@ export class MemoryService {
       this.#space = null;
       return wrong && wrong !== "none" ? wrong : NONE;
     }
-    const edits = answer!.body.user_edits === true;
-    this.#space = { of: JSON.stringify([config.url, config.key, config.namespace]), until: Date.now() + SPACE_KEPT_MS, edits };
+    this.#space = { of: JSON.stringify([config.url, config.key, config.namespace]), until: Date.now() + SPACE_KEPT_MS };
     const paging = answer!.body.paging as { cursor?: string | null; has_more?: boolean } | undefined;
     return {
-      ready: true, edits,
+      ready: true,
       // An Aelios from before exclude_type gives what it learned from the web too.
       items: rowsOf(answer!).filter((row) => row.type !== WORLD).map(remembered),
       next: (paging?.has_more && paging.cursor) || null
@@ -90,11 +89,11 @@ export class MemoryService {
   }
 
   /** Whether this key reads and writes this resident's own space. */
-  private async space(config: AeliosConfig): Promise<{ edits: boolean } | "none" | Failed> {
+  private async space(config: AeliosConfig): Promise<"ours" | "none" | Failed> {
     const known = this.#space;
-    if (known && known.of === JSON.stringify([config.url, config.key, config.namespace]) && Date.now() < known.until) return known;
+    if (known && known.of === JSON.stringify([config.url, config.key, config.namespace]) && Date.now() < known.until) return "ours";
     const seen = await this.memories(config, { limit: "1" });
-    return "error" in seen ? seen : seen.ready ? seen : "none";
+    return "error" in seen ? seen : seen.ready ? "ours" : "none";
   }
 
   async list(cursor: string): Promise<MemoryList | Failed> {
@@ -106,33 +105,32 @@ export class MemoryService {
     const config = this.config();
     if (!config) return NONE;
     const space = await this.space(config);
-    if (space === "none") return NONE;
-    if ("error" in space) return space;
+    if (space !== "ours") return space === "none" ? NONE : space;
     const answer = await this.ask(config, "/v1/memory/search", { method: "POST", body: { query, namespace: config.namespace, top_k: SEARCH_MAX, types: TYPES } });
     const wrong = this.wrong(answer);
     if (wrong) return wrong === "none" ? NONE : wrong;
-    return { ready: true, edits: space.edits, items: rowsOf(answer!).filter((row) => row.type !== WORLD).map(remembered), next: null };
+    // backed false: left in the vector index with no memory behind it, so it cannot be opened, corrected or taken out.
+    const found = rowsOf(answer!).filter((row) => row.type !== WORLD && row.backed !== false);
+    return { ready: true, items: found.map(remembered), next: null };
   }
 
   async all(kind: "precious" | "notebook"): Promise<MemoryList | Failed> {
     const config = this.config();
     if (!config) return NONE;
     const space = await this.space(config);
-    if (space === "none") return NONE;
-    if ("error" in space) return space;
+    if (space !== "ours") return space === "none" ? NONE : space;
     const answer = await this.ask(config, this.path(config, kind, "", kind === "precious" ? { limit: String(PRECIOUS_MAX) } : {}));
     const wrong = this.wrong(answer);
     if (wrong) return wrong === "none" ? NONE : wrong;
-    return { ready: true, edits: space.edits, items: rowsOf(answer!).map(kind === "precious" ? remembered : pageOf), next: null };
+    return { ready: true, items: rowsOf(answer!).map(kind === "precious" ? remembered : pageOf), next: null };
   }
 
   /** For opening, changing or taking out one of them: the connection, once it is known to be this resident's space. */
-  private async own(): Promise<{ config: AeliosConfig; edits: boolean } | Failed> {
+  private async own(): Promise<{ config: AeliosConfig } | Failed> {
     const config = this.config();
     if (!config) return { error: "未连接 Aelios" };
     const space = await this.space(config);
-    if (space === "none") return NOT_OURS;
-    return "error" in space ? space : { config, edits: space.edits };
+    return space === "ours" ? { config } : space === "none" ? NOT_OURS : space;
   }
 
   /** A page of the notebook, whole. */
@@ -157,18 +155,16 @@ export class MemoryService {
     if (!text) return { error: "内容不能为空" };
     const own = await this.own();
     if ("error" in own) return own;
-    // An Aelios that does not take it for the user's own words would let the night's tidying change it back.
-    if (kind === "memory" && !own.edits) return { error: "此内容不支持修改" };
     if (kind === "notebook") {
       const now = await this.read(own.config, id);
       if ("error" in now) return now;
       // The same words there already: an earlier save whose answer was lost.
       if (now.text === text) return now;
-      if (now.date !== input.seen) return { error: "此页已更新，请重新打开", status: 409 };
+      if (now.date !== input.seen) return { error: "此页在编辑期间已更新", status: 409 };
     }
-    const answer = await this.ask(own.config, this.path(own.config, kind, id), {
-      method: "PATCH", body: { namespace: own.config.namespace, content: text, ...(kind === "memory" ? { edited_by: "user" } : {}) }
-    });
+    // The words alone: Aelios leaves what is not named as it is (a memory's kind, weight and tags), the same as its admin
+    // page sending them back unchanged.
+    const answer = await this.ask(own.config, this.path(own.config, kind, id), { method: "PATCH", body: { namespace: own.config.namespace, content: text } });
     if (!answer) return UNREACHED;
     const row = answer.body.data as Row | undefined;
     if (answer.status === 200 && row?.id) return kind === "memory" ? remembered(row) : { ...pageOf(row), text: row.content ?? text };

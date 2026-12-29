@@ -3,9 +3,9 @@
 const reply = (status, body) => ({ status, body });
 const wrong = (status, type) => reply(status, { error: { message: type, type } });
 
-/** `keys`: which space a key is bound to, or "" when it may name one. `edits`: an Aelios that takes edited_by. */
-export function fakeMemory({ keys = {}, edits = false } = {}) {
-  const store = { memory: [], precious: [], notebook: [], log: [], edits, keys, knowsExclude: true, down: false };
+/** `keys`: which space a key is bound to, or "" when it may name one. */
+export function fakeMemory({ keys = {} } = {}) {
+  const store = { memory: [], precious: [], notebook: [], log: [], keys, knowsExclude: true, down: false };
   let clock = Date.parse("2026-12-28T10:00:00Z");
   store.now = () => new Date(clock += 1000).toISOString();
   store.add = (kind, namespace, row) => {
@@ -27,8 +27,10 @@ export function fakeMemory({ keys = {}, edits = false } = {}) {
     const asked = body.namespace ?? url.searchParams.get("namespace");
     const namespace = store.keys[key] || asked || "default";
     if (kind === "memory" && headers["x-aelios-require-namespace"] && namespace !== asked) return wrong(409, "namespace_mismatch");
-    const rows = store[kind].filter((row) => row.namespace === namespace);
-    if (kind === "memory" && id === "search") return reply(200, { data: rows.filter((row) => row.content.includes(body.query) && body.types.includes(row.type)).slice(0, body.top_k), meta: { namespace } });
+    const all = store[kind].filter((row) => row.namespace === namespace);
+    // One left in the vector index alone is found by the search and nowhere else (Aelios src/memory/search.ts).
+    const rows = all.filter((row) => row.backed !== false);
+    if (kind === "memory" && id === "search") return reply(200, { data: all.map((row) => ({ backed: true, ...row })).filter((row) => row.content.includes(body.query) && body.types.includes(row.type)).slice(0, body.top_k), meta: { namespace } });
     if (!id && method === "GET") {
       const newest = rows.toSorted((a, b) => (a.updated_at < b.updated_at ? 1 : -1));
       if (kind === "notebook") return reply(200, { data: newest.map(({ content, namespace: _space, ...row }) => ({ ...row, size: content.length })) });
@@ -37,7 +39,7 @@ export function fakeMemory({ keys = {}, edits = false } = {}) {
       const limit = Number(url.searchParams.get("limit"));
       const left = newest.filter((row) => row.updated_at < from && !(store.knowsExclude && row.type === url.searchParams.get("exclude_type")));
       const page = left.slice(0, limit);
-      return reply(200, { data: page, namespace, ...(store.edits ? { user_edits: true } : {}), paging: { limit, cursor: left.length > limit ? page.at(-1).updated_at : null, has_more: left.length > limit } });
+      return reply(200, { data: page, namespace, paging: { limit, cursor: left.length > limit ? page.at(-1).updated_at : null, has_more: left.length > limit } });
     }
     const row = rows.find((one) => one.id === id);
     if (!row) return wrong(404, "invalid_request_error");

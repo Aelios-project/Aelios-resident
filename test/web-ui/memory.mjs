@@ -5,7 +5,7 @@ import { context, copy, html } from './harness.mjs';
 // 长期记忆 (public/app/memory.js): three lists, one of them opened, and answers that come late.
 const settle = () => new Promise((done) => setImmediate(done));
 const originalConfirm = context.confirm;
-const all = (items, more = {}) => ({ ready: true, edits: false, items, next: null, ...more });
+const all = (items, more = {}) => ({ ready: true, items, next: null, ...more });
 const one = (id, text = id) => ({ id, text, date: '2026-12-28T10:00:00Z' });
 const FIELDS = [{ key: 'AELIOS_URL', kind: 'text', value: 'https://a.example', fromWorker: '' }, { key: 'AELIOS_NAMESPACE', kind: 'text', value: '', fromWorker: '' }];
 /** Every request waits in `asked` until the test answers it. */
@@ -82,24 +82,23 @@ const texts = (page) => copy(page.memoryList().items.map((item) => item.text ?? 
 {
   const page = fresh();
   page.openRow('aelios');
-  page.asked[0].resolve({ ready: false, edits: false, items: [], next: null });
+  page.asked[0].resolve({ ready: false, items: [], next: null });
   await settle();
   assert.equal(page.memory.ready, false);
   assert.match(html, /class="seg wide"[^>]*x-show="aelios && memory\.ready"/);
 }
 
-// Opened: read only from an older Aelios; corrected where it can be, and what is not saved is asked about.
+// Opened: a precious one is read only, a memory can be corrected, and what is not saved is asked about.
 {
   const page = fresh();
   page.openRow('aelios');
   page.asked[0].resolve(all([one('m1', '三楼')]));
   await settle();
-  page.openEntry('memory', page.memoryList().items[0]);
-  assert.deepEqual([page.memory.entry.edit, page.memory.entry.text], [false, '三楼']);
+  page.openEntry('precious', one('p', '原话'));
+  assert.deepEqual([page.memory.entry.edit, page.memory.entry.text], [false, '原话']);
   page.goBack();
   assert.deepEqual([page.view, page.memory.entry], ['memory', null], 'back to the list first');
 
-  page.memory.edits = true;
   page.openEntry('memory', page.memoryList().items[0]);
   page.memory.entry.draft = '四楼';
   let questions = 0;
@@ -152,6 +151,51 @@ const texts = (page) => copy(page.memoryList().items.map((item) => item.text ?? 
   page.asked[1].resolve({ id: 'a', name: '甲', text: '甲文', date: '2' });
   await settle();
   assert.deepEqual([page.memory.entry.id, page.memory.entry.draft, page.memory.entry.edit, page.memory.entry.date], ['b', '乙文', true, '2']);
+}
+
+// The resident wrote the page meanwhile: asked before it is written over, and again if it wrote once more.
+{
+  const page = fresh();
+  page.openRow('aelios');
+  page.openEntry('notebook', { id: 'a', name: '甲', date: '1' });
+  page.asked[1].resolve({ id: 'a', name: '甲', text: '旧', date: '1' });
+  await settle();
+  page.memory.entry.draft = '我写的';
+  const questions = [];
+  let answer = false;
+  context.confirm = (words) => { questions.push(words); return answer; };
+  const changed = async (date) => {
+    page.asked.at(-1).reject(Object.assign(new Error('此页在编辑期间已更新'), { status: 409 }));
+    await settle();
+    assert.equal(page.asked.at(-1).path, '/web/memory/page?id=a');
+    page.asked.at(-1).resolve({ id: 'a', name: '甲', text: '它写的', date });
+    await settle();
+  };
+  page.saveEntry();
+  await changed('2');
+  assert.deepEqual([questions, page.memory.entry.draft, page.memory.entry.busy, page.entryDirty(), page.asked.length], [['此页在编辑期间已更新，是否覆盖？'], '我写的', false, true, 4], 'no: still here, nothing sent');
+  answer = true;
+  page.saveEntry();
+  await changed('2');
+  await changed('3');
+  assert.deepEqual([questions.length, page.asked.at(-1).body.seen, page.asked.at(-1).body.text], [3, '3', '我写的']);
+  page.asked.at(-1).resolve({ id: 'a', name: '甲', text: '我写的', date: '4' });
+  await settle();
+  assert.deepEqual([page.memory.entry, page.said], [null, ['已保存']]);
+}
+
+// A page that could not be read is not deleted unseen; nor one still on its way.
+{
+  const page = fresh();
+  context.confirm = () => { throw new Error('asked'); };
+  page.openRow('aelios');
+  page.openEntry('notebook', { id: 'a', name: '甲', date: '1' });
+  await page.deleteEntry();
+  page.asked[1].reject(new Error('无法连接 Aelios，请重试'));
+  await settle();
+  await page.deleteEntry();
+  assert.deepEqual([page.memory.entry.error, page.entryRead(), page.asked.length], ['无法连接 Aelios，请重试', false, 2]);
+  assert.match(html, /:disabled="!entryRead\(\) \|\| memory\.entry\.busy" @click="deleteEntry\(\)"/);
 }
 
 // The connection: all there is without Aelios; once it is made, what is remembered takes its place.

@@ -10,7 +10,7 @@ if (!chrome) {
   console.log("SKIP no Chrome here: set CHROME to open 长期记忆 in a browser");
   process.exit(0);
 }
-const fake = fakeMemory({ keys: { main: "", im: "default" }, edits: true });
+const fake = fakeMemory({ keys: { main: "", im: "default" } });
 throughFetch(fake);
 for (let n = 1; n <= 34; n += 1) fake.add("memory", "home", { content: `小满的第 ${n} 件事` });
 fake.add("precious", "home", { content: "小满的珍贵原话" });
@@ -68,15 +68,18 @@ await test("the last line of a long page and the tick are over the keyboard", as
 
   // The resident writes the page meanwhile: nothing is written over, and the words stay.
   Object.assign(long, { content: "它写的", updated_at: fake.now() });
+  await page.eval(`window.yes = false`);
   await press("保存");
-  await until("why not", async () => (await text()).includes("此页已更新，请重新打开"));
+  await until("the question", () => page.eval("answers.at(-1) === '此页在编辑期间已更新，是否覆盖？'"));
+  await until("the end of it", () => page.eval(`!${app}.memory.entry.busy`));
   assert.equal(long.content, "它写的");
   assert.equal(await page.eval(`${box}.value.endsWith('，写完')`), true);
-  await page.eval(`window.yes = false`);
   await press("返回");
   assert.deepEqual(await page.eval("[answers.pop(), Boolean(document.querySelector('.memory-edit'))]"), ["有未保存的更改，是否放弃？", true]);
-  await page.eval(`window.yes = true, document.activeElement.blur(), keyboard(0)`);
-  await press("返回");
+  await page.eval(`window.yes = true`);
+  await press("保存");
+  await until("written over", async () => long.content.endsWith("，写完"));
+  await page.eval(`document.activeElement.blur(), keyboard(0)`);
   await until("the list again", async () => (await text()).includes("小满的进度"));
 });
 
@@ -104,7 +107,7 @@ await test("a key bound to default shows nothing of it to a resident of another 
   fake.add("memory", "default", { content: "default 的密" });
   doors.two.config = { ...doors.two.config, key: "im" };
   await page.eval(`${app}.resetMemory(), ${app}.openRow('aelios')`);
-  await until("the connection alone", async () => /^\s*连接\s*已连接\s*$/.test(await text()));
+  await until("the connection alone", async () => /^\s*当前 API Key 无法使用此记忆空间\s*连接\s*$/.test(await text()));
   assert.equal(await page.eval(`${app}.memory.ready`), false);
 });
 

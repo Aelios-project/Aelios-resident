@@ -11,7 +11,7 @@ function residentMemoryPage() {
   function noList() { return { ask: 0, loaded: false, busy: false, error: '', items: [], next: null, q: '' }; }
   // ready: null until Aelios has answered; false when this key cannot reach this resident's space.
   function noMemory() {
-    return { tab: 'memory', q: '', ready: null, edits: false, linkOpen: false, entry: null, lists: { memory: noList(), precious: noList(), notebook: noList() } };
+    return { tab: 'memory', q: '', ready: null, linkOpen: false, entry: null, lists: { memory: noList(), precious: noList(), notebook: noList() } };
   }
 
   return {
@@ -67,7 +67,7 @@ function residentMemoryPage() {
         list.items = before.concat(data.items.filter(function (item) { return had.indexOf(item.id) < 0; }));
         list.next = data.next;
         list.loaded = true;
-        Object.assign(this.memory, { ready: data.ready, edits: data.edits });
+        this.memory.ready = data.ready;
       } catch (error) {
         if (latest() && !error.moved) list.error = error.message;
       } finally {
@@ -102,7 +102,7 @@ function residentMemoryPage() {
       listTop = this.$refs.memory ? this.$refs.memory.scrollTop : 0;
       var paged = kind === 'notebook';
       this.memory.entry = { kind: kind, id: item.id, name: item.name || '', date: item.date, text: item.text || '', draft: item.text || '',
-        edit: kind === 'memory' && this.memory.edits, loading: paged, busy: false, error: '' };
+        edit: kind === 'memory', loading: paged, busy: false, error: '' };
       if (!paged) return;
       var entry = this.memory.entry;
       try {
@@ -117,6 +117,11 @@ function residentMemoryPage() {
     entryTitle() {
       var entry = this.memory.entry;
       return !entry ? '' : entry.kind === 'notebook' ? entry.name : entry.kind === 'precious' ? '珍贵' : '记忆';
+    },
+    // Its words are on the page: one that could not be read is not deleted unseen.
+    entryRead() {
+      var entry = this.memory.entry;
+      return Boolean(entry && (entry.kind !== 'notebook' || entry.edit));
     },
     entryDirty() {
       var entry = this.memory.entry;
@@ -139,7 +144,17 @@ function residentMemoryPage() {
       entry.busy = true;
       entry.error = '';
       try {
-        var saved = await this.api('/web/memory/save', { method: 'POST', body: { kind: entry.kind, id: entry.id, text: sent, seen: entry.date } });
+        var saved = null;
+        for (var seen = entry.date; !saved;) {
+          try {
+            saved = await this.api('/web/memory/save', { method: 'POST', body: { kind: entry.kind, id: entry.id, text: sent, seen: seen } });
+          } catch (error) {
+            if (error.status !== 409) throw error;
+            // Written by the resident since: over that one only, so one written while this is asked is asked about again.
+            seen = (await this.api('/web/memory/page?id=' + encodeURIComponent(entry.id))).date;
+            if (open !== opens || !confirm('此页在编辑期间已更新，是否覆盖？')) return;
+          }
+        }
         var row = this.memory.lists[entry.kind].items.find(function (item) { return item.id === entry.id; });
         if (row) Object.assign(row, entry.kind === 'memory' ? { text: saved.text } : { date: saved.date });
         this.notify('已保存');
@@ -155,7 +170,7 @@ function residentMemoryPage() {
     },
     async deleteEntry() {
       var entry = this.memory.entry;
-      if (!entry || entry.busy) return;
+      if (!this.entryRead() || entry.busy) return;
       var asked = { memory: '删除这条记忆？由它整理出的记忆会一并删除。', precious: '删除这条珍贵记忆？', notebook: '删除「' + entry.name + '」？删除后无法恢复。' }[entry.kind];
       if (!confirm(asked)) return;
       var open = opens;
