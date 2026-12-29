@@ -1,14 +1,26 @@
 // A headless Chrome driven over its own protocol, for the few things only a browser can show (a sandbox, a policy).
-// CHROME names the browser; without one the usual places are looked in, and null is given when there is none.
+// CHROME names the browser; without one the usual places are looked in, then the newest headless shell T3 Code keeps,
+// then the snap, and null is given when there is none.
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 
 const PLACES = ["/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"];
 
+/** The newest of the headless shells under ~/.t3/tools, each in a folder named after its version. */
+function newestShell() {
+  const root = join(homedir(), ".t3/tools/chrome-headless-shell");
+  if (!existsSync(root)) return undefined;
+  const version = (path) => path.slice(root.length).match(/\d+(?:\.\d+){3}/g)?.at(-1) ?? "0";
+  return readdirSync(root, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile() && entry.name === "chrome-headless-shell")
+    .map((entry) => join(entry.parentPath, entry.name))
+    .sort((a, b) => version(b).localeCompare(version(a), "en", { numeric: true }))[0];
+}
+
 export async function openChrome() {
-  const path = process.env.CHROME || PLACES.find((place) => existsSync(place));
+  const path = process.env.CHROME || PLACES.find((place) => existsSync(place)) || newestShell() || ["/snap/bin/chromium"].find((place) => existsSync(place));
   if (!path) return null;
   const profile = mkdtempSync(join(tmpdir(), "resident-chrome-"));
   const child = spawn(path, ["--headless", "--no-sandbox", "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
@@ -80,6 +92,11 @@ export async function openChrome() {
         /** A real press of the mouse: what the browser counts as a touch of the user's. */
         async click(x, y) {
           for (const type of ["mousePressed", "mouseReleased"]) await send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 }, sessionId);
+        },
+        /** A finger on the screen and off again, with touch(true). */
+        async tap(x, y) {
+          await send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] }, sessionId);
+          await send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] }, sessionId);
         }
       };
     },

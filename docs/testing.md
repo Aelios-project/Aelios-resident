@@ -13,6 +13,8 @@ NO_PROXY=127.0.0.1 node test/run.mjs main
 
 先跑 `npm ci`，再用 `bash test/all.sh` 跑全部测试。类型检查和离线测试先跑，Worker 阶段默认同时跑 4 个。用 `TEST_JOBS=1 bash test/all.sh` 按顺序跑，或用 `TEST_JOBS` 指定并发数。每个阶段有自己的 Worker、调试器和假服务端口，也有独立的状态目录和日志。需要重启的阶段在两段之间保留同一份状态。每个测试输出一行结果，失败时附上日志路径。可按名字选跑，例如 `bash test/all.sh main web chat-search`。`crash-1`、`crash-2` 要人看着，`machine-e2e.mjs` 要 desktop 的 runner，都不在里面。
 
+`*-browser.mjs` 要一个 Chrome：先用 `CHROME` 指定的，没设就找系统里装的、`~/.t3/tools/chrome-headless-shell` 下最新的、snap 的 Chromium。一个都找不到时，`test/all.sh` 把它们标成 `skip`，结尾列出跳过了哪几个，退出码仍是 0。跳过不算通过：发版前要在有浏览器的机器上跑，最后一行是 `all passed` 才算全量过了。
+
 端口从 `18787`（Worker）、`19229`（调试器）和 `19999`（假服务）分别递增。端口被占用时，可用 `WORKER_PORT_BASE`、`INSPECTOR_PORT_BASE` 和 `MOCK_PORT_BASE` 选三段互不重叠的空闲端口。手动启动测试服务仍可用上面的默认端口。手动运行测试脚本时，用 `WORKER_URL` 和 `MOCK_URL` 指向其他端口。
 
 `wrangler.test.jsonc` 用脚本模型（`FAKE_MODEL=true`），回什么由 `src/fake-model.ts` 按你发的话决定。测试什么钟点都可能跑，所以它把 `QUIET_HOURS` 设成 `off`，要测夜里别问的阶段自己在设置页填一段包住当前时间的时段。
