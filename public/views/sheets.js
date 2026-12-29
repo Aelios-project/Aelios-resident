@@ -55,7 +55,7 @@
       <form class="sheet-body" @submit.prevent="addResident()">
         <div class="inline"><input x-model="residents.add.name" maxlength="20" placeholder="名称" aria-label="名称"></div>
         <div class="inline"><input x-model="residents.add.id" maxlength="24" placeholder="代号，如 mochi" aria-label="代号" autocapitalize="off" autocomplete="off" spellcheck="false"></div>
-        <p class="hint">代号用于网址和 Aelios 身份，创建后不可修改</p>
+        <p class="hint">代号用于网址和记忆空间，创建后不可修改</p>
         <p class="error" x-show="residents.add.error" x-text="residents.add.error"></p>
         <div class="inline"><span class="spacer"></span><button class="btn small" type="button" @click="residents.add.open = false">取消</button><button class="btn small primary" type="submit" :disabled="residents.add.busy">创建</button></div>
       </form>

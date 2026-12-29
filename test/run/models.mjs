@@ -13,8 +13,9 @@ export async function models() {
   const catalog = ["anthropic/claude-opus-5-5", "openai/gpt-5", "deepseek/deepseek-v4", "moonshot/kimi-k3.2", "moonshot/kimi-k3.2-flash", "vendor/broken-one"];
   const setUp = (more, update = {}) => fetch(`${MOCK}/__faults`, { method: "POST", body: JSON.stringify({ aeliosUpdate: update, aeliosConfig: { identities: [im, home, mochi], modelList: ["anthropic/claude-opus-5-5"], catalog, ...more } }) });
   await fetch(`${MOCK}/__reset`);
-  await setUp();
+  // Made before Aelios knows the key as its main one, so nothing is added there for it (that is in residents.mjs).
   await json("/web/residents", { id: "mochi", name: "麻薯" });
+  await setUp();
 
   await step("a model of the catalog is searched for and picked: memory and the list each get it, and nothing else changes", async () => {
     const list = await json("/web/models");

@@ -18,7 +18,8 @@ const fresh = (more = {}) => {
   page.fillDrafts();
   Object.assign(page, { authed: true, aelios: true, resident: 'default', view: 'profile', homeNow: 'profile', said: [], asked, ...more });
   page.notify = (text) => page.said.push(text);
-  page.api = (path, options) => new Promise((resolve, reject) => asked.push({ path, body: options?.body && copy(options.body), resolve, reject }));
+  // Which assistant it is was settled long ago, as for nearly everyone; what else that can be is further down.
+  page.api = (path, options) => path === '/web/memory/link' ? Promise.resolve({ state: 'ready' }) : new Promise((resolve, reject) => asked.push({ path, body: options?.body && copy(options.body), resolve, reject }));
   return page;
 };
 const texts = (page) => copy(page.memoryList().items.map((item) => item.text ?? item.name));
@@ -85,7 +86,7 @@ const texts = (page) => copy(page.memoryList().items.map((item) => item.text ?? 
   page.asked[0].resolve({ ready: false, items: [], next: null });
   await settle();
   assert.equal(page.memory.ready, false);
-  assert.match(html, /class="seg wide"[^>]*x-show="aelios && memory\.ready"/);
+  assert.match(html, /class="seg wide"[^>]*x-show="memoryShown\(\) && memory\.ready"/);
 }
 
 // Opened: a precious one is read only, a memory can be corrected, and what is not saved is asked about.
@@ -208,7 +209,7 @@ const texts = (page) => copy(page.memoryList().items.map((item) => item.text ?? 
   context.confirm = () => { questions += 1; return false; };
   page.goBack();
   assert.deepEqual([questions, page.view], [1, 'memory'], 'an address typed and not saved is asked about');
-  page.api = async (path) => path === '/web/config' ? { fields: [{ ...FIELDS[0], value: 'https://b.example' }, FIELDS[1]] } : path === '/web/check' ? { aelios: true } : path === '/web/memory' ? all([one('m1')]) : {};
+  page.api = async (path) => path === '/web/config' ? { fields: [{ ...FIELDS[0], value: 'https://b.example' }, FIELDS[1]] } : path === '/web/check' ? { aelios: true } : path === '/web/memory/link' ? { state: 'ready' } : path === '/web/memory' ? all([one('m1')]) : {};
   page.loadLetter = async () => {};
   await page.saveConfig('AELIOS_URL', 'https://b.example');
   await settle();
@@ -218,6 +219,66 @@ const texts = (page) => copy(page.memoryList().items.map((item) => item.text ?? 
   page.memory.lists.precious.items = [one('p')];
   await page.saveConfig('AELIOS_NAMESPACE', '');
   assert.deepEqual([page.memory.linkOpen, page.memory.lists.precious.items.length], [true, 0]);
+}
+// Which assistant it is, not settled yet: nothing of another one is shown; a tap on one is all there is to it.
+{
+  const page = fresh();
+  const links = [];
+  const { api } = page;
+  page.loadModel = async () => {};
+  page.api = (path, options) => path === '/web/memory/link' ? new Promise((resolve, reject) => links.push({ body: options?.body && copy(options.body), resolve, reject }))
+    : path === '/web/check' ? Promise.resolve({ aelios: true }) : path === '/web/config' ? Promise.resolve({ fields: [FIELDS[0], { ...FIELDS[1], value: 'work' }] }) : api(path, options);
+  page.openRow('aelios');
+  page.asked[0].resolve(all([one('m1')]));
+  await settle();
+  assert.equal(page.memoryShown(), false, 'not before it is known whose they are');
+  links[0].resolve({ state: 'choose', choices: [{ slug: 'home', name: '小满' }, { slug: 'work', name: 'work' }] });
+  await settle();
+  assert.deepEqual([page.memoryShown(), page.linkSaid(), page.memory.choices.length], [false, '', 2]);
+  page.linkMemory('work');
+  page.linkMemory('');
+  assert.deepEqual(links.slice(1).map((ask) => ask.body), [{ slug: 'work' }], 'tapped twice, sent once');
+  links[1].reject(new Error('没有网络'));
+  await settle();
+  assert.deepEqual([page.memory.link, page.memory.linking, page.said.at(-1)], ['choose', false, '没有网络']);
+  page.linkMemory('work');
+  links[2].resolve({ state: 'ready', moved: true });
+  await settle();
+  links[3].resolve({ state: 'ready' });
+  page.asked.at(-1).resolve(all([one('w')]));
+  await settle();
+  assert.deepEqual([page.memoryShown(), texts(page), page.linkSaid(), page.configDraft.AELIOS_NAMESPACE, links.length], [true, ['w'], '已连接', 'work', 4]);
+
+  // Not finished: said beside the connection. An answer that never came hides nothing.
+  page.openMemory();
+  links[4].resolve({ state: 'pending' });
+  await settle();
+  assert.deepEqual([page.memoryShown(), page.linkSaid()], [true, '未完成']);
+  page.resetMemory();
+  page.openMemory();
+  links[5].reject(new Error('没有网络'));
+  await settle();
+  assert.equal(page.memoryShown(), true);
+}
+// Saved, and which assistant it is not settled within the time that waits for: not said to be connected; what is found
+// in the meantime is read again.
+{
+  const page = fresh({ aelios: false, view: 'memory' });
+  let waiting = 'pending';
+  let read = 0;
+  const { api } = page;
+  page.loadModel = page.loadLetter = async () => {};
+  page.api = (path, options) => path === '/web/check' ? Promise.resolve({ aelios: true, link: waiting }) : path === '/web/config' ? Promise.resolve({ fields: options ? copy(FIELDS) : (read += 1, [FIELDS[0], { ...FIELDS[1], value: 'home' }]) })
+    : path === '/web/memory/link' ? Promise.resolve({ state: 'ready' }) : api(path, options);
+  const saving = page.saveConfig('AELIOS_URL', 'https://a.example');
+  await saving;
+  waiting = null;
+  await settle();
+  await settle();
+  assert.deepEqual([page.said.includes('已连接'), read, page.configDraft.AELIOS_NAMESPACE, page.memory.link], [false, 1, 'home', 'ready']);
+  page.aelios = false;
+  await page.saveConfig('AELIOS_URL', 'https://a.example');
+  assert.equal(page.said.at(-1), '已连接');
 }
 context.confirm = originalConfirm;
 console.log('PASS 长期记忆: three lists that do not mix, one opened, corrected and taken out, and its connection');

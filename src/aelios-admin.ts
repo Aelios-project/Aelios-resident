@@ -6,6 +6,7 @@
 //   GET                /api/gateway/models            every model its upstream has
 
 import { aelios, type AeliosConfig } from "./aelios";
+import { findAssistant, MAIN_KEY, remembers, slugOf, spaceOf, type Assistant, type Found, type Taken } from "./aelios-match";
 
 const UPDATE = "/api/admin/update";
 const TOKEN = "/api/admin/update/cloudflare";
@@ -178,7 +179,6 @@ export async function aeliosToken(config: AeliosConfig, token: string): Promise<
 const KEPT_MS = 10 * 60_000;
 const CATALOG_MS = 15_000;
 const WRITE_MS = 20_000;
-const MAIN_KEY = "CHATBOX_API_KEY";
 /** Aelios' own limits (src/gateway/config.ts there). */
 const MODELS_MAX = 64;
 const LIST_MAX = 300;
@@ -188,6 +188,7 @@ export const NOT_KEPT = "模型可用，但未能启用长期记忆，请重试"
 export const NOT_MANAGED = "此模型可以使用，但不在 Aelios 身份的主模型列表中，长期记忆不可用。请先在 Aelios 中添加到主模型。";
 /** Asking again would end the same; the message says what to change. */
 class Refused extends Error {}
+class NotMain extends Refused {}
 
 const keyOf = (config: AeliosConfig) => `${config.url}\n${config.key}`;
 const mains = new Map<string, { main: boolean; at: number }>();
@@ -201,7 +202,6 @@ export async function holdsMain(config: AeliosConfig): Promise<boolean | null> {
   return main;
 }
 
-type Assistant = Record<string, unknown> & { slug?: unknown; keys?: unknown; models?: unknown };
 /** Aelios' configuration as it gives it: what is not known here is sent back as it came. */
 export type GatewayConfig = Record<string, unknown> & { identities: Assistant[]; modelList?: unknown };
 
@@ -210,7 +210,7 @@ async function gatewayConfig(config: AeliosConfig): Promise<GatewayConfig> {
   if (status === NOT_MAIN) {
     // The key was changed in Aelios since it was found to be the main one.
     mains.delete(keyOf(config));
-    throw new Refused(NOT_MANAGED);
+    throw new NotMain(NOT_MANAGED);
   }
   if (status !== 200 || !Array.isArray(body?.identities)) throw new Error(`Aelios answered ${status}`);
   return body;
@@ -257,6 +257,59 @@ export async function keepModel(config: AeliosConfig, model: string): Promise<st
   } catch (error) {
     console.error("aelios: model not kept", { error: String(error) });
     return error instanceof Refused ? error.message : NOT_KEPT;
+  }
+}
+
+/** The resident an assistant is looked for. `keep`: the one it talks as, when that is to stay, `back`: the space, when it is to come back to it (aelios-match.ts). `model`: see `box`, for a resident on a box, which needs none here. */
+export type Asking = { id: string; keep?: string; back?: string; name: string; model: string; box: boolean };
+export type Link =
+  | { state: "ready"; slug: string; namespace: string }
+  | { state: "choose"; choices: { slug: string; name: string }[] }
+  /** The one it talks as is there: nothing changes. */
+  | { state: "kept" }
+  /** Not with this key. */
+  | { state: "manual" }
+  /** Aelios could not be asked, or did not keep it: to be tried again. */
+  | { state: "pending"; reason: string };
+
+/** Aelios does not know the key at all, unlike one that is not the main one. */
+async function unknownKey(config: AeliosConfig): Promise<boolean> {
+  return ask(config, "/v1/models").then(({ status }) => status === 401, () => false);
+}
+
+/** The assistant a resident talks as (aelios-match.ts): found, with memory for the model it uses, or made. */
+export async function linkAssistant(config: AeliosConfig, me: Asking, others: Taken[], pick?: string | null): Promise<Link> {
+  let found: Found | undefined;
+  let link: Link = { state: "pending", reason: "" };
+  try {
+    await changeConfig(config, ({ identities, modelList }) => {
+      // Decided once: the second look is only for whether it was kept.
+      found ??= findAssistant(identities, others, me.id, me.keep, pick, me.back);
+      if ("keep" in found) {
+        link = { state: "kept" };
+        return null;
+      }
+      if ("choose" in found) {
+        link = { state: "choose", choices: found.choose.map((one) => ({ slug: slugOf(one), name: text(one.assistantName) ?? slugOf(one) })) };
+        return null;
+      }
+      const { slug, namespace } = "create" in found ? found.create : { slug: slugOf(found.claim), namespace: spaceOf(found.claim) };
+      link = { state: "ready", slug, namespace };
+      const mine = identities.find((one) => one.slug === slug);
+      if (!mine) {
+        if ("claim" in found) throw new Error("the assistant is gone");
+        // A model at least, or Aelios does not tidy its memories at night.
+        return { identities: [...identities, { slug, namespace, keys: [MAIN_KEY], models: [me.model], ...(me.name ? { assistantName: me.name } : {}) }] };
+      }
+      const models: unknown[] = Array.isArray(mine.models) ? mine.models : [];
+      if (remembers(models, me.model) || (me.box && models.length) || models.length >= MODELS_MAX) return null;
+      return { ...listing(modelList, me.model), identities: identities.map((one) => (one === mine ? { ...one, models: [...models, me.model] } : one)) };
+    });
+    return link;
+  } catch (error) {
+    if (error instanceof NotMain) return (await unknownKey(config)) ? { state: "pending", reason: "API Key 不正确" } : { state: "manual" };
+    console.error("aelios: no assistant linked", { error: String(error) });
+    return { state: "pending", reason: error instanceof Refused ? error.message : "无法连接 Aelios，请稍后重试" };
   }
 }
 

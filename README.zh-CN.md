@@ -107,7 +107,7 @@ AI 越来越多：这家一个 app，那家一个 app，同一家隔几个月又
    - `WEB_KEY`：网页门的钥匙，自己编一串长的。拿到它的人能看全部对话、改所有设置，别截图、别外发；怀疑漏了就在这里换一个。不填的话，普通浏览器进不去，只能从 Telegram 的 Mini App 进。
 4. **在网页上填设置**：打开 `https://aelios-resident.<你的子域>.workers.dev/`，填 `WEB_KEY` 进门，点右上角的「···」（设置）：
    - 接了 Telegram 的：「聊天渠道」→「Telegram」→「Bot Token」：贴上第 1 步的 token，保存。住户会先找 Telegram 核对，再自己接好：webhook、三个命令，还有 bot 左下角打开网页的菜单按钮。再填下一步「允许的用户」：你的 Telegram 用户名，比如 `@your_name`。不填的话它在 Telegram 上谁都不回。两步都好了，Telegram 那张卡写着 bot 的名字和「已连」。
-   - 回到聊天，点左上角它的头像 →「长期记忆」：填 Aelios 的地址和 key。key 跟你 Aelios 那边的 `CHATBOX_API_KEY`、`IM_API_KEY`、`MEMORY_MCP_API_KEY` 任意一把相同即可。再到 Aelios 后台给住户建一个身份；用 `CHATBOX_API_KEY` 的话，在这边选模型时会自动开好记忆，用别的 key 要先把模型放进这个身份的主模型；身份名填在「更多」→「身份」里（不填就用这把 key 的第一个身份）。
+   - 回到聊天，点左上角它的头像 →「长期记忆」：填 Aelios 的地址和 key。用你 Aelios 的 `CHATBOX_API_KEY`，填完这两项就行：身份和记忆空间会自动对上，没有就自动新建（已有好几个身份时会让你选一次），在这边选模型时也会自动开好记忆。用 `IM_API_KEY` 或 `MEMORY_MCP_API_KEY` 的话，要自己到 Aelios 后台给住户建一个身份，把要用的模型放进它的主模型，再把身份名填在「更多」→「身份」里（不填就用这把 key 的第一个身份）。
    - 同一页的「人设」：贴上人设、保存。再回到聊天，点顶上名字下面那一行选模型。
 5. 在网页门说一句，或者给 bot 发条消息试试。
 
@@ -265,7 +265,7 @@ Telegram（选装）──▶ Worker（验 secret、白名单、命令）──�
 
 - **第一个住户**还是原来的样子，网址、设置、bot 都不变。不建新住户就什么都不用管。
 - **新住户的地址**都在 `/r/<代号>` 下面：网页是 `/?r=<代号>`；Telegram webhook、企业微信的「接收消息」、线程回报、MCP 授权回来的地址都带这一段，住户自己填好，不用你算。
-- **记忆**：Aelios 的地址和 key 跟第一个住户共用，身份默认就是它的代号（走 `/<代号>/`），记忆空间跟着身份走。在 Aelios 后台建好这个身份、配好主模型就行；想换身份，在它的设置页「长期记忆」里改。key 要用 Aelios 的主密钥 `CHATBOX_API_KEY`：别的 key 只能读写 default 空间，两个住户的记忆会串到一起。
+- **记忆**：自动用第一个连着 Aelios 的住户的地址和 key（在网页上填的也算），并在 Aelios 里有它自己的身份和记忆空间，名字都是它的代号；名字被别的占了就叫 `mochi-2`。Aelios 里已经有同名、没有别的住户在用的身份，就直接用。想换，在它的「长期记忆」页改身份和记忆空间。当时没弄好的话，这一页会写原因，再打开一次会接着弄。key 要用 Aelios 的主密钥 `CHATBOX_API_KEY`：别的 key 只能读写 default 空间，两个住户的记忆会串到一起。
 - **只认它自己的设置**：Telegram bot token、企业微信应用（AgentId、Secret、Token、EncodingAESKey）、Aelios 身份和空间、名字、定时联系、心跳和主动来电（新住户默认不主动问也不主动来电，要的话自己开）。这几项 Cloudflare 里的变量只给第一个住户用。其余的（供应商、Claude 盒子、搜网、声音、GitHub token、时区、谁能跟它说话）没填就跟 Cloudflare 里的一样。
 - **自己的 bot**：找 @BotFather 再建一个 bot，在新住户的设置页「聊天渠道 → Telegram」贴它的 token，它会自己接到 `/r/<代号>` 上，菜单按钮打开的 Mini App 也是它。企业微信要另建一个应用，「接收消息」的网址照它设置页上写的填。
 - **通知**：整个网页门一把签名钥匙、一份设备名单。在哪个住户的页面上开一次通知，哪个住户都能推过来，点开就是那个住户；在任何一页关掉，就全关了。
@@ -672,8 +672,8 @@ GitHub 那边接着做时，每次都是新开的，上一单的结果只是参�
 | `THEME_EDIT` | `off` | `on` 让它用 `theme` 做主题，由你预览后应用；在主题页开关 |
 | `COLLECT` | `off` | `on` 让它用 `collect` 把聊天里的图片和文件放进收藏，在背面留一句话；在收藏页开关 |
 | `AELIOS_URL` / `AELIOS_API_KEY` | 空 | 长期记忆；不填就不接，聊天也不从 Aelios 过 |
-| `AELIOS_NAMESPACE` | `default` | 记忆工具、开机包、交接信用的空间，要跟身份在 Aelios 里的空间对上。三把 key 都读写 `default`，只有用 `CHATBOX_API_KEY` 时能换 |
-| `AELIOS_IDENTITY` | 空（这把 key 的第一个身份） | 聊天以 Aelios 里哪个身份过；用的模型要在它的主模型里（用 Aelios 的主密钥时，选模型会自动加上） |
+| `AELIOS_NAMESPACE` | `default`；用 Aelios 主密钥时自动填好 | 记忆工具、开机包、交接信用的空间，要跟身份在 Aelios 里的空间对上。三把 key 都读写 `default`，只有用 `CHATBOX_API_KEY` 时能换 |
+| `AELIOS_IDENTITY` | 空（这把 key 的第一个身份）；用 Aelios 主密钥时，在网页上第一次连上或换到另一个 Aelios 时自动填好，自己设过它或记忆空间的不动；只换 key 不会变 | 聊天以 Aelios 里哪个身份过；用的模型要在它的主模型里（用 Aelios 的主密钥时，选模型会自动加上） |
 | `LETTER_TOKEN_THRESHOLD` | `30000` | 自动写信的门槛（当前携带聊天的估算 token），只接受大于 `8000` 的整数；达到后还要安静到点才写；写后固定留最近约 8000 token 原文 |
 | `LETTER_IDLE_MINUTES` | `55`（`CACHE_TTL=5m` 时为 `4`） | 自动写信前要安静多少分钟，最多比缓存时长少 1 分钟；`off` 只靠手动 `/handoff` |
 | `CACHE_TTL` | `1h` | Claude 和 Kimi（K3 起）的缓存留多久：`1h` 或 `5m` |
