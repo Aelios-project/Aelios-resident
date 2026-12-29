@@ -51,6 +51,22 @@ export async function residents() {
     assert.equal((await json("/web/check")).data.name, "住户", "the default one keeps its name");
   });
 
+  await step("长期记忆 of each is its own space in Aelios", async () => {
+    const add = async (kind, namespace, row) => (await fetch(`${MOCK}/__memories`, { method: "POST", body: JSON.stringify({ kind, namespace, row }) })).json();
+    for (const namespace of ["test-space", "mochi"]) for (const kind of ["memory", "notebook"]) await add(kind, namespace, { name: namespace, content: `${namespace} ${kind}` });
+    for (const [prefix, space] of [["", "test-space"], ["/r/mochi", "mochi"]]) {
+      const { items } = (await json(`${prefix}/web/memory`)).data;
+      assert.deepEqual(items.map((item) => [Object.keys(item).sort().join(), item.text]), [["date,id,text", `${space} memory`]]);
+      const [page] = (await json(`${prefix}/web/memory/notebook`)).data.items;
+      assert.equal((await json(`${prefix}/web/memory/page?id=${page.id}`)).data.text, `${space} notebook`);
+      const saved = await json(`${prefix}/web/memory/save`, { kind: "memory", id: items[0].id, text: "改过" });
+      assert.deepEqual([saved.status, saved.data.text], [200, "改过"]);
+      assert.equal((await json(`${prefix}/web/memory/delete`, { kind: "memory", id: items[0].id })).status, 200);
+      assert.deepEqual((await json(`${prefix}/web/memory`)).data.items, []);
+    }
+    assert.equal((await web("/web/memory", "wrong")).status, 401);
+  });
+
   await step("/r/<id> opens the one web page on it, and the hands' script is the one script", async () => {
     const page = await fetch(`${WORKER}/r/mochi`, { redirect: "manual" });
     assert.equal(page.status, 302);

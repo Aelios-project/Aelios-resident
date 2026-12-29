@@ -23,4 +23,5 @@ await import('./web-ui/call-experience.mjs');
 await import('./web-ui/markdown-fallback.mjs');
 await import('./web-ui/kept-voices.mjs');
 await import('./web-ui/collection.mjs');
+await import('./web-ui/memory.mjs');
 await import('./web-ui/update.mjs');

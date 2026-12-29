@@ -43,6 +43,7 @@ import { proactiveCallPromptHint } from "./proactive-call";
 import type { AlarmsService } from "./resident/alarms-service";
 import type { LettersService } from "./resident/letters-service";
 import type { MachineService } from "./resident/machine-service";
+import { MemoryService } from "./resident/memory-service";
 import { wrapMcpOAuthProvider } from "./resident/mcp-service";
 import type { PlaygroundService } from "./resident/playground-service";
 import { ResidentServices } from "./resident/services";
@@ -364,6 +365,12 @@ export class Resident extends Think<Env> {
   /** The first resident updates Aelios with it (resident/update-service.ts). It holds the key: never for a page. */
   async aeliosConfig() { return aeliosConfig(this.cfg); }
   async webCollectedFile(item: string) { return this.#services.webChat().collection().file(item); }
+  async webMemories(cursor: string) { return this.#memory.list(cursor); }
+  async webMemorySearch(words: string) { return this.#memory.search(words); }
+  async webMemoryAll(kind: "precious" | "notebook") { return this.#memory.all(kind); }
+  async webNotebookPage(id: string) { return this.#memory.page(id); }
+  async webMemorySave(input: Parameters<MemoryService["save"]>[0]) { return this.#memory.save(input); }
+  async webMemoryDelete(kind: unknown, id: unknown) { return this.#memory.delete(kind, id); }
   async webReadingNotes(input: unknown, revision: unknown) { return this.#services.webChat().webReadingNotes(input, revision); }
   async webReadingNote(input: unknown, revision: unknown, selection: unknown) { return this.#services.webChat().webReadingNote(input, revision, selection); }
   webStop(requestId?: string) { return this.#services.webChat().webStop(requestId); }
@@ -517,6 +524,7 @@ export class Resident extends Think<Env> {
   async noteOrigin(origin: string): Promise<void> { return this.#services.noteOrigin(origin); }
 
   #services = this.createServices();
+  #memory = new MemoryService(() => aeliosConfig(this.cfg));
 
   private createServices(): ResidentServices {
     const resident = this;

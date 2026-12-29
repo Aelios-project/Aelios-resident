@@ -4,7 +4,7 @@ function residentSettingsPage(getEpoch, invalidateDoor) {
   var CONFIG_GROUPS = parts.CONFIG_GROUPS;
   var DOOR_STEPS = parts.DOOR_STEPS;
   // The rows (HOME) that are pages of their own; the others are sections here.
-  var PAGES = { search: 'openSearch', threads: 'openThreads', kept: 'openCollection', persona: 'openSettings', usage: 'openUsage' };
+  var PAGES = { search: 'openSearch', threads: 'openThreads', kept: 'openCollection', aelios: 'openMemory', persona: 'openSettings', usage: 'openUsage' };
   var slideTimer = 0;
 
   return {
@@ -224,9 +224,11 @@ function residentSettingsPage(getEpoch, invalidateDoor) {
     },
     // Leaving a section: what was typed and not saved is asked about once.
     leaveSection() {
-      var dirty = this.view === 'config' && this.config.fields.some((f) => this.configDirty(f.key));
-      if (dirty && !confirm('有未保存的更改，是否放弃？')) return false;
+      var typed = this.view === 'memory' && this.entryDirty();
+      var dirty = (this.view === 'config' || this.view === 'memory') && this.config.fields.some((f) => this.configDirty(f.key));
+      if ((dirty || typed) && !confirm('有未保存的更改，是否放弃？')) return false;
       if (dirty) this.fillDrafts();
+      if (typed) this.memory.entry.draft = this.memory.entry.text;
       return true;
     },
     // The + of a section that keeps a list.
@@ -538,7 +540,10 @@ function residentSettingsPage(getEpoch, invalidateDoor) {
         // A switch or a list shows by itself that it took.
         if (this.controlOf(this.metaOf(key)) === 'text') this.notify(value ? '已保存' : '已清除');
         if (/^(?:AELIOS|LETTER)_/.test(key)) await this.loadLetter();
-        if (key.indexOf('AELIOS_') === 0) this.aelios = Boolean((await this.api('/web/check')).aelios);
+        if (key.indexOf('AELIOS_') === 0) {
+          this.aelios = Boolean((await this.api('/web/check')).aelios);
+          this.memoryMoved();
+        }
         if (key.indexOf('CLOUD_TASK') === 0) await this.loadTasks();
         // A new GitHub token: the resident sets its repository up now, so a token that cannot do it says so here.
         if (key === 'CLOUD_TASK_GITHUB_TOKEN' && value) await this.setUpGitHub();

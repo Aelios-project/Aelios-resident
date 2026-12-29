@@ -32,6 +32,7 @@ const server = createServer(async (request, response) => {
     case "/web/messages": return reply({ rev: "1", data: [{ id: "a", role: "assistant", text: "你好呀", at: 1 }] });
     case "/web/residents": return reply({ residents: [{ id: "default", name: "小满", avatar: null, saidAt: 1 }], max: 8 });
     case "/web/persona": return reply({ text: "x", at: 1, fallback: "", versions: [] });
+    case "/web/memory": return reply({ ready: true, items: [{ id: "m", text: "喜欢雨天", date: "2026-12-01" }], next: null });
     case "/web/config": return reply({ fields: [], sources: {} });
     case "/web/models": return reply({ aelios: true, curated: true, manage, models: listed });
     case "/web/models/search": {
@@ -142,7 +143,8 @@ await test("the model in use has no memory: the line on the chat page turns it o
   assert.deepEqual([posts, await page.eval(`${app}.picker.open`)], [["/web/model/memory"], false]);
   await look("13-已启用长期记忆");
   await open(true, true);
-  await page.eval(`${app}.openSection ? ${app}.openSection('aelios') : (${app}.configSection = 'aelios', ${app}.view = 'config')`);
+  await page.eval(`${app}.openMemory()`);
+  assert.ok(await page.eval("[...document.querySelectorAll('button.status-line')].some((el) => el.offsetParent && el.innerText.includes('点击启用'))"));
   await look("14-长期记忆页-点击启用");
 });
 

@@ -9,6 +9,7 @@ import { handleGroup, handleResidents, handleUpdate } from "./web-admin";
 import { handleApplyAll } from "./apply-all";
 import { slowAnswer } from "./slow-answer";
 import { handleCollection, openCollected } from "./collection";
+import { handleMemory } from "./memory";
 import { handleWorks } from "./works";
 
 export async function handleWeb(request: Request, env: Env, url: URL, at: At): Promise<Response> {
@@ -49,6 +50,7 @@ export async function handleWeb(request: Request, env: Env, url: URL, at: At): P
   }
   const agent = await residentOf(env, at);
   if (url.pathname === "/web/collection" || url.pathname.startsWith("/web/collection/")) return handleCollection(request, url, agent);
+  if (url.pathname === "/web/memory" || url.pathname.startsWith("/web/memory/")) return handleMemory(request, url, agent);
   if (url.pathname === "/web/works" || url.pathname.startsWith("/web/works/")) return handleWorks(request, url, agent);
   // A sticker pack's zip comes as it is, its file name in ?name=.
   if (url.pathname === "/web/stickers/import" && request.method === "POST" && !/json/.test(request.headers.get("content-type") ?? "")) {

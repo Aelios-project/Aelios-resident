@@ -4,12 +4,14 @@ import { fakeAeliosConfig } from "./support/aelios-config.mjs";
 import { fakeAeliosUpdate } from "./support/aelios-update.mjs";
 import http from "node:http";
 import { GIF, PNG } from "./zip.mjs";
+import { fakeMemory } from "./support/fake-memory.mjs";
 
 const log = [];
 /** Aelios' collection (收藏). */
 const collection = [];
 // GitHub repositories the hands set up, by owner/name.
 const ghRepos = new Map();
+const memories = fakeMemory({ keys: { resident: "" } });
 let nextMessageId = 1000;
 let faults = { ingestFailures: 0, letterModel: "ok", preciousLost: 0, preciousHidden: 0, preciousKeyless: 0 };
 const PORT = Number(process.env.MOCK_PORT) || 9999;
@@ -500,6 +502,10 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(503, { "content-type": "text/plain; charset=UTF-8" });
     return res.end("error code: 1102");
   }
+  // 长期记忆's lists; what the chat asks of the same addresses is below.
+  const remembered = /^\/v1\/(notebook|memory(?!\/(recall|ingest)))(\/|$)/.test(url.pathname) && memories.answer({ method: req.method, url, body: json, headers: { ...req.headers, authorization: "Bearer resident" } });
+  if (remembered) return reply(remembered.body, remembered.status);
+  if (url.pathname === "/__memories") return reply(memories.add(json.kind, json.namespace, json.row));
   if (url.pathname === "/v1/memory/recall") {
     log.push({ kind: "aelios.recall", body: json, auth });
     if (faults.slowRecallMs) await new Promise((resolve) => setTimeout(resolve, faults.slowRecallMs));
