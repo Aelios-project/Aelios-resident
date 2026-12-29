@@ -196,7 +196,7 @@ export class ResidentServices {
       lastUsage: () => this.models().lastUsage(),
       memoryOff: () => this.models().memoryOff(), gptTakes: () => this.models().gptTakes(),
       tryModel: (model) => this.models().tryModel(model), forgetMemoryOff: () => this.host.ctx.storage.delete("aelios_memory"),
-      keepModel: async (memory, name) => (this.host.residentId === DEFAULT_RESIDENT ? this.aeliosWriter : await getAgentByName(this.host.env.RESIDENT, DEFAULT_RESIDENT)).keepModel(memory, name),
+      aeliosWriter: async () => (this.host.residentId === DEFAULT_RESIDENT ? this.aeliosWriter : getAgentByName(this.host.env.RESIDENT, DEFAULT_RESIDENT)), waitUntil: (work) => this.host.ctx.waitUntil(work),
       telegramState: () => this.channels().telegramState(), wecomState: () => this.channels().wecomState(),
       telegramToken: () => this.channels().telegramToken(), telegramTokenChanged: (before) => this.channels().telegramTokenChanged(before),
       reconcileSchedules: () => this.host.reconcileScheduledTasks(),

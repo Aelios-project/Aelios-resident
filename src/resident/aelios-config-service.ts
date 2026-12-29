@@ -1,5 +1,5 @@
 import type { AeliosConfig } from "../aelios";
-import { keepModel } from "../aelios-admin";
+import { keepModel, listModel } from "../aelios-admin";
 
 /**
  * Every change to Aelios' configuration, one at a time: a part of it is replaced whole, so two at once would lose one.
@@ -17,5 +17,10 @@ export class AeliosConfigService {
   /** Memory for a model under the assistant `config` names; what went wrong, if it did. */
   keepModel(config: AeliosConfig, model: string): Promise<string | undefined> {
     return this.inTurn(() => keepModel(config, model));
+  }
+
+  /** On the owner's model list, if there is one. */
+  listModel(config: AeliosConfig, model: string): Promise<void> {
+    return this.inTurn(() => listModel(config, model));
   }
 }

@@ -434,6 +434,7 @@ export class Resident extends Think<Env> {
   async webFindModels(query: string) { return this.#services.config().webFindModels(query); }
   /** The first resident writes Aelios' configuration for all of them, one change at a time (resident/aelios-config-service.ts). */
   keepModel(memory: AeliosConfig, name: string) { return this.#services.aeliosWriter.keepModel(memory, name); }
+  listModel(memory: AeliosConfig, name: string) { return this.#services.aeliosWriter.listModel(memory, name); }
   async webPersona() { return this.#services.config().webPersona(); }
   async webSetPersona(text: string) { return this.#services.config().webSetPersona(text); }
   async webConfig() { return this.#services.config().webConfig(); }

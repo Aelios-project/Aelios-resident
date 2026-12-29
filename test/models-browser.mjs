@@ -18,7 +18,7 @@ let answer;
 let posts;
 let searches;
 let search;
-const catalog = ["moonshot/kimi-k3.2", "moonshot/kimi-k3.2-flash", "openrouter/moonshotai/kimi-k3.2-thinking-a-rather-long-name:floor"];
+const catalog = ["moonshot/kimi-k3.2", "moonshot/kimi-k3.2-flash", "openrouter/moonshotai/kimi-k3.2-thinking-a-rather-long-name:floor", "openrouter/moonshotai/kimi-k3.2-thinking-a-rather-long-name:nitro"];
 const server = createServer(async (request, response) => {
   const { pathname: path, searchParams } = new URL(request.url, "http://x");
   if (!path.includes("/web/")) return sendPublic(path, response);
@@ -94,6 +94,7 @@ await test("the main key: nothing is marked, the rest of the catalog is found wh
   await until("more models", async () => (await words()).includes("更多模型"));
   await new Promise((resolve) => setTimeout(resolve, 1200));
   assert.deepEqual([searches, await page.eval(`${app}.picker.more.q`)], [["kim", "kimi"], "kimi"]);
+  assert.equal(await page.eval(`[...${sheet}.querySelectorAll('.option b')].every((el) => el.scrollWidth <= el.clientWidth && getComputedStyle(el).textOverflow !== 'ellipsis')`), true, "names are whole: only their ends tell some apart");
   await look("03-搜索结果和更多模型");
   await press("kimi-k3.2-flash");
   await until("the trial", async () => posts.length === 1);

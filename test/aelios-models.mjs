@@ -52,7 +52,8 @@ await test("the assistant Aelios itself would take: the one named, or the key's 
   }
   // The name of one that is another key's.
   const h = home({ identities: two() }, "phone");
-  assert.equal(await u.keepModel(h.config, "x/new"), u.NOT_KEPT);
+  assert.match(await u.keepModel(h.config, "x/new"), /没有此 API Key 可用的身份「phone」/);
+  assert.match(await u.keepModel(home({ identities: two().slice(0, 1) }).config, "x/new"), /请先在 Aelios 后台添加/);
   assert.deepEqual(h.at.config.identities, two());
 });
 
@@ -71,6 +72,11 @@ await test("the answer to a change lost: what is there counts. One not kept, or 
   h.at.lose = true;
   assert.equal(await u.keepModel(h.config, "x/new"), undefined);
   assert.deepEqual(h.at.config.modelList, ["a", "x/new"]);
+  h.at.refuse = "home: maxMemoryChars must be 256–24000";
+  const refused = await u.keepModel(h.config, "x/other");
+  assert.match(refused, /^Aelios 未接受此设置，请在 Aelios 后台检查助手和模型清单（home: maxMemoryChars/);
+  assert.doesNotMatch(refused, /重试/);
+  h.at.refuse = "";
   h.at.drop = true;
   assert.equal(await u.keepModel(h.config, "x/other"), u.NOT_KEPT);
   h.at.down = true;
@@ -82,9 +88,33 @@ await test("several at once go one after another, also after one that failed", a
   const writer = new u.AeliosConfigService();
   const names = ["x/1", "x/2", "x/1", "x/3"];
   const answers = await Promise.all([writer.keepModel({ ...h.config, identity: "nobody" }, "x/0"), ...names.map((name) => writer.keepModel(h.config, name))]);
-  assert.deepEqual(answers, [u.NOT_KEPT, undefined, undefined, undefined, undefined]);
+  assert.match(answers.shift(), /身份「nobody」/);
+  assert.deepEqual(answers, [undefined, undefined, undefined, undefined]);
   assert.deepEqual(h.at.config.identities[1].models, ["*claude*", "x/1", "x/2", "x/3"]);
   assert.deepEqual(h.at.config.modelList, ["a", "x/1", "x/2", "x/3"]);
+});
+
+await test("a model that has memory goes on the list alone; an empty or a full list is left as it is", async () => {
+  const h = home({ identities: two(), modelList: ["a"] });
+  for (let i = 0; i < 2; i += 1) await u.listModel(h.config, "x/claude-new");
+  assert.deepEqual([h.at.config.modelList, h.at.config.identities], [["a", "x/claude-new"], two()]);
+  for (const modelList of [undefined, Array.from({ length: 300 }, (_, i) => `m${i}`)]) {
+    const other = home({ identities: two(), modelList });
+    await u.listModel(other.config, "x/claude-new");
+    assert.deepEqual([other.at.config.modelList, other.at.asked.length], [modelList, 1]);
+  }
+  h.at.down = true;
+  await u.listModel(h.config, "x/other");
+});
+
+await test("the key was changed in Aelios: said as with any other key, and looked at anew", async () => {
+  let main = true;
+  homes.set("changed.test", () => (main ? { body: { hasToken: true } } : { status: 401, body: {} }));
+  const config = { url: "https://changed.test", key: "k", namespace: "", identity: "" };
+  assert.equal(await u.holdsMain(config), true);
+  main = false;
+  assert.equal(await u.keepModel(config, "x/new"), u.NOT_MANAGED);
+  assert.equal(await u.holdsMain(config), false);
 });
 
 await test("the catalog: every word, dots or dashes, nearest first, 60 at most, not what the list has; asked for once", async () => {

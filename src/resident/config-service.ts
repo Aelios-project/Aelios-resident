@@ -1,6 +1,7 @@
 import type { ToolSet } from "ai";
 import { aeliosConfig, type AeliosConfig } from "../aelios";
-import { findModels, holdsMain, NOT_KEPT } from "../aelios-admin";
+import { findModels, holdsMain, NOT_KEPT, NOT_MANAGED } from "../aelios-admin";
+import { plugOfModel } from "../box-protocol";
 import { boxPlugs } from "../box-use";
 import { cleaned, describe, fieldOf, withSaved, type ConfigField } from "../config";
 import type { GptTakes } from "../gpt-run";
@@ -84,8 +85,9 @@ type ConfigHost = {
   memoryOff(): Promise<boolean>;
   gptTakes(): Promise<GptTakes>;
   tryModel(id: string): Promise<boolean>;
-  /** Memory for a model in Aelios (aelios-config-service.ts); what went wrong, if it did. */
-  keepModel(memory: AeliosConfig, name: string): Promise<string | undefined>;
+  /** The first resident's, which makes every change to Aelios' configuration (aelios-config-service.ts). */
+  aeliosWriter(): Promise<{ keepModel(memory: AeliosConfig, name: string): Promise<string | undefined>; listModel(memory: AeliosConfig, name: string): Promise<void> }>;
+  waitUntil(work: Promise<unknown>): void;
   forgetMemoryOff(): Promise<unknown>;
   telegramState(): Promise<TelegramState>;
   wecomState(): Promise<WecomState>;
@@ -424,7 +426,8 @@ export class ConfigService {
     if (plugs.includes("agy") && !recent.some(isAgy)) recent.push("agy/default");
     if (plugs.includes("codex") && !recent.some(isCodex)) recent.push("codex/default");
     const memoryOff = await this.host.memoryOff();
-    const memory = memoryOff ? aeliosConfig(this.cfg) : null;
+    // A box's model has its memory from the resident itself: there is nothing to turn on in Aelios.
+    const memory = memoryOff && !plugOfModel(this.savedModel() || this.defaultModel) ? aeliosConfig(this.cfg) : null;
     return {
       model: removed ? "" : (saved?.value ?? ""),
       removed,
@@ -494,31 +497,43 @@ export class ConfigService {
       const recent = [model, ...this.recentModels().filter((id) => id !== model)].slice(0, RECENT_MODELS);
       this.saveSetting("recent_models", JSON.stringify(recent));
     }
+    if (tried.had) this.host.waitUntil(this.keepListed(tried.had, model));
     if (model !== before) this.host.addNotice(model ? `已切换到 ${model}` : `已切换到默认模型 ${this.defaultModel}`);
     return this.webModel();
   }
 
   /** Memory for the model in use, the default one too, without picking it again. */
   async webKeepMemory(): Promise<WebModel | { error: string }> {
-    const { error } = await this.tryWithMemory(this.savedModel() || this.defaultModel);
+    const model = this.savedModel() || this.defaultModel;
+    if (plugOfModel(model)) return this.webModel();
+    const { error } = await this.tryWithMemory(model);
     if (error) return { error };
     await this.host.forgetMemoryOff();
     return this.webModel();
   }
 
-  /** One tiny call to a model. One that answers without memory is given it, if that can be done from here (`given`). */
-  private async tryWithMemory(model: string): Promise<{ error?: string; given?: boolean }> {
+  /** One tiny call to a model. One that answers without memory is given it, if that can be done from here (`given`);
+   * `had`: the Aelios that has memory for it already. */
+  private async tryWithMemory(model: string): Promise<{ error?: string; given?: boolean; had?: AeliosConfig }> {
     const memory = aeliosConfig(this.cfg);
     try {
-      if (await this.host.tryModel(model)) return {};
+      if (await this.host.tryModel(model)) return memory && !plugOfModel(model) && model !== "fake" ? { had: memory } : {};
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
       return { error: `模型测试失败：${reason.slice(0, 300)}` };
     }
-    const main = memory && (await holdsMain(memory));
-    if (!memory || main === false) return { error: "此模型可以使用，但不在 Aelios 身份的主模型列表中，长期记忆不可用。请先在 Aelios 中添加到主模型。" };
-    const error = main ? await this.host.keepModel(memory, aeliosName(model)).catch(() => NOT_KEPT) : NOT_KEPT;
+    if (!memory || !(await holdsMain(memory))) return { error: NOT_MANAGED };
+    const error = await this.host.aeliosWriter().then((writer) => writer.keepModel(memory, aeliosName(model))).catch(() => NOT_KEPT);
     return error ? { error } : { given: true };
+  }
+
+  /** The switch does not wait for this, and stands however it goes. */
+  private async keepListed(memory: AeliosConfig, model: string): Promise<void> {
+    try {
+      if (await holdsMain(memory)) await (await this.host.aeliosWriter()).listModel(memory, aeliosName(model));
+    } catch (error) {
+      console.error("aelios: model not listed", { error: String(error) });
+    }
   }
 
   /** The persona panel on the web page: the current persona and the ones before it. */

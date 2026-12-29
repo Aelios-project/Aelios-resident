@@ -184,6 +184,10 @@ const MODELS_MAX = 64;
 const LIST_MAX = 300;
 const FOUND_MAX = 60;
 export const NOT_KEPT = "模型可用，但未能启用长期记忆，请重试";
+/** It cannot be given memory from here: with another key, or while it is not known whether the key is the main one. */
+export const NOT_MANAGED = "此模型可以使用，但不在 Aelios 身份的主模型列表中，长期记忆不可用。请先在 Aelios 中添加到主模型。";
+/** Asking again would end the same; the message says what to change. */
+class Refused extends Error {}
 
 const keyOf = (config: AeliosConfig) => `${config.url}\n${config.key}`;
 const mains = new Map<string, { main: boolean; at: number }>();
@@ -203,6 +207,11 @@ export type GatewayConfig = Record<string, unknown> & { identities: Assistant[];
 
 async function gatewayConfig(config: AeliosConfig): Promise<GatewayConfig> {
   const { status, body } = await ask<GatewayConfig>(config, CONFIG);
+  if (status === NOT_MAIN) {
+    // The key was changed in Aelios since it was found to be the main one.
+    mains.delete(keyOf(config));
+    throw new Refused(NOT_MANAGED);
+  }
   if (status !== 200 || !Array.isArray(body?.identities)) throw new Error(`Aelios answered ${status}`);
   return body;
 }
@@ -216,36 +225,44 @@ export async function changeConfig(config: AeliosConfig, change: (now: GatewayCo
   const patch = change(await gatewayConfig(config));
   if (!patch) return;
   // Cut off does not say it failed: what is there now does.
-  await ask(config, CONFIG, { method: "PATCH", body: JSON.stringify(patch) }, WRITE_MS).catch(() => undefined);
+  const answer = await ask<{ error?: unknown }>(config, CONFIG, { method: "PATCH", body: JSON.stringify(patch) }, WRITE_MS).catch(() => null);
+  if (answer?.status === 400) throw new Refused(`Aelios 未接受此设置，请在 Aelios 后台检查助手和模型清单${text(answer.body?.error) ? `（${String(answer.body?.error).slice(0, 160)}）` : ""}`);
   if (change(await gatewayConfig(config))) throw new Error("Aelios did not keep the change");
 }
 
+/** The owner's model list with a model on it. An empty list shows the whole catalog, so it is never begun here. */
+const listing = (list: unknown, model: string): Partial<GatewayConfig> =>
+  Array.isArray(list) && list.length && list.length < LIST_MAX && !list.includes(model) ? { modelList: [...list, model] } : {};
+const orNull = (patch: Partial<GatewayConfig>) => (Object.keys(patch).length ? patch : null);
+
 /**
  * Give a model memory: its name among the models of the assistant this resident talks as, and on the owner's model
- * list if there is one (an empty list shows the whole catalog, so it is left empty). What went wrong, if it did.
+ * list if there is one. What went wrong, if it did.
  */
 export async function keepModel(config: AeliosConfig, model: string): Promise<string | undefined> {
-  let full = false;
   try {
     await changeConfig(config, ({ identities, modelList }) => {
       // As Aelios finds it: by its name, or else the key's first one.
       const open = identities.filter((one) => Array.isArray(one.keys) && one.keys.includes(MAIN_KEY));
       const mine = config.identity ? open.find((one) => one.slug === config.identity) : open[0];
-      if (!mine || !Array.isArray(mine.models)) throw new Error("no such assistant");
-      const models: unknown[] = mine.models;
-      const patch: Partial<GatewayConfig> = {};
+      if (!mine) throw new Refused(config.identity ? `Aelios 中没有此 API Key 可用的身份「${config.identity}」，请检查「长期记忆」中的身份设置` : "Aelios 中没有此 API Key 可用的身份，请先在 Aelios 后台添加");
+      const models: unknown[] = Array.isArray(mine.models) ? mine.models : [];
+      const patch = listing(modelList, model);
       if (!models.includes(model)) {
-        full = models.length >= MODELS_MAX;
-        if (full) throw new Error("full");
+        if (models.length >= MODELS_MAX) throw new Refused(`此助手的模型已达 ${MODELS_MAX} 个，请先在 Aelios 后台删减`);
         patch.identities = identities.map((one) => (one === mine ? { ...one, models: [...models, model] } : one));
       }
-      if (Array.isArray(modelList) && modelList.length && modelList.length < LIST_MAX && !modelList.includes(model)) patch.modelList = [...modelList, model];
-      return Object.keys(patch).length ? patch : null;
+      return orNull(patch);
     });
   } catch (error) {
     console.error("aelios: model not kept", { error: String(error) });
-    return full ? `此助手的模型已达 ${MODELS_MAX} 个，请先在 Aelios 后台删减` : NOT_KEPT;
+    return error instanceof Refused ? error.message : NOT_KEPT;
   }
+}
+
+/** A model that has memory already, picked from outside the owner's list, goes on it too. Nothing depends on it. */
+export async function listModel(config: AeliosConfig, model: string): Promise<void> {
+  await changeConfig(config, ({ modelList }) => orNull(listing(modelList, model))).catch((error) => console.error("aelios: model not listed", { error: String(error) }));
 }
 
 const catalogs = new Map<string, { at: number; ids: Promise<string[]> }>();

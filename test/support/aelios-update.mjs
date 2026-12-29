@@ -8,8 +8,8 @@ const TOKEN_PATH = "/api/admin/update/cloudflare";
  * has no such endpoints. at.says: another status than its own, with a page for a body. at.asked: every request it got.
  * github: the state of a deployment built from GitHub, which answers in another shape.
  */
-export function fakeAeliosUpdate({ main = true, current = "v1.0.0", latest = "v1.1.0", token = true, fail = "", takes = 0, cut = false, refuse = "", github = "", secret = false, lost = false } = {}) {
-  const at = { main, current, latest, token, fail, github, refuse, last: "", running: false, posts: 0, tokens: [], asked: [], down: false, old: false, says: 0 };
+export function fakeAeliosUpdate({ main = true, current = "v1.0.0", latest = "v1.1.0", token = true, fail = "", says = 0, takes = 0, cut = false, refuse = "", github = "", secret = false, lost = false } = {}) {
+  const at = { main, current, latest, token, fail, github, refuse, last: "", running: false, posts: 0, tokens: [], asked: [], down: false, old: false, says };
   const base = () => ({ mode: "release", currentVersion: at.current });
   const status = () => {
     if (at.running) return { ...base(), state: "deploying" };

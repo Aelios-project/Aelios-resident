@@ -244,8 +244,9 @@ curl -sS -X POST <住户地址>/web/model -H "x-web-key: <网页钥匙>" -H "con
 
 常见报错：
 
-- **「不在 Aelios 身份的主模型列表中」**：住户手里不是 `CHATBOX_API_KEY`，没法自己加，而第 6 步身份的 `models` 又对不上这个模型：改通配符。
-- **「模型可用，但未能启用长期记忆」**：往 Aelios 身份里加这个模型没成，再选一次。还不行就看第 6 步填的 `AELIOS_IDENTITY` 是不是 Aelios 里有的身份，它的 `keys` 里有没有 `CHATBOX_API_KEY`。
+- **「不在 Aelios 身份的主模型列表中」**：住户手里不是 `CHATBOX_API_KEY`（或 Aelios 暂时连不上，没法确认），不能自己加，而第 6 步身份的 `models` 又对不上这个模型：改通配符。
+- **「模型可用，但未能启用长期记忆，请重试」**：往 Aelios 身份里加这个模型时没存上，再选一次。
+- **「Aelios 中没有此 API Key 可用的身份」**：看第 6 步填的 `AELIOS_IDENTITY` 是不是 Aelios 里有的身份，它的 `keys` 里有没有 `CHATBOX_API_KEY`。
 
 ## 8. 人设
 
