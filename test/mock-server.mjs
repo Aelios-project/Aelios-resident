@@ -1,5 +1,6 @@
 // Stands in for the Telegram Bot API, Aelios, other MCP servers and the WeCom relay during local tests. Records every
 // call.
+import { fakeAeliosUpdate } from "./support/aelios-update.mjs";
 import http from "node:http";
 import { GIF, PNG } from "./zip.mjs";
 
@@ -135,6 +136,7 @@ const WEBM = Buffer.concat([Buffer.from([0x1a, 0x45, 0xdf, 0xa3]), Buffer.alloc(
 const OGG = Buffer.concat([Buffer.from("OggS"), Buffer.alloc(28)]);
 const MP3 = Buffer.concat([Buffer.from("ID3"), Buffer.from([4, 0, 0, 0, 0, 0, 0]), Buffer.from([0xff, 0xfb, 0x90, 0x64]), Buffer.alloc(16000 - 4)]);
 
+let aeliosUpdate = fakeAeliosUpdate({ main: false });
 const server = http.createServer(async (req, res) => {
   const chunks = [];
   for await (const chunk of req) chunks.push(chunk);
@@ -172,11 +174,20 @@ const server = http.createServer(async (req, res) => {
     webhooks.clear();
     ghRepos.clear();
     parkState = { stop: 0, saved: {}, cleanups: 0 };
+    aeliosUpdate = fakeAeliosUpdate({ main: false });
     return reply({ ok: true });
   }
   if (url.pathname === "/__faults" && req.method === "POST") {
     faults = { ...faults, ...json };
+    // faults.aeliosUpdate: how Aelios' own update stands from here on (support/aelios-update.mjs).
+    if (json.aeliosUpdate) aeliosUpdate = fakeAeliosUpdate(json.aeliosUpdate);
     return reply({ ok: true });
+  }
+
+  if (url.pathname.startsWith("/api/admin/update")) {
+    log.push({ kind: "aelios.update", method: req.method, path: url.pathname });
+    const { status, body } = await aeliosUpdate.answer(req.method, url.pathname, json);
+    return reply(body, status);
   }
 
   // A file the bot downloads after getFile: a few bytes that start like a JPEG, or a sticker's WebP or WebM.

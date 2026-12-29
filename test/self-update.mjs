@@ -7,10 +7,11 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { gzipSync } from "node:zlib";
 import { build } from "esbuild";
+import { fakeAeliosUpdate } from "./support/aelios-update.mjs";
 
 mkdirSync("node_modules/.cache", { recursive: true });
 const dir = mkdtempSync(join("node_modules/.cache", "resident-self-update-"));
-await build({ entryPoints: ["src/self-update.ts"], bundle: true, platform: "node", format: "esm", outfile: join(dir, "self-update.mjs"), logLevel: "error" });
+await build({ stdin: { contents: 'export * from "./src/self-update"; export * from "./src/aelios-admin"; export { UpdateService } from "./src/resident/update-service";', resolveDir: process.cwd() }, bundle: true, platform: "node", format: "esm", outfile: join(dir, "self-update.mjs"), logLevel: "error" });
 const u = await import(pathToFileURL(join(process.cwd(), dir, "self-update.mjs")).href);
 rmSync(dir, { recursive: true, force: true });
 
@@ -155,6 +156,7 @@ await test("versions: newer only when it really is, and an unknown running versi
 await test("the token page asks for Workers Scripts edit only", () => {
   const url = new URL(u.TOKEN_PAGE);
   assert.deepEqual(JSON.parse(url.searchParams.get("permissionGroupKeys")), [{ key: "workers_scripts", type: "edit" }]);
+  assert.deepEqual(JSON.parse(new URL(u.TOKEN_PAGE_BOTH).searchParams.get("permissionGroupKeys")).map((one) => one.key), ["workers_scripts", "d1"], "with Aelios, its database too");
 });
 
 await test("a signed release is read; a changed manifest, another key or a changed payload is refused", async () => {
@@ -301,3 +303,193 @@ await test("a token from the RESIDENT_UPDATE_CLOUDFLARE_TOKEN secret updates wit
   assert.equal((await u.updateView(store, running, false, withSecret)).state, "done");
   assert.ok(!JSON.stringify([...store.map.values()]).includes(TOKEN), "the secret's token is not copied into storage");
 });
+
+// ---- Aelios, updated along with it (src/aelios-admin.ts, src/resident/update-service.ts) ----
+
+u.RELEASE_KEYS.push(KEY); // what the service checks releases against
+const realFetch = globalThis.fetch;
+const realTimeout = globalThis.setTimeout;
+let homes = 0;
+
+/** The first resident's service, its Aelios (each with an address of its own) and the releases it finds. */
+function home({ aelios = {}, release = makeRelease("v1.1.0"), residents, secret, script = "ver-live" } = {}) {
+  const w = world({ release, accounts: { acc1: { "aelios-resident": script } } });
+  const url = `https://aelios-${++homes}.test`;
+  const fake = fakeAeliosUpdate(aelios);
+  const order = [];
+  globalThis.fetch = async (input, init = {}) => {
+    const at = new URL(String(input));
+    const method = init.method ?? "GET";
+    if (at.host.startsWith("aelios-")) {
+      assert.equal(at.origin, url);
+      if (method === "POST") order.push(`aelios ${at.pathname}`);
+      const { status, body } = await fake.answer(method, at.pathname, init.body ? JSON.parse(init.body) : undefined);
+      return Response.json(body, { status });
+    }
+    if (method === "PUT") order.push("resident");
+    return w.fetcher(input, init);
+  };
+  const store = memoryStore();
+  const work = [];
+  const config = { url, key: "k", namespace: "default", identity: "" };
+  const each = residents?.(config) ?? { default: config };
+  const service = new u.UpdateService({
+    env: { RESIDENT_UPSTREAM_URL: UPSTREAM, RESIDENT_UPDATE_CLOUDFLARE_TOKEN: secret },
+    ctx: { storage: store, waitUntil: (p) => work.push(p) },
+    residentId: "default"
+  }, () => Object.keys(each), () => each.default, async (id) => ({ aeliosConfig: async () => each[id] }));
+  return { service, fake: fake.at, store, order, w, url, finish: () => Promise.all(work) };
+}
+const V1 = { tag: "v1.0.0", id: "ver-live" };
+// Waiting for a new version to go live goes a thousand times faster.
+globalThis.setTimeout = (fn, ms, ...more) => realTimeout(fn, ms / 1000, ...more);
+
+await test("Aelios first, then this Worker; the token goes to neither page nor Aelios unasked", async () => {
+  const h = home();
+  await h.service.connect(V1, TOKEN);
+  assert.deepEqual(h.fake.tokens, [], "Aelios has its own");
+  let info = await h.service.info(V1, false);
+  assert.deepEqual(info.aelios, { current: "v1.0.0", latest: "v1.1.0", state: "available", error: null, admin: null });
+  assert.equal(info.tokenPage, u.TOKEN_PAGE_BOTH);
+  assert.deepEqual(await h.service.start(V1), {});
+  assert.match((await h.service.start(V1)).error, /正在更新/);
+  assert.match((await h.service.forget(V1)).error, /正在更新/);
+  assert.match((await h.service.connect(V1, TOKEN)).error, /正在更新/);
+  assert.equal((await h.service.info(V1, false)).step, "Aelios");
+  await h.finish();
+  assert.deepEqual(h.order, ["aelios /api/admin/update", "resident"]);
+  info = await h.service.info(V1, false);
+  assert.deepEqual([info.state, info.goal, info.aelios.state, info.aelios.current], ["done", "v1.1.0", "current", "v1.1.0"]);
+  assert.ok(!JSON.stringify(info).includes(TOKEN));
+});
+
+await test("Aelios failing does not stop this Worker, and why it failed is still shown after the restart", async () => {
+  const h = home({ aelios: { fail: "cloudflare_permission" }, secret: TOKEN });
+  await h.service.start(V1);
+  await h.finish();
+  assert.deepEqual(h.order, ["aelios /api/admin/update", "resident"]);
+  const info = await h.service.info({ tag: "v1.1.0", id: "new" }, false);
+  assert.deepEqual([info.state, info.newer, info.aelios.state, info.aelios.error], ["done", false, "failed", "更新失败：Token 缺少权限"]);
+  h.fake.last = "upload_failed";
+  assert.equal((await h.service.info(V1, true)).aelios.error, "更新失败（upload_failed）");
+  h.fake.last = "<b>";
+  assert.equal((await h.service.info(V1, true)).aelios.error, "更新失败（unknown）");
+  // Pressed again: what is up to date is left alone.
+  h.fake.fail = "";
+  await h.service.start({ tag: "v1.1.0", id: "new" });
+  await h.finish();
+  assert.deepEqual(h.order, ["aelios /api/admin/update", "resident", "aelios /api/admin/update"]);
+  assert.equal((await h.service.info(V1, false)).aelios.state, "current");
+});
+
+await test("the answer to Aelios' install is lost though it went in: the new version is shown, not a failure", async () => {
+  const h = home({ aelios: { cut: true, takes: 20_000 }, secret: TOKEN });
+  await h.service.start(V1);
+  await h.finish();
+  assert.deepEqual(h.order, ["aelios /api/admin/update", "resident"]);
+  const { aelios } = await h.service.info(V1, false);
+  assert.deepEqual([aelios.state, aelios.current, aelios.error], ["current", "v1.1.0", null]);
+});
+
+await test("an Aelios that never comes up is not waited for longer than it says", async () => {
+  const h = home({ aelios: { cut: true, takes: 200_000 } });
+  await u.aeliosInstall({ url: h.url, key: "k" }, 1000, 30);
+  assert.equal(h.fake.posts, 1);
+  h.fake.running = false;
+});
+
+await test("one token for both: given to Aelios when it has none, checked by each, dropped by both", async () => {
+  const h = home({ aelios: { token: false } });
+  assert.equal((await h.service.info(V1, false)).aelios.state, "setup");
+  assert.deepEqual(await h.service.connect(V1, ` ${TOKEN} `), { aelios: undefined });
+  assert.deepEqual(h.fake.tokens, [TOKEN]);
+  assert.equal((await h.service.info(V1, false)).aelios.state, "available");
+  // One that failed for want of a permission: dropped, it asks for a token again rather than showing the old failure.
+  h.fake.last = "cloudflare_permission";
+  assert.deepEqual(await h.service.forget(V1), {});
+  assert.equal(h.fake.token, false);
+  const info = await h.service.info(V1, false);
+  assert.deepEqual([info.connected, info.aelios.state, info.aelios.error], [false, "setup", null]);
+  // Aelios turning it down does not undo it here.
+  h.fake.refuse = "worker_not_found";
+  assert.deepEqual(await h.service.connect(V1, TOKEN), { aelios: "未保存 Token：Token 无法访问 Aelios 所在的账号" });
+  assert.equal((await h.service.info(V1, false)).connected, true);
+  // Each on an account of its own: a second token, only good for Aelios, is not an error.
+  h.fake.refuse = "";
+  assert.deepEqual(await h.service.connect({ tag: "v1.0.0", id: "elsewhere" }, TOKEN), { aelios: undefined });
+});
+
+await test("a token kept before is not handed to Aelios by an update", async () => {
+  const h = home({ aelios: { token: false }, secret: TOKEN });
+  await h.service.start(V1);
+  await h.finish();
+  assert.deepEqual([h.fake.tokens, h.order], [[], ["resident"]]);
+});
+
+await test("without a token here Aelios is still updated, and this Worker is left as it is", async () => {
+  const h = home();
+  assert.deepEqual(await h.service.start(V1), {});
+  await h.finish();
+  assert.deepEqual(h.order, ["aelios /api/admin/update"]);
+  const info = await h.service.info(V1, false);
+  assert.deepEqual([info.state, info.newer, info.connected], ["done", true, false]);
+});
+
+await test("another key, or no Aelios: the card is what it always was, and nothing is started there", async () => {
+  for (const options of [{ aelios: { main: false } }, { residents: () => ({ default: null }) }]) {
+    const h = home(options);
+    const info = await h.service.info(V1, true);
+    assert.equal(info.aelios, null);
+    assert.equal(info.tokenPage, u.TOKEN_PAGE);
+    assert.match((await h.service.start(V1)).error, /请先填写 Cloudflare Token/);
+    await h.service.connect(V1, TOKEN);
+    await h.service.start(V1);
+    await h.finish();
+    assert.deepEqual(h.order, ["resident"]);
+  }
+  const off = home({ aelios: { github: "off" } });
+  assert.equal((await off.service.info(V1, true)).aelios, null);
+});
+
+await test("the first resident on the list with a main key says which Aelios", async () => {
+  const h = home({ residents: (config) => ({ default: null, two: config }) });
+  assert.equal((await h.service.info(V1, false)).aelios.state, "available");
+});
+
+await test("Aelios out of reach: said once it is known to be the one, and this Worker still updates", async () => {
+  const unknown = home({ secret: TOKEN });
+  unknown.fake.down = true;
+  assert.equal((await unknown.service.info(V1, true)).aelios, null, "whether the key is the main one is not known yet");
+  const h = home({ secret: TOKEN });
+  await h.service.info(V1, true);
+  h.fake.down = true;
+  assert.equal((await h.service.info(V1, true)).aelios.state, "unreachable");
+  await h.service.start(V1);
+  await h.finish();
+  assert.deepEqual(h.order, ["resident"]);
+});
+
+await test("an Aelios built from GitHub: its commit, its page to connect on, and an update that is only started", async () => {
+  const h = home({ aelios: { github: "connect" } });
+  const { aelios } = await h.service.info(V1, true);
+  assert.deepEqual([aelios.state, aelios.current, aelios.admin], ["connect", "aaaaaaa", `${h.url}/admin`]);
+  h.fake.token = false;
+  await h.service.connect(V1, TOKEN);
+  assert.deepEqual(h.fake.tokens, [], "it has no use for a Cloudflare token");
+  h.fake.github = "available";
+  await h.service.start(V1);
+  await h.finish();
+  assert.deepEqual([h.fake.posts, h.order], [1, ["aelios /api/admin/update", "resident"]]);
+  assert.equal((await h.service.info(V1, false)).aelios.state, "running");
+});
+
+await test("an update cut off by its own switch counts as done once the new version runs", async () => {
+  const store = memoryStore();
+  await store.put("self_update", { state: "running", step: "切换到新版本", goal: "v1.1.0", at: Date.now() });
+  const w = world({ release: makeRelease("v1.1.0") });
+  assert.equal((await u.updateView(store, V1, false, source(w))).state, "running");
+  assert.equal((await u.updateView(store, { tag: "v1.1.0", id: "new" }, false, source(w))).state, "done");
+});
+
+globalThis.fetch = realFetch;
+globalThis.setTimeout = realTimeout;

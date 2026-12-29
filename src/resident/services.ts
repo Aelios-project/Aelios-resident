@@ -640,7 +640,7 @@ export class ResidentServices {
     });
   }
 
-  update(): UpdateService { return this.#updateService ??= new UpdateService(this.host); }
+  update(): UpdateService { return this.#updateService ??= new UpdateService(this.host, () => this.registry().residentIds(), () => aeliosConfig(this.cfg), (id) => getAgentByName(this.host.env.RESIDENT, id)); }
 
   /** Whether long-term memory is set up, for the web page. */
   hasMemory(): boolean { return Boolean(aeliosConfig(this.cfg)); }

@@ -4,7 +4,7 @@ function residentMaintenancePage() {
     alarmEdit: { open: false, id: '', kind: '', date: '', time: '', note: '', busy: false, error: '' },
     letter: { canRetry: false, write: null, delivery: { pending: 0, failed: 0, blocked: 0, latest: null } },
     letterBusy: '',
-    update: { open: false, info: null, token: '', busy: '', error: '' },
+    update: { open: false, info: null, was: '', token: '', busy: '', error: '' },
     letterError: '',
     alarms: { on: false, limit: 10, alarms: [] },
     alarmBusy: '',
@@ -125,14 +125,17 @@ function residentMaintenancePage() {
     async loadUpdate(fresh) {
       try {
         this.update.info = await this.api('/web/update' + (fresh ? '?fresh=1' : ''));
+        if (!this.update.was) this.update.was = this.update.info.current;
         this.update.error = '';
       } catch (error) {
         if (!error.moved) this.update.error = error.message;
       }
       // While it runs, look again every few seconds.
       clearTimeout(this.updateTimer);
-      if (this.update.open && this.update.info && this.update.info.state === 'running') {
-        this.updateTimer = setTimeout(() => this.loadUpdate(false), 3000);
+      var info = this.update.info;
+      var theirs = Boolean(info && info.aelios && info.aelios.state === 'running');
+      if (this.update.open && info && (info.state === 'running' || theirs)) {
+        this.updateTimer = setTimeout(() => this.loadUpdate(false), info.state === 'running' ? 3000 : 10000);
       }
     },
     toggleUpdate() {
@@ -143,18 +146,62 @@ function residentMaintenancePage() {
       var info = this.update.info;
       if (!info) return '';
       if (info.state === 'running') return '正在更新';
+      if (info.aelios) {
+        if (this.updateNeeds()) return '可更新';
+        return info.aelios.state === 'running' ? '正在更新' : info.current || '';
+      }
       if (info.newer) return info.latest + ' 可更新';
       return info.current || '';
     },
     updateNeeds() {
-      return Boolean(this.update.info && (this.update.info.newer || this.update.info.state === 'failed'));
+      var info = this.update.info;
+      return Boolean(info && (info.newer || info.state === 'failed' || (info.aelios && ['available', 'setup', 'failed', 'connect'].includes(info.aelios.state))));
+    },
+    // Aelios is updated along with it: two rows, and one button for both.
+    updateRows() {
+      var info = this.update.info;
+      if (!info || !info.aelios) return [];
+      var theirs = info.aelios;
+      var line = (now, next) => (now || '未知版本') + (next ? ' → ' + next : '');
+      return [
+        { name: '127号公寓', text: info.current || info.newer ? line(info.current, info.newer && info.latest) : '手动部署' },
+        { name: 'Aelios', link: theirs.state === 'connect' ? theirs.admin : '',
+          text: theirs.state === 'unreachable' ? '无法连接' : theirs.state === 'running' ? '正在更新'
+            : line(theirs.current, theirs.state === 'current' ? '' : theirs.latest || (theirs.state === 'available' && '新版本')) }
+      ];
+    },
+    updateCan() {
+      var info = this.update.info;
+      return Boolean(info && info.state !== 'running' && (info.canUpdate || (info.aelios && ['available', 'failed'].includes(info.aelios.state))));
+    },
+    // A token is missing on one side or the other; it is pasted once for both.
+    updateAsks() {
+      var info = this.update.info;
+      return Boolean(info && (info.aelios ? info.state !== 'running' && (!info.connected || info.aelios.state === 'setup') : !info.connected));
+    },
+    // The page is older than what it is talking to.
+    updateReload() {
+      var info = this.update.info;
+      if (!info || info.state !== 'done') return false;
+      return Boolean((info.goal && info.goal !== info.current) || (this.update.was && this.update.was !== info.current));
+    },
+    updateTheirError() {
+      var info = this.update.info;
+      return info && info.aelios && info.aelios.error && info.state !== 'running' ? 'Aelios ' + info.aelios.error : '';
     },
     updateLine() {
       var info = this.update.info;
       if (!info) return this.update.error ? '' : '正在检查更新…';
+      if (info.aelios) {
+        if (info.state === 'running') return '正在更新 ' + (info.step === 'Aelios' ? 'Aelios' : '127号公寓') + '…';
+        if (info.state === 'failed') return '127号公寓更新失败：' + info.error;
+        if (this.updateReload()) return '127号公寓已更新，请刷新页面';
+        if (info.checkError) return info.checkError;
+        return !info.newer && info.aelios.state === 'current' && !info.aelios.error ? '已是最新版本' : '';
+      }
       if (info.state === 'running') return '正在更新：' + (info.step || '') + '…';
       if (info.state === 'failed') return '更新失败：' + info.error;
-      if (info.state === 'done' && info.goal && info.goal !== info.current) return '已更新到 ' + info.goal + '，请刷新页面';
+      if (this.updateReload()) return '已更新到 ' + (this.update.was && this.update.was !== info.current ? info.current : info.goal) + '，请刷新页面';
       var now = info.current ? '当前版本 ' + info.current : '当前版本由手动部署';
       if (info.checkError) return now + '。' + info.checkError;
       if (info.newer) return now + '，可更新到 ' + info.latest;
@@ -167,7 +214,7 @@ function residentMaintenancePage() {
       try {
         this.update.info = await this.api('/web/update/connect', { method: 'POST', body: { token: this.update.token.trim() } });
         this.update.token = '';
-        this.notify('已保存');
+        if (!this.updateTheirError()) this.notify('已保存');
       } catch (error) {
         this.update.error = error.message;
       } finally {

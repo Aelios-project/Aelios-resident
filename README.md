@@ -117,7 +117,7 @@ Set up before the bot token moved to the settings page, with `TG_BOT_TOKEN` and 
 
 ### One-click update
 
-Tap the three dots at the top right for the settings: **Update** (「更新」), near the bottom, installs a newer release with one tap; conversations and settings stay. The first time it asks for a Cloudflare token (its button opens the right page: click Create, copy, paste back). It only installs releases signed by Aelios. The button exists from the version that brings it; a resident installed earlier updates the old way once.
+Tap the three dots at the top right for the settings: **Update** (「更新」), near the bottom, installs a newer release with one tap; conversations and settings stay. The first time it asks for a Cloudflare token (its button opens the right page: click Create, copy, paste back). It only installs releases signed by Aelios. When the resident holds Aelios' main key (`CHATBOX_API_KEY`), the same button updates Aelios first and then the resident: both versions are listed, the token is pasted once and covers both (Workers Scripts and D1), and Aelios failing does not hold the resident back. The button exists from the version that brings it; a resident installed earlier updates the old way once.
 
 ### Updating a deployment built from GitHub
 
