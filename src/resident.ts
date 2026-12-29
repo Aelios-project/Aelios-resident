@@ -498,7 +498,7 @@ export class Resident extends Think<Env> {
   private lettersService(): LettersService { return this.#services.letters(); }
   private alarmsService(): AlarmsService { return this.#services.alarms(); }
 
-  updateInfo(running: Running, fresh: boolean): Promise<UpdateInfo> { return this.#services.update().info(running, fresh); }
+  updateInfo(running: Running, fresh: boolean, wait = false): Promise<UpdateInfo> { return this.#services.update().info(running, fresh, wait); }
   updateConnect(running: Running, token: string) { return this.#services.update().connect(running, token); }
   updateForget(running: Running) { return this.#services.update().forget(running); }
   updateStart(running: Running) { return this.#services.update().start(running); }

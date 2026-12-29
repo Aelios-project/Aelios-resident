@@ -312,9 +312,9 @@ const realTimeout = globalThis.setTimeout;
 let homes = 0;
 
 /** The first resident's service, its Aelios (each with an address of its own) and the releases it finds. */
-function home({ aelios = {}, release = makeRelease("v1.1.0"), residents, secret, script = "ver-live" } = {}) {
+function home({ aelios = {}, release = makeRelease("v1.1.0"), residents, secret, script = "ver-live", plain = false } = {}) {
   const w = world({ release, accounts: { acc1: { "aelios-resident": script } } });
-  const url = `https://aelios-${++homes}.test`;
+  const url = `${plain ? "http" : "https"}://aelios-${++homes}.test`;
   const fake = fakeAeliosUpdate(aelios);
   const order = [];
   globalThis.fetch = async (input, init = {}) => {
@@ -323,6 +323,7 @@ function home({ aelios = {}, release = makeRelease("v1.1.0"), residents, secret,
     if (at.host.startsWith("aelios-")) {
       assert.equal(at.origin, url);
       if (method === "POST") order.push(`aelios ${at.pathname}`);
+      if (fake.at.slow) await new Promise((resolve, reject) => { fake.at.go = resolve; init.signal.addEventListener("abort", () => reject(init.signal.reason)); });
       const { status, body } = await fake.answer(method, at.pathname, init.body ? JSON.parse(init.body) : undefined);
       return Response.json(body, { status });
     }
@@ -333,12 +334,14 @@ function home({ aelios = {}, release = makeRelease("v1.1.0"), residents, secret,
   const work = [];
   const config = { url, key: "k", namespace: "default", identity: "" };
   const each = residents?.(config) ?? { default: config };
-  const service = new u.UpdateService({
+  const woken = [];
+  // Another one over the same storage: the object started again.
+  const again = () => new u.UpdateService({
     env: { RESIDENT_UPSTREAM_URL: UPSTREAM, RESIDENT_UPDATE_CLOUDFLARE_TOKEN: secret },
     ctx: { storage: store, waitUntil: (p) => work.push(p) },
     residentId: "default"
-  }, () => Object.keys(each), () => each.default, async (id) => ({ aeliosConfig: async () => each[id] }));
-  return { service, fake: fake.at, store, order, w, url, finish: () => Promise.all(work) };
+  }, () => Object.keys(each), () => each.default, async (id) => ({ aeliosConfig: async () => { woken.push(id); return each[id]; } }));
+  return { service: again(), again, woken, each, fake: fake.at, store, order, w, url, finish: () => Promise.all(work) };
 }
 const V1 = { tag: "v1.0.0", id: "ver-live" };
 // Waiting for a new version to go live goes a thousand times faster.
@@ -348,17 +351,17 @@ await test("Aelios first, then this Worker; the token goes to neither page nor A
   const h = home();
   await h.service.connect(V1, TOKEN);
   assert.deepEqual(h.fake.tokens, [], "Aelios has its own");
-  let info = await h.service.info(V1, false);
-  assert.deepEqual(info.aelios, { current: "v1.0.0", latest: "v1.1.0", state: "available", error: null, admin: null });
+  let info = await h.service.info(V1, false, true);
+  assert.deepEqual(info.aelios, { current: "v1.0.0", latest: "v1.1.0", state: "available", error: null, badToken: false, admin: null });
   assert.equal(info.tokenPage, u.TOKEN_PAGE_BOTH);
   assert.deepEqual(await h.service.start(V1), {});
   assert.match((await h.service.start(V1)).error, /正在更新/);
   assert.match((await h.service.forget(V1)).error, /正在更新/);
   assert.match((await h.service.connect(V1, TOKEN)).error, /正在更新/);
-  assert.equal((await h.service.info(V1, false)).step, "Aelios");
+  assert.equal((await h.service.info(V1, false, true)).step, "Aelios");
   await h.finish();
   assert.deepEqual(h.order, ["aelios /api/admin/update", "resident"]);
-  info = await h.service.info(V1, false);
+  info = await h.service.info(V1, false, true);
   assert.deepEqual([info.state, info.goal, info.aelios.state, info.aelios.current], ["done", "v1.1.0", "current", "v1.1.0"]);
   assert.ok(!JSON.stringify(info).includes(TOKEN));
 });
@@ -368,18 +371,19 @@ await test("Aelios failing does not stop this Worker, and why it failed is still
   await h.service.start(V1);
   await h.finish();
   assert.deepEqual(h.order, ["aelios /api/admin/update", "resident"]);
-  const info = await h.service.info({ tag: "v1.1.0", id: "new" }, false);
-  assert.deepEqual([info.state, info.newer, info.aelios.state, info.aelios.error], ["done", false, "failed", "更新失败：Token 缺少权限"]);
+  const info = await h.service.info({ tag: "v1.1.0", id: "new" }, false, true);
+  assert.deepEqual([info.state, info.newer, info.aelios.state, info.aelios.error], ["done", false, "failed", "Aelios 更新失败：Token 权限不足，请重新获取"]);
+  assert.equal(info.aelios.badToken, true);
   h.fake.last = "upload_failed";
-  assert.equal((await h.service.info(V1, true)).aelios.error, "更新失败（upload_failed）");
+  assert.equal((await h.service.info(V1, true, true)).aelios.error, "Aelios 更新失败（upload_failed）");
   h.fake.last = "<b>";
-  assert.equal((await h.service.info(V1, true)).aelios.error, "更新失败（unknown）");
+  assert.equal((await h.service.info(V1, true, true)).aelios.error, "Aelios 更新失败（unknown）");
   // Pressed again: what is up to date is left alone.
   h.fake.fail = "";
   await h.service.start({ tag: "v1.1.0", id: "new" });
   await h.finish();
   assert.deepEqual(h.order, ["aelios /api/admin/update", "resident", "aelios /api/admin/update"]);
-  assert.equal((await h.service.info(V1, false)).aelios.state, "current");
+  assert.equal((await h.service.info(V1, false, true)).aelios.state, "current");
 });
 
 await test("the answer to Aelios' install is lost though it went in: the new version is shown, not a failure", async () => {
@@ -387,7 +391,7 @@ await test("the answer to Aelios' install is lost though it went in: the new ver
   await h.service.start(V1);
   await h.finish();
   assert.deepEqual(h.order, ["aelios /api/admin/update", "resident"]);
-  const { aelios } = await h.service.info(V1, false);
+  const { aelios } = await h.service.info(V1, false, true);
   assert.deepEqual([aelios.state, aelios.current, aelios.error], ["current", "v1.1.0", null]);
 });
 
@@ -398,25 +402,48 @@ await test("an Aelios that never comes up is not waited for longer than it says"
   h.fake.running = false;
 });
 
-await test("one token for both: given to Aelios when it has none, checked by each, dropped by both", async () => {
+await test("one token for both: given to Aelios when it has none that works, and only once it is good here", async () => {
   const h = home({ aelios: { token: false } });
-  assert.equal((await h.service.info(V1, false)).aelios.state, "setup");
+  assert.equal((await h.service.info(V1, false, true)).aelios.state, "setup");
+  assert.match((await h.service.connect(V1, "short")).error, /格式无效/);
+  assert.match((await h.service.connect(V1, "wrong-token-0123456789abcdefghijklmnop")).error, /权限/);
+  assert.deepEqual(h.fake.tokens, [], "what is no good here goes nowhere");
   assert.deepEqual(await h.service.connect(V1, ` ${TOKEN} `), { aelios: undefined });
   assert.deepEqual(h.fake.tokens, [TOKEN]);
-  assert.equal((await h.service.info(V1, false)).aelios.state, "available");
-  // One that failed for want of a permission: dropped, it asks for a token again rather than showing the old failure.
+  assert.equal((await h.service.info(V1, false, true)).aelios.state, "available");
+  // The one it has fails for want of a permission: the next one pasted replaces it.
   h.fake.last = "cloudflare_permission";
-  assert.deepEqual(await h.service.forget(V1), {});
-  assert.equal(h.fake.token, false);
-  const info = await h.service.info(V1, false);
-  assert.deepEqual([info.connected, info.aelios.state, info.aelios.error], [false, "setup", null]);
-  // Aelios turning it down does not undo it here.
+  await h.service.connect(V1, TOKEN);
+  assert.equal(h.fake.tokens.length, 2);
+  // It fails on something else: its token stays.
+  h.fake.last = "upload_failed";
+  await h.service.connect(V1, TOKEN);
+  assert.equal(h.fake.tokens.length, 2);
+  // Aelios turning it down is said, and does not undo it here.
+  h.fake.last = "worker_not_found";
   h.fake.refuse = "worker_not_found";
-  assert.deepEqual(await h.service.connect(V1, TOKEN), { aelios: "未保存 Token：Token 无法访问 Aelios 所在的账号" });
-  assert.equal((await h.service.info(V1, false)).connected, true);
-  // Each on an account of its own: a second token, only good for Aelios, is not an error.
-  h.fake.refuse = "";
-  assert.deepEqual(await h.service.connect({ tag: "v1.0.0", id: "elsewhere" }, TOKEN), { aelios: undefined });
+  assert.match((await h.service.connect(V1, TOKEN)).aelios, /^此 Token 不属于 Aelios 所在账号/);
+  assert.equal((await h.service.info(V1, false, true)).connected, true);
+  h.fake.down = true;
+  assert.match((await h.service.connect(V1, TOKEN)).aelios, /未同步/);
+});
+
+await test("changing the token here leaves the one Aelios was given elsewhere", async () => {
+  const h = home();
+  await h.service.connect(V1, TOKEN);
+  h.fake.asked.length = 0;
+  assert.deepEqual(await h.service.forget(V1), {});
+  assert.deepEqual([h.fake.asked, h.fake.token], [[], true]);
+  assert.equal((await h.service.info(V1, false, true)).connected, false);
+});
+
+await test("a token Aelios cannot take is said: one from its secret, an address that is not https", async () => {
+  const h = home({ aelios: { secret: true } });
+  h.fake.last = "cloudflare_permission";
+  assert.match((await h.service.connect(V1, TOKEN)).aelios, /Secret/);
+  const plain = home({ aelios: { token: false }, plain: true });
+  assert.match((await plain.service.connect(V1, TOKEN)).aelios, /https/);
+  assert.deepEqual([h.fake.tokens, plain.fake.tokens], [[], []]);
 });
 
 await test("a token kept before is not handed to Aelios by an update", async () => {
@@ -431,14 +458,14 @@ await test("without a token here Aelios is still updated, and this Worker is lef
   assert.deepEqual(await h.service.start(V1), {});
   await h.finish();
   assert.deepEqual(h.order, ["aelios /api/admin/update"]);
-  const info = await h.service.info(V1, false);
+  const info = await h.service.info(V1, false, true);
   assert.deepEqual([info.state, info.newer, info.connected], ["done", true, false]);
 });
 
 await test("another key, or no Aelios: the card is what it always was, and nothing is started there", async () => {
   for (const options of [{ aelios: { main: false } }, { residents: () => ({ default: null }) }]) {
     const h = home(options);
-    const info = await h.service.info(V1, true);
+    const info = await h.service.info(V1, true, true);
     assert.equal(info.aelios, null);
     assert.equal(info.tokenPage, u.TOKEN_PAGE);
     assert.match((await h.service.start(V1)).error, /请先填写 Cloudflare Token/);
@@ -446,32 +473,115 @@ await test("another key, or no Aelios: the card is what it always was, and nothi
     await h.service.start(V1);
     await h.finish();
     assert.deepEqual(h.order, ["resident"]);
+    assert.deepEqual(h.fake.asked, options.aelios ? ["GET /api/admin/update/cloudflare"] : [], "asked once whose key it is, and nothing that needs the main one");
   }
   const off = home({ aelios: { github: "off" } });
-  assert.equal((await off.service.info(V1, true)).aelios, null);
+  assert.equal((await off.service.info(V1, true, true)).aelios, null);
 });
 
-await test("the first resident on the list with a main key says which Aelios", async () => {
-  const h = home({ residents: (config) => ({ default: null, two: config }) });
-  assert.equal((await h.service.info(V1, false)).aelios.state, "available");
+await test("the first resident on the list with a main key says which Aelios, and the others are not woken each time", async () => {
+  const other = home({ aelios: { main: false }, residents: (config) => ({ default: config, two: { ...config, key: "im" }, three: null }) });
+  for (let i = 0; i < 3; i += 1) assert.equal((await other.again().info(V1, true, true)).aelios, null);
+  assert.deepEqual(other.woken, ["two", "three"]);
+  const h = home({ residents: (config) => ({ default: null, two: config, three: null }) });
+  assert.equal((await h.service.info(V1, false, true)).aelios.state, "available");
+  assert.ok(!h.woken.includes("three"));
+  // Its own connection changed: looked for again at once.
+  h.each.default = h.each.two;
+  h.woken.length = 0;
+  assert.equal((await h.service.info(V1, false, true)).aelios.state, "available");
+  assert.deepEqual(h.woken, []);
 });
 
-await test("Aelios out of reach: said once it is known to be the one, and this Worker still updates", async () => {
+await test("Aelios out of reach: said once it is known to be the one, asked again only later, and this Worker still updates", async () => {
   const unknown = home({ secret: TOKEN });
   unknown.fake.down = true;
-  assert.equal((await unknown.service.info(V1, true)).aelios, null, "whether the key is the main one is not known yet");
+  for (let i = 0; i < 3; i += 1) assert.equal((await unknown.again().info(V1, true, true)).aelios, null, "whether the key is the main one is not known yet");
+  assert.equal(unknown.fake.asked.length, 1);
   const h = home({ secret: TOKEN });
-  await h.service.info(V1, true);
+  await h.service.info(V1, true, true);
   h.fake.down = true;
-  assert.equal((await h.service.info(V1, true)).aelios.state, "unreachable");
+  h.fake.asked.length = 0;
+  for (let i = 0; i < 3; i += 1) assert.equal((await h.again().info(V1, true, true)).aelios.state, "unreachable");
+  assert.equal(h.fake.asked.length, 1);
   await h.service.start(V1);
   await h.finish();
   assert.deepEqual(h.order, ["resident"]);
 });
 
+await test("an older Aelios without these endpoints is asked once", async () => {
+  const h = home();
+  h.fake.old = true;
+  for (let i = 0; i < 3; i += 1) assert.equal((await h.again().info(V1, true, true)).aelios, null);
+  assert.equal(h.fake.asked.length, 1);
+});
+
+await test("a slow Aelios does not hold back this Worker's own row, and is there when asked for again", async () => {
+  const h = home();
+  await h.service.info(V1, true, true);
+  h.fake.slow = true;
+  const faked = globalThis.setTimeout;
+  globalThis.setTimeout = realTimeout;
+  // The limit on a request does not keep Node running by itself.
+  const alive = setInterval(() => {}, 1000);
+  try {
+    const from = Date.now();
+    const info = await h.service.info(V1, true);
+    assert.ok(Date.now() - from < 1500, `took ${Date.now() - from} ms`);
+    assert.deepEqual([info.latest, info.asking, info.aelios.current], ["v1.1.0", true, "v1.0.0"], "with what Aelios said before");
+    h.fake.slow = false;
+    h.fake.current = "v1.1.0";
+    h.fake.go();
+    const next = await h.service.info(V1, false);
+    assert.deepEqual([next.asking, next.aelios.state], [false, "current"]);
+    // One that never answers: after that it is not waited for at all for a while.
+    h.fake.slow = true;
+    await h.service.info(V1, true, true);
+    const then = Date.now();
+    const down = await h.service.info(V1, true);
+    assert.ok(Date.now() - then < 300, `took ${Date.now() - then} ms`);
+    assert.deepEqual([down.asking, down.aelios.state], [false, "unreachable"]);
+  } finally {
+    clearInterval(alive);
+    globalThis.setTimeout = faked;
+  }
+});
+
+await test("started again while Aelios was being updated: seen at once, blamed on neither, and can be pressed again", async () => {
+  const h = home({ aelios: { takes: 200_000 }, secret: TOKEN });
+  await h.service.start(V1);
+  assert.equal((await h.service.info(V1, false, true)).state, "running");
+  const next = h.again();
+  const info = await next.info(V1, false, true);
+  assert.deepEqual([info.state, info.step, info.canUpdate], ["failed", "Aelios", true]);
+  assert.deepEqual(await next.forget(V1), {}, "the token is not locked either");
+  await h.finish();
+  // While it switches versions being started again is what should happen.
+  await h.store.put("self_update", { state: "running", step: "切换到新版本", goal: "v1.1.0", at: Date.now() });
+  assert.equal((await h.again().info(V1, false, true)).state, "running");
+  await h.store.put("self_update", { state: "running", step: "Aelios", at: Date.now() });
+  const both = h.again();
+  assert.deepEqual((await Promise.all([both.start(V1), both.start(V1)])).filter((one) => one.error).length, 1);
+  await h.finish();
+});
+
+await test("a failure from before is not taken for how this update went", async () => {
+  const h = home({ aelios: { lost: true } });
+  h.fake.last = "upload_failed";
+  const from = Date.now();
+  await u.aeliosInstall({ url: h.url, key: "k" }, 1000, 60);
+  assert.ok(Date.now() - from >= 60, "it kept looking");
+  // Failing again after it was seen running is.
+  const cut = home({ aelios: { cut: true, fail: "upload_failed", takes: 20_000 } });
+  cut.fake.last = "upload_failed";
+  const then = Date.now();
+  await u.aeliosInstall({ url: cut.url, key: "k" }, 1000, 5000);
+  assert.ok(Date.now() - then < 2000);
+});
+
 await test("an Aelios built from GitHub: its commit, its page to connect on, and an update that is only started", async () => {
   const h = home({ aelios: { github: "connect" } });
-  const { aelios } = await h.service.info(V1, true);
+  const { aelios } = await h.service.info(V1, true, true);
   assert.deepEqual([aelios.state, aelios.current, aelios.admin], ["connect", "aaaaaaa", `${h.url}/admin`]);
   h.fake.token = false;
   await h.service.connect(V1, TOKEN);
@@ -480,7 +590,7 @@ await test("an Aelios built from GitHub: its commit, its page to connect on, and
   await h.service.start(V1);
   await h.finish();
   assert.deepEqual([h.fake.posts, h.order], [1, ["aelios /api/admin/update", "resident"]]);
-  assert.equal((await h.service.info(V1, false)).aelios.state, "running");
+  assert.equal((await h.service.info(V1, false, true)).aelios.state, "running");
 });
 
 await test("an update cut off by its own switch counts as done once the new version runs", async () => {

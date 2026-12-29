@@ -134,8 +134,10 @@ function residentMaintenancePage() {
       clearTimeout(this.updateTimer);
       var info = this.update.info;
       var theirs = Boolean(info && info.aelios && info.aelios.state === 'running');
-      if (this.update.open && info && (info.state === 'running' || theirs)) {
-        this.updateTimer = setTimeout(() => this.loadUpdate(false), info.state === 'running' ? 3000 : 10000);
+      // A slow Aelios answers after the rest: ask again for it.
+      var late = Boolean(info && info.asking && (this.update.open || !info.aelios));
+      if (late || (this.update.open && info && (info.state === 'running' || theirs))) {
+        this.updateTimer = setTimeout(() => this.loadUpdate(false), late ? 1500 : info.state === 'running' ? 3000 : 10000);
       }
     },
     toggleUpdate() {
@@ -147,7 +149,8 @@ function residentMaintenancePage() {
       if (!info) return '';
       if (info.state === 'running') return '正在更新';
       if (info.aelios) {
-        if (this.updateNeeds()) return '可更新';
+        if (this.updateCan()) return '可更新';
+        if (this.updateNeeds()) return '需要设置';
         return info.aelios.state === 'running' ? '正在更新' : info.current || '';
       }
       if (info.newer) return info.latest + ' 可更新';
@@ -155,7 +158,8 @@ function residentMaintenancePage() {
     },
     updateNeeds() {
       var info = this.update.info;
-      return Boolean(info && (info.newer || info.state === 'failed' || (info.aelios && ['available', 'setup', 'failed', 'connect'].includes(info.aelios.state))));
+      if (info && info.aelios) return this.updateCan() || (info.state !== 'running' && (info.newer || ['setup', 'connect'].includes(info.aelios.state)));
+      return Boolean(info && (info.newer || info.state === 'failed'));
     },
     // Aelios is updated along with it: two rows, and one button for both.
     updateRows() {
@@ -177,7 +181,7 @@ function residentMaintenancePage() {
     // A token is missing on one side or the other; it is pasted once for both.
     updateAsks() {
       var info = this.update.info;
-      return Boolean(info && (info.aelios ? info.state !== 'running' && (!info.connected || info.aelios.state === 'setup') : !info.connected));
+      return Boolean(info && (info.aelios ? info.state !== 'running' && (!info.connected || info.aelios.state === 'setup' || info.aelios.badToken) : !info.connected));
     },
     // The page is older than what it is talking to.
     updateReload() {
@@ -187,14 +191,21 @@ function residentMaintenancePage() {
     },
     updateTheirError() {
       var info = this.update.info;
-      return info && info.aelios && info.aelios.error && info.state !== 'running' ? 'Aelios ' + info.aelios.error : '';
+      return info && info.aelios && info.aelios.error && info.state !== 'running' ? info.aelios.error : '';
+    },
+    // What is wrong with Aelios' token is said where the next one goes, and nowhere else.
+    updateTokenHint() {
+      var theirs = this.update.info && this.update.info.aelios;
+      return theirs && (theirs.badToken || theirs.state === 'setup') && theirs.error || '首次更新需要 Cloudflare Token：选择账号并创建后，粘贴到此处';
     },
     updateLine() {
       var info = this.update.info;
       if (!info) return this.update.error ? '' : '正在检查更新…';
       if (info.aelios) {
         if (info.state === 'running') return '正在更新 ' + (info.step === 'Aelios' ? 'Aelios' : '127号公寓') + '…';
-        if (info.state === 'failed') return '127号公寓更新失败：' + info.error;
+        // Cut off while Aelios was at it: nothing was begun here.
+        if (info.state === 'failed' && info.step === 'Aelios') { if (this.updateCan()) return '上次更新未完成，请重试'; }
+        else if (info.state === 'failed') return '127号公寓更新失败：' + info.error;
         if (this.updateReload()) return '127号公寓已更新，请刷新页面';
         if (info.checkError) return info.checkError;
         return !info.newer && info.aelios.state === 'current' && !info.aelios.error ? '已是最新版本' : '';

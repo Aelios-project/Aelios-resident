@@ -321,7 +321,7 @@ export async function install(c: Cloudflare, target: Target, release: Release, p
   );
   const migrations = migrationsFor(manifest.migrations, service.default_environment?.script?.migration_tag);
 
-  await step("切换到新版本");
+  await step(SWITCH_STEP);
   const assets = (manifest.metadata.assets ?? {}) as Record<string, unknown>;
   const metadata = {
     ...manifest.metadata,
@@ -352,6 +352,7 @@ const KEY = "self_update";
 const LATEST_KEY = "self_update_latest";
 /** The step while Aelios is the one being updated. */
 export const AELIOS_STEP = "Aelios";
+const SWITCH_STEP = "切换到新版本";
 
 export type UpdateView = {
   current: string | null;
@@ -369,7 +370,12 @@ export type UpdateView = {
 };
 
 /** What this code is: the release tag and version id on CF_VERSION; no tag when it was deployed from source. */
-export type Running = { tag: string | null; id: string | null };
+export type Running = {
+  tag: string | null;
+  id: string | null;
+  /** Whether an update runs in this very object: one that says it is running and does not was cut off. */
+  working?: boolean;
+};
 
 export function runningOf(env: { CF_VERSION?: { id?: string; tag?: string } }): Running {
   return { tag: env.CF_VERSION?.tag || null, id: env.CF_VERSION?.id || null };
@@ -388,11 +394,17 @@ async function latest(store: Store, source: Source, fresh: boolean): Promise<Lat
   return found;
 }
 
-/** Whether an update is on its way. One whose Durable Object was replaced before it could say how it ended is not. */
+/**
+ * Whether an update is on its way. One whose Durable Object was replaced before it could say how it ended is not; while
+ * it switches to the new version that is what should happen, so only time tells there.
+ */
 const underWay = (saved: Saved | undefined, running: Running) =>
-  saved?.state === "running" && Date.now() - (saved.at ?? 0) < RUN_STALE_MS && !arrived(saved, running);
+  saved?.state === "running" && Date.now() - (saved.at ?? 0) < RUN_STALE_MS && !arrived(saved, running) &&
+  (running.working !== false || saved.step === SWITCH_STEP);
 /** The version it was installing is the one running: the switch cut it off before it could say so. */
 const arrived = (saved: Saved | undefined, running: Running) => Boolean(saved?.goal && saved.goal === running.tag);
+/** The same, from what is kept. */
+export const updating = async (store: Store, running: Running) => underWay(await store.get<Saved>(KEY), running);
 const BUSY = "正在更新，请稍候";
 
 export async function updateView(store: Store, running: Running, fresh = false, source: Source = {}): Promise<UpdateView> {
@@ -408,7 +420,7 @@ export async function updateView(store: Store, running: Running, fresh = false, 
     connected: Boolean((saved?.token && saved.target) || source.token),
     script: saved?.target?.script ?? null,
     state,
-    step: state === "running" ? saved?.step ?? null : null,
+    step: state === "running" || state === "failed" ? saved?.step ?? null : null,
     goal: saved?.goal ?? null,
     error: state === "failed" ? saved?.error ?? "上次更新未完成，请重试" : null,
     checkError: newest.error ?? null,

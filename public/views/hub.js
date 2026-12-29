@@ -75,11 +75,11 @@ ${rows('profile')}
         <template x-for="row in updateRows()" :key="row.name">
           <div class="update-row"><span x-text="row.name"></span><span class="val" x-show="!row.link" x-text="row.text"></span><a class="val" x-show="row.link" :href="row.link || null" target="_blank" rel="noopener noreferrer">前往连接</a></div>
         </template>
-        <p class="hint" x-show="updateTheirError()" x-text="updateTheirError()"></p>
+        <p class="hint" x-show="updateTheirError() && !(updateAsks() && updateTokenHint() === updateTheirError())" x-text="updateTheirError()"></p>
         <p class="hint" x-show="updateLine()" x-text="updateLine()"></p>
         <template x-if="updateAsks()">
           <div class="section">
-            <p class="hint">首次更新需要 Cloudflare Token：选择账号并创建后，粘贴到此处</p>
+            <p class="hint" x-text="updateTokenHint()"></p>
             <div class="inline">
               <input x-model="update.token" type="password" placeholder="Cloudflare Token" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Cloudflare Token">
               <a class="btn small" x-show="!update.token.trim()" :href="update.info.tokenPage" target="_blank" rel="noopener noreferrer">获取</a>
@@ -90,7 +90,7 @@ ${rows('profile')}
         <button class="btn" type="button" x-show="updateCan()" :disabled="Boolean(update.busy)" @click="startUpdate()" x-text="update.info && update.info.aelios ? '更新' : '更新到 ' + (update.info && update.info.latest)"></button>
         <button class="btn small" type="button" x-show="updateReload()" @click="location.reload()">刷新页面</button>
         <p class="error" role="alert" x-show="update.error" x-text="update.error"></p>
-        <button class="quiet" type="button" x-show="update.info && update.info.connected && update.info.state !== 'running' && !updateAsks()" :disabled="Boolean(update.busy)" @click="forgetUpdate()">更换 Token</button>
+        <button class="quiet update-token" type="button" x-show="update.info && update.info.connected && update.info.state !== 'running' && !updateAsks()" :disabled="Boolean(update.busy)" @click="forgetUpdate()">更换 Token</button>
       </div>
     </div>
     <div class="quiet-row">

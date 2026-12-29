@@ -134,13 +134,14 @@ start_mock() {
 }
 
 start_worker() {
-  local log="$DIR/wrangler-$1.log"
+  local name=$1 log="$DIR/wrangler-$1.log"
   shift
+  # The mock's address is not known where the stages are listed.
+  [ "$name" != update ] || set -- "$@" --var "RESIDENT_UPSTREAM_URL:$MOCK_URL/o/resident"
   # Stage flags come last so that no-model can clear AELIOS_URL.
   set -m
   FORCE_COLOR=0 WRANGLER_LOG=info npx wrangler dev --config wrangler.test.jsonc --ip 127.0.0.1 --port "$WORKER_PORT" --inspector-port "$inspector_port" \
     --persist-to "$state" --var "AELIOS_URL:$MOCK_URL" --var "TG_API_BASE:$MOCK_URL" \
-    --var "RESIDENT_UPSTREAM_URL:$MOCK_URL/o/resident" \
     --var "CLOUD_TASK_API_BASE:$MOCK_URL" "$@" > "$log" 2>&1 &
   wrangler_pid=$!
   set +m
