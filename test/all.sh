@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Every test in docs/testing.md, each Worker stage on a fresh local Worker, with a one-line result per test.
 # Usage: TEST_JOBS=4 bash test/all.sh [name...]   (names as listed in the summary, e.g. main web chat-search)
-# Needs `npm ci` first. Not run: crash-1/crash-2 (watched by hand) and machine-e2e (needs the desktop runner).
+# Needs `npm ci` first, and a Chrome for the *-browser tests: without one they are listed as skipped, not as passed.
+# Not run: crash-1/crash-2 (watched by hand) and machine-e2e (needs the desktop runner).
 cd "$(dirname "$0")/.." || exit 1
 
 JOBS=${TEST_JOBS:-${JOBS:-4}}
@@ -23,10 +24,15 @@ mkdir -p "$DIR/preflight" "$DIR/offline" "$DIR/results" || exit 1
 export NO_PROXY=127.0.0.1,localhost
 ONLY=" $* "
 
+SKIPPED=()
+
 want() { [ "$ONLY" = '  ' ] || [[ "$ONLY" == *" $1 "* ]]; }
 note() {
   local status=$1 name=$2 log=$3 kind=$4
-  if [ "$status" -eq 0 ]; then
+  if [ "$status" -eq 0 ] && [ "$kind" = offline ] && grep -q '^SKIP ' "$log"; then
+    SKIPPED+=("$name")
+    printf 'skip  %s  (%s)\n' "$name" "$(grep -m1 '^SKIP ' "$log" | cut -c6-)"
+  elif [ "$status" -eq 0 ]; then
     printf 'ok    %s\n' "$name"
   else
     printf '%s\n' "$name" > "$DIR/results/$kind-$name.fail" || RUNNER_FAILED=1
@@ -311,9 +317,16 @@ printf '\n'
 if [ "$RUNNER_FAILED" -ne 0 ]; then
   echo "A test process exited unexpectedly (logs in $DIR)" >&2
 fi
+if [ "${#SKIPPED[@]}" -ne 0 ]; then
+  echo "${#SKIPPED[@]} skipped, not tested: ${SKIPPED[*]}"
+fi
 if [ "${#FAILED[@]}" -ne 0 ]; then
   echo "${#FAILED[@]} failed: ${FAILED[*]} (logs in $DIR)"
   exit 1
 fi
 [ "$RUNNER_FAILED" -eq 0 ] || exit 1
-echo "all passed (logs in $DIR)"
+if [ "${#SKIPPED[@]}" -ne 0 ]; then
+  echo "NOT a full run: the rest passed, ${#SKIPPED[@]} skipped (logs in $DIR)"
+else
+  echo "all passed (logs in $DIR)"
+fi
