@@ -29,7 +29,7 @@ import type { AgentMcpOAuthProvider } from "agents";
 import { webSearchTool } from "agents/websearch/ai-sdk";
 import type { ToolSet, UIMessage } from "ai";
 import type { CollectRef } from "./collect-tool";
-import { aeliosConfig, memoryTools } from "./aelios";
+import { aeliosConfig, memoryTools, type AeliosConfig } from "./aelios";
 import { claudeOnRunPath } from "./claude-run";
 import type { TaskExecution } from "./cloud-tasks";
 import { openFileTools } from "./file-summary";
@@ -423,6 +423,10 @@ export class Resident extends Think<Env> {
   async webModel() { return this.#services.config().webModel(); }
   async webModels() { return this.#services.config().webModels(); }
   async webSetModel(id: string) { return this.#services.config().webSetModel(id); }
+  async webKeepMemory() { return this.#services.config().webKeepMemory(); }
+  async webFindModels(query: string) { return this.#services.config().webFindModels(query); }
+  /** The first resident writes Aelios' configuration for all of them, one change at a time (resident/aelios-config-service.ts). */
+  keepModel(memory: AeliosConfig, name: string) { return this.#services.aeliosWriter.keepModel(memory, name); }
   async webPersona() { return this.#services.config().webPersona(); }
   async webSetPersona(text: string) { return this.#services.config().webSetPersona(text); }
   async webConfig() { return this.#services.config().webConfig(); }

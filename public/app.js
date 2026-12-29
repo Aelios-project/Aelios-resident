@@ -421,14 +421,15 @@ function resident() {
       this.panel = '';
       this.menu.open = false;
       Object.assign(this.picker, { open: false, busy: '', error: '' });
+      this.enabling = false;
       this.picUrls = {};
       this.stickerList = [];
       this.personaLoaded = false;
       this.wearLook('');
       this.hangWallpaper(null);
       this.persona = { text: '', at: null, fallback: '', versions: [] };
-      this.model = { model: '', removed: '', at: null, fallback: '', recent: [], lastUsage: null, memoryOff: false };
-      this.aeliosModels = { loaded: false, items: [], curated: false, error: '' };
+      this.model = { model: '', removed: '', at: null, fallback: '', recent: [], lastUsage: null, memoryOff: false, manage: false };
+      this.aeliosModels = { loaded: false, items: [], curated: false, manage: false, error: '' };
       this.usage = { loaded: false, busy: false, totals: null, rows: [], more: false, keepDays: 90 };
       this.resetKeptVoices();
       this.resetCollected();

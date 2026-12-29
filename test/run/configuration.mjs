@@ -29,7 +29,7 @@ export async function noModel() {
 
   await step("without Aelios the picker is told to keep to its own catalog", async () => {
     const list = await (await web("/web/models", "test-web-key")).json();
-    assert.deepEqual(list, { aelios: false, models: [], curated: false });
+    assert.deepEqual(list, { aelios: false, models: [], curated: false, manage: false });
     assert.equal((await log()).filter((e) => e.kind === "aelios.models").length, 0, "nothing is asked of an Aelios that is not connected");
   });
 }

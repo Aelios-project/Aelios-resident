@@ -91,7 +91,7 @@ page.stickers = { on: true, packs: [{ id: 'a' }, { id: 'b' }], left: 0 };
   const keys = page.CONFIG_GROUPS.flatMap((group) => Array.from(group.fields, (meta) => meta.key));
   assert.equal(new Set(keys).size, keys.length, 'a setting is in one place');
   const times = (what) => html.split(what).length - 1;
-  assert.equal(times('@click="openPicker()"'), 2, 'the model: under the name, and where the chat says it has no memory');
+  assert.deepEqual([times('@click="openPicker()"'), times('@click="enableMemory()"')], [1, 2], 'the model: under the name; memory for it where the chat and its page say it has none');
   assert.deepEqual([times('@click="openProfile()"'), times('@click="openSettingsHome()"')], [1, 1], 'its picture opens who it is, the dots settings');
   const tiles = html.slice(html.indexOf('<div class="tiles">'), html.indexOf('x-if="panelTab === \'stickers\'"'));
   for (const what of ['startCall()', "openSection('playground')", 'handoff()', 'newWindow()']) assert.ok(tiles.includes(`@click="${what}"`) && times(`@click="${what}"`) === 1, `${what}: behind the +, and only there`);

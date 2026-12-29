@@ -1,5 +1,6 @@
 // Stands in for the Telegram Bot API, Aelios, other MCP servers and the WeCom relay during local tests. Records every
 // call.
+import { fakeAeliosConfig } from "./support/aelios-config.mjs";
 import { fakeAeliosUpdate } from "./support/aelios-update.mjs";
 import http from "node:http";
 import { GIF, PNG } from "./zip.mjs";
@@ -137,6 +138,8 @@ const OGG = Buffer.concat([Buffer.from("OggS"), Buffer.alloc(28)]);
 const MP3 = Buffer.concat([Buffer.from("ID3"), Buffer.from([4, 0, 0, 0, 0, 0, 0]), Buffer.from([0xff, 0xfb, 0x90, 0x64]), Buffer.alloc(16000 - 4)]);
 
 let aeliosUpdate = fakeAeliosUpdate({ main: false });
+// Its configuration, when a test gives it one: the key is then the main one.
+let aeliosConfig = null;
 const server = http.createServer(async (req, res) => {
   const chunks = [];
   for await (const chunk of req) chunks.push(chunk);
@@ -175,18 +178,29 @@ const server = http.createServer(async (req, res) => {
     ghRepos.clear();
     parkState = { stop: 0, saved: {}, cleanups: 0 };
     aeliosUpdate = fakeAeliosUpdate({ main: false });
+    aeliosConfig = null;
     return reply({ ok: true });
   }
   if (url.pathname === "/__faults" && req.method === "POST") {
     faults = { ...faults, ...json };
     // faults.aeliosUpdate: how Aelios' own update stands from here on (support/aelios-update.mjs).
     if (json.aeliosUpdate) aeliosUpdate = fakeAeliosUpdate(json.aeliosUpdate);
+    // faults.aeliosConfig: its assistants, model list and catalog (support/aelios-config.mjs).
+    if (json.aeliosConfig) aeliosConfig = fakeAeliosConfig(json.aeliosConfig);
     return reply({ ok: true });
   }
 
   if (url.pathname.startsWith("/api/admin/update")) {
     log.push({ kind: "aelios.update", method: req.method, path: url.pathname });
     const { status, body } = await aeliosUpdate.answer(req.method, url.pathname, json);
+    return reply(body, status);
+  }
+
+  if (url.pathname === "/__aelios-config") return reply(aeliosConfig?.at.config ?? null);
+  if (url.pathname.startsWith("/api/gateway/")) {
+    log.push({ kind: "aelios.gateway", method: req.method, path: url.pathname });
+    if (!aeliosConfig) return reply({ error: "Owner key required" }, 401);
+    const { status, body } = await aeliosConfig.answer(req.method, url.pathname, json);
     return reply(body, status);
   }
 
@@ -688,6 +702,7 @@ const server = http.createServer(async (req, res) => {
   if (listed && req.method === "GET") {
     log.push({ kind: "aelios.models", identity: listed[1] ?? null, auth });
     if (faults.models === "refuse") return reply({ error: { message: "Unauthorized" } }, 401);
+    if (aeliosConfig) return reply({ object: "list", data: aeliosConfig.listed(listed[1]) }, 200, { "x-aelios-models": aeliosConfig.at.config.modelList ? "list" : "upstream" });
     return reply({ object: "list", data: [
       { id: "chatgpt/gpt-5", object: "model", created: 0, owned_by: "chatgpt", aelios: { main: true } },
       { id: "openrouter/openai/gpt-6.1-sol:floor", object: "model", created: 0, owned_by: "openrouter", aelios: { main: false } },
@@ -702,7 +717,8 @@ const server = http.createServer(async (req, res) => {
     // Like Aelios: a model needs its provider prefix; one outside the identity's main models gets no memory.
     // "dropped" stands for a model taken off the main list after it was picked: its trial call passed.
     if (!json.model.includes("/")) return reply({ error: { message: `"${json.model}" has no provider prefix; use the author/model form` } }, 400);
-    const off = json.model.includes("plain") || (json.model.includes("dropped") && purpose !== "auxiliary");
+    if (json.model.includes("broken")) return reply({ error: { message: "no credit left" } }, 402);
+    const off = aeliosConfig ? !aeliosConfig.remembers(gateway[1], json.model) : json.model.includes("plain") || (json.model.includes("dropped") && purpose !== "auxiliary");
     const memory = off ? "off" : purpose === "auxiliary" ? "skipped" : "injected";
     const headers = { "x-aelios-memory": memory };
     // faults.gateway: Aelios' model endpoint failing every call, as when Cloudflare cuts its Worker off (Error 1102).

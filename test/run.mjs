@@ -56,6 +56,8 @@
 //   model-failure  Aelios' gateway failing a turn (503 with Cloudflare's 1102 page, plain text or JSON, a dropped
 //            connection, a stream broken off): what the web page and Telegram say, what the chat keeps; Aelios'
 //            memory down while its model answers
+//   models   a model without memory picked with Aelios' main key: given memory and put on the model list, by several
+//            residents at once too; its whole catalog searched
 //   update   Aelios updated from the resident's page: one POST however many press it, on whichever resident's page
 //            (start wrangler with --var RESIDENT_UPSTREAM_URL:http://127.0.0.1:9999/o/resident)
 import { phase } from "./run/helpers.mjs";
@@ -79,6 +81,7 @@ import { residents } from "./run/residents.mjs";
 import { applyAll } from "./run/apply-all.mjs";
 import { group } from "./run/group.mjs";
 import { modelFailure } from "./run/model-failure.mjs";
+import { models } from "./run/models.mjs";
 import { update } from "./run/update.mjs";
 
 const stages = {
@@ -117,6 +120,7 @@ const stages = {
   group,
   "model-failure": modelFailure,
   update,
+  models,
 };
 
 if (Object.hasOwn(stages, phase)) await stages[phase](phase);

@@ -16,6 +16,7 @@ import { DEFAULT_RESIDENT, residentPrefix } from "../residents";
 import { TaskWorker } from "../task-worker";
 import { VOICE_MARK } from "../voice";
 import { TRANSLATE_EFFORT } from "../voice-translate";
+import { AeliosConfigService } from "./aelios-config-service";
 import { AlarmsService } from "./alarms-service";
 import { CacheWindowService, promptCache } from "./cache-window-service";
 import { ChannelsService } from "./channels-service";
@@ -86,6 +87,7 @@ export class ResidentServices {
   #playgroundNotes?: PlaygroundNotes;
   #worksService?: WorksService;
   #updateService?: UpdateService;
+  readonly aeliosWriter = new AeliosConfigService();
   #letters?: LettersService;
   #webHistoryService?: WebHistoryService;
   #webChatService?: WebChatService;
@@ -193,15 +195,13 @@ export class ResidentServices {
       groupIcon: (key) => this.groups().isIcon(key),
       lastUsage: () => this.models().lastUsage(),
       memoryOff: () => this.models().memoryOff(), gptTakes: () => this.models().gptTakes(),
-      tryModel: (model) => this.models().tryModel(model),
-      telegramState: () => this.channels().telegramState(),
-      wecomState: () => this.channels().wecomState(),
-      telegramToken: () => this.channels().telegramToken(),
-      telegramTokenChanged: (before) => this.channels().telegramTokenChanged(before),
+      tryModel: (model) => this.models().tryModel(model), forgetMemoryOff: () => this.host.ctx.storage.delete("aelios_memory"),
+      keepModel: async (memory, name) => (this.host.residentId === DEFAULT_RESIDENT ? this.aeliosWriter : await getAgentByName(this.host.env.RESIDENT, DEFAULT_RESIDENT)).keepModel(memory, name),
+      telegramState: () => this.channels().telegramState(), wecomState: () => this.channels().wecomState(),
+      telegramToken: () => this.channels().telegramToken(), telegramTokenChanged: (before) => this.channels().telegramTokenChanged(before),
       reconcileSchedules: () => this.host.reconcileScheduledTasks(),
       rearmAlarms: () => this.alarms().rearmAlarms(),
-      canOfferProactiveCall: () => this.proactiveCall().canOffer(),
-      cancelProactiveCalls: () => this.proactiveCall().cancelRingingCalls("config_off"),
+      canOfferProactiveCall: () => this.proactiveCall().canOffer(), cancelProactiveCalls: () => this.proactiveCall().cancelRingingCalls("config_off"),
       resetWecom: () => this.channels().resetWecom(),
       forgetAeliosBoot: () => this.host.ctx.storage.delete("aelios_boot"),
       retryLetterDelivery: (memory) => this.letters().retryDelivery(memory)

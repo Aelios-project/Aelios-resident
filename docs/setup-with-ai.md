@@ -186,7 +186,7 @@ curl -sS -X POST <住户地址>/web/config -H "x-web-key: <网页钥匙>" -H "co
 curl -s <Aelios 地址>/api/gateway/config -H "Authorization: Bearer <Aelios 钥匙>"
 ```
 
-- **住户就是用户在别处聊的那个 AI**：用那个助手已有的身份，记下它的 `slug`。看它的 `models` 能不能对上住户要用的模型，对不上就把模型加进去（照下面的 PATCH，只改这一项）。
+- **住户就是用户在别处聊的那个 AI**：用那个助手已有的身份，记下它的 `slug`。看它的 `models` 能不能对上住户要用的模型，对不上也不用改：钥匙是 `CHATBOX_API_KEY` 时，第 7 步选模型会自动加进去。用别的钥匙才要自己加（照下面的 PATCH，只改这一项）。
 - **住户是另一个 AI**：新建一个身份。`slug` 用这个 AI 名字的小写拼音或英文。
 
 PATCH 时 **`identities` 是整份替换的**：把拿到的配置里已有的身份原样放进列表，再加新的这个。
@@ -240,11 +240,12 @@ curl -sS -X POST <住户地址>/web/model -H "x-web-key: <网页钥匙>" -H "con
   -d '{"text":"anthropic/claude-sonnet-4.6"}'
 ```
 
-返回里 `"model"` 是你填的名字就换好了。模型名：接了 Aelios 就用 Aelios 那边模型清单里的名字（`GET <Aelios 地址>/<身份>/v1/models`，或网页门选模型弹出来的那份；Anthropic 的版本号用横杠）。Anthropic 的名字点和横杠两种写法住户都认，发给 Aelios 前会改成横杠。不换的话，留空就是默认的 `@cf/zai-org/glm-4.7-flash`，也从 Aelios 过。
+返回里 `"model"` 是你填的名字就换好了；用 `CHATBOX_API_KEY` 时，这个模型的长期记忆也一并开好了。模型名：接了 Aelios 就用 Aelios 那边模型清单里的名字（`GET <Aelios 地址>/<身份>/v1/models`，或网页门选模型弹出来的那份；Anthropic 的版本号用横杠）。Anthropic 的名字点和横杠两种写法住户都认，发给 Aelios 前会改成横杠。不换的话，留空就是默认的 `@cf/zai-org/glm-4.7-flash`，也从 Aelios 过。
 
 常见报错：
 
-- **「不在 Aelios 身份的主模型列表中」**：第 6 步身份的 `models` 对不上这个模型，改通配符。
+- **「不在 Aelios 身份的主模型列表中」**：住户手里不是 `CHATBOX_API_KEY`，没法自己加，而第 6 步身份的 `models` 又对不上这个模型：改通配符。
+- **「模型可用，但未能启用长期记忆」**：往 Aelios 身份里加这个模型没成，再选一次。还不行就看第 6 步填的 `AELIOS_IDENTITY` 是不是 Aelios 里有的身份，它的 `keys` 里有没有 `CHATBOX_API_KEY`。
 
 ## 8. 人设
 
