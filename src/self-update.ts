@@ -30,12 +30,15 @@ export const RELEASE_FILES = {
   payload: "resident-release.bin.gz"
 } as const;
 export const DEFAULT_SCRIPT = "aelios-resident";
-/** Cloudflare's token page with only Workers Scripts: Edit ticked; the user picks the account and clicks Create. */
-export const TOKEN_PAGE =
+const tokenPage = (...keys: string[]) =>
   "https://dash.cloudflare.com/?to=/:account/api-tokens&permissionGroupKeys=" +
-  encodeURIComponent(JSON.stringify([{ key: "workers_scripts", type: "edit" }])) +
+  encodeURIComponent(JSON.stringify(keys.map((key) => ({ key, type: "edit" })))) +
   "&name=" +
   encodeURIComponent("Apt 127 update");
+/** Cloudflare's token page with only Workers Scripts: Edit ticked; the user picks the account and clicks Create. */
+export const TOKEN_PAGE = tokenPage("workers_scripts");
+/** The same for a token that updates Aelios too, which also changes its database. */
+export const TOKEN_PAGE_BOTH = tokenPage("workers_scripts", "d1");
 
 const API = "https://api.cloudflare.com/client/v4";
 const MANIFEST_MAX = 2 * 1024 * 1024;
@@ -318,7 +321,7 @@ export async function install(c: Cloudflare, target: Target, release: Release, p
   );
   const migrations = migrationsFor(manifest.migrations, service.default_environment?.script?.migration_tag);
 
-  await step("切换到新版本");
+  await step(SWITCH_STEP);
   const assets = (manifest.metadata.assets ?? {}) as Record<string, unknown>;
   const metadata = {
     ...manifest.metadata,
@@ -347,6 +350,9 @@ type Saved = {
 type Latest = { version?: string; error?: string; at: number };
 const KEY = "self_update";
 const LATEST_KEY = "self_update_latest";
+/** The step while Aelios is the one being updated. */
+export const AELIOS_STEP = "Aelios";
+const SWITCH_STEP = "切换到新版本";
 
 export type UpdateView = {
   current: string | null;
@@ -364,7 +370,12 @@ export type UpdateView = {
 };
 
 /** What this code is: the release tag and version id on CF_VERSION; no tag when it was deployed from source. */
-export type Running = { tag: string | null; id: string | null };
+export type Running = {
+  tag: string | null;
+  id: string | null;
+  /** Whether an update runs in this very object: one that says it is running and does not was cut off. */
+  working?: boolean;
+};
 
 export function runningOf(env: { CF_VERSION?: { id?: string; tag?: string } }): Running {
   return { tag: env.CF_VERSION?.tag || null, id: env.CF_VERSION?.id || null };
@@ -383,11 +394,24 @@ async function latest(store: Store, source: Source, fresh: boolean): Promise<Lat
   return found;
 }
 
+/**
+ * Whether an update is on its way. One whose Durable Object was replaced before it could say how it ended is not; while
+ * it switches to the new version that is what should happen, so only time tells there.
+ */
+const underWay = (saved: Saved | undefined, running: Running) =>
+  saved?.state === "running" && Date.now() - (saved.at ?? 0) < RUN_STALE_MS && !arrived(saved, running) &&
+  (running.working !== false || saved.step === SWITCH_STEP);
+/** The version it was installing is the one running: the switch cut it off before it could say so. */
+const arrived = (saved: Saved | undefined, running: Running) => Boolean(saved?.goal && saved.goal === running.tag);
+/** The same, from what is kept. */
+export const updating = async (store: Store, running: Running) => underWay(await store.get<Saved>(KEY), running);
+const BUSY = "正在更新，请稍候";
+
 export async function updateView(store: Store, running: Running, fresh = false, source: Source = {}): Promise<UpdateView> {
   const [saved, newest] = await Promise.all([store.get<Saved>(KEY), latest(store, source, fresh)]);
   let state: UpdateView["state"] = saved?.state ?? "idle";
   // A run whose Durable Object was replaced before it could say how it ended.
-  if (state === "running" && Date.now() - (saved?.at ?? 0) > RUN_STALE_MS) state = "failed";
+  if (state === "running" && !underWay(saved, running)) state = arrived(saved, running) ? "done" : "failed";
   const newer = Boolean(newest.version && isNewer(newest.version, running.tag));
   return {
     current: running.tag,
@@ -396,7 +420,7 @@ export async function updateView(store: Store, running: Running, fresh = false, 
     connected: Boolean((saved?.token && saved.target) || source.token),
     script: saved?.target?.script ?? null,
     state,
-    step: state === "running" ? saved?.step ?? null : null,
+    step: state === "running" || state === "failed" ? saved?.step ?? null : null,
     goal: saved?.goal ?? null,
     error: state === "failed" ? saved?.error ?? "上次更新未完成，请重试" : null,
     checkError: newest.error ?? null,
@@ -418,38 +442,53 @@ export async function updateConnect(store: Store, running: Running, token: strin
   }
   if (!target) return { error: "Token 无法访问此住户，请在住户所在的账号中创建" };
   const saved = (await store.get<Saved>(KEY)) ?? {};
+  if (underWay(saved, running)) return { error: BUSY };
   await store.put(KEY, { ...saved, token: clean, target, state: undefined, error: undefined });
   return { script: target.script };
 }
 
-export async function updateForget(store: Store): Promise<void> {
+export async function updateForget(store: Store, running: Running): Promise<{ error?: string }> {
+  if (underWay(await store.get<Saved>(KEY), running)) return { error: BUSY };
   await store.delete(KEY);
+  return {};
 }
 
 /**
  * Start an update in the background (`waitUntil`) and say whether it started. It checks again that the token still
  * finds this Worker, so a token moved to another account cannot point it elsewhere.
+ *
+ * `aelios` updates Aelios and is waited for first: installing here replaces the code that would go on with it. However
+ * it goes, this Worker's own update follows, unless there is no token for that.
  */
 export async function updateStart(
   store: Store,
   running: Running,
   waitUntil: (work: Promise<unknown>) => void,
-  source: Source = {}
+  source: Source = {},
+  aelios?: () => Promise<void>
 ): Promise<{ error?: string }> {
   const fetcher = source.fetcher ?? fetch;
   // What is kept in storage stays as it is: a token from the secret is used, never written there.
   const saved = (await store.get<Saved>(KEY)) ?? {};
   const pasted = Boolean(saved.token && saved.target);
   const token = pasted ? saved.token : source.token;
-  if (!token) return { error: "请先填写 Cloudflare Token" };
+  if (!token && !aelios) return { error: "请先填写 Cloudflare Token" };
   const preferred = pasted ? saved.target!.script : DEFAULT_SCRIPT;
-  if (!running.id) return { error: "当前版本不支持一键更新，请先手动更新一次" };
-  if (saved.state === "running" && Date.now() - (saved.at ?? 0) < RUN_STALE_MS) return { error: "正在更新，请稍候" };
-  const c: Cloudflare = { token, fetcher };
+  if (!running.id && !aelios) return { error: "当前版本不支持一键更新，请先手动更新一次" };
+  if (underWay(saved, running)) return { error: BUSY };
   const mark = (patch: Partial<Saved>) => store.put(KEY, { ...saved, ...patch, at: Date.now() });
-  await mark({ state: "running", step: "检查最新版本", error: undefined, goal: undefined });
+  await mark({ state: "running", step: aelios ? AELIOS_STEP : "检查最新版本", error: undefined, goal: undefined });
   const work = (async () => {
     try {
+      if (aelios) {
+        await aelios().catch((error) => console.log("self-update: aelios failed", { error: String(error) }));
+        if (!token || !running.id) {
+          await mark({ state: "done", step: undefined, goal: undefined });
+          return;
+        }
+        await mark({ state: "running", step: "检查最新版本", goal: undefined });
+      }
+      const c: Cloudflare = { token: token!, fetcher };
       const release = await latestRelease(source);
       const goal = release.manifest.version;
       if (!isNewer(goal, running.tag)) {

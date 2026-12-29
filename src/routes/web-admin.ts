@@ -82,10 +82,13 @@ export async function handleGroup(request: Request, env: Env, url: URL): Promise
 /**
  * Updating the Worker itself from a signed release (self-update.ts), with the web door key only: the token kept for it
  * can replace the Worker. The same for every resident's page, since it lives in the first resident.
- *   GET  /web/update          the update card (?fresh=1 checks the newest release again)
- *   POST /web/update/connect  { token }: keep a Cloudflare token once it finds this Worker
- *   POST /web/update/start    install the newest release in the background
- *   POST /web/update/forget   drop the token
+ *   GET  /web/update          the update card (?fresh=1 checks the newest release again); `aelios` is how Aelios' own
+ *                             update stands, null when it cannot be updated from here (aelios-admin.ts), and
+ *                             `asking` that a slow Aelios is still being asked: what is there is from before
+ *   POST /web/update/connect  { token }: keep a Cloudflare token once it finds this Worker, and give it to
+ *                             Aelios if it has none that works
+ *   POST /web/update/start    install the newest release in the background, Aelios' first
+ *   POST /web/update/forget   drop the token kept here
  */
 export async function handleUpdate(request: Request, env: Env, url: URL, who: WebCaller): Promise<Response> {
   if (who.via !== "web") return Response.json({ error: "请使用网页密钥登录后更新" }, { status: 403 });
@@ -97,11 +100,13 @@ export async function handleUpdate(request: Request, env: Env, url: URL, who: We
   if (request.method !== "POST") return new Response("method not allowed", { status: 405 });
   if (tooLargeByHeader(request, JSON_MAX_BYTES)) return Response.json({ error: "请求内容过大" }, { status: 413 });
   const body = (await request.json().catch(() => ({}))) as { token?: unknown };
-  let done: { error?: string } = {};
+  let done: { error?: string; aelios?: string } = {};
   if (url.pathname === "/web/update/connect") done = await first.updateConnect(running, String(body.token ?? ""));
   else if (url.pathname === "/web/update/start") done = await first.updateStart(running);
-  else if (url.pathname === "/web/update/forget") await first.updateForget();
+  else if (url.pathname === "/web/update/forget") done = await first.updateForget(running);
   else return new Response("not found", { status: 404 });
   if (done.error) return Response.json({ error: done.error }, { status: 400 });
-  return Response.json(await first.updateInfo(running, false), { headers: NO_STORE });
+  const info = await first.updateInfo(running, false, Boolean(done.aelios));
+  if (done.aelios && info.aelios) info.aelios.error = done.aelios;
+  return Response.json(info, { headers: NO_STORE });
 }

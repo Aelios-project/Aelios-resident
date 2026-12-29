@@ -1,7 +1,7 @@
 // A headless Chrome driven over its own protocol, for the few things only a browser can show (a sandbox, a policy).
 // CHROME names the browser; without one the usual places are looked in, and null is given when there is none.
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -66,6 +66,9 @@ export async function openChrome() {
         close: () => send("Target.closeTarget", { targetId }),
         touch: (enabled) => send("Emulation.setTouchEmulationEnabled", { enabled, maxTouchPoints: enabled ? 5 : 1 }, sessionId),
         eval: (expression) => evaluate(sessionId, expression),
+        async shot(path) {
+          writeFileSync(path, Buffer.from((await send("Page.captureScreenshot", {}, sessionId)).data, "base64"));
+        },
         /** In the frame an element of the page shows. */
         async frame(selector, expression) {
           const { objectId } = await evaluate(sessionId, `document.querySelector(${JSON.stringify(selector)})`, {});

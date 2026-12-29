@@ -51,7 +51,8 @@ import type { WebIdentity } from "./resident/types";
 import type { WebSay } from "./resident/web-chat-service";
 import { type WorksInput, worksWeb } from "./resident/works-web";
 import { DEFAULT_RESIDENT } from "./residents";
-import type { Running, UpdateView } from "./self-update";
+import type { UpdateInfo } from "./resident/update-service";
+import type { Running } from "./self-update";
 import type { StickerFile } from "./stickers";
 import type { StepLike } from "./usage";
 import { voiceRules } from "./voice";
@@ -360,6 +361,8 @@ export class Resident extends Think<Env> {
   async webCollectedTicket(item: string) { return this.#services.webChat().collection().ticket(item); }
   /** Where its Aelios is: what a ticket opens is read there by the Worker itself (routes/collection.ts), not through here. */
   async aeliosUrl() { return aeliosConfig(this.cfg)?.url ?? null; }
+  /** The first resident updates Aelios with it (resident/update-service.ts). It holds the key: never for a page. */
+  async aeliosConfig() { return aeliosConfig(this.cfg); }
   async webCollectedFile(item: string) { return this.#services.webChat().collection().file(item); }
   async webReadingNotes(input: unknown, revision: unknown) { return this.#services.webChat().webReadingNotes(input, revision); }
   async webReadingNote(input: unknown, revision: unknown, selection: unknown) { return this.#services.webChat().webReadingNote(input, revision, selection); }
@@ -495,9 +498,9 @@ export class Resident extends Think<Env> {
   private lettersService(): LettersService { return this.#services.letters(); }
   private alarmsService(): AlarmsService { return this.#services.alarms(); }
 
-  updateInfo(running: Running, fresh: boolean): Promise<UpdateView> { return this.#services.update().info(running, fresh); }
+  updateInfo(running: Running, fresh: boolean, wait = false): Promise<UpdateInfo> { return this.#services.update().info(running, fresh, wait); }
   updateConnect(running: Running, token: string) { return this.#services.update().connect(running, token); }
-  updateForget(): Promise<void> { return this.#services.update().forget(); }
+  updateForget(running: Running) { return this.#services.update().forget(running); }
   updateStart(running: Running) { return this.#services.update().start(running); }
   /** What the web page opens with, in one call: each call is a trip to wherever the resident lives, and the page waits. */
   /** `open`: this is the default resident, off the list; the page belongs on that one now. */

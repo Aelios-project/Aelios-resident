@@ -134,8 +134,10 @@ start_mock() {
 }
 
 start_worker() {
-  local log="$DIR/wrangler-$1.log"
+  local name=$1 log="$DIR/wrangler-$1.log"
   shift
+  # The mock's address is not known where the stages are listed.
+  [ "$name" != update ] || set -- "$@" --var "RESIDENT_UPSTREAM_URL:$MOCK_URL/o/resident"
   # Stage flags come last so that no-model can clear AELIOS_URL.
   set -m
   FORCE_COLOR=0 WRANGLER_LOG=info npx wrangler dev --config wrangler.test.jsonc --ip 127.0.0.1 --port "$WORKER_PORT" --inspector-port "$inspector_port" \
@@ -282,6 +284,7 @@ fresh alarms "node test/run.mjs alarms" --var ALARM_MINUTE_SECONDS:0.05
 fresh tasks-quiet "node test/run.mjs tasks-quiet" --var CLOUD_TASK_QUIET_MINUTES:0.05
 fresh alarm-activity-worker "node test/alarm-activity-worker.mjs" --var ALARM_MINUTE_SECONDS:0.5
 fresh stall "node test/run.mjs stall" --var CHAT_STALL_SECONDS:2
+fresh update "node test/run.mjs update"
 fresh model-failure "node test/run.mjs model-failure"
 fresh telegram "node test/run.mjs telegram" --var TG_BOT_TOKEN: --var TG_WEBHOOK_SECRET:
 fresh menu "node test/run.mjs menu" --var TG_BOT_TOKEN: --var TG_WEBHOOK_SECRET: --local-upstream resident.test --upstream-protocol https
