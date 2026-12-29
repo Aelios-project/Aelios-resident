@@ -14,7 +14,6 @@
   <section class="page" x-ref="config" x-show="authed && view === 'config'">
 
     <!-- what is in the way, said on top -->
-    <p class="status-line needs" x-show="configSection === 'aelios' && aelios && model.memoryOff">当前模型不在此身份的主模型列表中，长期记忆不可用。</p>
     <p class="status-line needs" x-show="configSection === 'voice' && voiceStatus()" x-text="voiceStatus()"></p>
 
     <template x-if="configSection === 'letter'">
