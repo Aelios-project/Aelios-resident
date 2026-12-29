@@ -5,7 +5,7 @@ const wrong = (status, type) => reply(status, { error: { message: type, type } }
 
 /** `keys`: which space a key is bound to, or "" when it may name one. */
 export function fakeMemory({ keys = {} } = {}) {
-  const store = { memory: [], precious: [], notebook: [], log: [], keys, knowsExclude: true, down: false };
+  const store = { memory: [], precious: [], notebook: [], log: [], keys, knowsExclude: true, knowsProofread: true, down: false };
   let clock = Date.parse("2026-12-28T10:00:00Z");
   store.now = () => new Date(clock += 1000).toISOString();
   store.add = (kind, namespace, row) => {
@@ -39,13 +39,19 @@ export function fakeMemory({ keys = {} } = {}) {
       const limit = Number(url.searchParams.get("limit"));
       const left = newest.filter((row) => row.updated_at < from && !(store.knowsExclude && row.type === url.searchParams.get("exclude_type")));
       const page = left.slice(0, limit);
-      return reply(200, { data: page, namespace, paging: { limit, cursor: left.length > limit ? page.at(-1).updated_at : null, has_more: left.length > limit } });
+      return reply(200, { data: page, namespace, ...(store.knowsProofread ? { supports_proofread: true } : {}), paging: { limit, cursor: left.length > limit ? page.at(-1).updated_at : null, has_more: left.length > limit } });
     }
     const row = rows.find((one) => one.id === id);
     if (!row) return wrong(404, "invalid_request_error");
     if (method === "GET") return reply(200, { data: row });
     if (method === "PATCH") {
       if (row.decision) return wrong(409, "scoped_decision_immutable");
+      if (kind === "memory" && store.knowsProofread) {
+        if (body.proofread && body.source_message_ids !== undefined) return wrong(400, "invalid_request_error");
+        if (body.expected_updated_at !== undefined && body.expected_updated_at !== row.updated_at) return wrong(409, "memory_changed");
+      }
+      // Other words let go of the sources, unless they are only proofread (Aelios src/db/memories.ts).
+      if (kind === "memory" && body.content.trim() !== row.content && !(store.knowsProofread && body.proofread)) row.source_message_ids = [];
       Object.assign(row, { content: body.content.trim(), updated_at: store.now() });
       return reply(200, { data: row });
     }

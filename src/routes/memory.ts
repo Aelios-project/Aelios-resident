@@ -28,7 +28,7 @@ export async function handleMemory(request: Request, url: URL, agent: Agent): Pr
     case "POST /web/memory/link":
       return answer(await agent.webMemoryLink(String(body.slug ?? "")));
     case "POST /web/memory/save":
-      return answer(await agent.webMemorySave({ kind: body.kind, id: body.id, text: body.text, seen: body.seen }));
+      return answer(await agent.webMemorySave({ kind: body.kind, id: body.id, text: body.text, seen: body.seen, proofread: body.proofread }));
     case "POST /web/memory/delete":
       return answer(await agent.webMemoryDelete(body.kind, body.id));
     default:

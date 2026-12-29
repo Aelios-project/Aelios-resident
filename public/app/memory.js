@@ -142,7 +142,7 @@ function residentMemoryPage() {
       listTop = this.$refs.memory ? this.$refs.memory.scrollTop : 0;
       var paged = kind === 'notebook';
       this.memory.entry = { kind: kind, id: item.id, name: item.name || '', date: item.date, text: item.text || '', draft: item.text || '',
-        edit: kind === 'memory', loading: paged, busy: false, error: '' };
+        seen: item.seen, sourced: Boolean(item.sourced), proofread: false, edit: kind === 'memory', loading: paged, busy: false, error: '' };
       if (!paged) return;
       var entry = this.memory.entry;
       try {
@@ -181,29 +181,32 @@ function residentMemoryPage() {
       if (!this.entryDirty() || entry.busy || !entry.draft.trim()) return;
       var open = opens;
       var sent = entry.draft;
+      var memory = entry.kind === 'memory';
       entry.busy = true;
       entry.error = '';
       try {
         var saved = null;
-        for (var seen = entry.date; !saved;) {
+        for (var seen = memory ? entry.seen : entry.date; !saved;) {
           try {
-            saved = await this.api('/web/memory/save', { method: 'POST', body: { kind: entry.kind, id: entry.id, text: sent, seen: seen } });
+            saved = await this.api('/web/memory/save', { method: 'POST', body: Object.assign({ kind: entry.kind, id: entry.id, text: sent, seen: seen }, entry.sourced && entry.proofread ? { proofread: true } : {}) });
           } catch (error) {
-            if (error.status !== 409) throw error;
+            if (error.status !== 409 || memory) throw error;
             // Written by the resident since: over that one only, so one written while this is asked is asked about again.
             seen = (await this.api('/web/memory/page?id=' + encodeURIComponent(entry.id))).date;
             if (open !== opens || !confirm('此页在编辑期间已更新，是否覆盖？')) return;
           }
         }
         var row = this.memory.lists[entry.kind].items.find(function (item) { return item.id === entry.id; });
-        if (row) Object.assign(row, entry.kind === 'memory' ? { text: saved.text } : { date: saved.date });
+        if (row) Object.assign(row, memory ? { text: saved.text, seen: saved.seen, sourced: saved.sourced } : { date: saved.date });
         this.notify('已保存');
         if (open !== opens) return;
-        Object.assign(entry, { text: saved.text, date: saved.date });
+        Object.assign(entry, { text: saved.text, date: saved.date, seen: saved.seen, sourced: Boolean(saved.sourced) });
         // Typed on while it was being saved: that is still to be saved.
         if (entry.draft === sent) this.dropEntry();
       } catch (error) {
         if (!error.moved) entry.error = error.message;
+        // Changed elsewhere since: the list gets it as it is now, for when this is opened again.
+        if (memory && error.status === 409 && open === opens) this.loadMemory('memory');
       } finally {
         entry.busy = false;
       }

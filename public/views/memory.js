@@ -67,7 +67,12 @@
       <template x-if="memory.entry && !memory.entry.edit && memory.entry.text">
         <p class="card memory-text" x-text="memory.entry.text"></p>
       </template>
-      <span class="hint end memory-day" x-text="memory.entry && memoryDay(memory.entry.date)"></span>
+      <div class="memory-foot">
+        <template x-if="memory.entry && memory.entry.sourced">
+          <label class="check"><input type="checkbox" x-model="memory.entry.proofread"><span>仅校对，保留来源</span></label>
+        </template>
+        <span class="hint memory-day" x-text="memory.entry && memoryDay(memory.entry.date)"></span>
+      </div>
     </section>
   </template>
 `));

@@ -90,6 +90,77 @@ await test("the last line of a long page and the tick are over the keyboard", as
   await until("the list again", async () => (await text()).includes("小满的进度"));
 });
 
+await test("仅校对: offered for a memory with sources alone, not ticked, and over the keyboard with the words and the tick", async () => {
+  const sourced = fake.add("memory", "home", { content: `${Array.from({ length: 40 }, (_, n) => `第 ${n + 1} 句`).join("\n")}\n喜欢蓝色。。`, source_message_ids: ["msg_a"] });
+  const box = "document.querySelector('.memory-edit')";
+  const tickBox = "document.querySelector('.memory-foot input')";
+  const type = (words) => page.eval(`${box}.value = ${JSON.stringify(words)}, ${box}.dispatchEvent(new Event('input'))`);
+  const open = (id) => page.eval(`${app}.openEntry('memory', ${app}.memory.lists.memory.items.find((one) => one.id === ${JSON.stringify(id)}))`).then(() => until("its words", () => page.eval(`Boolean(${box})`)));
+  const list = () => page.eval(`${app}.showMemoryTab('memory'), ${app}.loadMemory('memory')`);
+  await list();
+  await open("memory_34");
+  assert.equal(await page.eval(`Boolean(${tickBox})`), false, "none without sources");
+  await shot("无来源-不显示");
+  await page.eval(`${app}.dropEntry()`);
+
+  await open(sourced.id);
+  assert.equal(await page.eval(`${tickBox}.checked`), false);
+  await shot("有来源-未勾选");
+  const words = sourced.content.replace("。。", "。");
+  await page.eval(`${box}.focus(), ${box}.setSelectionRange(${box}.value.length, ${box}.value.length)`);
+  for (const over of [280, 336, 390]) {
+    await page.eval(`keyboard(${over})`);
+    await until(`all of it over ${over}px of keyboard`, () => page.eval(`(() => {
+      const foot = document.querySelector('.memory-foot').getBoundingClientRect(), words = ${box}.getBoundingClientRect();
+      return foot.bottom <= 844 - ${over} && words.bottom <= foot.top && words.height >= 96 && ${box}.scrollTop + ${box}.clientHeight >= ${box}.scrollHeight - 1;
+    })()`));
+  }
+  await type(words);
+  // On the last of its words, and above and below them, not on the box.
+  const label = await page.eval(`(() => { const at = document.querySelector('.memory-foot .check').getBoundingClientRect(); return { right: at.right, top: at.top, bottom: at.bottom }; })()`);
+  assert.ok(label.bottom - label.top >= 44, JSON.stringify(label));
+  for (const [y, on] of [[label.top + 2, true], [label.bottom - 2, false], [(label.top + label.bottom) / 2, true]]) {
+    await page.click(label.right - 4, y);
+    assert.equal(await page.eval(`${tickBox}.checked`), on);
+  }
+  const tick = await until("the tick", () => page.eval(`(() => { const at = [...document.querySelectorAll('[aria-label="保存"]')].find((one) => one.offsetParent)?.getBoundingClientRect(); return at && { top: at.top, bottom: at.bottom }; })()`));
+  assert.ok(tick.top >= 0 && tick.bottom < 844 - 390, JSON.stringify(tick));
+  await page.eval("keyboard(336)");
+  await shot("已勾选-弹键盘");
+  await until("the tick to press", () => press("保存").then(() => true));
+  await until("saved", async () => sourced.content === words);
+  assert.deepEqual(sourced.source_message_ids, ["msg_a"]);
+  await page.eval("keyboard(0)");
+  await until("the list", () => page.eval(`!${app}.memory.entry`));
+
+  // Not ticked again by itself; changed elsewhere meanwhile, the words typed stay and the list gets the new ones.
+  await open(sourced.id);
+  assert.equal(await page.eval(`${tickBox}.checked`), false);
+  Object.assign(sourced, { content: "别处改的", updated_at: fake.now() });
+  await type("我改的");
+  await until("the tick to press", () => press("保存").then(() => true));
+  await until("said so", async () => (await text()).includes("此记忆已在别处更新，请复制修改内容后重新打开"));
+  assert.deepEqual([sourced.content, await page.eval(`${box}.value`)], ["别处改的", "我改的"]);
+  await shot("编辑期间已更新");
+  await press("返回");
+  await until("the new words", async () => (await text()).includes("别处改的"));
+  await open(sourced.id);
+  await type("我改的");
+  await until("the tick to press", () => press("保存").then(() => true));
+  await until("saved over it", async () => sourced.content === "我改的");
+  assert.deepEqual(sourced.source_message_ids, [], "not ticked: as it always was");
+  await until("the list", () => page.eval(`!${app}.memory.entry`));
+
+  // An Aelios from before it.
+  sourced.source_message_ids = ["msg_a"];
+  fake.knowsProofread = false;
+  await list();
+  await open(sourced.id);
+  assert.equal(await page.eval(`Boolean(${tickBox})`), false);
+  await page.eval(`${app}.dropEntry()`);
+  fake.knowsProofread = true;
+});
+
 await test("on a slow line, tabs and residents changed quickly never show another's", async () => {
   // The earlier asked, the later answered.
   let wait = 500;

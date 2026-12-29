@@ -6,7 +6,7 @@ import { context, copy, html } from './harness.mjs';
 const settle = () => new Promise((done) => setImmediate(done));
 const originalConfirm = context.confirm;
 const all = (items, more = {}) => ({ ready: true, items, next: null, ...more });
-const one = (id, text = id) => ({ id, text, date: '2026-12-28T10:00:00Z' });
+const one = (id, text = id) => ({ id, text, date: '2026-12-28T10:00:00Z', seen: '1', sourced: false });
 const FIELDS = [{ key: 'AELIOS_URL', kind: 'text', value: 'https://a.example', fromWorker: '' }, { key: 'AELIOS_NAMESPACE', kind: 'text', value: '', fromWorker: '' }];
 /** Every request waits in `asked` until the test answers it. */
 const fresh = (more = {}) => {
@@ -111,16 +111,17 @@ const texts = (page) => copy(page.memoryList().items.map((item) => item.text ?? 
   assert.deepEqual([questions, page.memory.entry.draft, page.view, page.resident], [3, '四楼', 'memory', 'default']);
   page.saveEntry();
   page.saveEntry();
-  assert.deepEqual(page.asked.slice(1).map((ask) => ask.body), [{ kind: 'memory', id: 'm1', text: '四楼', seen: '2026-12-28T10:00:00Z' }], 'tapped twice, sent once');
+  assert.deepEqual(page.asked.slice(1).map((ask) => ask.body), [{ kind: 'memory', id: 'm1', text: '四楼', seen: '1' }], 'tapped twice, sent once');
   page.asked[1].reject(new Error('保存失败（500），请重试'));
   await settle();
   assert.deepEqual([page.memory.entry.draft, page.memory.entry.error, page.memory.entry.busy], ['四楼', '保存失败（500），请重试', false]);
   page.saveEntry();
   page.memory.entry.draft = '四楼半';
-  page.asked[2].resolve(one('m1', '四楼'));
+  page.asked[2].resolve({ ...one('m1', '四楼'), seen: '2' });
   await settle();
   assert.deepEqual([page.memory.entry.draft, page.entryDirty(), texts(page)], ['四楼半', true, ['四楼']], 'typed on meanwhile');
   page.saveEntry();
+  assert.equal(page.asked[3].body.seen, '2', 'over what was just saved');
   page.asked[3].resolve(one('m1', '四楼半'));
   await settle();
   assert.deepEqual([page.memory.entry, texts(page), page.said.at(-1)], [null, ['四楼半'], '已保存']);
@@ -136,6 +137,24 @@ const texts = (page) => copy(page.memoryList().items.map((item) => item.text ?? 
   page.asked.at(-1).resolve({ gone: ['m1', 'm3'] });
   await settle();
   assert.deepEqual([page.memory.entry, texts(page)], [null, ['m2']]);
+}
+
+// 仅校对 goes along only when it is ticked, on a memory with sources; one changed since is said, and the list asked for again.
+{
+  const page = fresh();
+  context.confirm = () => { throw new Error('a memory is not asked about'); };
+  page.openRow('aelios');
+  page.asked[0].resolve(all([{ ...one('m1', '三楼。。'), sourced: true }]));
+  await settle();
+  page.openEntry('memory', page.memoryList().items[0]);
+  assert.deepEqual([page.memory.entry.sourced, page.memory.entry.proofread], [true, false]);
+  page.memory.entry.draft = '三楼。';
+  page.memory.entry.proofread = true;
+  page.saveEntry();
+  assert.deepEqual(page.asked[1].body, { kind: 'memory', id: 'm1', text: '三楼。', seen: '1', proofread: true });
+  page.asked[1].reject(Object.assign(new Error('此记忆已在别处更新，请复制修改内容后重新打开'), { status: 409 }));
+  await settle();
+  assert.deepEqual([page.memory.entry.error, page.memory.entry.draft, page.asked.length, page.asked[2].path], ['此记忆已在别处更新，请复制修改内容后重新打开', '三楼。', 3, '/web/memory']);
 }
 
 // A page of the notebook is read when it is opened; one left before it came is not the next one's.
