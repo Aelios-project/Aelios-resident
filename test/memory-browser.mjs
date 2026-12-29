@@ -116,7 +116,13 @@ await test("仅校对: offered for a memory with sources alone, not ticked, and 
     })()`));
   }
   await type(words);
-  await page.eval(`${tickBox}.click()`);
+  // On the last of its words, and above and below them, not on the box.
+  const label = await page.eval(`(() => { const at = document.querySelector('.memory-foot .check').getBoundingClientRect(); return { right: at.right, top: at.top, bottom: at.bottom }; })()`);
+  assert.ok(label.bottom - label.top >= 44, JSON.stringify(label));
+  for (const [y, on] of [[label.top + 2, true], [label.bottom - 2, false], [(label.top + label.bottom) / 2, true]]) {
+    await page.click(label.right - 4, y);
+    assert.equal(await page.eval(`${tickBox}.checked`), on);
+  }
   const tick = await until("the tick", () => page.eval(`(() => { const at = [...document.querySelectorAll('[aria-label="保存"]')].find((one) => one.offsetParent)?.getBoundingClientRect(); return at && { top: at.top, bottom: at.bottom }; })()`));
   assert.ok(tick.top >= 0 && tick.bottom < 844 - 390, JSON.stringify(tick));
   await page.eval("keyboard(336)");
@@ -133,7 +139,7 @@ await test("仅校对: offered for a memory with sources alone, not ticked, and 
   Object.assign(sourced, { content: "别处改的", updated_at: fake.now() });
   await type("我改的");
   await until("the tick to press", () => press("保存").then(() => true));
-  await until("said so", async () => (await text()).includes("此记忆已更新，请返回后重新打开"));
+  await until("said so", async () => (await text()).includes("此记忆已在别处更新，请复制修改内容后重新打开"));
   assert.deepEqual([sourced.content, await page.eval(`${box}.value`)], ["别处改的", "我改的"]);
   await shot("编辑期间已更新");
   await press("返回");

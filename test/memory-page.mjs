@@ -96,7 +96,7 @@ const LISTS = ["/web/memory", "/web/memory?q=%E5%AF%86", "/web/memory/precious",
   assert.deepEqual(fake.log.at(-1).body, { namespace: "home", content: "喜欢蓝色。", expected_updated_at: item.seen, proofread: true });
 
   // Changed since it was opened: not written over. The same words there already are an earlier save whose answer was lost.
-  assert.deepEqual(await save("喜欢绿色。", { seen: item.seen, proofread: true }), { status: 409, data: { error: "此记忆已更新，请返回后重新打开" } });
+  assert.deepEqual(await save("喜欢绿色。", { seen: item.seen, proofread: true }), { status: 409, data: { error: "此记忆已在别处更新，请复制修改内容后重新打开" } });
   assert.equal(made.content, "喜欢蓝色。");
   assert.deepEqual((await save("喜欢蓝色。", { seen: item.seen, proofread: true })).data, proofread.data);
 

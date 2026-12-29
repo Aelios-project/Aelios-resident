@@ -152,9 +152,9 @@ const texts = (page) => copy(page.memoryList().items.map((item) => item.text ?? 
   page.memory.entry.proofread = true;
   page.saveEntry();
   assert.deepEqual(page.asked[1].body, { kind: 'memory', id: 'm1', text: '三楼。', seen: '1', proofread: true });
-  page.asked[1].reject(Object.assign(new Error('此记忆已更新，请返回后重新打开'), { status: 409 }));
+  page.asked[1].reject(Object.assign(new Error('此记忆已在别处更新，请复制修改内容后重新打开'), { status: 409 }));
   await settle();
-  assert.deepEqual([page.memory.entry.error, page.memory.entry.draft, page.asked.length, page.asked[2].path], ['此记忆已更新，请返回后重新打开', '三楼。', 3, '/web/memory']);
+  assert.deepEqual([page.memory.entry.error, page.memory.entry.draft, page.asked.length, page.asked[2].path], ['此记忆已在别处更新，请复制修改内容后重新打开', '三楼。', 3, '/web/memory']);
 }
 
 // A page of the notebook is read when it is opened; one left before it came is not the next one's.

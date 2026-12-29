@@ -180,7 +180,7 @@ export class MemoryService {
     if (type === "memory_changed") {
       // The same words there already: an earlier save whose answer was lost.
       const now = (await this.ask(own.config, this.path(own.config, kind, id)))?.body.data as Row | undefined;
-      return now?.content === text ? this.remembered(now) : { error: "此记忆已更新，请返回后重新打开", status: 409 };
+      return now?.content === text ? this.remembered(now) : { error: "此记忆已在别处更新，请复制修改内容后重新打开", status: 409 };
     }
     return type === "scoped_decision_immutable" ? { error: "此记忆不支持修改" } : failed(answer.status, "保存失败");
   }
