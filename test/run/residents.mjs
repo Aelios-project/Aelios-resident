@@ -301,19 +301,23 @@ export async function residents() {
     assert.deepEqual((await now()).sort(), ["kiki", "kiki"]);
     await save("AELIOS_API_KEY", "another-key");
     assert.deepEqual([(await now()).sort(), await wrote(), (await json("/r/kiki/web/check")).data.link], [["kiki", "kiki"], before, null]);
-    // Off to another Aelios, away at first; its key makes it another one.
+    // Off to another Aelios, away at first, which has none of its name.
     await save("AELIOS_URL", "http://127.0.0.1:9");
     assert.deepEqual([(await now()).sort(), (await json("/r/kiki/web/check")).data.link], [["kiki", "kiki"], "pending"]);
     await save("AELIOS_API_KEY", "third-key");
-    await setUp({ wait: 8000 });
+    const there = { ...moon, slug: "luna" };
+    await setUp({ identities: [there], wait: 8000 });
     const started = Date.now();
     await save("AELIOS_URL", MOCK.replace("127.0.0.1", "localhost"));
     assert.ok(Date.now() - started < 4500, `saved in ${Date.now() - started} ms`);
     assert.equal((await json("/r/kiki/web/check")).data.link, "pending");
-    await setUp();
+    await setUp({ identities: [there] });
     let link = (await json("/r/kiki/web/memory/link")).data;
     if (link.state === "pending") link = (await json("/r/kiki/web/memory/link")).data;
-    assert.deepEqual([link, (await now()).sort()], [{ state: "ready", moved: true }, ["kiki", "moon"]]);
+    assert.deepEqual([link, (await now()).sort()], [{ state: "ready", moved: true }, ["kiki", "kiki"]]);
+    assert.deepEqual((await (await fetch(`${MOCK}/__aelios-config`)).json()).identities.map((one) => one.slug), ["luna", "kiki"]);
+    // The first resident talks as the key's first one there.
+    await setUp({ identities: [{ ...moon, slug: "home", namespace: "test-space" }, moon] });
     // Back where it was: as it was there.
     await save("AELIOS_URL", "");
     await save("AELIOS_API_KEY", "");

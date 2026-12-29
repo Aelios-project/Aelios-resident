@@ -436,7 +436,7 @@ export class Resident extends Think<Env> {
   /** The first resident writes Aelios' configuration for all of them, one change at a time (resident/aelios-config-service.ts). */
   keepModel(memory: AeliosConfig, name: string) { return this.#services.aeliosWriter.keepModel(memory, name); }
   listModel(memory: AeliosConfig, name: string) { return this.#services.aeliosWriter.listModel(memory, name); }
-  linkAssistant(memory: AeliosConfig, me: Asking, pick?: string) { return this.#services.aeliosWriter.linkAssistant(memory, me, pick); }
+  linkAssistant(memory: AeliosConfig, me: Asking, pick?: string | null) { return this.#services.aeliosWriter.linkAssistant(memory, me, pick); }
   /** Holds the key: from resident to resident only. */
   aeliosSource() { return this.#services.aeliosWriter.aeliosSource(); }
   async aeliosJoin(): Promise<void> { return this.#services.config().link.join(); }

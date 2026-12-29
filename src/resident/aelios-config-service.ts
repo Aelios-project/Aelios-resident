@@ -37,7 +37,7 @@ export class AeliosConfigService {
   }
 
   /** The assistant a resident talks as, not one another resident on the same Aelios does. The first one counts off the list too. */
-  linkAssistant(config: AeliosConfig, me: Asking, pick?: string): Promise<Link> {
+  linkAssistant(config: AeliosConfig, me: Asking, pick?: string | null): Promise<Link> {
     return this.inTurn(async () => {
       const others = await Promise.all([...new Set([DEFAULT_RESIDENT, ...this.ids()])].filter((id) => id !== me.id).map((id) => this.configOf(id)));
       for (const [id, given] of this.#given) {
@@ -45,7 +45,9 @@ export class AeliosConfigService {
         else if (id !== me.id) others.push(given.config);
       }
       const link = await linkAssistant(config, me, others.filter((one) => one !== null && (one.url === config.url || one.key === config.key)) as AeliosConfig[], pick);
-      if (link.state === "ready") this.#given.set(me.id, { config: { ...config, identity: link.slug, namespace: link.namespace }, until: Date.now() + GIVEN_MS });
+      const given = link.state === "ready" ? { identity: link.slug, namespace: link.namespace }
+        : link.state === "kept" && me.back !== undefined ? { identity: me.keep ?? "", namespace: me.back } : null;
+      if (given) this.#given.set(me.id, { config: { ...config, ...given }, until: Date.now() + GIVEN_MS });
       return link;
     });
   }

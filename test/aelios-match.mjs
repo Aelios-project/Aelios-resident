@@ -285,14 +285,12 @@ await test("found before: another key changes nothing, another Aelios is looked 
   const asked = home.at.asked.length;
   for (const key of ["main", "im", "main"]) await it.save("AELIOS_API_KEY", key);
   assert.deepEqual([it.is(), home.at.asked.length], [["b", "b", "done"], asked]);
-  // Typed for another resident meanwhile, which is allowed: it is still this one's.
-  await resident("mochi", { "env:AELIOS_URL": home.url, "env:AELIOS_API_KEY": "main", "env:AELIOS_IDENTITY": "b" });
-  const other = aelios({ identities: [one("b"), one("c")] });
+  const other = aelios({ identities: [one("d"), one("c")] });
   homes.set(new URL(other.url).host, ((answer) => (method, path, body, key) => answer(method, path, body, key === "Bearer theirs" ? "Bearer main" : "Bearer none"))(homes.get(new URL(other.url).host)));
   await it.save("AELIOS_URL", other.url);
   assert.deepEqual([it.is(), await it.look()], [["b", "b", "keep"], { state: "pending", reason: "API Key 不正确" }]);
   await it.save("AELIOS_API_KEY", "theirs");
-  assert.deepEqual(it.is(), [undefined, undefined, "choose"], "an assistant of the same name there is another one");
+  assert.deepEqual(it.is(), [undefined, undefined, "choose"], "it has none of that name");
   await it.look("c");
   assert.deepEqual(it.is(), ["c", "c", "done"]);
   await it.connect(home);
@@ -301,6 +299,49 @@ await test("found before: another key changes nothing, another Aelios is looked 
   await it.save("AELIOS_IDENTITY", "a");
   await it.connect(aelios());
   assert.deepEqual(it.is(), ["a", "b", undefined]);
+});
+
+await test("at a new address that cannot be reached yet, another key does not make it look anew", async () => {
+  const home = aelios({ identities: [one("a"), one("b", "bb")] });
+  for (const [rows, is] of [[{ "env:AELIOS_IDENTITY": "b", "env:AELIOS_NAMESPACE": "bb", aelios_match: "done" }, ["b", "bb", "done"]], [{}, [undefined, undefined, undefined]]]) {
+    const { resident } = house();
+    const it = resident("default", { "env:AELIOS_URL": "https://old.test", "env:AELIOS_API_KEY": "old", ...rows });
+    // Typed for another resident meanwhile, which is allowed: it is still this one's.
+    resident("mochi", { "env:AELIOS_URL": home.url, "env:AELIOS_API_KEY": "main", "env:AELIOS_IDENTITY": "b" });
+    home.at.down = true;
+    await it.save("AELIOS_URL", home.url);
+    await it.save("AELIOS_API_KEY", "main");
+    assert.deepEqual(it.is(), [is[0], is[1], "keep"]);
+    home.at.down = false;
+    assert.deepEqual([await it.look(), it.is(), home.patched()], [{ state: "ready" }, is, 0]);
+  }
+});
+
+await test("back where it was: not to an assistant or a space another resident has by now, which is asked about", async () => {
+  for (const taken of [{ "env:AELIOS_IDENTITY": "wangshu", "env:AELIOS_NAMESPACE": "wangshu" }, { "env:AELIOS_IDENTITY": "x", "env:AELIOS_NAMESPACE": "wangshu" }, null]) {
+    for (const rows of [{}, { "env:AELIOS_IDENTITY": "wangshu", "env:AELIOS_NAMESPACE": "wangshu", aelios_match: "done" }]) {
+      const home = aelios({ identities: [one("wangshu"), one("x"), one("y")] });
+      const { resident } = house();
+      const it = resident("wangshu", { "env:AELIOS_URL": home.url, "env:AELIOS_API_KEY": "main", ...rows });
+      const before = [it.is(), it.talks()];
+      await it.connect(aelios({ identities: [one("wangshu")] }));
+      if (taken) resident("mochi", { "env:AELIOS_URL": home.url, "env:AELIOS_API_KEY": "main", ...taken });
+      await it.save("AELIOS_URL", home.url);
+      if (!taken) { assert.deepEqual([it.is(), it.talks()], before); continue; }
+      const { state, choices } = await it.look();
+      assert.deepEqual([it.is(), state, choices.some((a) => a.slug === taken["env:AELIOS_IDENTITY"]), home.patched()], [[undefined, undefined, "choose"], "choose", false, 0]);
+      await it.look("y");
+      assert.deepEqual(it.is(), ["y", "y", "done"]);
+    }
+  }
+  // Only cleared and typed again, it was never away: still its own.
+  const home = aelios({ identities: [one("wangshu")] });
+  const { resident } = house();
+  const it = resident("wangshu", { "env:AELIOS_URL": home.url, "env:AELIOS_API_KEY": "main" });
+  resident("mochi", { "env:AELIOS_URL": home.url, "env:AELIOS_API_KEY": "main", "env:AELIOS_IDENTITY": "wangshu" });
+  await it.save("AELIOS_API_KEY", "");
+  await it.save("AELIOS_API_KEY", "main");
+  assert.deepEqual([it.is(), it.talks()], [[undefined, undefined, undefined], ["wangshu", "wangshu"]]);
 });
 
 await test("a key mistyped at first is not taken for one that is not the main one", async () => {

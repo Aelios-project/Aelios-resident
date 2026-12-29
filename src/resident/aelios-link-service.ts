@@ -3,11 +3,11 @@ import type { Asking, Link } from "../aelios-admin";
 import { DEFAULT_RESIDENT } from "../residents";
 
 /**
- * How it stands. Until it is settled: "pending", "keep" (the same, and what it talks as now stays if it is there) or
- * "choose". "done": the identity and space saved here were found, not typed.
+ * How it stands. Until it is settled: "pending", "keep" (the same, and what it talks as now stays if it is there),
+ * "back" (what it had with this address before, unless another resident has it by now) or "choose". "done": the identity and space saved here were found, not typed.
  */
 const MARK = "aelios_match";
-/** What was saved as identity and space with each address it was connected to before: going back there is going back to them. */
+/** What was saved as identity and space with each address it was connected to before, the one left last at the end. */
 const BEFORE = "aelios_before";
 const IDENTITY = "AELIOS_IDENTITY";
 const NAMESPACE = "AELIOS_NAMESPACE";
@@ -29,7 +29,7 @@ type LinkHost = {
   /** The model it talks with, by Aelios' name for it; `box`: it is on a box, and this is the default one. */
   model(): { model: string; box: boolean };
   /** The first resident's (aelios-config-service.ts). */
-  writer(): Promise<{ aeliosSource(): Promise<AeliosConfig | null>; linkAssistant(config: AeliosConfig, me: Asking, pick?: string): Promise<Link> }>;
+  writer(): Promise<{ aeliosSource(): Promise<AeliosConfig | null>; linkAssistant(config: AeliosConfig, me: Asking, pick?: string | null): Promise<Link> }>;
   /** Settled; `found`: it talks as another assistant now. */
   settled(found: boolean): Promise<void>;
   waitUntil(work: Promise<unknown>): void;
@@ -49,7 +49,7 @@ export class AeliosLinkService {
 
   private get mark(): string { return this.host.setting(MARK) ?? ""; }
   /** Not settled yet, and how; null when it is. */
-  waiting(): "pending" | "choose" | null { return this.mark === "choose" ? "choose" : this.mark === "pending" || this.mark === "keep" ? "pending" : null; }
+  waiting(): "pending" | "choose" | null { return this.mark === "choose" ? "choose" : ["pending", "keep", "back"].includes(this.mark) ? "pending" : null; }
 
   private byHand(): boolean {
     const { env } = this.host;
@@ -74,24 +74,32 @@ export class AeliosLinkService {
     const config = aeliosConfig(this.host.cfg());
     const waiting = this.waiting();
     if (last && !waiting && last.url !== config?.url) {
-      const now = [this.host.setting(`env:${IDENTITY}`) ?? "", this.host.setting(`env:${NAMESPACE}`) ?? ""];
-      this.host.saveSetting(BEFORE, JSON.stringify({ ...this.before(), [last.url]: now }));
+      const { [last.url]: _, ...rest } = this.before();
+      this.host.saveSetting(BEFORE, JSON.stringify({ ...rest, [last.url]: this.now() }));
     }
     if (!config) return this.settle();
     const been = this.before()[config.url];
     if (last?.url === config.url) {
       // Another key alone changes nothing for one that is settled.
       if (!waiting) return;
-      if (this.mark === "keep" && !been && last.key !== config.key) this.start("pending");
-    } else if (been) this.start("keep", ...been);
+    } else if (been) {
+      // It never settled anywhere else in between: that is still what it talks as.
+      const still = (!last || this.mark === "keep") && Object.keys(this.before()).at(-1) === config.url && String(been) === String(this.now());
+      if (still) this.host.saveSetting(MARK, "keep");
+      else this.start("back");
+    }
     // The same key at another address is the same Aelios at a new one, as far as can be told.
     else if (last?.key === config.key && (!waiting || this.mark === "keep")) this.host.saveSetting(MARK, "keep");
     else this.start("pending");
     await this.soon(this.next());
   }
 
-  private start(mark: "pending" | "keep", identity = "", namespace = ""): void {
-    this.give(identity, namespace);
+  private now(): [identity: string, namespace: string] {
+    return [this.host.setting(`env:${IDENTITY}`) ?? "", this.host.setting(`env:${NAMESPACE}`) ?? ""];
+  }
+
+  private start(mark: "pending" | "back"): void {
+    this.give("", "");
     this.host.saveSetting(MARK, mark);
   }
 
@@ -146,12 +154,20 @@ export class AeliosLinkService {
     // One just made has none of its own: that of the first resident that has. Kept here only once an assistant is found.
     const config = own ?? (await writer.aeliosSource());
     if (!config || this.byHand()) return this.stay();
-    const me: Asking = { id: this.host.residentId(), keep: this.mark === "keep" ? own?.identity : undefined, name: this.host.cfg().RESIDENT_NAME?.trim() ?? "", ...this.host.model() };
-    const link = await writer.linkAssistant(config, me, pick);
+    const mark = this.mark;
+    const been = mark === "back" && own ? this.before()[own.url] : undefined;
+    const me: Asking = { id: this.host.residentId(), keep: mark === "keep" || been ? been?.[0] || own?.identity : undefined, back: been && (been[1] || own?.namespace), name: this.host.cfg().RESIDENT_NAME?.trim() ?? "", ...this.host.model() };
+    const link = await writer.linkAssistant(config, me, pick ?? (mark === "choose" ? null : undefined));
     // Changed meanwhile: by hand, which stands, or to another connection, which is looked at next.
     const now = aeliosConfig(this.host.cfg());
     if (!this.waiting() || now?.url !== own?.url || now?.key !== own?.key) return { state: this.waiting() ?? "ready" };
     if (link.state === "pending") return link;
+    if (link.state === "kept" && been) {
+      this.give(...been);
+      this.settle();
+      await this.host.settled(true);
+      return { state: "ready", moved: true };
+    }
     if (link.state === "manual" || link.state === "kept") return this.stay();
     if (link.state === "choose") {
       // Until then it talks as the key's first one, as with nothing filled in.

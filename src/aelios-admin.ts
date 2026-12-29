@@ -260,8 +260,8 @@ export async function keepModel(config: AeliosConfig, model: string): Promise<st
   }
 }
 
-/** The resident an assistant is looked for. `keep`: the one it talks as, when that is to stay (aelios-match.ts). `model`: see `box`, for a resident on a box, which needs none here. */
-export type Asking = { id: string; keep?: string; name: string; model: string; box: boolean };
+/** The resident an assistant is looked for. `keep`: the one it talks as, when that is to stay, `back`: the space, when it is to come back to it (aelios-match.ts). `model`: see `box`, for a resident on a box, which needs none here. */
+export type Asking = { id: string; keep?: string; back?: string; name: string; model: string; box: boolean };
 export type Link =
   | { state: "ready"; slug: string; namespace: string }
   | { state: "choose"; choices: { slug: string; name: string }[] }
@@ -278,13 +278,13 @@ async function unknownKey(config: AeliosConfig): Promise<boolean> {
 }
 
 /** The assistant a resident talks as (aelios-match.ts): found, with memory for the model it uses, or made. */
-export async function linkAssistant(config: AeliosConfig, me: Asking, others: Taken[], pick?: string): Promise<Link> {
+export async function linkAssistant(config: AeliosConfig, me: Asking, others: Taken[], pick?: string | null): Promise<Link> {
   let found: Found | undefined;
   let link: Link = { state: "pending", reason: "" };
   try {
     await changeConfig(config, ({ identities, modelList }) => {
       // Decided once: the second look is only for whether it was kept.
-      found ??= findAssistant(identities, others, me.id, me.keep, pick);
+      found ??= findAssistant(identities, others, me.id, me.keep, pick, me.back);
       if ("keep" in found) {
         link = { state: "kept" };
         return null;
