@@ -24,6 +24,7 @@ const article = (title, text) => `<html><head><title>${title}</title></head><bod
 const LONG = "今天的新闻很长。".repeat(200);
 const HUGE = `${"今天的新闻很长。".repeat(20)}\n\n`.repeat(100) + "最后一段。";
 const GBK = new Uint8Array([0xc4, 0xe3, 0xba, 0xc3, 0xca, 0xc0, 0xbd, 0xe7]); // 你好世界
+const SHELL = '<html><head><title>壳</title><script src="/app.js"></script></head><body><div id="app"></div></body></html>';
 let requests = [];
 
 const pages = {
@@ -32,7 +33,11 @@ const pages = {
   "https://example.com/to-local": () => new Response(null, { status: 301, headers: { location: "http://127.0.0.1/admin" } }),
   "https://example.com/to-evil": () => new Response(null, { status: 302, headers: { location: "https://evil.test/" } }),
   "https://example.com/loop": () => new Response(null, { status: 302, headers: { location: "https://example.com/loop" } }),
-  "https://example.com/shell": () => html('<html><head><title>壳</title></head><body><div id="app"></div></body></html>'),
+  "https://example.com/shell": () => html(SHELL),
+  "https://example.com/loading": () => html('<html><head><title>壳</title><script src="/app.js"></script></head><body>加载中，请稍候</body></html>'),
+  "https://example.com/refused": () => new Response("no", { status: 403 }),
+  "https://example.com/short": () => html(article("便条", "今天休息。")),
+  "https://example.com/stray-quote": () => html(`<html><head><title>首页</title><meta name="itunes" content="app-argument=" "=""></head><body><a title='a > b' href = "/x>y">一</a><p>${LONG}</p></body></html>`),
   "https://example.com/missing": () => new Response("nope", { status: 404 }),
   "https://example.com/photo": () => new Response(new Uint8Array([1, 2, 3]), { headers: { "content-type": "image/png" } }),
   "https://example.com/long": () => html(article("长文", LONG)),
@@ -92,16 +97,23 @@ globalThis.fetch = async (input, init = {}) => {
   return page(headers, body);
 };
 
-function browser() {
+const FULL = "脚本跑完以后才有的正文。".repeat(60);
+/** Browser Run: what each engine shows of a page, { down: status } when Browser Run fails, a number when the site answers with that status. */
+function browser(shows = {}) {
   const calls = [];
   return {
     calls,
+    get engines() {
+      return calls.map((call) => call.options.browser ?? "chrome");
+    },
     async quickAction(action, options) {
       calls.push({ action, options });
+      const { [options.browser ?? "chrome"]: text = FULL } = shows;
+      if (typeof text === "object") return Response.json({ success: false, errors: [{ message: "no" }] }, { status: text.down });
       return Response.json({
         success: true,
-        result: article("壳", "脚本跑完以后才有的正文。".repeat(60)),
-        meta: { status: 200, title: "壳", finalUrl: options.url }
+        result: article("壳", typeof text === "number" ? "no" : text),
+        meta: { status: typeof text === "number" ? text : 200, title: "壳", finalUrl: options.url }
       });
     }
   };
@@ -190,7 +202,12 @@ await step("an empty JavaScript page is opened in the browser, without pictures"
   assert.ok(text.includes("(opened in a browser)"));
   assert.equal(b.calls.length, 1);
   assert.equal(b.calls[0].action, "content");
+  assert.deepEqual(b.engines, ["chrome"]);
   assert.deepEqual(b.calls[0].options.rejectResourceTypes, ["image", "media", "font"]);
+  // A page is often blank at the first quiet moment, and a page that never goes quiet still has text.
+  assert.equal(b.calls[0].options.waitForTimeout, 2_000);
+  assert.equal(b.calls[0].options.bestAttempt, true);
+  assert.ok(b.calls[0].options.actionTimeout > b.calls[0].options.gotoOptions.timeout + 2_000);
   // Requests to private addresses written in the URL are refused inside the browser too.
   const blocked = (url) => b.calls[0].options.rejectRequestPattern.some((pattern) => new RegExp(pattern).test(url));
   for (const url of ["http://127.0.0.1/", "http://169.254.169.254/latest", "http://10.1.2.3:8080/x", "http://192.168.1.1/", "http://172.20.0.1/", "http://localhost:8787/", "http://[::1]/", "http://user@10.0.0.1/"]) {
@@ -199,6 +216,59 @@ await step("an empty JavaScript page is opened in the browser, without pictures"
   for (const url of ["https://example.com/", "https://172.217.1.1/", "https://news.10.example/", "https://www.localhost-news.com/"]) {
     assert.ok(!blocked(url), `the browser may load ${url}`);
   }
+});
+
+await step("Kitesurf steps in when Chrome is not to be had, for a refused page too", async () => {
+  for (const url of ["https://example.com/shell", "https://example.com/refused"]) {
+    const b = browser({ chrome: { down: 429 } });
+    const text = await read({ compressor: null, browser: b }, { url });
+    assert.deepEqual(b.engines, ["chrome", "kitesurf"]);
+    assert.ok(text.includes("脚本跑完以后才有的正文。"), text);
+    assert.equal(b.calls[1].options.waitForTimeout, 2_000);
+    assert.deepEqual(b.calls[1].options.rejectRequestPattern, b.calls[0].options.rejectRequestPattern);
+  }
+  const down = await read({ compressor: null, browser: browser({ chrome: { down: 500 }, kitesurf: { down: 500 } }) }, { url: "https://example.com/refused" });
+  assert.match(down, /HTTP 403, and the browser could not open it either/);
+});
+
+await step("a site that refuses Chrome, or that Chrome cannot finish, is not opened again in Kitesurf", async () => {
+  for (const chrome of [403, { down: 422 }]) {
+    const b = browser({ chrome });
+    assert.match(await read({ compressor: null, browser: b }, { url: "https://example.com/refused" }), /HTTP 403, and the browser could not/);
+    assert.deepEqual(b.engines, ["chrome"]);
+  }
+});
+
+await step("what the plain fetch read is kept when the browser shows nothing", async () => {
+  const b = browser({ chrome: "" });
+  const text = await read({ compressor: null, browser: b }, { url: "https://example.com/loading" });
+  assert.ok(text.endsWith("加载中，请稍候"), text);
+  assert.ok(!text.includes("opened in a browser"));
+});
+
+await step("a page nobody could read is asked for again next time", async () => {
+  const c = cache();
+  for (const b of [browser({ chrome: "" }), browser({ chrome: { down: 422 } }), undefined]) {
+    assert.match(await read({ compressor: null, cache: c, browser: b }, { url: "https://example.com/shell" }), /no readable text on this page/);
+    assert.equal(c.pages.size, 0);
+  }
+  assert.ok((await read({ compressor: null, cache: c, browser: browser() }, { url: "https://example.com/shell" })).includes("脚本跑完以后才有的正文。"));
+  assert.equal(c.pages.size, 1);
+});
+
+await step("a short page without scripts is just short: no browser", async () => {
+  const b = browser();
+  const text = await read({ compressor: null, browser: b }, { url: "https://example.com/short" });
+  assert.ok(text.endsWith("今天休息。"), text);
+  assert.equal(b.calls.length, 0);
+});
+
+await step("a stray quote in one tag does not swallow the rest of the page", async () => {
+  const b = browser();
+  const text = await read({ compressor: null, browser: b }, { url: "https://example.com/stray-quote" });
+  assert.match(text, /^# 首页\n/);
+  assert.ok(text.includes("[一](https://example.com/x%3Ey)") && text.includes("今天的新闻很长。"), text);
+  assert.equal(b.calls.length, 0);
 });
 
 await step("without a browser, the empty page comes back as it is", async () => {

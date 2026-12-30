@@ -8,7 +8,7 @@
   "keep_vars": true,
   // Workers AI, plus AI Gateway for vendor models such as anthropic/claude-* and for web search.
   "ai": { "binding": "AI" },
-  // Cloudflare's headless Chrome, for pages web_fetch can only read once their JavaScript has run.
+  // Cloudflare's headless Chrome and Kitesurf, for pages web_fetch can only read once their JavaScript has run.
   // Workers Paid includes 10 browser hours a month; without this binding those pages come back nearly empty.
   "browser": { "binding": "BROWSER" },
   // Cloudflare Images, to scale the photos she sends down to what the model reads (pictures.ts). Its free
