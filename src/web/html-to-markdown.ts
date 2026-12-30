@@ -1,4 +1,5 @@
-// From https://github.com/sakisakisa-design/web-fetch (src/lib/html-to-markdown.ts at 65e7d4e), unchanged.
+// From https://github.com/sakisakisa-design/web-fetch (src/lib/html-to-markdown.ts at 65e7d4e). Changed here:
+// findTagEnd, where a stray quote in one tag dropped the rest of the page.
 // MIT License, Copyright (c) 2026 Claude World.
 
 /**
@@ -198,17 +199,24 @@ export function* tokenize(html: string): Generator<Token> {
   }
 }
 
-/** Find the `>` closing a tag, skipping any inside quoted attribute values. */
+/**
+ * Find the `>` closing a tag, skipping any inside quoted attribute values. As in browsers, a quote opens a value
+ * only right after `=`: in `<meta content="app-argument=" "="">` the stray one is part of a name.
+ */
 function findTagEnd(html: string, from: number): number {
   let quote: string | null = null;
+  let afterEquals = false;
   for (let i = from; i < html.length; i++) {
     const ch = html[i] as string;
     if (quote) {
       if (ch === quote) quote = null;
-    } else if (ch === '"' || ch === "'") {
+    } else if (afterEquals && (ch === '"' || ch === "'")) {
       quote = ch;
+      afterEquals = false;
     } else if (ch === ">") {
       return i;
+    } else if (!/\s/.test(ch)) {
+      afterEquals = ch === "=";
     }
   }
   return -1;

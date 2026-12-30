@@ -15,7 +15,7 @@
 
 import { tool } from "ai";
 import { z } from "zod";
-import { renderInBrowser, WEB_USER_AGENT } from "./browser";
+import { BrowserFailure, renderInBrowser, WEB_USER_AGENT, type Engine } from "./browser";
 import { compressPage, type Compressor } from "./compress";
 import { htmlToMarkdown } from "./html-to-markdown";
 import { headersFor, isAccessSignIn, type SiteKey } from "./site-keys";
@@ -33,8 +33,10 @@ const MAX_CHARS = 12_000;
 const CACHE_CHARS = 200_000;
 // Bytes read from a response at most; the rest of a huge page is dropped.
 const MAX_BYTES = 5_000_000;
-// Below this much visible text, the plain fetch most likely got an empty JavaScript shell.
+// Below this much visible text, a page with scripts most likely has not shown what it holds.
 const THIN_CHARS = 500;
+// What can fill a page in after it has loaded. Without any of these a short page is simply short.
+const FILLS_IN = /<(?:script|iframe|frameset)[\s>]|http-equiv=["']?refresh/i;
 const MAX_REDIRECTS = 5;
 const FETCH_TIMEOUT_MS = 15_000;
 const BROWSER_TIMEOUT_MS = 20_000;
@@ -188,7 +190,7 @@ export async function readPage(reader: Pick<Reader, "browser" | "keys" | "xai" |
   const hasKey = Boolean(headersFor(keys, url));
   const xai = hasKey ? undefined : reader.xai;
   if (xai && isXUrl(url) && !signal.aborted) return readX(xai, url, url, signal);
-  let plain: (Page & { thin: boolean }) | null = null;
+  let plain: PlainPage | null = null;
   let failure = "";
   try {
     plain = await plainFetch(url, signal, keys, Boolean(xai));
@@ -204,9 +206,9 @@ export async function readPage(reader: Pick<Reader, "browser" | "keys" | "xai" |
     if (plain) return stripThin(plain);
     throw new Error(failure);
   }
-  let rendered: Awaited<ReturnType<typeof renderInBrowser>>;
+  let rendered: Awaited<ReturnType<typeof openInBrowser>>;
   try {
-    rendered = await renderInBrowser(reader.browser, url, WEB_USER_AGENT, BROWSER_TIMEOUT_MS);
+    rendered = await openInBrowser(reader.browser, url, signal);
   } catch (error) {
     console.error("web_fetch: the browser could not open the page", { error: String(error) });
     if (plain) return stripThin(plain);
@@ -214,8 +216,30 @@ export async function readPage(reader: Pick<Reader, "browser" | "keys" | "xai" |
   }
   if (xai && isXUrl(rendered.url) && !signal.aborted) return readX(xai, url, rendered.url, signal);
   const { markdown, title } = htmlToMarkdown(rendered.html, rendered.url);
+  if (plain?.thin && !markdown) return stripThin(plain);
   const name = title || rendered.title;
-  return { url: rendered.url, ...(name ? { title: name } : {}), content: markdown, browser: true };
+  return unlessEmpty({ url: rendered.url, ...(name ? { title: name } : {}), content: markdown, browser: true });
+}
+
+/**
+ * Chrome first: it shows more pages, and sooner. Kitesurf costs nothing, so it steps in when Chrome is not to be had
+ * (429: the day's minutes are used up; 5xx). A page Chrome did open but could not finish (422) is not opened twice.
+ */
+async function openInBrowser(browser: BrowserRun, url: string, signal: AbortSignal) {
+  const open = (engine: Engine) => renderInBrowser(browser, url, WEB_USER_AGENT, { timeoutMs: BROWSER_TIMEOUT_MS, engine, settle: true });
+  try {
+    return await open("chrome");
+  } catch (error) {
+    const status = error instanceof BrowserFailure && error.side === "browser-run" ? error.status ?? 0 : 0;
+    if (signal.aborted || (status !== 429 && status < 500)) throw error;
+    console.error("web_fetch: Chrome was not available, trying Kitesurf", { error: String(error) });
+    return open("kitesurf");
+  }
+}
+
+/** Nothing to read this time does not mean nothing for the next hour. */
+function unlessEmpty(page: Page): Page {
+  return page.content ? page : { ...page, cacheable: false };
 }
 
 /** An X post through Grok. Its failure is not turned into an empty page, so nothing is cached and asking again retries. */
@@ -235,8 +259,11 @@ async function readX(xai: XaiReader, asked: string, post: string, signal: AbortS
   }
 }
 
-function stripThin({ thin: _thin, ...page }: Page & { thin: boolean }): Page {
-  return page;
+/** What the plain fetch got: `thin` when the browser should have a look too. */
+type PlainPage = Page & { thin: boolean };
+
+function stripThin({ thin: _thin, ...page }: PlainPage): Page {
+  return unlessEmpty(page);
 }
 
 /** The request's headers with a key's in place of any of the same name, whatever its case (an Accept in a key wins). */
@@ -246,7 +273,7 @@ function withKey(base: Record<string, string>, key: Record<string, string> | nul
   return headers;
 }
 
-async function plainFetch(url: string, signal: AbortSignal, keys: readonly SiteKey[] = [], stopAtX = false): Promise<Page & { thin: boolean }> {
+async function plainFetch(url: string, signal: AbortSignal, keys: readonly SiteKey[] = [], stopAtX = false): Promise<PlainPage> {
   const fetchSignal = AbortSignal.any([signal, AbortSignal.timeout(FETCH_TIMEOUT_MS)]);
   const dns = new Map<string, Promise<string[]>>();
   let current = url;
@@ -305,8 +332,9 @@ async function plainFetch(url: string, signal: AbortSignal, keys: readonly SiteK
     await response.body?.cancel();
     throw new Final(`it is ${type.split(";")[0]}, not a text page. web_fetch only returns text`);
   }
-  const { markdown, title, textLength } = htmlToMarkdown(await readText(response, type), current);
-  return { url: current, ...(title ? { title } : {}), content: markdown, thin: textLength < THIN_CHARS };
+  const html = await readText(response, type);
+  const { markdown, title, textLength } = htmlToMarkdown(html, current);
+  return { url: current, ...(title ? { title } : {}), content: markdown, thin: textLength < THIN_CHARS && FILLS_IN.test(html) };
 }
 
 /** The body as text, at most MAX_BYTES of it, in the charset the page declares (many Chinese sites still use GBK). */

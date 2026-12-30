@@ -263,7 +263,7 @@ async function notePage(start: URL, browser: BrowserRun | undefined, keys: reado
     const cookie = noteCookie(keys, new URL(cookieOrigin).hostname);
     const opened = Date.now();
     try {
-      const rendered = await renderInBrowser(browser, target.href, WEB_USER_AGENT, 12_000, browserCookies(cookie, cookieOrigin));
+      const rendered = await renderInBrowser(browser, target.href, WEB_USER_AGENT, { timeoutMs: 12_000, cookies: browserCookies(cookie, cookieOrigin) });
       signal.throwIfAborted();
       const finalUrl = xhsUrl(rendered.url);
       const expected = finalUrl && noteId(finalUrl);
