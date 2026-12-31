@@ -76,7 +76,7 @@ function playgroundPage(getEpoch) {
       if (before) clearTimeout(before.timer);
       closed = null;
       var mine = run = { id: id, name: 'r' + (++runs), port: null, saves: {}, rev: 0, set: {}, drop: {}, waiting: [], timer: 0, busy: null, moved: false, plays: new Map(), last: before && before.last,
-        events: again ? before.events : [], alone: again ? before.alone : {}, guests: again ? before.guests : null, touched: !again, asked: new Set(), frame: null, kept: {}, since: 0, pace: before ? before.pace : { left: SAVES.most, at: Date.now() }, left: before ? this.unsaved(before) : null };
+        events: again ? before.events : [], alone: again ? before.alone : Object.create(null), guests: again ? before.guests : null, touched: !again, asked: new Set(), frame: null, kept: {}, since: 0, pace: before ? before.pace : { left: SAVES.most, at: Date.now() }, left: before ? this.unsaved(before) : null };
       measured = null;
       Object.assign(game, { loading: true, error: '', newer: false, moved: false, blocked: [], broke: null, link: '', thinking: false, ask: false, say: '', menu: false });
       try {
@@ -315,7 +315,7 @@ function playgroundPage(getEpoch) {
         asked = run.guests = { at: now, known: asked ? asked.known : [] };
         asked.list = this.api('/web/works/guests?id=' + run.id).then(function (data) {
           return Promise.all((data.guests || []).map(async function (one) { return { id: one.id, name: one.name, avatar: await picture(one.avatar) }; }));
-        }).then(function (list) { return asked.known = list; });
+        }).then(function (list) { return asked.known = list; }, function () { asked.at -= GUESTS_MS - 3000; return asked.known; });
       }
       return { value: await asked.list };
     },
@@ -360,7 +360,7 @@ function playgroundPage(getEpoch) {
         this.api('/web/works/stop', { method: 'POST', body: { id: mine.id, call: String(call) } }).catch(function () {});
       });
       try {
-        if (mine.touched || !navigator.userActivation || navigator.userActivation.isActive) mine.alone = {};
+        if (mine.touched || !navigator.userActivation || navigator.userActivation.isActive) mine.alone = Object.create(null);
         else mine.alone[seat] = (mine.alone[seat] || 0) + 1;
         mine.touched = false;
         if (mine.alone[seat] > UNATTENDED) {
@@ -369,7 +369,7 @@ function playgroundPage(getEpoch) {
           settle = null;
           game.ask = false;
           if (!on) return { code: cancelled ? 'cancelled' : 'denied', error: '已停止' };
-          mine.alone = {};
+          mine.alone = Object.create(null);
         }
         game.thinking = true;
         game.say = '';

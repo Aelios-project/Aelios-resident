@@ -82,7 +82,8 @@ export class PlayTable {
   }
 
   async guests(): Promise<Guest[]> {
-    const asked = await Promise.allSettled((await this.others()).map((id) => within(REACH_MS, this.called(id))));
+    const others = await within(REACH_MS, this.others()).catch((): string[] => []);
+    const asked = await Promise.allSettled(others.map((id) => within(REACH_MS, this.called(id))));
     return asked.flatMap((one) => (one.status === "fulfilled" && one.value ? [one.value] : []));
   }
 
