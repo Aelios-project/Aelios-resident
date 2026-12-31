@@ -31,6 +31,8 @@ let real = null;
 // As when a phone lets go of a page: no stop of it gets here.
 let deaf = false;
 const stops = [];
+// The number the service gave the page as it opened the work last.
+let opened = 0;
 // What the service says to the next request to play, instead of a move.
 let refusal = null;
 const strays = [];
@@ -76,6 +78,7 @@ const server = createServer(async (request, response) => {
         stops.push(JSON.parse(text));
       }
       const { status, text: said } = await worksRoute(real, request.method, `http://x${request.url}`, text);
+      if (path === "/web/works/open") opened = JSON.parse(said).run;
       response.writeHead(status, { "content-type": "application/json" }).end(said);
       return;
     }
@@ -466,9 +469,14 @@ await test("loaded again while somebody is thinking, the page or the whole windo
     const before = stops.length;
     await page.eval("void location.reload()");
     await until("the stop as the window goes", async () => gone());
-    assert.equal(stops.length, before + 1);
+    assert.deepEqual(stops.slice(before), [{ id, run: opened }], "for what this run of the page asked, and no other");
+    assert.ok(opened > 0);
     await again();
     assert.equal(await inside(ask), "H9");
+    // Nobody is thinking: there is nothing to stop.
+    await page.eval("void location.reload()");
+    await again();
+    assert.equal(stops.length, before + 1);
     await think();
     await inside("void setTimeout(() => location.reload())");
     await until("the old one to be stopped", async () => gone());

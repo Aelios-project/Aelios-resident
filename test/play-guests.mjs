@@ -329,3 +329,17 @@ await test("a question taken over before its model was asked counts nothing", as
   assert.equal((await next).answer.cards, "3");
   assert.deepEqual([host.calls.length, host.works.playsUsed()], [1, 1]);
 });
+
+await test("a stop that names no run stops whatever is asked: an older page's, and 陪玩 switched off", async () => {
+  for (const who of [undefined, "mochi"]) for (const stop of [(works, id) => works.stop(id, "1"), (works, id) => works.stop(id), (works, id) => works.allow(id, { play: false })]) {
+    let aborted = 0;
+    const wait = ({ abortSignal }) => new Promise((resolve, reject) => abortSignal.addEventListener("abort", () => { aborted += 1; reject(abortSignal.reason); }));
+    const { host, mochi } = household({ host: { answers: [wait] }, mochi: { answers: [wait] } });
+    const { id } = host.works.create({ source: page(), maker: "user" }).work;
+    const going = host.works.play(id, "1", move({ who }), host.works.open(id).run);
+    while (!(who ? mochi : host).calls.length) await soon();
+    stop(host.works, id);
+    assert.equal((await going).code, "cancelled");
+    assert.equal(aborted, 1);
+  }
+});
