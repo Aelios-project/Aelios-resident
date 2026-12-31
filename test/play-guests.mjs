@@ -1,5 +1,5 @@
 // Unit tests for other residents at a playground work (src/resident/play-guests.ts): whom a page can ask, what each is
-// told and answers with, whose limits count, stops, waits and the note. Usage: node test/play-guests.mjs
+// told and answers with, whose limits count, stops, waits, pages loaded again and the note. Usage: node test/play-guests.mjs
 import assert from "node:assert/strict";
 import { mock } from "node:test";
 import { page, say, service, test, w, worksWeb } from "./support/works.mjs";
@@ -278,5 +278,68 @@ await test("the host's note says whose moves were whose, and goes to each guest 
     assert.equal(kiki.told.length, 0, "one that was deleted meanwhile is not brought back");
   } finally {
     Date.now = now;
+  }
+});
+
+await test("a later run of the page takes over from an earlier one, here and at a guest; never the other way round", async () => {
+  for (const who of [undefined, "mochi"]) {
+    const signals = [];
+    const wait = ({ abortSignal }) => new Promise((resolve, reject) => { signals.push(abortSignal); abortSignal.addEventListener("abort", () => reject(abortSignal.reason)); });
+    const answers = [wait, wait, '{"cards":"3"}', '{"cards":"4"}'];
+    const { host, mochi } = household({ host: { answers }, mochi: { answers } });
+    const seat = who ? mochi : host;
+    const { id } = host.works.create({ source: page(), maker: "user" }).work;
+    const other = host.works.create({ source: page("other"), maker: "user", name: "别的" }).work.id;
+    const [first, second, third] = [1, 2, 3].map(() => host.works.open(id).run);
+    assert.ok(first < second && second < third, "also when opened within the same moment");
+    const ask = (run, call = "1", work = id) => host.works.play(work, call, move({ who }), run);
+    const thinking = async (n) => { while (signals.length < n) await soon(); };
+    const old = ask(first);
+    await thinking(1);
+    assert.equal((await ask(first, "2")).code, "busy", "the same run asks twice");
+    assert.equal((await ask(undefined)).code, "busy", "a page from before runs had numbers waits, as it did");
+    assert.equal((await ask(host.works.open(other).run, "1", other)).code, "busy", "another work is no later run of this one");
+    const next = ask(second);
+    assert.deepEqual(await old, { code: "busy", error: "已在其他窗口继续" });
+    assert.ok(signals[0].aborted);
+    await thinking(2);
+    // Both pages are open and go on asking: the earlier one does not get it back.
+    for (let i = 0; i < 3; i++) assert.equal((await ask(first)).code, "busy");
+    host.works.stop(id, "1", first);
+    assert.equal(signals[1].aborted, false, "the first call of an earlier run is another call");
+    // Two at once: the last one stays, and the one between never gets to a model.
+    const fourth = host.works.open(id).run;
+    const [between, last] = [ask(third), ask(fourth)];
+    assert.equal((await next).code, "busy");
+    assert.equal((await between).code, "busy");
+    assert.equal((await last).answer.cards, "3");
+    assert.deepEqual([seat.calls.length, seat.works.playsUsed()], [3, 3], "the two that were stopped had counted");
+    assert.equal(host.notes.count(id), 1, "only what was answered is in the log");
+    assert.equal((await ask(first)).answer.cards, "4", "with nobody else asking, an earlier page plays on");
+  }
+});
+
+await test("a question taken over before its model was asked counts nothing", async () => {
+  const { host } = household({ host: { answers: ['{"cards":"3"}'] } });
+  const { id } = host.works.create({ source: page(), maker: "user" }).work;
+  const [first, second] = [host.works.open(id).run, host.works.open(id).run];
+  const old = host.works.play(id, "1", move(), first);
+  const next = host.works.play(id, "1", move(), second);
+  assert.equal((await old).code, "busy");
+  assert.equal((await next).answer.cards, "3");
+  assert.deepEqual([host.calls.length, host.works.playsUsed()], [1, 1]);
+});
+
+await test("a stop that names no run stops whatever is asked: an older page's, and 陪玩 switched off", async () => {
+  for (const who of [undefined, "mochi"]) for (const stop of [(works, id) => works.stop(id, "1"), (works, id) => works.stop(id), (works, id) => works.allow(id, { play: false })]) {
+    let aborted = 0;
+    const wait = ({ abortSignal }) => new Promise((resolve, reject) => abortSignal.addEventListener("abort", () => { aborted += 1; reject(abortSignal.reason); }));
+    const { host, mochi } = household({ host: { answers: [wait] }, mochi: { answers: [wait] } });
+    const { id } = host.works.create({ source: page(), maker: "user" }).work;
+    const going = host.works.play(id, "1", move({ who }), host.works.open(id).run);
+    while (!(who ? mochi : host).calls.length) await soon();
+    stop(host.works, id);
+    assert.equal((await going).code, "cancelled");
+    assert.equal(aborted, 1);
   }
 });

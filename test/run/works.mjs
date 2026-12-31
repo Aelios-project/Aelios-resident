@@ -210,4 +210,34 @@ export async function works() {
     assert.equal((await mochi("usage")).rows.length, used);
     assert.equal((await mochi("say", { text: "刚才好玩吗" })).status, "completed");
   });
+
+  await step("a page loaded again while somebody was thinking is answered at once, by the first resident and by a guest", async () => {
+    await mochi("config", { key: "PLAYGROUND_PLAYS", text: "20" });
+    const opened = async () => (await get(`/web/works/open?id=${id}`)).run;
+    const ask = (run, who, as, more = {}) => act("play", { id, run, call: "1", request: { who, instruction: "出牌", state: { as }, reply: { cards: as === "slow" ? "OLD" : "3" }, ...more } });
+    for (const who of ["", "mochi"]) {
+      const old = await opened();
+      const started = Date.now();
+      // Gone with its page: nobody hears the answer.
+      const gone = new AbortController();
+      const lost = fetch(`${base}/web/works/play`, { method: "POST", signal: gone.signal, headers: { "x-web-key": KEY, "content-type": "application/json" },
+        body: JSON.stringify({ id, run: old, call: "1", request: { who, instruction: "慢慢想", state: { as: "slow" }, reply: { cards: "OLD" } } }) }).catch(() => {});
+      await sleep(700);
+      assert.equal((await ask(old, who, "look")).code, "busy", "the page itself still has one at a time");
+      gone.abort();
+      await lost;
+      const fresh = await opened();
+      const answer = await ask(fresh, who, "look");
+      assert.equal(answer.answer?.cards, "3", JSON.stringify(answer));
+      assert.ok(Date.now() - started < 3500, "before the old question would have been answered");
+      // The late word of the page that went is not about this one's question, though both count from 1.
+      const going = ask(fresh, who, "slow", { reply: { cards: "NEW" } });
+      await sleep(500);
+      await act("stop", { id, run: old });
+      assert.equal((await ask(old, who, "look")).code, "busy", "nor does an earlier page take over");
+      assert.equal((await going).answer.cards, "NEW");
+      const { say: told } = (await ask(fresh, who, "look")).answer;
+      assert.ok(told.includes("NEW") && !told.includes("OLD"), told);
+    }
+  });
 }

@@ -33,8 +33,8 @@ export async function worksWeb(works: WorksService, action: string, input: Works
     case "POST restore": return reply(works.restore(id, Number(input.version), input.saves === true));
     case "POST allow": return reply(works.allow(id, input));
     case "POST event": return reply(await works.event(id, input.event));
-    case "POST stop": works.stop(id, input.call); return reply({ ok: true });
-    case "POST play": return reply(await works.play(id, input.call, input.request));
+    case "POST stop": works.stop(id, input.call, input.run); return reply({ ok: true });
+    case "POST play": return reply(await works.play(id, input.call, input.request, input.run));
     case "POST close": return reply(await works.putAway(id, input.note));
     default: return reply({ error: "操作不存在" }, 404);
   }
