@@ -24,8 +24,12 @@ export async function handleWorks(request: Request, url: URL, agent: Awaited<Ret
       input = await request.json<WorksInput>().catch(() => ({}));
     }
   }
-  // The model may think for a minute.
-  if (action === "POST play") return slowAnswer(agent.webWorks(action, input).then(({ text }) => JSON.parse(text) as object));
+  // The model may think for a minute. A refusal goes with the status it was given: the page reads its code only when that is 200.
+  if (action === "POST play") {
+    let given = 200;
+    const answer = agent.webWorks(action, input).then(({ status, text }) => { given = status; return JSON.parse(text) as object; });
+    return slowAnswer(answer, { statusOf: () => given });
+  }
   const { status, text } = await agent.webWorks(action, input);
   // A page's source is only ever downloaded from here: it is somebody's code and must not run on this address.
   if (action === "GET source" && status === 200) {

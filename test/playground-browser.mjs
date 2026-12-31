@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { openChrome, until } from "./support/chrome.mjs";
 import { sendPublic } from "./support/public-files.mjs";
+import { worksRoute } from "./support/works-route.mjs";
 
 const chrome = await openChrome();
 if (!chrome) {
@@ -24,6 +25,8 @@ const work = { id: "w_000000000001", name: "探针", about: "", icon: "", window
 let saves = {};
 let rev = 0;
 const plays = [];
+// What the service says to the next request to play, instead of a move.
+let refusal = null;
 const strays = [];
 // How often the other residents were looked up.
 let looked = 0;
@@ -45,7 +48,6 @@ const answers = {
     for (const key of body.drop ?? []) delete saves[key];
     return { rev: ++rev };
   },
-  "POST /web/works/play": (body) => (plays.push(body.request), { answer: { move: "I8", say: "轮到我了" } }),
   "POST /web/works/allow": (body) => ({ work: Object.assign(work, body.play === undefined ? {} : { play: body.play ? "on" : "off" }) }),
   "POST /web/works/event": () => ({ ok: true }),
   "GET /web/works/versions": () => ({ versions: [{ n: work.version, maker: "user", at: 1, saved: false }, { n: 1, maker: "user", at: 1, saved: false }] }),
@@ -62,6 +64,12 @@ const server = createServer(async (request, response) => {
     for await (const part of request) text += part;
     if (request.headers["x-web-key"] !== "k") strays.push(`no key: ${path}`);
     if (down && path === "/web/works/save") { refused += 1; response.writeHead(503).end(); return; }
+    if (path === "/web/works/play") {
+      const works = { play: async (id, call, asked) => (plays.push(asked), refusal ?? { answer: { move: "I8", say: "轮到我了" } }) };
+      const real = await worksRoute(works, request.method, `http://x${request.url}`, text);
+      response.writeHead(real.status, { "content-type": "application/json" }).end(real.text);
+      return;
+    }
     response.writeHead(200, { "content-type": "application/json", "access-control-allow-origin": "*" }).end(JSON.stringify(answer ? answer(/^text\/html/.test(request.headers["content-type"]) ? text : text ? JSON.parse(text) : null, searchParams) : {}));
     return;
   }
@@ -360,6 +368,17 @@ await test("each seat has its own count: a round of three with a retry each goes
   await until("the question for made-up names", asking);
   assert.equal(plays.length - before, 3);
   await again();
+});
+
+await test("a page hears why it got no move, as the service says it", async () => {
+  const heard = {};
+  // Two for each seat: more, with nobody touching anything, and the user is asked.
+  for (const [n, code] of ["denied", "limit", "busy", "timeout", "failed", "format"].entries()) {
+    refusal = { code, error: `为什么：${code}` };
+    heard[code] = await inside(`resident.play({ who: ${JSON.stringify(["", "mochi", "kiki"][n % 3])}, instruction: 'x' }).then(() => 'played', (e) => e.code + ' ' + e.message)`);
+  }
+  refusal = null;
+  assert.deepEqual(heard, Object.fromEntries(Object.keys(heard).map((code) => [code, `${code} 为什么：${code}`])));
 });
 
 await test("a page that saves all the time is saved less often, not lost, and what did not change is not sent", async () => {
