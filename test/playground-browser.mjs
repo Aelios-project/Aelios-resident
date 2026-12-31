@@ -31,7 +31,8 @@ let refused = 0;
 const answers = {
   "GET /web/check": () => ({ ok: true, aelios: true, name: "小满", avatar: null }),
   "GET /web/messages": () => ({ rev: "1", data: [] }),
-  "GET /web/residents": () => ({ residents: [{ id: "default", name: "小满", avatar: null, saidAt: 1 }], max: 8 }),
+  "GET /web/residents": () => ({ residents: [{ id: "default", name: "小满", avatar: null, saidAt: 1 }, { id: "mochi", name: "麻薯", avatar: null, saidAt: 1 }], max: 8 }),
+  "GET /web/works/guests": () => ({ guests: [{ id: "mochi", name: "麻薯", avatar: "/icon-192.png", model: "secret" }] }),
   "GET /web/config": () => ({ fields: [], sources: {} }),
   "GET /web/works": () => ({ works: [work], plays: { used: plays.length, limit: 100 } }),
   "GET /web/works/open": () => ({ work, source: PAGE, saves, rev, profile: {}, plays: { used: plays.length, limit: 100 } }),
@@ -127,6 +128,27 @@ await test("the resident plays along without anyone being asked first", async ()
   assert.equal(await inside(ask), "I8");
   assert.equal(plays.length, 1);
   assert.equal(await page.eval(`${app}.game.ask`), false);
+});
+
+await test("a page can ask another resident by its id, and the bubble is that one's", async () => {
+  const guests = await inside("resident.guests()");
+  assert.deepEqual(guests.map(({ id, name }) => [id, name, Object.keys(guests[0]).length]), [["mochi", "麻薯", 3]]);
+  assert.match(guests[0].avatar, /^data:image\//);
+  const used = await page.eval(`${app}.plays.used`);
+  const bubble = () => page.eval("document.querySelector('.game-say .avatar').textContent.trim()");
+  assert.equal(await inside("resident.play({ who: 'mochi', instruction: 'x', reply: { move: 'I8' } }).then((a) => a.move)"), "I8");
+  assert.equal(plays.at(-1).who, "mochi");
+  await until("the bubble", () => page.eval(`${app}.game.say`));
+  assert.deepEqual([await bubble(), await page.eval(`${app}.plays.used`)], ["麻", used]);
+  await inside("resident.play({ instruction: 'x', reply: { move: 'I8' } })");
+  await until("its own bubble", async () => (await bubble()) === "小");
+  await inside("resident.play({ who: 'mochi', quiet: true, instruction: 'x', reply: { move: 'I8' } })");
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  assert.equal(await page.eval(`${app}.game.say`), "");
+  const listed = answers["GET /web/works/guests"];
+  delete answers["GET /web/works/guests"];
+  assert.deepEqual(await inside("resident.guests()"), []);
+  answers["GET /web/works/guests"] = listed;
 });
 
 await test("its saves are kept, and a page that loads itself again goes on from them", async () => {

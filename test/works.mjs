@@ -32,8 +32,11 @@ async function test(name, fn) {
 const say = (role, text, metadata, id = `m${Math.random()}`) => ({ id, role, metadata, parts: [{ type: "text", text }] });
 const page = (body = "", head = "") => `<!doctype html>\n<html><head><title>五子棋</title>${head}</head>\n<body>${body}</body></html>`;
 
-/** A service on a database of its own. `answers`: what the model says to each call, in order. */
-function service({ answers = [], cfg = {}, chat = [], beside = null } = {}) {
+/**
+ * A service on a database of its own. `answers`: what the model says to each call, in order. `home`: the residents of
+ * one Worker by id, which this one joins; what they say to each other goes as it would between two objects, copied.
+ */
+function service({ answers = [], cfg = {}, chat = [], beside = null, me = { id: "default", name: "小满", avatar: null }, persona = "PERSONA", home = {} } = {}) {
   const db = new DatabaseSync(":memory:");
   const sql = (strings, ...values) => {
     const statement = db.prepare(strings.join("?"));
@@ -61,12 +64,20 @@ function service({ answers = [], cfg = {}, chat = [], beside = null } = {}) {
   const works = new WorksService({
     sql, cfg: () => cfg, timeZone: () => "Asia/Shanghai", notes: () => notes, aelios: () => null,
     chatFile: (key) => files.key.get(key) ?? null, threadFile: async (id, path) => files.thread.get(`${id}/${path}`) ?? null,
-    persona: () => "PERSONA", messages: () => chat, cacheUsed: () => { state.cacheUsed += 1; },
+    persona: () => persona, messages: () => chat, cacheUsed: () => { state.cacheUsed += 1; },
     // The chat's own request with one message more (turn-lifecycle-service.ts), or null: a box with a session of its own.
     beside: async (said, warm) => state.warm.push(warm) && beside && { model, instructions: "THE CHAT", messages: [...chat.map(({ role, parts }) => ({ role, content: parts[0].text })), { role: "user", content: said }], tools: beside },
     tell: async (messages) => { await state.telling?.(); told.push(...messages); chat.push(...messages); }, wake: async (seconds) => { wakes.push(seconds); await state.waking?.(); },
-    model: () => model, recordUsage: (step, label) => usage.push(label), turn: () => state.turn
+    model: () => model, recordUsage: (step, label) => usage.push(label), turn: () => state.turn,
+    house: {
+      me: () => me, residentIds: async () => Object.keys(home),
+      peer: async (id) => ({
+        playGuest: async () => home[id].asGuest(), playFor: async (question) => JSON.stringify(await home[id].playFor(structuredClone(question))),
+        playForStop: async (call) => home[id].stopFor(call), playForNote: async (note) => home[id].noteAsGuest(structuredClone(note))
+      })
+    }
   });
+  home[me.id] = works;
   return { db, works, notes, told, wakes, calls, usage, state, files, tool: (input) => worksTools(works).playground.execute(input, { toolCallId: "c", messages: [] }) };
 }
 
@@ -615,6 +626,144 @@ await test("a page left open is put away after half an hour, a failed note is tr
     assert.equal(told.at(-1).parts[0].text, "第二段");
     assert.equal(sitting().began, 0);
     assert.equal(new Set(told.map((message) => message.id)).size, 4);
+  } finally {
+    Date.now = now;
+  }
+});
+
+/** Three of one home, each with its own model, chat and limit. */
+function household({ host = {}, mochi = {}, kiki = {} } = {}) {
+  const home = {};
+  return {
+    home,
+    host: service({ home, ...host }),
+    mochi: service({ home, me: { id: "mochi", name: "麻薯", avatar: "/r/mochi/avatar/1" }, persona: "MOCHI PERSONA", ...mochi }),
+    kiki: service({ home, me: { id: "kiki", name: "Kiki", avatar: null }, persona: "KIKI PERSONA", ...kiki })
+  };
+}
+const move = (more = {}) => ({ instruction: "出牌", reply: { cards: "3" }, ...more });
+
+await test("a page hears of the other residents that play, by id, name and picture and nothing else", async () => {
+  const { host, mochi, home } = household({ kiki: { cfg: { PLAYGROUND_PLAYS: "0" } } });
+  const { id } = host.works.create({ source: page(), maker: "user" }).work;
+  assert.deepEqual(JSON.parse((await worksWeb(host.works, "GET guests", { id })).text), { guests: [{ id: "mochi", name: "麻薯", avatar: "/r/mochi/avatar/1" }] });
+  const theirs = mochi.works.create({ source: page(), maker: "user" }).work.id;
+  assert.deepEqual((await mochi.works.guests(theirs)).map((one) => one.id), ["default"], "from another one's page the first resident is a guest");
+  // One that cannot be reached is left out, and the rest are there.
+  home.broken = { asGuest() { throw new Error("gone"); } };
+  assert.deepEqual((await host.works.guests(id)).map((one) => one.id), ["mochi"]);
+  host.works.allow(id, { play: false });
+  assert.deepEqual(await host.works.guests(id), []);
+  assert.deepEqual(await service().works.guests("w_000000000000"), []);
+});
+
+await test("a guest answers as itself, with its own model, chat, limit and usage; the work and its log stay where the page is", async () => {
+  const chat = [say("user", "麻薯今天乖吗"), say("assistant", "很乖")];
+  const { host, mochi, kiki } = household({
+    host: { answers: ['{"cards":"3","say":"我先"}', '{"cards":"9"}'], chat: [say("user", "HOST CHAT"), say("assistant", "嗯")] },
+    mochi: { answers: ['{"cards":"4","say":"压你"}', '{"cards":"6"}', '{"cards":"K"}'], chat, beside: {} }, kiki: { answers: ['{"cards":"5"}'] }
+  });
+  const { id } = host.works.create({ source: page("SECRET SOURCE"), maker: "user" }).work;
+  await host.works.event(id, { text: "发牌了" });
+  // Its own id is the same as none.
+  assert.equal((await host.works.play(id, "1", move({ who: "default", state: { hand: "HOST HAND" } }))).answer.cards, "3");
+  assert.deepEqual((await host.works.play(id, "2", move({ who: "mochi", state: { hand: "MOCHI HAND" } }))).answer, { cards: "4", say: "压你" });
+  assert.equal((await host.works.play(id, "3", move({ who: "kiki" }))).answer.cards, "5");
+  assert.deepEqual([host, mochi, kiki].map((one) => [one.calls.length, one.works.playsUsed(), one.usage.length]), [[1, 1, 1], [1, 1, 1], [1, 1, 1]]);
+  // Mochi: after its own chat; the host's move is by name, and nothing of the host's chat, hand or the source is there.
+  const prompt = mochi.calls[0].prompt;
+  assert.deepEqual([prompt[0].content, prompt[1].content[0].text, prompt.length], ["THE CHAT", "麻薯今天乖吗", 4]);
+  const asked = prompt.at(-1).content[0].text;
+  assert.match(asked, /^\(Not from them: 「五子棋」, a page they have open from the playground of 小满[\s\S]*"小满" is another resident of this home\)[\s\S]*发牌了[\s\S]*小满: \{"cards":"3"\} 「我先」/);
+  assert.ok(asked.includes("MOCHI HAND") && !asked.includes('"who"') && !/you: /.test(asked));
+  assert.ok(!/HOST CHAT|HOST HAND|SECRET SOURCE/.test(JSON.stringify(prompt)));
+  // Kiki's model cannot be sent the chat: its own persona, under a guest's rules.
+  assert.match(kiki.calls[0].prompt[0].content, /^KIKI PERSONA\n\n[\s\S]*playground of another resident/);
+  // Each tells its own earlier moves from the others'.
+  await host.works.play(id, "4", move({ who: "mochi" }));
+  const again = mochi.calls[1].prompt.at(-1).content[0].text;
+  assert.match(again, /小满: \{"cards":"3"\}[\s\S]*you: \{"cards":"4"\} 「压你」[\s\S]*Kiki: \{"cards":"5"\}/);
+  await host.works.play(id, "5", move());
+  assert.match(host.calls[1].prompt.at(-1).content[0].text, /"麻薯", "Kiki" are other residents[\s\S]*you: \{"cards":"3"\}[\s\S]*麻薯: \{"cards":"4"\}/);
+  // What only that seat was told is not how the work stands: the host reads that in its chat.
+  assert.equal(host.works.look(id).state, '{"hand":"HOST HAND"}');
+  assert.match(host.works.noteFor(id), /"麻薯", "Kiki" are other residents of this home, playing too\.[\s\S]*- [^\n]* 麻薯: /);
+  assert.ok(!host.works.mementos(id).some(({ kind }) => kind.startsWith("played")));
+  assert.deepEqual([mochi.works.list(), mochi.told, mochi.notes.count(id)], [[], [], 0]);
+  // Let through to a site, a guest plays with its persona alone too.
+  host.works.allow(id, { host: "cdn.example.com", on: true });
+  assert.equal((await host.works.play(id, "6", move({ who: "mochi" }))).answer.cards, "K");
+  assert.match(mochi.calls[2].prompt[0].content, /^MOCHI PERSONA/);
+  assert.ok(!JSON.stringify(mochi.calls[2].prompt).includes("乖吗") && mochi.calls[2].tools === undefined);
+});
+
+await test("a guest that is not there or does not play is denied; its limits are its own, and the page learns no more than the code", async () => {
+  const { host, mochi, kiki } = household({ host: { cfg: { PLAYGROUND_PLAYS: "1" }, answers: ['{"cards":"3"}'] }, mochi: { cfg: { PLAYGROUND_PLAYS: "2" }, answers: ['{"cards":"4"}', '{"cards":"5"}'] },
+    kiki: { answers: [() => { throw new Error("KIKI PROVIDER fell over"); }, ...Array(30).fill('{"cards":"6"}')] } });
+  const { id } = host.works.create({ source: page(), maker: "user" }).work;
+  for (const who of ["nobody", "../mochi", 7, { id: "mochi" }]) assert.equal((await host.works.play(id, "1", move({ who }))).code, "denied", String(who));
+  assert.equal((await host.works.play(id, "2", move())).answer.cards, "3");
+  assert.equal((await host.works.play(id, "3", move())).code, "limit");
+  // The host has none left, and its guests have theirs.
+  for (const cards of ["4", "5"]) assert.equal((await host.works.play(id, "4", move({ who: "mochi" }))).answer.cards, cards);
+  assert.deepEqual(await host.works.play(id, "5", move({ who: "mochi" })), { code: "limit", error: "今日陪玩次数已达上限" });
+  assert.deepEqual([host.works.playsUsed(), mochi.works.playsUsed()], [1, 2]);
+  const error = console.error;
+  console.error = () => {};
+  assert.deepEqual(await host.works.play(id, "6", move({ who: "kiki" })), { code: "failed", error: "请求失败" });
+  console.error = error;
+  const codes = [];
+  for (let i = 0; i < 20; i++) codes.push((await host.works.play(id, `k${i}`, move({ who: "kiki" }))).code);
+  assert.deepEqual(codes.slice(18), [undefined, "busy"], "twenty a minute, the failed one among them");
+  host.works.allow(id, { play: false });
+  assert.equal((await host.works.play(id, "7", move({ who: "kiki" }))).code, "denied");
+  const off = household({ mochi: { cfg: { PLAYGROUND_PLAYS: "0" } } });
+  const other = off.host.works.create({ source: page(), maker: "user" }).work.id;
+  assert.equal((await off.host.works.play(other, "1", move({ who: "mochi" }))).code, "denied");
+  assert.equal(off.mochi.calls.length, 0);
+});
+
+await test("a stop reaches the guest's model, also before the question does, and the next question can go at once", async () => {
+  let aborted = 0;
+  const wait = ({ abortSignal }) => new Promise((resolve, reject) => abortSignal.addEventListener("abort", () => { aborted += 1; reject(abortSignal.reason); }));
+  const { host, mochi } = household({ mochi: { answers: [wait, '{"cards":"4"}'] } });
+  const { id } = host.works.create({ source: page(), maker: "user" }).work;
+  const going = host.works.play(id, "1", move({ who: "mochi" }));
+  while (!mochi.calls.length) await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.equal((await host.works.play(id, "2", move())).code, "busy", "one at a time at the page, whoever it is");
+  host.works.stop(id, "2");
+  assert.equal(aborted, 0);
+  host.works.stop(id, "1");
+  assert.equal((await going).code, "cancelled");
+  assert.equal(aborted, 1);
+  assert.equal(host.notes.count(id), 0);
+  assert.equal((await host.works.play(id, "3", move({ who: "mochi" }))).answer.cards, "4");
+  mochi.works.stopFor("late");
+  assert.equal((await mochi.works.playFor({ call: "late" })).code, "cancelled");
+  assert.equal(mochi.calls.length, 2);
+});
+
+await test("the host's note says whose moves were whose, and goes to each guest that played without a call", async (now = Date.now) => {
+  let at = now();
+  Date.now = () => at;
+  try {
+    const { host, mochi, kiki, home } = household({ host: { answers: ['{"cards":"3"}', '{"note":"我输给了麻薯。"}'] }, mochi: { answers: ['{"cards":"4"}'] }, kiki: { answers: ['{"cards":"5"}'] } });
+    const { id } = host.works.create({ source: page("", '<meta name="resident-window" content="icon=🃏">'), maker: "user" }).work;
+    host.works.open(id);
+    for (const who of [undefined, "mochi", "kiki"]) await host.works.play(id, "1", move({ who }));
+    await host.works.event(id, { text: "麻薯赢了" });
+    delete home.kiki;
+    assert.deepEqual(await host.works.putAway(id), { writing: true }, "three parts, whoever had them, are a game");
+    at += 10_000;
+    await host.works.wrapUp();
+    assert.match(host.calls[1].prompt.at(-1).content[0].text, /what they did is not yours[\s\S]*you: \{"cards":"3"\}[\s\S]*麻薯: \{"cards":"4"\}/);
+    assert.equal(host.told[1].parts[0].text, "我输给了麻薯。");
+    const [line, note] = mochi.told;
+    assert.ok(w.isWrapLine(line.parts[0].text));
+    assert.match(line.parts[0].text, /^\(Not from them: you had a seat in 「五子棋」 from 小满's playground/);
+    assert.deepEqual([note.role, note.parts[0].text, note.metadata.played.name, note.metadata.played.icon], ["assistant", "小满 写的：我输给了麻薯。", "五子棋", "🃏"]);
+    assert.deepEqual([mochi.calls.length, mochi.told.length], [1, 2]);
+    assert.equal(kiki.told.length, 0, "one that was deleted meanwhile is not brought back");
   } finally {
     Date.now = now;
   }

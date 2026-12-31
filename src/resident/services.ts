@@ -460,19 +460,19 @@ export class ResidentServices {
   works(): WorksService {
     return this.#worksService ??= new WorksService({
       sql: this.host.sql,
-      cfg: () => this.cfg,
-      timeZone: () => this.host.tz,
+      cfg: () => this.cfg, timeZone: () => this.host.tz,
       notes: () => this.playgroundNotes(),
       aelios: () => aeliosConfig(this.cfg),
-      chatFile: (key) => this.webChat().webFile(key),
-      threadFile: (id, path) => this.tasks().webThreadFile(id, path),
+      chatFile: (key) => this.webChat().webFile(key), threadFile: (id, path) => this.tasks().webThreadFile(id, path),
       persona: () => this.config().personas(1)[0]?.text || DEFAULT_PERSONA,
       messages: () => this.host.messages,
       tell: (messages) => this.host.runBetweenTurns(() => this.host.addMessages(messages)), wake: (seconds) => this.host.schedule(seconds, "wrapUpGames", {}),
       // A turn waits this long for the other servers' tools too (resident.ts): without them the request is another one.
       beside: (said, warm) => this.host.mcp.waitForConnections({ timeout: 5000 }).then(() => this.turnLifecycle().beside(said, warm)), cacheUsed: () => this.cacheWindow().setWindow("used_at", Date.now()),
       model: () => this.host.resolveModel(this.models().chatModel(this.savedModel() || this.defaultModel, { auxiliary: true, thinking: false })),
-      recordUsage: (step, label) => this.models().recordUsage(step, label), turn: () => this.host.activeTurn?.requestId
+      recordUsage: (step, label) => this.models().recordUsage(step, label), turn: () => this.host.activeTurn?.requestId,
+      house: { me: () => this.config().webIdentity(), peer: (id) => getAgentByName(this.host.env.RESIDENT, id),
+        residentIds: async () => (this.host.residentId === DEFAULT_RESIDENT ? this.registry().residentIds() : (await getAgentByName(this.host.env.RESIDENT, DEFAULT_RESIDENT)).residentIds()) }
     });
   }
 

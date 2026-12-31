@@ -51,6 +51,7 @@ import { ResidentServices } from "./resident/services";
 import type { TasksService } from "./resident/tasks-service";
 import type { WebIdentity } from "./resident/types";
 import type { WebSay } from "./resident/web-chat-service";
+import type { GuestNote, GuestQuestion } from "./resident/play-guests";
 import { type WorksInput, worksWeb } from "./resident/works-web";
 import { DEFAULT_RESIDENT } from "./residents";
 import type { UpdateInfo } from "./resident/update-service";
@@ -497,6 +498,10 @@ export class Resident extends Think<Env> {
   async webUninstallPlayground(id: string, keep: string[]) { return this.#services.playground().uninstall(id, keep); }
 
   async webWorks(action: string, input: WorksInput) { return worksWeb(this.#services.works(), action, input); }
+  playGuest() { return this.#services.works().asGuest(); }
+  async playFor(question: GuestQuestion): Promise<string> { return JSON.stringify(await this.#services.works().playFor(question)); }
+  playForStop(call: string): void { this.#services.works().stopFor(call); }
+  async playForNote(note: GuestNote): Promise<void> { return this.#services.works().noteAsGuest(note); }
   async wrapUpGames(): Promise<void> { return this.#services.works().wrapUp(); }
 
   webStickers() { return this.#services.stickers().webStickers(); }

@@ -66,6 +66,7 @@ const R = window.resident;            // 可能是 undefined
 | \`await R.profile()\` | \`{ name, avatar, theme, canPlay }\`：住户的名字、头像（\`data:\` 图或空串）、\`dark\` / \`light\`、能不能请它陪玩（用户关掉了陪玩时是 \`false\`） |
 | \`R.event({ text, state, moment })\` | 告诉住户发生了什么，不调用模型，也不会失败 |
 | \`await R.play({ … }, { signal })\` | 请住户决定一步，会调用一次模型 |
+| \`await R.guests()\` | \`[{ id, name, avatar }]\`：家里还能请来一起玩的其他住户，没有就是 \`[]\`，不会失败。旧版住户没有这个方法，先看它在不在 |
 
 存档每个值最多 256 KB，一共 512 KB、200 个键。\`localStorage\` 和 \`R.storage\` 算在一起，但键各归各的；\`localStorage\` 满了抛 \`QuotaExceededError\`。有变化才存，走一步存一次就够；一直在变的（挂机、养宠物）半分钟存一次，离开多久用时间戳算，别每秒存。只存字符串就用 \`localStorage\`，要知道存好了没有再用 \`R.storage\`。玩法更新时存档会留着，所以给存档写上版本号，新版要读得懂旧的；认不出来的当作没有，重新开始：
 
@@ -116,6 +117,7 @@ async function askMove() {
 }
 \`\`\`
 
+- 要请别的住户，看下面「多人局」。
 - 每调一次都花用户的钱。只在轮到它做决定、或真想听它说一句的时候才调，一回合一次，不要放进定时器、动画循环，也不要拿它算能用代码算出来的东西。
 - 可以取消：传一个 \`AbortSignal\`。用户重开一局、悔棋时记得取消，取消后马上可以再问。
 - 一次只能有一个 \`play\` 在进行。它多半几秒就回，最长等两分钟；等的时候把“它在想”画出来，别的按钮照常能用。重新打开时如果正轮到住户，再问一次就行。
@@ -124,11 +126,46 @@ async function askMove() {
 
 | \`code\` | 意思 | 该怎么办 |
 | --- | --- | --- |
-| \`denied\` | 用户关掉了陪玩 | 用本地对手，或改成两个人轮流 |
-| \`limit\` | 今天的次数用完了 | 同上 |
+| \`denied\` | 用户关掉了陪玩，或 \`who\` 指的住户请不来 | 用本地对手，或改成两个人轮流 |
+| \`limit\` | 被请的那位今天的次数用完了 | 同上 |
 | \`busy\` | 上一次还没回来，或问得太快 | 给一个「再问一次」按钮，或本地走一步 |
 | \`timeout\`、\`failed\`、\`format\` | 太久、出错、答得不像样 | 同上 |
 | \`cancelled\` | 你自己用 \`signal\` 取消的 | 什么都不用做 |
+
+### 多人局：请别的住户入座
+
+\`play\` 里加上 \`who\`（\`R.guests()\` 给的 \`id\`），这一步就由那位住户来下：用它自己的人格、模型和次数。请求、回答和错误码都跟平时一样，不写 \`who\` 就是这个窗口的住户。
+
+\`\`\`js
+// 在住户里打开时；没有 R 就全用本地对手
+const me = await R.profile();
+const guests = R.guests ? await R.guests() : [];
+const seats = [
+  { name: '用户', human: true, hand: [] },
+  { name: me.name, hand: [] },                                                       // 没有 who：窗口的住户
+  { name: guests[0]?.name ?? '电脑', who: guests[0]?.id, bot: !guests[0], hand: [] }  // 请不到人就用本地对手
+];
+async function turn(seat) {
+  if (seat.human) return waitForUser(seat);
+  if (seat.bot) return simpleMove(seat);
+  try {
+    const a = await R.play({
+      who: seat.who,
+      instruction: \`你是\${seat.name}，轮到你出牌，不要就回 "过"\`,
+      state: { hand: seat.hand, table: lastPlayed, left: seats.map((s) => [s.name, s.hand.length]) },
+      reply: { cards: '过' }
+    });
+    return legal(seat, a.cards) ? a.cards : simpleMove(seat);
+  } catch { return simpleMove(seat); }
+}
+for (let i = 0; !over(); i = (i + 1) % seats.length) { apply(seats[i], await turn(seats[i])); save(); }
+\`\`\`
+
+- **每一座只给它该知道的。** 每位是分开问的，\`state\` 里只放它自己的手牌和桌面上公开的东西，别人的手牌只给张数。
+- 每位走的那一步（整个回答）和说的话会进这一局的经过，之后问到的每一位都看得到，\`event\` 也一样。所以要保密的选择别放进 \`reply\`，也别用 \`event\` 发暗牌。
+- 还是一次只能问一位，一位答完再问下一位。每位花的是自己的模型和次数，一位 \`denied\` 或 \`limit\` 了，只把那一座换成本地对手，别的照旧。
+- 谁说的话，气泡就用谁的头像。
+- 存档里记住每座的 \`id\`，重新打开时再对一遍 \`R.guests()\`：那位可能已经不在了。
 
 没有 \`resident\` 时（单独打开），游戏也要能玩：放一个简单的本地对手，或让两个人轮流。
 

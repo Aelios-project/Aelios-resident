@@ -4,8 +4,8 @@ import { type AeliosConfig, keepMoment } from "./aelios";
 import { MAX_NOTES_PER_PACKAGE, noteText } from "./playground";
 import type { Sql } from "./sticker-store";
 
-/** A moment is worth keeping; an event is what went on; played is what the resident did when a work asked it. */
-export type NoteKind = "moment" | "event" | "played";
+/** A moment is worth keeping; an event is what went on; played is what the resident did when a work asked it, played:<id> what a guest did (play-guests.ts). */
+export type NoteKind = "moment" | "event" | "played" | `played:${string}`;
 type NoteRow = { id: string; package_id: string; kind: string; content: string; created_at: number };
 export type Memento = { id: string; kind: string; content: string; createdAt: number };
 
@@ -48,7 +48,7 @@ export class PlaygroundNotes {
 
   /** What is offered to keep before it goes: the moments first, then the newest doings. */
   mementos(owner: string): Memento[] {
-    return this.sql<NoteRow>`SELECT * FROM playground_notes WHERE package_id = ${owner} AND kind != 'played'
+    return this.sql<NoteRow>`SELECT * FROM playground_notes WHERE package_id = ${owner} AND kind NOT LIKE 'played%'
       ORDER BY CASE kind WHEN 'moment' THEN 0 ELSE 1 END, created_at DESC LIMIT 100`
       .map((note) => ({ id: note.id, kind: note.kind, content: note.content, createdAt: note.created_at }));
   }

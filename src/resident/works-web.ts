@@ -21,6 +21,7 @@ export async function worksWeb(works: WorksService, action: string, input: Works
       return found ? { status: 200, text: found.source } : reply({ error: "版本不存在" }, 404);
     }
     case "GET versions": return reply({ versions: works.versions(id) });
+    case "GET guests": return reply({ guests: await works.guests(id) });
     case "GET notes": return reply({ notes: works.mementos(id) });
     case "POST add": return add(works, input, list);
     case "POST save": return reply(works.save(id, input.rev, input, input.all === true));

@@ -147,4 +147,61 @@ export async function works() {
     assert.equal((await web(`/web/works/open?id=${other}`, KEY)).status, 404);
     assert.equal((await act("add", { key: "0".repeat(32) })).error, "文件不存在");
   });
+
+  // ---- another resident at the table: two Durable Objects, each with its own chat, limits and usage ----
+  const mochi = async (path, body) => (await web(`/r/mochi/web/${path}`, KEY, body)).json();
+  const table = async (who, state = {}) => act("play", { id, call: String(++calls), request: { who, instruction: "出牌", state: { as: "look", ...state }, reply: { cards: "3" } } });
+  let calls = 100;
+
+  await step("another resident is offered to a page once there is one, and not while it does not play", async () => {
+    const guests = async () => (await get(`/web/works/guests?id=${id}`)).guests;
+    assert.deepEqual(await guests(), []);
+    assert.equal((await table("mochi")).code, "denied");
+    assert.equal((await web("/web/residents", KEY, { id: "mochi", name: "麻薯" })).status, 200);
+    assert.deepEqual(await guests(), [{ id: "mochi", name: "麻薯", avatar: null }]);
+    await mochi("config", { key: "PLAYGROUND_PLAYS", text: "0" });
+    assert.deepEqual([await guests(), (await table("mochi")).code], [[], "denied"]);
+    await mochi("config", { key: "PLAYGROUND_PLAYS", text: "3" });
+    assert.equal((await guests()).length, 1);
+    const theirs = await fetch(`${base}/r/mochi/web/works/add`, { method: "POST", headers: { "x-web-key": KEY, "content-type": "text/html" }, body: page("麻薯的") });
+    const { work } = await theirs.json();
+    assert.deepEqual((await mochi(`works/guests?id=${work.id}`)).guests.map((one) => one.id), ["default"], "from its own page the first resident is the guest");
+  });
+
+  await step("a guest plays after its own chat, on its own count; a stop from the page aborts its model", async () => {
+    await mochi("say", { text: "麻薯在吗" });
+    const before = await mochi("messages");
+    const mine = (await get("/web/works")).plays.used;
+    await get(`/web/works/open?id=${id}`);
+    // The scripted model remembers one chat request, by now mochi's.
+    assert.equal((await table("")).answer.cards, "3");
+    const { answer } = await table("mochi");
+    assert.match(answer.say, /^接着聊天.*住户: \{/, "read from its own chat's cache, with the host's move by name");
+    assert.deepEqual((await mochi("messages")).data, before.data);
+    assert.equal((await mochi("works")).plays.used, 1);
+    assert.equal((await get("/web/works")).plays.used, mine + 1);
+    assert.equal((await mochi("usage")).rows.filter((row) => row.kind === "play").length, 1);
+    const started = Date.now();
+    const going = act("play", { id, call: "slow", request: { who: "mochi", instruction: "慢慢想", state: { as: "slow" }, reply: { cards: "3" } } });
+    await sleep(700);
+    assert.equal((await mochi("works")).plays.used, 2, "its model is at it");
+    await act("stop", { id, call: "slow" });
+    assert.equal((await going).code, "cancelled");
+    assert.ok(Date.now() - started < 3000, "the guest answers a stop only once its model has stopped, which takes 4 seconds otherwise");
+    assert.match((await table("mochi")).answer.say, /you: \{/);
+    assert.equal((await table("mochi")).code, "limit");
+  });
+
+  await step("the host's note names the guest, and the guest has it in its own chat without a call", async () => {
+    const used = (await mochi("usage")).rows.length;
+    await act("event", { id, event: { text: "麻薯赢了" } });
+    await act("close", { id });
+    await act("close", { id, note: true });
+    let last;
+    for (let i = 0; i < 40; i++) { last = (await mochi("messages")).data.at(-1); if (last.kind === "played") break; await sleep(250); }
+    assert.match(last.text, /^住户 写的：记下了：.*you: .*麻薯: .*麻薯赢了/);
+    assert.equal(last.played.name, "五子棋");
+    assert.equal((await mochi("usage")).rows.length, used);
+    assert.equal((await mochi("say", { text: "刚才好玩吗" })).status, "completed");
+  });
 }
