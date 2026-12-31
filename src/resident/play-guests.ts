@@ -18,6 +18,7 @@ export type PlayPeer = {
   playGuest(): Promise<Guest | null>;
   playFor(question: GuestQuestion): Promise<string>;
   playForStop(call: string): Promise<void>;
+  /** Taken at once; it goes into the chat when the turn there is over. */
   playForNote(note: GuestNote): Promise<void>;
 };
 
@@ -26,7 +27,40 @@ const NO_SEAT = "这位住户无法陪玩";
 const TOLD: Partial<Record<PlayFailure["code"], string>> = { denied: NO_SEAT, limit: "今日陪玩次数已达上限", failed: "请求失败" };
 
 /** Everybody on the list of residents (residents.ts), and how one of them is reached. */
-export type House = { me(): Guest; residentIds(): Promise<string[]>; peer(id: string): Promise<PlayPeer> };
+export type House = {
+  me(): Guest;
+  residentIds(): Promise<string[]>;
+  peer(id: string): Promise<PlayPeer>;
+  /** Work that goes on by itself: nobody waits for it. */
+  later(work: Promise<unknown>): void;
+};
+
+/** One call to a model for a page. */
+export const PLAY_TIMEOUT_MS = 120_000;
+/** A guest may ask its model twice, and waits a little for its tools before that. */
+const ANSWER_MS = 2 * PLAY_TIMEOUT_MS + 15_000;
+/** Whether it is there and plays, or takes a note: nothing in that waits for a model. */
+const REACH_MS = 5_000;
+/** Stopped, a guest has this long to say that its model has stopped, so that it is free for the next question. */
+const STOP_MS = 1_500;
+
+/** The answer, or a TimeoutError once `ms` are over; after a stop, no later than STOP_MS. */
+async function within<T>(ms: number, answer: Promise<T>, signal?: AbortSignal): Promise<T> {
+  let stop = () => {};
+  const timers: ReturnType<typeof setTimeout>[] = [];
+  const over = new Promise<never>((_, reject) => {
+    timers.push(setTimeout(() => reject(new DOMException("no answer", "TimeoutError")), ms));
+    stop = () => { timers.push(setTimeout(() => reject(signal?.reason), STOP_MS)); };
+    if (signal?.aborted) stop();
+    else signal?.addEventListener("abort", stop, { once: true });
+  });
+  try {
+    return await Promise.race([answer, over]);
+  } finally {
+    timers.forEach(clearTimeout);
+    signal?.removeEventListener("abort", stop);
+  }
+}
 
 /** The others in the house, from where one resident sits. */
 export class PlayTable {
@@ -48,37 +82,47 @@ export class PlayTable {
   }
 
   async guests(): Promise<Guest[]> {
-    const asked = await Promise.allSettled((await this.others()).map(async (id) => (await this.house.peer(id)).playGuest()));
+    const asked = await Promise.allSettled((await this.others()).map((id) => within(REACH_MS, this.called(id))));
     return asked.flatMap((one) => (one.status === "fulfilled" && one.value ? [one.value] : []));
   }
 
-  async guest(who: string): Promise<Guest | PlayFailure> {
-    const known = (await this.others()).includes(who) && (await (await this.house.peer(who)).playGuest());
+  private async called(id: string): Promise<Guest | null> {
+    return (await this.house.peer(id)).playGuest();
+  }
+
+  async guest(who: string, signal: AbortSignal): Promise<Guest | PlayFailure> {
+    const known = await within(REACH_MS, this.others().then((ids) => (ids.includes(who) ? this.called(who) : null)), signal);
     return known || { code: "denied", error: NO_SEAT };
   }
 
   /** A signal does not reach another object, so the guest is told to stop, over the same stub: that keeps the two in order. */
   async ask(who: string, question: Omit<GuestQuestion, "call">, signal: AbortSignal): Promise<PlayResult> {
-    const peer = await this.house.peer(who);
+    const peer = await within(REACH_MS, this.house.peer(who), signal);
     signal.throwIfAborted();
     const call = crypto.randomUUID();
     const stop = () => void peer.playForStop(call).catch(() => {});
     signal.addEventListener("abort", stop, { once: true });
     try {
-      const read = JSON.parse(await peer.playFor({ ...question, call })) as PlayResult;
+      const read = JSON.parse(await within(ANSWER_MS, peer.playFor({ ...question, call }), signal)) as PlayResult;
       signal.throwIfAborted();
       if ("code" in read && read.code === "failed") console.error("playground: a guest could not answer", { who, error: read.error });
       return "code" in read ? { code: read.code, error: TOLD[read.code] ?? read.error } : read;
+    } catch (error) {
+      // Given up on, it need not go on either.
+      if (!signal.aborted) stop();
+      throw error;
     } finally {
       signal.removeEventListener("abort", stop);
     }
   }
 
-  /** Each has it in its own chat from then on. One that cannot be reached goes without. */
-  async tell(seats: readonly string[], note: GuestNote): Promise<void> {
-    if (!seats.length) return;
-    const there = await this.others().catch((): string[] => []);
-    await Promise.allSettled(seats.filter((id) => there.includes(id)).map(async (id) => (await this.house.peer(id)).playForNote(note)));
+  /** Each has it in its own chat from then on, and nothing here waits for that. One that cannot be reached goes without. */
+  tell(seats: readonly string[], note: GuestNote): void {
+    for (const id of new Set(seats)) this.house.later(within(REACH_MS, this.handOver(id, note)).catch(() => console.error("playground: a guest got no note", { id })));
+  }
+
+  private async handOver(id: string, note: GuestNote): Promise<void> {
+    if ((await this.others()).includes(id)) await (await this.house.peer(id)).playForNote(note);
   }
 }
 

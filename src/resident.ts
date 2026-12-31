@@ -501,7 +501,7 @@ export class Resident extends Think<Env> {
   playGuest() { return this.#services.works().asGuest(); }
   async playFor(question: GuestQuestion): Promise<string> { return JSON.stringify(await this.#services.works().playFor(question)); }
   playForStop(call: string): void { this.#services.works().stopFor(call); }
-  async playForNote(note: GuestNote): Promise<void> { return this.#services.works().noteAsGuest(note); }
+  playForNote(note: GuestNote): void { this.#services.works().noteAsGuest(note); }
   async wrapUpGames(): Promise<void> { return this.#services.works().wrapUp(); }
 
   webStickers() { return this.#services.stickers().webStickers(); }

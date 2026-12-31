@@ -9,7 +9,7 @@ import {
   chatAsText, outsideHost, plain, playAnswer, playAsk, playInput, playedLine, savesIn, sourceProblem, wrapInput, wrapLine, type PlayedMeta, type WorkFacts, type WorkWindow
 } from "../works";
 import { promptCache } from "./cache-window-service";
-import { type Guest, type GuestNote, type GuestQuestion, type House, type PlayFailure, type PlayResult, PlayTable, guestMove, moveIn } from "./play-guests";
+import { type Guest, type GuestNote, type GuestQuestion, type House, type PlayFailure, type PlayResult, PLAY_TIMEOUT_MS, PlayTable, guestMove, moveIn } from "./play-guests";
 import { Sittings, TRIES, chatSoFar, type Sitting } from "./sittings";
 import type { BesideRequest } from "./turn-lifecycle-service";
 import type { SqlTag } from "./types";
@@ -67,7 +67,6 @@ type Asked = { work: string; alone: boolean; rules: string };
 
 const PLAYS_DEFAULT = 100;
 const PLAYS_A_MINUTE = 20;
-const PLAY_TIMEOUT_MS = 120_000;
 /** What a page tells this soon after it was opened is its own beginning, not something they did. */
 const OPENING_MS = 10_000;
 /** A sitting over sooner than this, in which the resident had fewer parts than that, was a look at the page and no game. */
@@ -459,15 +458,15 @@ export class WorksService {
     const ask = playAsk(raw);
     if ("error" in ask) return { code: "failed", error: ask.error };
     const who = this.#table.seatOf(ask.who);
-    // None are allowed: there is no sitting either, whose note would be a call.
-    const none = who || this.playsADay() ? null : this.overLimit();
+    // None are allowed: nobody plays on its pages, and there is no sitting either, whose note would be a call.
+    const none: PlayFailure | null = this.playsADay() ? null : who ? { code: "denied", error: "陪玩已关闭" } : this.overLimit();
     if (none) return none;
     return this.answering(row.id, String(call ?? ""), async (signal) => {
-      const guest = who ? await this.#table.guest(who) : null;
+      const guest = who ? await this.#table.guest(who, signal) : null;
       if (guest && "code" in guest) return guest;
       // What a guest is told may be for that seat alone: how the work stands is read by this one, in its chat too.
       if (ask.state && !guest) this.sql`UPDATE playground_works SET state = ${ask.state} WHERE id = ${row.id}`;
-      if (this.playsADay()) await this.#sittings.at(row.id, row.opened_at);
+      await this.#sittings.at(row.id, row.opened_at);
       const { lines: log, others } = this.log(row.id, LOG_LINES, 0, who);
       const alone = listOf(row.hosts).length > 0;
       const read = guest
@@ -503,7 +502,7 @@ export class WorksService {
   /** The residents a page can ask besides this one. */
   async guests(id: unknown): Promise<Guest[]> {
     const row = this.row(id);
-    return row && row.play >= 0 ? this.#table.guests() : [];
+    return row && row.play >= 0 && this.playsADay() ? this.#table.guests() : [];
   }
 
   /** This one as a guest; null when it does not play. */
@@ -525,12 +524,13 @@ export class WorksService {
   }
 
   /** The note the host wrote of a sitting this one had a seat in, for its own chat: no model is asked. */
-  async noteAsGuest({ key, name, icon, host, from, to, note }: GuestNote): Promise<void> {
+  noteAsGuest({ key, name, icon, host, from, to, note }: GuestNote): void {
     const at = Date.now();
-    await this.host.tell([
+    // Behind a turn that is going on here, which the host does not wait for.
+    this.host.house.later(this.host.tell([
       { id: `seat_u_${key}`, role: "user", parts: [{ type: "text", text: guestWrapLine(name, host, this.when(from, to)) }], metadata: { at } },
       { id: `seat_${key}`, role: "assistant", parts: [{ type: "text", text: `${host} 写的：${note}` }], metadata: { at, played: { name, icon, from, to } satisfies PlayedMeta } }
-    ]);
+    ]).catch(() => console.error("playground: a guest got no note", { id: this.host.house.me().id })));
   }
 
   private when(from: number, to: number): string {
@@ -680,7 +680,6 @@ export class WorksService {
     ]).finally(() => { this.#telling = ""; });
     this.told(row.id, at);
     this.#sittings.over(sitting, at);
-    const seats = [...new Set(notes.flatMap((one) => moveIn(one)?.who || []))];
-    await this.#table.tell(seats, { key, name: row.name, icon, host: this.#table.name(), from, to, note });
+    this.#table.tell(notes.flatMap((one) => moveIn(one)?.who || []), { key, name: row.name, icon, host: this.#table.name(), from, to, note });
   }
 }

@@ -192,9 +192,10 @@ export function playAsk(raw: unknown): PlayAsk | { error: string } {
   if (typeof ask.instruction !== "string" || !ask.instruction.trim()) return { error: "play 缺少 instruction：需要住户做什么" };
   if (ask.instruction.length > INSTRUCTION_CHARS) return { error: `instruction 最多 ${INSTRUCTION_CHARS} 字符` };
   if (ask.reply !== undefined && (!ask.reply || typeof ask.reply !== "object" || Array.isArray(ask.reply))) return { error: "reply 需要是一个对象，描述回答的格式" };
+  if (who !== undefined && typeof who !== "string") return { error: "who 需要是字符串：R.guests() 给出的 id；请窗口的住户时不写 who" };
   const text = JSON.stringify(ask);
   if (text.length > ASK_CHARS) return { error: `一次最多发 ${ASK_CHARS} 字符，state 中只保留决策所需的内容` };
-  return { text, keys: Object.keys(ask.reply ?? {}).filter((key) => key !== "say").slice(0, 20), state: stateText(ask.state), who: String(who ?? "") };
+  return { text, keys: Object.keys(ask.reply ?? {}).filter((key) => key !== "say").slice(0, 20), state: stateText(ask.state), who: who ?? "" };
 }
 
 const partFor = (who: string, chat: string) => `- Play for ${who} to have a good time, neither throwing the game nor lecturing.

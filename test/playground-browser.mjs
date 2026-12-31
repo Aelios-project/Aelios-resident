@@ -25,14 +25,16 @@ let saves = {};
 let rev = 0;
 const plays = [];
 const strays = [];
+// How often the other residents were looked up.
+let looked = 0;
 // The server cannot be reached for saving, and how often that was tried.
 let down = false;
 let refused = 0;
 const answers = {
   "GET /web/check": () => ({ ok: true, aelios: true, name: "小满", avatar: null }),
   "GET /web/messages": () => ({ rev: "1", data: [] }),
-  "GET /web/residents": () => ({ residents: [{ id: "default", name: "小满", avatar: null, saidAt: 1 }, { id: "mochi", name: "麻薯", avatar: null, saidAt: 1 }], max: 8 }),
-  "GET /web/works/guests": () => ({ guests: [{ id: "mochi", name: "麻薯", avatar: "/icon-192.png", model: "secret" }] }),
+  "GET /web/residents": () => ({ residents: [{ id: "default", name: "小满", avatar: null, saidAt: 1 }, { id: "mochi", name: "麻薯", avatar: null, saidAt: 1 }, { id: "kiki", name: "Kiki", avatar: null, saidAt: 1 }], max: 8 }),
+  "GET /web/works/guests": () => (looked += 1, { guests: [{ id: "mochi", name: "麻薯", avatar: "/icon-192.png", model: "secret" }] }),
   "GET /web/config": () => ({ fields: [], sources: {} }),
   "GET /web/works": () => ({ works: [work], plays: { used: plays.length, limit: 100 } }),
   "GET /web/works/open": () => ({ work, source: PAGE, saves, rev, profile: {}, plays: { used: plays.length, limit: 100 } }),
@@ -139,16 +141,19 @@ await test("a page can ask another resident by its id, and the bubble is that on
   assert.equal(await inside("resident.play({ who: 'mochi', instruction: 'x', reply: { move: 'I8' } }).then((a) => a.move)"), "I8");
   assert.equal(plays.at(-1).who, "mochi");
   await until("the bubble", () => page.eval(`${app}.game.say`));
-  assert.deepEqual([await bubble(), await page.eval(`${app}.plays.used`)], ["麻", used]);
+  assert.equal(await page.eval("document.querySelector('.game-say .avatar img')?.getAttribute('src')"), guests[0].avatar, "the picture guests() gave");
+  assert.equal(await page.eval("document.querySelector('.game-say .avatar img').alt"), "麻薯");
+  assert.equal(await page.eval(`${app}.plays.used`), used);
+  // One that has no picture, and was not asked for by guests() either: from the list of residents.
+  await inside("resident.play({ who: 'kiki', instruction: 'x', reply: { move: 'I8' } })");
+  await until("the other bubble", async () => (await bubble()) === "K");
   await inside("resident.play({ instruction: 'x', reply: { move: 'I8' } })");
   await until("its own bubble", async () => (await bubble()) === "小");
   await inside("resident.play({ who: 'mochi', quiet: true, instruction: 'x', reply: { move: 'I8' } })");
   await new Promise((resolve) => setTimeout(resolve, 400));
   assert.equal(await page.eval(`${app}.game.say`), "");
-  const listed = answers["GET /web/works/guests"];
-  delete answers["GET /web/works/guests"];
-  assert.deepEqual(await inside("resident.guests()"), []);
-  answers["GET /web/works/guests"] = listed;
+  await inside("(async () => { for (let i = 0; i < 30; i++) await resident.guests(); })()");
+  assert.equal(looked, 1, "a page that asks again and again wakes nobody");
 });
 
 await test("its saves are kept, and a page that loads itself again goes on from them", async () => {
@@ -319,6 +324,42 @@ await test("it cannot go on asking the resident by itself: after a few times wit
   await page.click(...box);
   assert.equal(await inside("window.clicked"), 1);
   assert.equal(await page.eval("navigator.userActivation.isActive"), true);
+});
+
+await test("each seat has its own count: a round of three with a retry each goes through, a loop over them does not, nor one over made-up names", async () => {
+  const again = async () => {
+    await page.eval(`void ${app}.closeGame()`);
+    await page.eval(`void ${app}.openGame('${work.id}')`);
+    await open();
+  };
+  const loop = (whos, rounds) => inside(`(async () => { for (let i = 0; i < ${rounds}; i++) for (const who of ${whos}) await resident.play({ who, instruction: 'x' }).catch(() => {}); return 'done'; })()`);
+  const box = await page.eval("(() => { const r = document.querySelector('.game-frame iframe').getBoundingClientRect(); return [r.x + r.width / 2, r.y + 60]; })()");
+  // Touched once, and then left alone; the first call after that takes the touch in and counts as none.
+  const touch = async () => {
+    await page.click(...box);
+    await until("the touch to be over", async () => !(await page.eval("navigator.userActivation.isActive")));
+    await new Promise((resolve) => setTimeout(resolve, 1100));
+    await inside("resident.play({ instruction: 'x' })");
+  };
+  const asking = () => page.eval(`${app}.game.ask`);
+  await again();
+  for (let round = 0; round < 2; round++) {
+    await touch();
+    const before = plays.length;
+    assert.equal(await loop("['', 'mochi', 'kiki']", 2), "done");
+    assert.deepEqual([plays.length - before, await asking()], [6, false], "a touch starts every seat anew");
+  }
+  let before = plays.length;
+  void loop("['', 'mochi', 'kiki']", 9).catch(() => {});
+  await until("the question", asking);
+  assert.equal(plays.length - before, 3, "with the two each had since the touch, three for every seat");
+  await again();
+  await touch();
+  before = plays.length;
+  void loop("Array.from({ length: 9 }, (_, n) => 'nobody' + n)", 1).catch(() => {});
+  await until("the question for made-up names", asking);
+  assert.equal(plays.length - before, 3);
+  await again();
 });
 
 await test("a page that saves all the time is saved less often, not lost, and what did not change is not sent", async () => {

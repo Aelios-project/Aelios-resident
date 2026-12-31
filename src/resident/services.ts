@@ -471,7 +471,7 @@ export class ResidentServices {
       beside: (said, warm) => this.host.mcp.waitForConnections({ timeout: 5000 }).then(() => this.turnLifecycle().beside(said, warm)), cacheUsed: () => this.cacheWindow().setWindow("used_at", Date.now()),
       model: () => this.host.resolveModel(this.models().chatModel(this.savedModel() || this.defaultModel, { auxiliary: true, thinking: false })),
       recordUsage: (step, label) => this.models().recordUsage(step, label), turn: () => this.host.activeTurn?.requestId,
-      house: { me: () => this.config().webIdentity(), peer: (id) => getAgentByName(this.host.env.RESIDENT, id),
+      house: { me: () => this.config().webIdentity(), later: (work) => this.host.ctx.waitUntil(work), peer: (id) => getAgentByName(this.host.env.RESIDENT, id),
         residentIds: async () => (this.host.residentId === DEFAULT_RESIDENT ? this.registry().residentIds() : (await getAgentByName(this.host.env.RESIDENT, DEFAULT_RESIDENT)).residentIds()) }
     });
   }
