@@ -57,6 +57,7 @@ export async function models() {
   await step("a model that fails its trial, or a change Aelios does not keep: nothing is switched", async () => {
     const before = await saved();
     assert.match((await json("/web/model", { text: "vendor/broken-one" })).error, /^模型测试失败：.*no credit left/);
+    assert.equal((await web("/web/model", KEY, { text: "vendor/broken-one" })).status, 400, "what makes the page show it as failed");
     assert.deepEqual(await saved(), before);
     await setUp({ identities: [{ ...home, models: Array.from({ length: 64 }, (_, i) => `m${i}`) }, mochi] });
     assert.equal((await json("/web/model", { text: "openai/gpt-5" })).error, "此助手的模型已达 64 个，请先在 Aelios 后台删减");

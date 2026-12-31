@@ -8,7 +8,13 @@ const page = (body = "") => `<!doctype html><html><head><title>五子棋</title>
 
 export async function works() {
   const get = async (path) => (await web(path, KEY)).json();
-  const act = async (path, body) => (await web(`/web/works/${path}`, KEY, body)).json();
+  const act = async (path, body) => {
+    const response = await web(`/web/works/${path}`, KEY, body);
+    const answer = await response.json();
+    // The page reads the code of an answer that is ok, and only the words of any other.
+    if (answer.code) assert.equal(response.status, 200, `${path}: ${JSON.stringify(answer)}`);
+    return answer;
+  };
   const base = process.env.TEST_WORKER || process.env.WORKER_URL || `http://127.0.0.1:${process.env.WORKER_PORT || 8787}`;
   const addPage = (html, query = "") => fetch(`${base}/web/works/add${query}`, { method: "POST", headers: { "x-web-key": KEY, "content-type": "text/html" }, body: html });
   /** Says something on the web page and gives its reply back. */

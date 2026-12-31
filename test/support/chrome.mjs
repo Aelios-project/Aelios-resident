@@ -36,7 +36,7 @@ export async function openChrome() {
   let contexts = [];
   let calls = 0;
   const send = (method, params = {}, sessionId) => new Promise((resolve, reject) => {
-    waiting.set(++calls, { resolve, reject });
+    waiting.set(++calls, { resolve, reject, sessionId });
     socket.send(JSON.stringify({ id: calls, method, params, ...(sessionId ? { sessionId } : {}) }));
   });
   const attach = (session) => Promise.all([
@@ -46,6 +46,7 @@ export async function openChrome() {
   socket.onmessage = ({ data }) => {
     const message = JSON.parse(data);
     if (message.id) {
+      if (!waiting.has(message.id)) return; // Given up on: its frame had gone.
       const { resolve, reject } = waiting.get(message.id);
       waiting.delete(message.id);
       return message.error ? reject(new Error(message.error.message)) : resolve(message.result);
@@ -55,7 +56,11 @@ export async function openChrome() {
     if (method === "Runtime.executionContextCreated" && params.context.auxData?.isDefault) contexts.push({ session, id: params.context.id, frame: params.context.auxData.frameId });
     if (method === "Runtime.executionContextDestroyed") contexts = contexts.filter((one) => one.session !== session || one.id !== params.executionContextId);
     if (method === "Runtime.executionContextsCleared") contexts = contexts.filter((one) => one.session !== session);
-    if (method === "Target.detachedFromTarget") contexts = contexts.filter((one) => one.session !== params.sessionId);
+    if (method === "Target.detachedFromTarget") {
+      contexts = contexts.filter((one) => one.session !== params.sessionId);
+      // A frame that went while it was asked something never answers.
+      for (const [id, one] of waiting) if (one.sessionId === params.sessionId) { waiting.delete(id); one.reject(new Error("the frame is gone")); }
+    }
   };
   const evaluate = async (session, expression, more = { returnByValue: true }) => {
     const { result, exceptionDetails } = await send("Runtime.evaluate", { expression, awaitPromise: true, ...more }, session);

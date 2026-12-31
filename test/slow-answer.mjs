@@ -21,6 +21,8 @@ assert.equal(await response.text(), '{"model":"a"}');
 response = await slowAnswer(after(1, { error: "no" }), timing);
 assert.equal(response.status, 400);
 assert.deepEqual(await response.json(), { error: "no" });
+response = await slowAnswer(after(1, { error: "no", code: "limit" }), { ...timing, statusOf: () => 200 });
+assert.deepEqual([response.status, await response.json()], [200, { error: "no", code: "limit" }]);
 await assert.rejects(slowAnswer(Promise.reject(new Error("boom")), timing), /boom/);
 console.log("PASS a quick answer is an ordinary one, with its own status");
 
