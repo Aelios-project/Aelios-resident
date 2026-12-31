@@ -45,7 +45,7 @@ const REACH_MS = 5_000;
 const STOP_MS = 1_500;
 
 /** The answer, or a TimeoutError once `ms` are over; after a stop, no later than STOP_MS. */
-async function within<T>(ms: number, answer: Promise<T>, signal?: AbortSignal): Promise<T> {
+export async function within<T>(ms: number, answer: Promise<T>, signal?: AbortSignal): Promise<T> {
   let stop = () => {};
   const timers: ReturnType<typeof setTimeout>[] = [];
   const over = new Promise<never>((_, reject) => {

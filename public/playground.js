@@ -75,7 +75,7 @@ function playgroundPage(getEpoch) {
       // From here on what it could not save is the new run's to send.
       if (before) clearTimeout(before.timer);
       closed = null;
-      var mine = run = { id: id, name: 'r' + (++runs), port: null, saves: {}, rev: 0, set: {}, drop: {}, waiting: [], timer: 0, busy: null, moved: false, plays: new Map(), last: before && before.last,
+      var mine = run = { id: id, name: 'r' + (++runs), port: null, saves: {}, rev: 0, run: undefined, set: {}, drop: {}, waiting: [], timer: 0, busy: null, moved: false, plays: new Map(), last: before && before.last,
         events: again ? before.events : [], alone: again ? before.alone : Object.create(null), guests: again ? before.guests : null, touched: !again, asked: new Set(), frame: null, kept: {}, since: 0, pace: before ? before.pace : { left: SAVES.most, at: Date.now() }, left: before ? this.unsaved(before) : null };
       measured = null;
       Object.assign(game, { loading: true, error: '', newer: false, moved: false, blocked: [], broke: null, link: '', thinking: false, ask: false, say: '', menu: false });
@@ -85,7 +85,7 @@ function playgroundPage(getEpoch) {
         this.plays = data.plays;
         var fresh = !game.version;
         Object.assign(game, { name: data.work.name, icon: data.work.icon, version: data.work.version, hosts: data.work.hosts, play: data.work.play, window: data.work.window });
-        Object.assign(mine, { saves: data.saves, kept: Object.assign({}, data.saves), rev: data.rev });
+        Object.assign(mine, { saves: data.saves, kept: Object.assign({}, data.saves), rev: data.rev, run: data.run });
         if (mine.left && mine.left.rev !== data.rev) game.moved = mine.moved = true;
         else if (mine.left) {
           Object.assign(mine, { saves: mine.left.saves, set: mine.left.set, drop: mine.left.drop, left: null });
@@ -138,9 +138,13 @@ function playgroundPage(getEpoch) {
       if (run.answer) run.answer(false);
       if (run.room) run.room.disconnect();
       if (run.frame) run.frame.remove();
-      if (run.plays.size) this.api('/web/works/stop', { method: 'POST', body: { id: run.id } }).catch(function () {});
+      this.stopPlay();
       run = null;
       clearTimeout(sayTimer);
+    },
+    /** Nobody waits for what this run asked any more: the model need not go on. `leaving`: the whole page goes, and this still gets there. */
+    stopPlay(leaving) {
+      if (run && run.plays.size) this.api('/web/works/stop', { method: 'POST', body: { id: run.id, run: run.run }, keepalive: Boolean(leaving) }).catch(function () {});
     },
     /** Resolves once its last saves are away; the window is gone at once. The resident takes a note of it into the chat. */
     closeGame() {
@@ -357,7 +361,7 @@ function playgroundPage(getEpoch) {
         mine.plays.delete(call);
         if (run === mine) game.thinking = false;
         if (settle) settle(false);
-        this.api('/web/works/stop', { method: 'POST', body: { id: mine.id, call: String(call) } }).catch(function () {});
+        this.api('/web/works/stop', { method: 'POST', body: { id: mine.id, run: mine.run, call: String(call) } }).catch(function () {});
       });
       try {
         if (mine.touched || !navigator.userActivation || navigator.userActivation.isActive) mine.alone = Object.create(null);
@@ -375,7 +379,7 @@ function playgroundPage(getEpoch) {
         game.say = '';
         if (mine.last) await mine.last.catch(function () {});
         if (cancelled) return { code: 'cancelled', error: '已取消' };
-        mine.last = this.api('/web/works/play', { method: 'POST', body: { id: mine.id, call: String(call), request: request } });
+        mine.last = this.api('/web/works/play', { method: 'POST', body: { id: mine.id, run: mine.run, call: String(call), request: request } });
         var data = await mine.last;
         if (cancelled) return { code: 'cancelled', error: '已取消' };
         // Stopped, and not by the page: the user took back that it may ask.
@@ -605,7 +609,7 @@ function playgroundPage(getEpoch) {
       window.addEventListener('message', (event) => this.heardFrame(event));
       window.addEventListener('resize', () => { if (this.game) this.sizeGame(); });
       document.addEventListener('visibilitychange', () => { this.pauseGame(); if (document.hidden) this.flushSaves(true); });
-      window.addEventListener('pagehide', () => { this.flushSaves(true); });
+      window.addEventListener('pagehide', () => { this.flushSaves(true); this.stopPlay(true); });
       document.addEventListener('focusin', (event) => { if (/^(TEXTAREA|INPUT)$/.test(event.target.tagName)) this.typeInGame(true, null); });
       document.addEventListener('focusout', () => this.typeInGame(false));
     },

@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { openChrome, until } from "./support/chrome.mjs";
 import { sendPublic } from "./support/public-files.mjs";
+import { service } from "./support/works.mjs";
 import { worksRoute } from "./support/works-route.mjs";
 
 const chrome = await openChrome();
@@ -25,6 +26,11 @@ const work = { id: "w_000000000001", name: "探针", about: "", icon: "", window
 let saves = {};
 let rev = 0;
 const plays = [];
+// The service itself instead of the answers above, for /web/works/….
+let real = null;
+// As when a phone lets go of a page: no stop of it gets here.
+let deaf = false;
+const stops = [];
 // What the service says to the next request to play, instead of a move.
 let refusal = null;
 const strays = [];
@@ -64,6 +70,15 @@ const server = createServer(async (request, response) => {
     for await (const part of request) text += part;
     if (request.headers["x-web-key"] !== "k") strays.push(`no key: ${path}`);
     if (down && path === "/web/works/save") { refused += 1; response.writeHead(503).end(); return; }
+    if (real && path.startsWith("/web/works/")) {
+      if (path === "/web/works/stop") {
+        if (deaf) { response.writeHead(503).end(); return; }
+        stops.push(JSON.parse(text));
+      }
+      const { status, text: said } = await worksRoute(real, request.method, `http://x${request.url}`, text);
+      response.writeHead(status, { "content-type": "application/json" }).end(said);
+      return;
+    }
     if (path === "/web/works/play") {
       const works = { play: async (id, call, asked) => (plays.push(asked), refusal ?? { answer: { move: "I8", say: "轮到我了" } }) };
       const real = await worksRoute(works, request.method, `http://x${request.url}`, text);
@@ -414,6 +429,56 @@ await test("a page that tries to go to an address is stopped, and what it knows 
   await inside(`void setTimeout(() => { location.href = '${origin}/stray/leak?board=1'; })`);
   await until("the window to say so", () => page.eval(`${app}.game.error`));
   assert.deepEqual(strays, []);
+});
+
+await test("loaded again while somebody is thinking, the page or the whole window, it asks again and is answered; the old question is stopped", async () => {
+  const home = {};
+  const thinking = [];
+  // Every other answer never comes by itself: it is the one the page was gone from.
+  const slow = ({ abortSignal }) => new Promise((resolve, reject) => { thinking.push(abortSignal); abortSignal.addEventListener("abort", () => reject(abortSignal.reason)); });
+  const answered = [slow, '{"move":"H8"}', slow, '{"move":"H9"}', slow, '{"move":"H7"}'];
+  const host = service({ home, answers: [...answered] });
+  const guest = service({ home, me: { id: "mochi", name: "麻薯", avatar: null }, answers: [...answered] });
+  const { id } = host.works.create({ source: PAGE, maker: "user" }).work;
+  const again = async () => {
+    await until("the page again", () => page.eval(`document.readyState === 'complete' && ${app}.authed && !${app}.game`));
+    await page.eval(`void ${app}.openGame('${id}')`);
+    await open();
+  };
+  await page.eval(`void ${app}.closeGame()`);
+  real = host.works;
+  await page.eval(`void ${app}.openGame('${id}')`);
+  await open();
+  let asked = 0;
+  for (const [who, seat] of [["", host], ["mochi", guest]]) {
+    const ask = `resident.play({ who: '${who}', instruction: 'x', reply: { move: 'I8' } }).then((a) => a.move, (e) => e.code + ' ' + e.message)`;
+    const think = async () => { await inside(`void ${ask}`); asked += 1; await until("the question to be there", async () => thinking.length === asked); };
+    const gone = () => thinking.every((signal) => signal.aborted);
+    await think();
+    deaf = true;
+    await page.eval("void location.reload()");
+    await again();
+    assert.equal(gone(), false, "nothing stopped it yet");
+    assert.equal(await inside(ask), "H8", "the window was loaded again, and the service heard nothing of it");
+    assert.ok(gone());
+    deaf = false;
+    await think();
+    const before = stops.length;
+    await page.eval("void location.reload()");
+    await until("the stop as the window goes", async () => gone());
+    assert.equal(stops.length, before + 1);
+    await again();
+    assert.equal(await inside(ask), "H9");
+    await think();
+    await inside("void setTimeout(() => location.reload())");
+    await until("the old one to be stopped", async () => gone());
+    await until("the page", () => page.eval(`!${app}.game.loading`));
+    await until("its answer", async () => (await inside(ask)) === "H7");
+    assert.deepEqual([seat.calls.length, seat.works.playsUsed()], [6, 6], "what was stopped had counted");
+  }
+  assert.deepEqual(host.notes.recent(id, 20).reverse().map(({ kind, content }) => `${kind} ${content}`),
+    ["played", "played:mochi"].flatMap((kind) => ["H8", "H9", "H7"].map((move) => `${kind} ${kind === "played" ? "" : "麻薯: "}{"move":"${move}"}`)), "and nothing of it is in the log");
+  real = null;
 });
 
 chrome.close();

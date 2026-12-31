@@ -1,6 +1,5 @@
 import { type LanguageModel, type ModelMessage, type SystemModelMessage, type UIMessage, stepCountIs, streamText } from "ai";
 import type { AeliosConfig } from "../aelios";
-import { hideUrls } from "../mcp-servers";
 import type { Memento, PlaygroundNotes } from "../playground-notes";
 import { stamp } from "../prompts";
 import type { StepLike, UsageLabel } from "../usage";
@@ -10,6 +9,7 @@ import {
 } from "../works";
 import { promptCache } from "./cache-window-service";
 import { type Guest, type GuestNote, type GuestQuestion, type House, type PlayFailure, type PlayResult, PLAY_TIMEOUT_MS, PlayTable, guestMove, moveIn } from "./play-guests";
+import { PlayLock } from "./play-lock";
 import { Sittings, TRIES, chatSoFar, type Sitting } from "./sittings";
 import type { BesideRequest } from "./turn-lifecycle-service";
 import type { SqlTag } from "./types";
@@ -90,7 +90,9 @@ const listOf = (json: string): string[] => { try { return JSON.parse(json) as st
 export class WorksService {
   #ready = false;
   /** One at a time for the whole resident: a page cannot have several answers paid for at once. */
-  #playing: { work: string; call: string; abort: AbortController } | null = null;
+  readonly #lock = new PlayLock();
+  /** The newest run of a page there is: the time it was opened, so that they go on rising when this object starts again. */
+  #run = 0;
   /** A guest's question that was called off before it came. */
   #stopped = "";
   readonly #sittings: Sittings;
@@ -304,12 +306,13 @@ export class WorksService {
   }
 
   /** Everything the page needs to run it. */
-  open(id: unknown): { work: WorkView; source: string; saves: Record<string, string>; rev: number } | Failure {
+  open(id: unknown): { work: WorkView; source: string; saves: Record<string, string>; rev: number; run: number } | Failure {
     const row = this.row(id);
     if (!row) return failed("玩法不存在");
     this.sql`UPDATE playground_works SET opened_at = ${Date.now()} WHERE id = ${row.id}`;
     this.#sittings.reopened(row.id);
-    return { work: this.one(row.id)!, source: this.version(row.id, row.version)!.source, saves: this.saves(row.id), rev: row.saves_rev };
+    this.#run = Math.max(this.#run + 1, Date.now());
+    return { work: this.one(row.id)!, source: this.version(row.id, row.version)!.source, saves: this.saves(row.id), rev: row.saves_rev, run: this.#run };
   }
 
   private replaceSaves(work: string, pairs: readonly [string, string][]): void {
@@ -441,27 +444,28 @@ export class WorksService {
     return null;
   }
 
-  stop(id: unknown, call?: unknown): void {
-    if (this.#playing?.work === id && (call === undefined || this.#playing?.call === call)) this.#playing?.abort.abort();
+  stop(id: unknown, call?: unknown, run?: unknown): void {
+    this.#lock.stop(id, call, run);
   }
 
   /**
    * A page asks for the resident's part. The model gets the chat as it is and after it what the page says of the game,
    * never its source; none of it goes into the conversation until the sitting is over (wrapUp). An answer that cannot
    * be read is asked for once more; every call counts. With `who` the question goes to that resident, and all the rest
-   * stays here.
+   * stays here. `run` is what the page was given as it opened: a later one takes over (play-lock.ts).
    */
-  async play(id: unknown, call: unknown, raw: unknown): Promise<PlayResult> {
+  async play(id: unknown, call: unknown, raw: unknown, run?: unknown): Promise<PlayResult> {
     const row = this.row(id);
     if (!row || row.play < 0) return { code: "denied", error: "陪玩已关闭" };
-    if (this.#playing) return { code: "busy", error: "上一步尚未完成" };
+    const asking = { work: row.id, call: String(call ?? ""), run: typeof run === "number" ? run : 0 };
+    if (this.#lock.busy(asking)) return { code: "busy", error: "上一步尚未完成" };
     const ask = playAsk(raw);
     if ("error" in ask) return { code: "failed", error: ask.error };
     const who = this.#table.seatOf(ask.who);
     // None are allowed: nobody plays on its pages, and there is no sitting either, whose note would be a call.
     const none: PlayFailure | null = this.playsADay() ? null : who ? { code: "denied", error: "陪玩已关闭" } : this.overLimit();
     if (none) return none;
-    return this.answering(row.id, String(call ?? ""), async (signal) => {
+    return this.#lock.hold(asking, async (signal) => {
       const guest = who ? await this.#table.guest(who, signal) : null;
       if (guest && "code" in guest) return guest;
       // What a guest is told may be for that seat alone: how the work stands is read by this one, in its chat too.
@@ -472,6 +476,7 @@ export class WorksService {
       const read = guest
         ? await this.#table.ask(who, { work: row.id, name: row.name, host: this.#table.name(), ask, log, others, alone }, signal)
         : await this.ask({ work: row.id, alone, rules: PLAY_RULES }, (afterChat) => playInput(ask, row.name, log, afterChat, { others }), ask.keys, signal);
+      signal.throwIfAborted();
       if ("code" in read) return read;
       const line = playedLine(read.answer);
       const { kind, content } = guest ? guestMove(guest, line) : { kind: "played" as const, content: line };
@@ -479,22 +484,6 @@ export class WorksService {
       this.#sittings.stir(row.id);
       return read;
     });
-  }
-
-  /** The one part this resident has at a time, here or as a guest, until it is stopped by the same work and call. */
-  private async answering(work: string, call: string, run: (signal: AbortSignal) => Promise<PlayResult>): Promise<PlayResult> {
-    const abort = new AbortController();
-    const mine = { work, call, abort };
-    this.#playing = mine;
-    try {
-      return await run(abort.signal);
-    } catch (error) {
-      if (abort.signal.aborted) return { code: "cancelled", error: "已取消" };
-      if (error instanceof Error && error.name === "TimeoutError") return { code: "timeout", error: "响应超时" };
-      return { code: "failed", error: `请求失败：${hideUrls(error instanceof Error ? error.message : String(error)).slice(0, 160)}` };
-    } finally {
-      if (this.#playing === mine) this.#playing = null;
-    }
   }
 
   // ---- at another resident's page ----
@@ -514,8 +503,9 @@ export class WorksService {
   async playFor({ call, work, name, host, ask, log, others, alone }: GuestQuestion): Promise<PlayResult> {
     if (!this.playsADay()) return { code: "denied", error: "陪玩已关闭" };
     if (this.#stopped === call) return { code: "cancelled", error: "已取消" };
-    if (this.#playing) return { code: "busy", error: "上一步尚未完成" };
-    return this.answering(call, call, (signal) => this.ask({ work, alone, rules: GUEST_RULES }, (afterChat) => playInput(ask, name, log, afterChat, { others, host }), ask.keys, signal));
+    const asking = { work: call, call };
+    if (this.#lock.busy(asking)) return { code: "busy", error: "上一步尚未完成" };
+    return this.#lock.hold(asking, (signal) => this.ask({ work, alone, rules: GUEST_RULES }, (afterChat) => playInput(ask, name, log, afterChat, { others, host }), ask.keys, signal));
   }
 
   stopFor(call: string): void {
@@ -564,6 +554,8 @@ export class WorksService {
       const over = limited && this.overLimit();
       if (over) return over;
       request ??= await this.request(asked, input, warm);
+      // Called off while the chat was made ready: no model is asked, and nothing counts.
+      signal.throwIfAborted();
       const { tools } = request;
       count();
       const text = await this.said({
