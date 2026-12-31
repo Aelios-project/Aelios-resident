@@ -101,6 +101,8 @@ function playgroundHost(boot) {
       keys: async function () { return Array.from(saves.keys()).filter(function (key) { return key.indexOf(LOCAL) !== 0; }); }
     }),
     profile: function () { return ask('profile'); },
+    // The other residents that can be asked to play, by `who` in a request. A game goes on without them.
+    guests: function () { return ask('guests').catch(function () { return []; }); },
     // Nothing in a game hangs on it, so it never fails it.
     event: function (event) { return ask('event', event).catch(function () { return false; }); },
     play: function (request, options) { return ask('play', request, options && options.signal); }

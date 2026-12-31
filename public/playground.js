@@ -5,7 +5,10 @@
 function playgroundPage(getEpoch) {
   var SPLIT = 'resident.game.split';
   // A page's own calls to the model without a touch from the user in between, before it has to ask to go on.
+  // Counted for each it asks: at a table of several, one round is a call or two to every seat.
   var UNATTENDED = 3;
+  // A page may ask who is there as often as it likes; the others are looked up once in this long.
+  var GUESTS_MS = 30000;
   var EVENTS_A_MINUTE = 30;
   var EVENTS_AN_HOUR = 300;
   // Every value saved is some rows written, and a free Cloudflare account has a day's worth of those for its residents
@@ -32,6 +35,16 @@ function playgroundPage(getEpoch) {
     mine.pace = { left: Math.min(SAVES.most, mine.pace.left + (now - mine.pace.at) / SAVES.each), at: now };
     return mine.pace;
   }
+  // A picture as data: the page has no network to load one with.
+  async function picture(address) {
+    if (!address) return '';
+    try {
+      var image = await createImageBitmap(await (await fetch(address)).blob());
+      var canvas = Object.assign(document.createElement('canvas'), { width: 128, height: 128 });
+      canvas.getContext('2d').drawImage(image, 0, 0, 128, 128);
+      return canvas.toDataURL('image/webp', 0.85);
+    } catch (e) { return ''; }
+  }
   function split() { try { return JSON.parse(localStorage.getItem(SPLIT) || '{}') || {}; } catch (e) { return {}; } }
   return {
     game: null,
@@ -45,7 +58,7 @@ function playgroundPage(getEpoch) {
       // What was offered as a window closed: if it was this one, it goes on, and there is no note to call off.
       this.toast = '';
       this.game = { id: id, name: '', icon: '', version: 0, hosts: [], play: 'on', mode: 'split', back: 'split', chat: false, loading: true, error: '', newer: false, moved: false, blocked: [], broke: null, link: '',
-        thinking: false, ask: false, say: '', news: false, menu: false, zoom: 'auto' };
+        thinking: false, ask: false, by: null, say: '', sayer: null, news: false, menu: false, zoom: 'auto' };
       await this.runGame(id);
     },
     /**
@@ -63,7 +76,7 @@ function playgroundPage(getEpoch) {
       if (before) clearTimeout(before.timer);
       closed = null;
       var mine = run = { id: id, name: 'r' + (++runs), port: null, saves: {}, rev: 0, set: {}, drop: {}, waiting: [], timer: 0, busy: null, moved: false, plays: new Map(), last: before && before.last,
-        events: again ? before.events : [], alone: again ? before.alone : 0, touched: !again, asked: new Set(), frame: null, kept: {}, since: 0, pace: before ? before.pace : { left: SAVES.most, at: Date.now() }, left: before ? this.unsaved(before) : null };
+        events: again ? before.events : [], alone: again ? before.alone : Object.create(null), guests: again ? before.guests : null, touched: !again, asked: new Set(), frame: null, kept: {}, since: 0, pace: before ? before.pace : { left: SAVES.most, at: Date.now() }, left: before ? this.unsaved(before) : null };
       measured = null;
       Object.assign(game, { loading: true, error: '', newer: false, moved: false, blocked: [], broke: null, link: '', thinking: false, ask: false, say: '', menu: false });
       try {
@@ -195,7 +208,7 @@ function playgroundPage(getEpoch) {
       if (typeof message.id !== 'number') return;
       var answer;
       try {
-        var act = { save: this.gameSave, profile: this.gameProfile, event: this.gameEvent, play: this.gamePlay }[message.kind];
+        var act = { save: this.gameSave, profile: this.gameProfile, guests: this.gameGuests, event: this.gameEvent, play: this.gamePlay }[message.kind];
         answer = act ? await act.call(this, data, message.id) : { code: 'failed', error: '不支持此功能' };
       } catch (error) {
         answer = { code: error.code || 'failed', error: error.message };
@@ -290,15 +303,28 @@ function playgroundPage(getEpoch) {
 
     // ---- what it can ask ----
     async gameProfile() {
-      var avatar = '';
-      // Its picture as data: the page has no network to load one with.
-      if (this.identity.avatar) try {
-        var picture = await createImageBitmap(await (await fetch(this.identity.avatar)).blob());
-        var canvas = Object.assign(document.createElement('canvas'), { width: 128, height: 128 });
-        canvas.getContext('2d').drawImage(picture, 0, 0, 128, 128);
-        avatar = canvas.toDataURL('image/webp', 0.85);
-      } catch (e) {}
+      var avatar = await picture(this.identity.avatar);
       return { value: { name: this.identity.name, avatar: avatar, theme: this.theme, canPlay: this.game.play !== 'off' && this.plays.limit !== 0 } };
+    },
+    /** The other residents it can ask, and of them only this much. */
+    async gameGuests() {
+      if (this.game.play === 'off' || this.plays.limit === 0) return { value: [] };
+      var now = Date.now();
+      var asked = run.guests;
+      if (!asked || asked.at < now - GUESTS_MS) {
+        asked = run.guests = { at: now, known: asked ? asked.known : [] };
+        asked.list = this.api('/web/works/guests?id=' + run.id).then(function (data) {
+          return Promise.all((data.guests || []).map(async function (one) { return { id: one.id, name: one.name, avatar: await picture(one.avatar) }; }));
+        }).then(function (list) { return asked.known = list; }, function () { asked.at -= GUESTS_MS - 3000; return asked.known; });
+      }
+      return { value: await asked.list };
+    },
+    /** The other resident a request is for; null when it is for the one whose page this is. */
+    gameGuest(request) {
+      var who = request && request.who;
+      if (!who || who === this.resident) return null;
+      var known = run.guests ? run.guests.known : [];
+      return known.concat(this.residents.list).find(function (one) { return one.id === who; }) || { id: '?', name: '住户', avatar: null };
     },
     async gameEvent(event) {
       // Of a page that tells every frame, only this many are passed on.
@@ -320,6 +346,9 @@ function playgroundPage(getEpoch) {
       if (game.play === 'off') return { code: 'denied', error: '陪玩已关闭' };
       if (mine.plays.size) return { code: 'busy', error: '上一步尚未完成' };
       clearTimeout(sayTimer);
+      var guest = game.by = this.gameGuest(request);
+      // All that are nobody here are one seat: a page cannot go on by making up another name each time.
+      var seat = guest ? guest.id : '';
       var cancelled = false;
       var settle = null;
       mine.plays.set(call, () => {
@@ -331,15 +360,16 @@ function playgroundPage(getEpoch) {
         this.api('/web/works/stop', { method: 'POST', body: { id: mine.id, call: String(call) } }).catch(function () {});
       });
       try {
-        mine.alone = mine.touched || !navigator.userActivation || navigator.userActivation.isActive ? 0 : mine.alone + 1;
+        if (mine.touched || !navigator.userActivation || navigator.userActivation.isActive) mine.alone = Object.create(null);
+        else mine.alone[seat] = (mine.alone[seat] || 0) + 1;
         mine.touched = false;
-        if (mine.alone > UNATTENDED) {
+        if (mine.alone[seat] > UNATTENDED) {
           game.ask = true;
           var on = await new Promise(function (resolve) { settle = mine.answer = resolve; });
           settle = null;
           game.ask = false;
           if (!on) return { code: cancelled ? 'cancelled' : 'denied', error: '已停止' };
-          mine.alone = 0;
+          mine.alone = Object.create(null);
         }
         game.thinking = true;
         game.say = '';
@@ -351,21 +381,23 @@ function playgroundPage(getEpoch) {
         // Stopped, and not by the page: the user took back that it may ask.
         if (data.code === 'cancelled') return { code: 'denied', error: '陪玩已关闭' };
         if (data.code || data.error) return { code: data.code || 'failed', error: data.error };
-        this.plays.used += 1;
-        if (run === mine) this.gameSaid(String(data.answer.say || ''), request && request.quiet === true);
+        // A guest's part counts among that one's own.
+        if (!guest) this.plays.used += 1;
+        if (run === mine) this.gameSaid(String(data.answer.say || ''), guest, request && request.quiet === true);
         return { value: data.answer };
       } finally {
         if (mine.plays.delete(call) && run === mine) game.thinking = false;
       }
     },
     answerGame(yes) { if (run && run.answer) run.answer(yes); },
-    gameSaid(text, quiet) {
+    gameSaid(text, guest, quiet) {
       var game = this.game;
       if (game.mode === 'mini') game.news = true;
       if (!text || quiet) return;
       // A moment later: an answer the page cannot use is asked for again at once, and its words are not said.
       clearTimeout(sayTimer);
       sayTimer = setTimeout(function () {
+        game.sayer = guest;
         game.say = text;
         sayTimer = setTimeout(function () { game.say = ''; }, Math.min(14000, 4000 + text.length * 140));
       }, 250);

@@ -5,10 +5,11 @@ import type { Memento, PlaygroundNotes } from "../playground-notes";
 import { stamp } from "../prompts";
 import type { StepLike, UsageLabel } from "../usage";
 import {
-  HOSTS_MAX, KEEP_VERSIONS, MAX_WORKS, PLAY_RULES, SAVE_KEYS_MAX, SAVE_TOTAL_BYTES, WORK_ID, bytesOf, eventIn, factsOf, gameNote, nameOf, newWorkId,
+  GUEST_RULES, HOSTS_MAX, KEEP_VERSIONS, MAX_WORKS, PLAY_RULES, SAVE_KEYS_MAX, SAVE_TOTAL_BYTES, WORK_ID, bytesOf, eventIn, factsOf, gameNote, guestWrapLine, nameOf, newWorkId,
   chatAsText, outsideHost, plain, playAnswer, playAsk, playInput, playedLine, savesIn, sourceProblem, wrapInput, wrapLine, type PlayedMeta, type WorkFacts, type WorkWindow
 } from "../works";
 import { promptCache } from "./cache-window-service";
+import { type Guest, type GuestNote, type GuestQuestion, type House, type PlayFailure, type PlayResult, PLAY_TIMEOUT_MS, PlayTable, guestMove, moveIn } from "./play-guests";
 import { Sittings, TRIES, chatSoFar, type Sitting } from "./sittings";
 import type { BesideRequest } from "./turn-lifecycle-service";
 import type { SqlTag } from "./types";
@@ -38,6 +39,8 @@ export type WorksHost = {
   recordUsage(step: StepLike, label: UsageLabel): void;
   /** The running turn, so that several edits in one reply make one version. */
   turn(): string | undefined;
+  /** The other residents, whom a page can ask too. */
+  house: House;
 };
 
 type Maker = "resident" | "user";
@@ -59,11 +62,11 @@ export type WorkView = {
 export type Draft = { source: string; name?: unknown; note?: unknown; maker: Maker; origin?: string };
 type Failure = { error: string };
 type Request = Pick<BesideRequest, "model" | "messages"> & { instructions: string | SystemModelMessage; tools?: BesideRequest["tools"]; maxOutputTokens?: number };
-type PlayFailure = { code: "denied" | "limit" | "busy" | "timeout" | "cancelled" | "failed" | "format"; error: string };
+/** What a call is counted under and made with. `alone`: with the persona and nothing of the chat. */
+type Asked = { work: string; alone: boolean; rules: string };
 
 const PLAYS_DEFAULT = 100;
 const PLAYS_A_MINUTE = 20;
-const PLAY_TIMEOUT_MS = 120_000;
 /** What a page tells this soon after it was opened is its own beginning, not something they did. */
 const OPENING_MS = 10_000;
 /** A sitting over sooner than this, in which the resident had fewer parts than that, was a look at the page and no game. */
@@ -80,6 +83,7 @@ const DAY_MS = 86_400_000;
 const TOLD_LASTS_MS = 6 * 3_600_000;
 
 const failed = (error: string): Failure => ({ error });
+const isMove = ({ kind }: { kind: string }) => kind === "played" || kind.startsWith("played:");
 const listOf = (json: string): string[] => { try { return JSON.parse(json) as string[]; } catch { return []; } };
 
 /** The playground's works: their sources, versions and saves, and the resident's part when one asks for it. */
@@ -87,12 +91,16 @@ export class WorksService {
   #ready = false;
   /** One at a time for the whole resident: a page cannot have several answers paid for at once. */
   #playing: { work: string; call: string; abort: AbortController } | null = null;
+  /** A guest's question that was called off before it came. */
+  #stopped = "";
   readonly #sittings: Sittings;
+  readonly #table: PlayTable;
   /** The work whose note is on its way into the chat, which waits for a turn to end: too late to do without it. */
   #telling = "";
 
   constructor(private readonly host: WorksHost) {
     this.#sittings = new Sittings(host);
+    this.#table = new PlayTable(host.house);
   }
 
   private get sql(): SqlTag {
@@ -371,9 +379,16 @@ export class WorksService {
     return { ok: true };
   }
 
-  private log(id: string, limit: number, after = 0): string[] {
-    return this.host.notes().recent(id, limit, after).reverse()
-      .map((note) => `- ${stamp(new Date(note.created_at), this.host.timeZone())} ${note.kind === "played" ? "you: " : ""}${plain(note.content, 200)}`);
+  /** The log as this resident reads it, or a guest (`reader`): "you" is whoever reads, `others` the names of the rest who played. */
+  private log(id: string, limit: number, after = 0, reader = ""): { lines: string[]; others: string[] } {
+    const others = new Set<string>();
+    const lines = this.host.notes().recent(id, limit, after).reverse().map((note) => {
+      const move = moveIn(note);
+      const name = !move ? "" : move.who === reader ? "you" : move.name || this.#table.name();
+      if (move && move.who !== reader) others.add(name);
+      return `- ${stamp(new Date(note.created_at), this.host.timeZone())} ${name && `${name}: `}${plain(move ? move.did : note.content, 200)}`;
+    });
+    return { lines, others: [...others] };
   }
 
   /** How a work stands, for the resident to look at when it wants to. */
@@ -381,7 +396,7 @@ export class WorksService {
     const row = this.row(id);
     return row && {
       state: row.state,
-      lately: this.log(row.id, 20),
+      lately: this.log(row.id, 20).lines,
       saved: Object.keys(this.saves(row.id)).slice(0, 40),
       openedAt: row.opened_at ? stamp(new Date(row.opened_at), this.host.timeZone()) : "never"
     };
@@ -396,10 +411,10 @@ export class WorksService {
     const away = open ? null : this.#sittings.waiting();
     const row = open ?? this.row(away?.work);
     if (!row || row.play < 0 || (away && this.looked(row, away))) return "";
-    const since = this.log(row.id, 8, row.told_at);
+    const { lines: since, others } = this.log(row.id, 8, row.told_at);
     if (!since.length && (!open || row.told_at > Date.now() - TOLD_LASTS_MS)) return "";
     this.told(row.id, Date.now());
-    return gameNote({ id: row.id, name: row.name, open: Boolean(open), since, state: row.state });
+    return gameNote({ id: row.id, name: row.name, open: Boolean(open), since, state: row.state, others });
   }
 
   private told(id: string, at: number): void {
@@ -433,30 +448,46 @@ export class WorksService {
   /**
    * A page asks for the resident's part. The model gets the chat as it is and after it what the page says of the game,
    * never its source; none of it goes into the conversation until the sitting is over (wrapUp). An answer that cannot
-   * be read is asked for once more; every call counts.
+   * be read is asked for once more; every call counts. With `who` the question goes to that resident, and all the rest
+   * stays here.
    */
-  async play(id: unknown, call: unknown, raw: unknown): Promise<{ answer: Record<string, unknown> } | PlayFailure> {
+  async play(id: unknown, call: unknown, raw: unknown): Promise<PlayResult> {
     const row = this.row(id);
     if (!row || row.play < 0) return { code: "denied", error: "陪玩已关闭" };
     if (this.#playing) return { code: "busy", error: "上一步尚未完成" };
     const ask = playAsk(raw);
     if ("error" in ask) return { code: "failed", error: ask.error };
-    // None are allowed: there is no sitting either, whose note would be a call.
-    const none = this.playsADay() ? null : this.overLimit();
+    const who = this.#table.seatOf(ask.who);
+    // None are allowed: nobody plays on its pages, and there is no sitting either, whose note would be a call.
+    const none: PlayFailure | null = this.playsADay() ? null : who ? { code: "denied", error: "陪玩已关闭" } : this.overLimit();
     if (none) return none;
-    const abort = new AbortController();
-    const mine = { work: row.id, call: String(call ?? ""), abort };
-    this.#playing = mine;
-    try {
-      if (ask.state) this.sql`UPDATE playground_works SET state = ${ask.state} WHERE id = ${row.id}`;
+    return this.answering(row.id, String(call ?? ""), async (signal) => {
+      const guest = who ? await this.#table.guest(who, signal) : null;
+      if (guest && "code" in guest) return guest;
+      // What a guest is told may be for that seat alone: how the work stands is read by this one, in its chat too.
+      if (ask.state && !guest) this.sql`UPDATE playground_works SET state = ${ask.state} WHERE id = ${row.id}`;
       await this.#sittings.at(row.id, row.opened_at);
-      const log = this.log(row.id, LOG_LINES);
-      const read = await this.ask(row, (afterChat) => playInput(ask, row.name, log, afterChat), ask.keys, abort.signal);
+      const { lines: log, others } = this.log(row.id, LOG_LINES, 0, who);
+      const alone = listOf(row.hosts).length > 0;
+      const read = guest
+        ? await this.#table.ask(who, { work: row.id, name: row.name, host: this.#table.name(), ask, log, others, alone }, signal)
+        : await this.ask({ work: row.id, alone, rules: PLAY_RULES }, (afterChat) => playInput(ask, row.name, log, afterChat, { others }), ask.keys, signal);
       if ("code" in read) return read;
       const line = playedLine(read.answer);
-      if (line) this.host.notes().add(row.id, "played", line);
+      const { kind, content } = guest ? guestMove(guest, line) : { kind: "played" as const, content: line };
+      if (line) this.host.notes().add(row.id, kind, content);
       this.#sittings.stir(row.id);
       return read;
+    });
+  }
+
+  /** The one part this resident has at a time, here or as a guest, until it is stopped by the same work and call. */
+  private async answering(work: string, call: string, run: (signal: AbortSignal) => Promise<PlayResult>): Promise<PlayResult> {
+    const abort = new AbortController();
+    const mine = { work, call, abort };
+    this.#playing = mine;
+    try {
+      return await run(abort.signal);
     } catch (error) {
       if (abort.signal.aborted) return { code: "cancelled", error: "已取消" };
       if (error instanceof Error && error.name === "TimeoutError") return { code: "timeout", error: "响应超时" };
@@ -466,6 +497,47 @@ export class WorksService {
     }
   }
 
+  // ---- at another resident's page ----
+
+  /** The residents a page can ask besides this one. */
+  async guests(id: unknown): Promise<Guest[]> {
+    const row = this.row(id);
+    return row && row.play >= 0 && this.playsADay() ? this.#table.guests() : [];
+  }
+
+  /** This one as a guest; null when it does not play. */
+  asGuest(): Guest | null {
+    return this.playsADay() ? this.host.house.me() : null;
+  }
+
+  /** Another resident's page asks. The game is kept over there; the model, the chat behind it and the limits are this one's. */
+  async playFor({ call, work, name, host, ask, log, others, alone }: GuestQuestion): Promise<PlayResult> {
+    if (!this.playsADay()) return { code: "denied", error: "陪玩已关闭" };
+    if (this.#stopped === call) return { code: "cancelled", error: "已取消" };
+    if (this.#playing) return { code: "busy", error: "上一步尚未完成" };
+    return this.answering(call, call, (signal) => this.ask({ work, alone, rules: GUEST_RULES }, (afterChat) => playInput(ask, name, log, afterChat, { others, host }), ask.keys, signal));
+  }
+
+  stopFor(call: string): void {
+    this.#stopped = call;
+    this.stop(call);
+  }
+
+  /** The note the host wrote of a sitting this one had a seat in, for its own chat: no model is asked. */
+  noteAsGuest({ key, name, icon, host, from, to, note }: GuestNote): void {
+    const at = Date.now();
+    // Behind a turn that is going on here, which the host does not wait for.
+    this.host.house.later(this.host.tell([
+      { id: `seat_u_${key}`, role: "user", parts: [{ type: "text", text: guestWrapLine(name, host, this.when(from, to)) }], metadata: { at } },
+      { id: `seat_${key}`, role: "assistant", parts: [{ type: "text", text: `${host} 写的：${note}` }], metadata: { at, played: { name, icon, from, to } satisfies PlayedMeta } }
+    ]).catch(() => console.error("playground: a guest got no note", { id: this.host.house.me().id })));
+  }
+
+  private when(from: number, to: number): string {
+    const clock = (time: number) => stamp(new Date(time), this.host.timeZone());
+    return `${clock(from)} to ${clock(to)}`;
+  }
+
   /**
    * What the model is sent. The chat itself, and the question after it: the resident is asked in the middle of what
    * the two of them are saying, and all but the question is read from the cache. A model that cannot take that gets the
@@ -473,26 +545,25 @@ export class WorksService {
    * played with the persona alone. A step they wait for may write a chat gone cold into the cache, as their next
    * message would; the note at the end, which comes by itself, may not (`warm`).
    */
-  private async request(row: WorkRow, input: (afterChat: boolean) => string, warm: boolean): Promise<Request> {
-    const alone = listOf(row.hosts).length > 0;
+  private async request({ alone, rules }: Asked, input: (afterChat: boolean) => string, warm: boolean): Promise<Request> {
     const beside = alone ? null : await this.host.beside(input(true), warm);
     if (beside) return beside;
     const chat = alone ? "" : chatAsText(chatSoFar(this.host.messages(), CHAT_LINES));
-    const content = [this.host.persona(), PLAY_RULES, chat].filter(Boolean).join("\n\n");
+    const content = [this.host.persona(), rules, chat].filter(Boolean).join("\n\n");
     return {
       model: this.host.model(), messages: [{ role: "user", content: input(false) }], maxOutputTokens: 4096,
       instructions: { role: "system", content, providerOptions: promptCache(this.host.cfg()) }
     };
   }
 
-  private async ask(row: WorkRow, input: (afterChat: boolean) => string, keys: readonly string[], signal: AbortSignal, limited = true, warm = false): Promise<{ answer: Record<string, unknown> } | PlayFailure> {
-    const count = () => this.sql`INSERT INTO playground_plays (at, work) VALUES (${Date.now()}, ${row.id})`;
+  private async ask(asked: Asked, input: (afterChat: boolean) => string, keys: readonly string[], signal: AbortSignal, limited = true, warm = false): Promise<PlayResult> {
+    const count = () => this.sql`INSERT INTO playground_plays (at, work) VALUES (${Date.now()}, ${asked.work})`;
     const more: ModelMessage[] = [];
     let request: Request | null = null;
     for (let tries = 0; ; tries++) {
       const over = limited && this.overLimit();
       if (over) return over;
-      request ??= await this.request(row, input, warm);
+      request ??= await this.request(asked, input, warm);
       const { tools } = request;
       count();
       const text = await this.said({
@@ -546,7 +617,7 @@ export class WorksService {
   }
 
   /**
-   * They only had a look at how it turned out: nothing happened later than that after it was opened, and the resident
+   * They only had a look at how it turned out: nothing happened later than that after it was opened, and the residents
    * hardly had a part. What the page marks as a moment says nothing of it: pages do that as they open. Not so once
    * they ask for the note.
    */
@@ -554,7 +625,7 @@ export class WorksService {
     if (sitting.away > 1) return false;
     const notes = this.lately(row.id, sitting.began);
     // One that goes on after a note was opened before that.
-    return notes.filter(({ kind }) => kind === "played").length < LOOK_PARTS && (notes[0]?.created_at ?? 0) - Math.min(sitting.began, row.opened_at) < LOOK_MS;
+    return notes.filter(isMove).length < LOOK_PARTS && (notes[0]?.created_at ?? 0) - Math.min(sitting.began, row.opened_at) < LOOK_MS;
   }
 
   /**
@@ -591,11 +662,11 @@ export class WorksService {
     const sitting = this.#sittings.trying(due);
     const notes = this.lately(row.id, sitting.began);
     const [from, to] = [notes.at(-1)!.created_at, notes[0].created_at];
-    const clock = (time: number) => stamp(new Date(time), this.host.timeZone());
-    const when = `${clock(from)} to ${clock(to)}`;
-    const told = wrapInput(row.name, when, this.log(row.id, WRAP_LINES, sitting.began), row.state);
+    const when = this.when(from, to);
+    const { lines, others } = this.log(row.id, WRAP_LINES, sitting.began);
+    const told = wrapInput(row.name, when, lines, row.state, others);
     const played = notes.some((note) => note.kind === "played");
-    const read = await this.ask(row, () => told, ["note"], new AbortController().signal, !played, true);
+    const read = await this.ask({ work: row.id, alone: listOf(row.hosts).length > 0, rules: PLAY_RULES }, () => told, ["note"], new AbortController().signal, !played, true);
     const note = "answer" in read && typeof read.answer.note === "string" ? plain(read.answer.note, NOTE_CHARS) : "";
     // They said meanwhile that they want none.
     if (!note || this.#sittings.began(row.id) !== sitting.began) return;
@@ -609,5 +680,6 @@ export class WorksService {
     ]).finally(() => { this.#telling = ""; });
     this.told(row.id, at);
     this.#sittings.over(sitting, at);
+    this.#table.tell(notes.flatMap((one) => moveIn(one)?.who || []), { key, name: row.name, icon, host: this.#table.name(), from, to, note });
   }
 }
