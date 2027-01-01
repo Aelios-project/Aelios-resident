@@ -42,7 +42,7 @@ await test("a guest answers as itself, with its own model, chat, limit and usage
   await host.works.event(id, { text: "发牌了" });
   // Its own id is the same as none.
   assert.equal((await host.works.play(id, "1", move({ who: "default", state: { hand: "HOST HAND" } }))).answer.cards, "3");
-  assert.deepEqual((await host.works.play(id, "2", move({ who: "mochi", state: { hand: "MOCHI HAND" } }))).answer, { cards: "4", say: "压你" });
+  assert.deepEqual((await host.works.play(id, "2", move({ who: "mochi", unnamed: true, state: { hand: "MOCHI HAND" } }))).answer, { cards: "4", say: "压你" });
   assert.equal((await host.works.play(id, "3", move({ who: "kiki" }))).answer.cards, "5");
   assert.deepEqual([host, mochi, kiki].map((one) => [one.calls.length, one.works.playsUsed(), one.usage.length]), [[1, 1, 1], [1, 1, 1], [1, 1, 1]]);
   // Mochi: after its own chat; the host's move is by name, and nothing of the host's chat, hand or the source is there.
@@ -50,7 +50,7 @@ await test("a guest answers as itself, with its own model, chat, limit and usage
   assert.deepEqual([prompt[0].content, prompt[1].content[0].text, prompt.length], ["THE CHAT", "麻薯今天乖吗", 4]);
   const asked = prompt.at(-1).content[0].text;
   assert.match(asked, /^\(Not from them: 「五子棋」, a page they have open from the playground of 小满[\s\S]*"小满" is another resident of this home\)[\s\S]*发牌了[\s\S]*小满: \{"cards":"3"\} 「我先」/);
-  assert.ok(asked.includes("MOCHI HAND") && !asked.includes('"who"') && !/you: /.test(asked));
+  assert.ok(asked.includes("MOCHI HAND") && !asked.includes('"who"') && !asked.includes("unnamed") && !/you: /.test(asked));
   assert.ok(!/HOST CHAT|HOST HAND|SECRET SOURCE/.test(JSON.stringify(prompt)));
   // Kiki's model cannot be sent the chat: its own persona, under a guest's rules.
   assert.match(kiki.calls[0].prompt[0].content, /^KIKI PERSONA\n\n[\s\S]*playground of another resident/);

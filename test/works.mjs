@@ -46,6 +46,7 @@ await test("a request is checked and an answer is found in whatever is around it
   const ask = w.playAsk({ instruction: "下一步", role: "white", state: { moves: ["H8"] }, reply: { move: "I8", say: "" }, quiet: true });
   assert.deepEqual(ask.keys, ["move"]);
   assert.ok(ask.text.includes('"role":"white"') && !ask.text.includes("quiet"));
+  for (const unnamed of [undefined, true, false, "yes", 1, null, {}]) assert.deepEqual(w.playAsk({ instruction: "x", unnamed }), w.playAsk({ instruction: "x" }), "for the window, not for the model, and never a reason to fail");
   assert.deepEqual(w.playAnswer('好的 {不是} ```json\n{"move":"I8","say":"想{连}五个？\\"<b>"}\n```', ["move"]).answer, { move: "I8", say: '想{连}五个？"‹b›' });
   assert.match(w.playAnswer('{"say":"x"}', ["move"]).problem, /"move"/);
   assert.match(w.playAnswer("下这里", ["move"]).problem, /JSON/);

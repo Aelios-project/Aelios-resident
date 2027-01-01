@@ -185,10 +185,10 @@ const SAY_CHARS = 400;
 /** `who`: the resident it is for, "" for the one the page is open at. */
 export type PlayAsk = { text: string; keys: string[]; state: string; who: string };
 
-/** What a page asks, as the model reads it; or why it cannot be asked, for whoever wrote the page. */
+/** What a page asks, as the model reads it (`quiet` and `unnamed` are for the window alone, whatever they hold); or why it cannot be asked, for whoever wrote the page. */
 export function playAsk(raw: unknown): PlayAsk | { error: string } {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { error: "play 需要一个对象：{ instruction, state, reply }" };
-  const { quiet: _quiet, who, ...ask } = raw as Record<string, unknown>;
+  const { quiet: _quiet, unnamed: _unnamed, who, ...ask } = raw as Record<string, unknown>;
   if (typeof ask.instruction !== "string" || !ask.instruction.trim()) return { error: "play 缺少 instruction：需要住户做什么" };
   if (ask.instruction.length > INSTRUCTION_CHARS) return { error: `instruction 最多 ${INSTRUCTION_CHARS} 字符` };
   if (ask.reply !== undefined && (!ask.reply || typeof ask.reply !== "object" || Array.isArray(ask.reply))) return { error: "reply 需要是一个对象，描述回答的格式" };
