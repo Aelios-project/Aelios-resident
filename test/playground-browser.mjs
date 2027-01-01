@@ -207,6 +207,46 @@ await test("the three sizes in its menu are each on one line and inside it, on a
   await page.size(1200, 800);
 });
 
+await test("in the settings a long note of a version is cut off: the row stays in its card, and what is at its end is whole and at the right", async () => {
+  const given = answers["GET /web/works/versions"];
+  const note = "这一版改了很多地方，".repeat(12);
+  answers["GET /web/works/versions"] = () => ({ versions: [{ n: work.version, maker: "user", at: 1, note, saved: false }, { n: work.version + 1, maker: "user", at: 1, saved: false }] });
+  const list = await chrome.page(origin, { width: 390, script: "try { localStorage.setItem('resident.key', 'k'); } catch (e) {}" });
+  try {
+    await until("the page", () => list.eval(`${app}.authed`));
+    await list.eval(`void ${app}.openSection('playground')`);
+    await until("the list", () => list.eval(`${app}.works.length > 0`));
+    await list.eval(`void ${app}.moreOf(${app}.works[0])`);
+    await until("the versions", () => list.eval("document.querySelectorAll('.park-more .version').length === 2"));
+    // What is asked before a work is removed is in the same card.
+    await list.eval(`void (${app}.park.notes = [{ id: 1, content: '${"一条很长的记录".repeat(12)}' }])`);
+    await until("the question", () => list.eval("!!document.querySelector('.park-more .game-note .check')"));
+    for (const width of [320, 390, 1200]) {
+      await list.size(width, 800);
+      const seen = await list.eval(`(() => {
+        const more = document.querySelector('.park-more');
+        const right = more.getBoundingClientRect().right - parseFloat(getComputedStyle(more).paddingRight);
+        // Where the words end, not the button around them.
+        const end = (el) => { const range = document.createRange(); range.selectNodeContents(el); return range.getBoundingClientRect().right; };
+        const [now, old] = more.querySelectorAll('.version');
+        const text = now.querySelector('span.text');
+        const ends = [now.querySelector('.hint'), old.querySelector('.btn')];
+        return {
+          over: [...more.children].filter((el) => el.tagName !== 'TEMPLATE' && el.getBoundingClientRect().right > right + 0.5).map((el) => el.className),
+          scrolls: more.scrollWidth > more.clientWidth,
+          cut: text.scrollWidth > text.clientWidth,
+          ends: ends.map((el) => Math.abs(end(el) - right) < 1.5 && el.scrollWidth <= el.clientWidth && el.getClientRects().length === 1)
+        };
+      })()`);
+      assert.deepEqual(seen, { over: [], scrolls: false, cut: true, ends: [true, true] }, `${width} wide`);
+    }
+  } finally {
+    answers["GET /web/works/versions"] = given;
+    await list.close();
+    await page.size(1200, 800);
+  }
+});
+
 await test("its saves are kept, and a page that loads itself again goes on from them", async () => {
   await inside("resident.storage.set('board', { moves: ['H8'] })");
   assert.deepEqual(saves, { "local:n": "1", board: '{"moves":["H8"]}' });
