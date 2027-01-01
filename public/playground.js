@@ -391,7 +391,8 @@ function playgroundPage(getEpoch) {
         if (data.code || data.error) return { code: data.code || 'failed', error: data.error };
         // A guest's part counts among that one's own.
         if (!guest) this.plays.used += 1;
-        if (run === mine) this.gameSaid(String(data.answer.say || ''), guest, request && request.quiet === true);
+        // The bubble has a face on it, so a request that keeps the name back gets none.
+        if (run === mine) this.gameSaid(String(data.answer.say || ''), guest, Boolean(request && (request.quiet === true || request.unnamed)));
         return { value: data.answer };
       } finally {
         if (mine.plays.delete(call) && run === mine) game.thinking = false;

@@ -463,12 +463,14 @@ await test("a request with unnamed keeps the name out of the window, put away or
     await page.eval(`void ${app}.openGame('${work.id}')`);
     await open();
   };
+  // What it says and whose it is, as seen and as read out.
+  const bubble = () => page.eval("(() => { const at = document.querySelector('.game-say'); return at.offsetWidth ? [at.querySelector('.avatar img')?.alt ?? at.querySelector('.avatar').textContent.trim(), at.querySelector('[role=status]').textContent].join('|') : ''; })()");
   const shown = async (more) => {
     await again();
     let done;
     held = new Promise((resolve) => { done = resolve; });
     const before = plays.length;
-    const asked = inside(`resident.play({ quiet: true, instruction: 'x', ${more} }).then(() => 'played', (e) => e.code)`);
+    const asked = inside(`resident.play({ instruction: 'x', ${more} }).then((a) => 'played ' + a.say, (e) => e.code)`);
     await until("it to think", () => bar());
     const seen = [await bar()];
     await page.eval(`void ${app}.gameMode('mini')`);
@@ -478,19 +480,23 @@ await test("a request with unnamed keeps the name out of the window, put away or
     done();
     held = null;
     const ended = await asked;
-    return { seen, ended, sent: plays.length - before };
+    // A bubble comes a moment after the answer.
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    return { seen, ended, sent: plays.length - before, said: await bubble() };
   };
   for (const who of ["", "mochi", "kiki"]) {
-    const { seen, ended, sent } = await shown(`who: '${who}', unnamed: true`);
-    assert.deepEqual([seen, ended, sent], [["思考中…", "思考中…|返回探针"], "played", 1]);
+    const { seen, ended, sent, said } = await shown(`who: '${who}', unnamed: true`);
+    assert.deepEqual([seen, ended, sent, said], [["思考中…", "思考中…|返回探针"], "played 轮到我了", 1, ""], "its words go to the page alone");
   }
-  assert.deepEqual((await shown("who: 'mochi', unnamed: false")).seen, ["麻薯思考中…", "麻薯思考中…|返回探针"]);
-  assert.deepEqual((await shown("who: 'mochi'")).seen, ["麻薯思考中…", "麻薯思考中…|返回探针"]);
+  for (const more of ["who: 'kiki', unnamed: false", "who: 'kiki'"]) {
+    const { seen, said } = await shown(more);
+    assert.deepEqual([seen, said], [["Kiki思考中…", "Kiki思考中…|返回探针"], "K|轮到我了"]);
+  }
   assert.deepEqual((await shown("")).seen, ["小满思考中…", "小满思考中…|返回探针"]);
   // Not a boolean: answered all the same, and what says yes keeps the name back.
   for (const [given, name] of [["'yes'", ""], ["1", ""], ["{}", ""], ["null", "麻薯"], ["0", "麻薯"]]) {
-    const { seen, ended, sent } = await shown(`who: 'mochi', unnamed: ${given}`);
-    assert.deepEqual([seen, ended, sent], [[`${name}思考中…`, `${name}思考中…|返回探针`], "played", 1], given);
+    const { seen, ended, sent, said } = await shown(`who: 'mochi', unnamed: ${given}`);
+    assert.deepEqual([seen, ended, sent, Boolean(said)], [[`${name}思考中…`, `${name}思考中…|返回探针`], "played 轮到我了", 1, Boolean(name)], given);
   }
   const question = async (more) => {
     await again();
@@ -502,6 +508,10 @@ await test("a request with unnamed keeps the name out of the window, put away or
   };
   assert.equal(await question("who: 'mochi', unnamed: true"), "此玩法在无操作时连续请求住户行动，是否继续？");
   assert.equal(await question("who: 'mochi'"), "此玩法在无操作时连续请求麻薯行动，是否继续？");
+  // One without a name is not given another word for it, unless the page asked for that.
+  await page.eval(`void (${app}.identity.name = '')`);
+  assert.equal(await question("who: ''"), "此玩法在无操作时连续请求行动，是否继续？");
+  await page.eval(`void (${app}.identity.name = '小满')`);
   await again();
 });
 

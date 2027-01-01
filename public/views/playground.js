@@ -28,7 +28,7 @@
         </button>
         <div class="game-notes">
           <div class="game-note" x-show="game.ask" role="alertdialog" aria-label="是否继续">
-            <p x-text="'此玩法在无操作时连续请求' + (gameWho() || '住户') + '行动，是否继续？'"></p>
+            <p x-text="'此玩法在无操作时连续请求' + (game.unnamed ? '住户' : gameWho()) + '行动，是否继续？'"></p>
             <div class="acts"><button class="btn small" type="button" @click="answerGame(false)">停止</button><button class="btn small primary" type="button" @click="answerGame(true)">继续</button></div>
           </div>
           <div class="game-note" x-show="game.moved" role="alertdialog" aria-label="其他设备上有更新的进度">
