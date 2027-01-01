@@ -58,7 +58,7 @@ function playgroundPage(getEpoch) {
       // What was offered as a window closed: if it was this one, it goes on, and there is no note to call off.
       this.toast = '';
       this.game = { id: id, name: '', icon: '', version: 0, hosts: [], play: 'on', mode: 'split', back: 'split', chat: false, loading: true, error: '', newer: false, moved: false, blocked: [], broke: null, link: '',
-        thinking: false, ask: false, by: null, say: '', sayer: null, news: false, menu: false, zoom: 'auto' };
+        thinking: false, ask: false, by: null, unnamed: false, say: '', sayer: null, news: false, menu: false, zoom: 'auto' };
       await this.runGame(id);
     },
     /**
@@ -330,6 +330,8 @@ function playgroundPage(getEpoch) {
       var known = run.guests ? run.guests.known : [];
       return known.concat(this.residents.list).find(function (one) { return one.id === who; }) || { id: '?', name: '住户', avatar: null };
     },
+    /** Who is being asked, as the window says it; "" for a request with `unnamed`, where that alone gives the game away. */
+    gameWho() { return this.game.unnamed ? '' : (this.game.by || this.identity).name; },
     async gameEvent(event) {
       // Of a page that tells every frame, only this many are passed on.
       var now = Date.now();
@@ -351,6 +353,8 @@ function playgroundPage(getEpoch) {
       if (mine.plays.size) return { code: 'busy', error: '上一步尚未完成' };
       clearTimeout(sayTimer);
       var guest = game.by = this.gameGuest(request);
+      // Meant as a boolean, but a page that wrote 1 or 'yes' wanted the name kept back too.
+      game.unnamed = Boolean(request && request.unnamed);
       // All that are nobody here are one seat: a page cannot go on by making up another name each time.
       var seat = guest ? guest.id : '';
       var cancelled = false;
@@ -387,7 +391,8 @@ function playgroundPage(getEpoch) {
         if (data.code || data.error) return { code: data.code || 'failed', error: data.error };
         // A guest's part counts among that one's own.
         if (!guest) this.plays.used += 1;
-        if (run === mine) this.gameSaid(String(data.answer.say || ''), guest, request && request.quiet === true);
+        // The bubble has a face on it, so a request that keeps the name back gets none.
+        if (run === mine) this.gameSaid(String(data.answer.say || ''), guest, Boolean(request && (request.quiet === true || request.unnamed)));
         return { value: data.answer };
       } finally {
         if (mine.plays.delete(call) && run === mine) game.thinking = false;

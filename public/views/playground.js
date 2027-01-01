@@ -10,7 +10,7 @@
       <div class="game-bar" x-effect="theme; look.css; lookDraft; themeGame()">
         <span class="game-icon" aria-hidden="true" x-text="workIcon(game)"></span>
         <span class="game-name" x-text="game.name || '正在加载…'"></span>
-        <span class="game-wait" x-show="game.thinking" role="status" x-text="(game.by || identity).name + '思考中…'"></span>
+        <span class="game-wait" x-show="game.thinking" role="status" x-text="gameWho() + '思考中…'"></span>
         <span class="spacer"></span>
         <button class="icon-btn sm game-talk" type="button" x-show="game.mode === 'fill'" @click="talkInGame()" :aria-expanded="String(game.chat)" :title="game.chat ? '收起聊天' : '聊天'" :aria-label="game.chat ? '收起聊天' : '聊天'"><i class="i i-chat" aria-hidden="true"></i><span class="badge-dot small" x-show="unseen && !game.chat" aria-hidden="true"></span></button>
         <button class="icon-btn sm" type="button" @click="gameMode('mini')" title="最小化" aria-label="最小化"><i class="i i-down" aria-hidden="true"></i></button>
@@ -28,7 +28,7 @@
         </button>
         <div class="game-notes">
           <div class="game-note" x-show="game.ask" role="alertdialog" aria-label="是否继续">
-            <p x-text="'此玩法在无操作时连续请求' + (game.by || identity).name + '行动，是否继续？'"></p>
+            <p x-text="'此玩法在无操作时连续请求' + (game.unnamed ? '住户' : gameWho()) + '行动，是否继续？'"></p>
             <div class="acts"><button class="btn small" type="button" @click="answerGame(false)">停止</button><button class="btn small primary" type="button" @click="answerGame(true)">继续</button></div>
           </div>
           <div class="game-note" x-show="game.moved" role="alertdialog" aria-label="其他设备上有更新的进度">
@@ -70,7 +70,7 @@
     </section>
   </template>
   <button class="game-pill" type="button" x-show="game && !gameShown() && authed && view !== 'group'" x-transition.opacity @click="openGame(game.id)" :aria-label="'返回' + (game ? game.name : '')">
-    <span aria-hidden="true" x-text="game ? workIcon(game) : ''"></span><span class="game-name" x-text="game ? (game.thinking ? (game.by || identity).name + '思考中…' : game.say || game.name) : ''"></span><i class="unread" x-show="game && game.news" role="img" aria-label="有新消息"></i>
+    <span aria-hidden="true" x-text="game ? workIcon(game) : ''"></span><span class="game-name" x-text="game ? (game.thinking ? gameWho() + '思考中…' : game.say || game.name) : ''"></span><i class="unread" x-show="game && game.news" role="img" aria-label="有新消息"></i>
   </button>
 
   <!-- a page of the same name is there already: asked wherever it was added from -->

@@ -35,6 +35,8 @@ const stops = [];
 let opened = 0;
 // What the service says to the next request to play, instead of a move.
 let refusal = null;
+// While this is set, whoever is asked to play goes on thinking until it is done.
+let held = null;
 const strays = [];
 // How often the other residents were looked up.
 let looked = 0;
@@ -83,7 +85,7 @@ const server = createServer(async (request, response) => {
       return;
     }
     if (path === "/web/works/play") {
-      const works = { play: async (id, call, asked) => (plays.push(asked), refusal ?? { answer: { move: "I8", say: "轮到我了" } }) };
+      const works = { play: async (id, call, asked) => (plays.push(asked), await held, refusal ?? { answer: { move: "I8", say: "轮到我了" } }) };
       const real = await worksRoute(works, request.method, `http://x${request.url}`, text);
       response.writeHead(real.status, { "content-type": "application/json" }).end(real.text);
       return;
@@ -180,6 +182,29 @@ await test("a page can ask another resident by its id, and the bubble is that on
   assert.equal(await page.eval(`${app}.game.say`), "");
   await inside("(async () => { for (let i = 0; i < 30; i++) await resident.guests(); })()");
   assert.equal(looked, 1, "a page that asks again and again wakes nobody");
+});
+
+await test("the three sizes in its menu are each on one line and inside it, on a narrow window and in big letters", async () => {
+  await page.eval("document.head.insertAdjacentHTML('beforeend', '<style id=\"probe\"></style>')");
+  await page.eval(`void (${app}.game.menu = true)`);
+  await until("the menu", () => page.eval("document.querySelector('.game-menu').offsetWidth > 0"));
+  for (const [width, height] of [[320, 640], [390, 844], [610, 700], [1200, 800]]) {
+    for (const look of ["", ".seg button { font-size: 16px }", ".seg button { font-size: 20px }", ".seg button { font-size: 28px }", "button { letter-spacing: .12em }"]) {
+      await page.size(width, height);
+      await page.eval(`void (document.getElementById('probe').textContent = ${JSON.stringify(look)})`);
+      // As far as the line between the two can be dragged.
+      await page.eval(`void ${app}.sizeGame(0.01)`);
+      const bad = await page.eval(`(() => { const menu = document.querySelector('.game-menu'), seg = menu.querySelector('.seg').getBoundingClientRect(); return [...menu.querySelectorAll('.seg button')].filter((one) => {
+        const words = document.createRange(); words.selectNodeContents(one);
+        const text = words.getBoundingClientRect(), box = one.getBoundingClientRect();
+        return !text.width || new Set([...words.getClientRects()].map((line) => Math.round(line.top))).size !== 1 || text.left < box.left || text.right > box.right || box.right > seg.right + 0.5 || menu.scrollWidth > menu.clientWidth;
+      }).map((one) => one.textContent); })()`);
+      assert.deepEqual(bad, [], `${width} wide, ${look || "as it comes"}`);
+    }
+  }
+  await page.eval("document.getElementById('probe').remove()");
+  await page.eval(`void (${app}.game.menu = false)`);
+  await page.size(1200, 800);
 });
 
 await test("its saves are kept, and a page that loads itself again goes on from them", async () => {
@@ -426,6 +451,68 @@ await test("a page that saves all the time is saved less often, not lost, and wh
   answers["POST /web/works/save"] = save;
   await page.eval(`void ${app}.openGame('${work.id}')`);
   await open();
+});
+
+await test("a request with unnamed keeps the name out of the window, put away or not, and out of the question to go on; the next one has it again", async () => {
+  const bar = () => page.eval("(() => { const at = document.querySelector('.game-wait'); return at.offsetWidth ? at.textContent : ''; })()");
+  const pill = () => page.eval("(() => { const at = document.querySelector('.game-pill'); return at.offsetWidth ? at.querySelector('.game-name').textContent + '|' + at.getAttribute('aria-label') : ''; })()");
+  const note = () => page.eval("(() => { const at = document.querySelector('.game-note[aria-label=\"是否继续\"]'); return at.offsetWidth ? at.querySelector('p').textContent : ''; })()");
+  // A new run each time: its counts start anew, and nobody is asked whether to go on before it is meant.
+  const again = async () => {
+    await page.eval(`void ${app}.closeGame()`);
+    await page.eval(`void ${app}.openGame('${work.id}')`);
+    await open();
+  };
+  // What it says and whose it is, as seen and as read out.
+  const bubble = () => page.eval("(() => { const at = document.querySelector('.game-say'); return at.offsetWidth ? [at.querySelector('.avatar img')?.alt ?? at.querySelector('.avatar').textContent.trim(), at.querySelector('[role=status]').textContent].join('|') : ''; })()");
+  const shown = async (more) => {
+    await again();
+    let done;
+    held = new Promise((resolve) => { done = resolve; });
+    const before = plays.length;
+    const asked = inside(`resident.play({ instruction: 'x', ${more} }).then((a) => 'played ' + a.say, (e) => e.code)`);
+    await until("it to think", () => bar());
+    const seen = [await bar()];
+    await page.eval(`void ${app}.gameMode('mini')`);
+    await until("the small one", pill);
+    seen.push(await pill());
+    await page.eval(`void ${app}.gameMode('split')`);
+    done();
+    held = null;
+    const ended = await asked;
+    // A bubble comes a moment after the answer.
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    return { seen, ended, sent: plays.length - before, said: await bubble() };
+  };
+  for (const who of ["", "mochi", "kiki"]) {
+    const { seen, ended, sent, said } = await shown(`who: '${who}', unnamed: true`);
+    assert.deepEqual([seen, ended, sent, said], [["思考中…", "思考中…|返回探针"], "played 轮到我了", 1, ""], "its words go to the page alone");
+  }
+  for (const more of ["who: 'kiki', unnamed: false", "who: 'kiki'"]) {
+    const { seen, said } = await shown(more);
+    assert.deepEqual([seen, said], [["Kiki思考中…", "Kiki思考中…|返回探针"], "K|轮到我了"]);
+  }
+  assert.deepEqual((await shown("")).seen, ["小满思考中…", "小满思考中…|返回探针"]);
+  // Not a boolean: answered all the same, and what says yes keeps the name back.
+  for (const [given, name] of [["'yes'", ""], ["1", ""], ["{}", ""], ["null", "麻薯"], ["0", "麻薯"]]) {
+    const { seen, ended, sent, said } = await shown(`who: 'mochi', unnamed: ${given}`);
+    assert.deepEqual([seen, ended, sent, Boolean(said)], [[`${name}思考中…`, `${name}思考中…|返回探针`], "played 轮到我了", 1, Boolean(name)], given);
+  }
+  const question = async (more) => {
+    await again();
+    await inside(`void (async () => { for (let i = 0; i < 9; i++) await resident.play({ quiet: true, instruction: 'x', ${more} }); })().catch(() => {})`);
+    await until("the question", note);
+    const said = await note();
+    await page.eval(`void ${app}.answerGame(false)`);
+    return said;
+  };
+  assert.equal(await question("who: 'mochi', unnamed: true"), "此玩法在无操作时连续请求住户行动，是否继续？");
+  assert.equal(await question("who: 'mochi'"), "此玩法在无操作时连续请求麻薯行动，是否继续？");
+  // One without a name is not given another word for it, unless the page asked for that.
+  await page.eval(`void (${app}.identity.name = '')`);
+  assert.equal(await question("who: ''"), "此玩法在无操作时连续请求行动，是否继续？");
+  await page.eval(`void (${app}.identity.name = '小满')`);
+  await again();
 });
 
 await test("a page that tries to go to an address is stopped, and what it knows does not get there", async () => {
